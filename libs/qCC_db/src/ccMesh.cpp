@@ -1635,6 +1635,21 @@ const CCCoreLib::VerticesIndexes* ccMesh::getTriangleVertIndexes(unsigned triang
 	return &m_triVertIndexes->at(triangleIndex);
 }
 
+const CCCoreLib::VerticesIndexes* ccMesh::triVertIndexesData() const
+{
+	return (m_triVertIndexes && !m_triVertIndexes->empty()) ? m_triVertIndexes->data() : nullptr;
+}
+
+unsigned ccMesh::triNormalIndexesCount() const
+{
+	return m_triNormalIndexes ? static_cast<unsigned>(m_triNormalIndexes->size()) : 0;
+}
+
+unsigned ccMesh::texCoordIndexesCount() const
+{
+	return m_texCoordIndexes ? static_cast<unsigned>(m_texCoordIndexes->size()) : 0;
+}
+
 CCCoreLib::VerticesIndexes* ccMesh::getNextTriangleVertIndexes()
 {
 	if (m_globalIterator < m_triVertIndexes->size())

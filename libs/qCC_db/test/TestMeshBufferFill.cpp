@@ -1,0 +1,925 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// qCC_db
+#include <ccMesh.h>
+#include <ccMeshBufferFill.h>
+#include <ccParallelBlocks.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
+#include <ccSubMesh.h>
+
+// Local
+#include "MeshFixtures.h"
+
+// Qt
+#include <QObject>
+#include <QTest>
+
+// System
+#include <cmath>
+#include <cstring>
+#include <limits>
+#include <vector>
+
+using ccMeshBufferFill::Layout;
+using ccMeshBufferFill::SourceCheck;
+using ccParallel::Mode;
+
+namespace
+{
+	//! Two full blocks and a ragged last block
+	constexpr unsigned BigTriangleCount = 65536 * 2 + 5;
+	//! Size of the meshes that a test changes
+	constexpr unsigned SmallTriangleCount = 50;
+
+	using Bytes = std::vector<unsigned char>;
+
+	//! One row per fill function and layout
+	enum class FillKind
+	{
+		ExpandedPositions,
+		ExpandedRGBA,
+		SFColorsIndexed,
+		SFColorsExpanded,
+		VertexNormalIndexesIndexed,
+		VertexNormalIndexesExpanded,
+		TriNormalIndexes,
+		TexCoords,
+		SubMeshTrianglesIndexed,
+		SubMeshTrianglesExpanded,
+		WireMeshIndexed,
+		WireMeshExpanded,
+		WireSubMeshIndexed,
+		WireSubMeshExpanded,
+	};
+
+	//! Runs 'fill' on a buffer of 'count' elements that holds 'sentinel' in every byte
+	template <class T, class Fn>
+	Bytes Filled(size_t count, unsigned char sentinel, Fn&& fill)
+	{
+		Bytes out(count * sizeof(T), sentinel);
+		fill(reinterpret_cast<T*>(out.data()));
+		return out;
+	}
+
+	//! Runs one fill function on a grid
+	Bytes RunFill(FillKind kind, const MeshFixtures::Grid& grid, Mode mode, unsigned char sentinel)
+	{
+		const ccMesh&        mesh  = *grid.mesh;
+		const ccPointCloud&  cloud = *grid.cloud;
+		const ccScalarField& sf    = *grid.sf;
+		const ccSubMesh&     sub   = *grid.sub;
+		const size_t         tris  = mesh.size();
+		const size_t         verts = cloud.size();
+
+		switch (kind)
+		{
+		case FillKind::ExpandedPositions:
+			return Filled<PointCoordinateType>(tris * 9, sentinel, [&](PointCoordinateType* dst)
+			                                   { ccMeshBufferFill::FillExpandedPositions(mesh, cloud, dst, mode); });
+		case FillKind::ExpandedRGBA:
+			return Filled<ColorCompType>(tris * 12, sentinel, [&](ColorCompType* dst)
+			                             { ccMeshBufferFill::FillExpandedRGBA(mesh, cloud, dst, mode); });
+		case FillKind::SFColorsIndexed:
+			return Filled<ColorCompType>(verts * 3, sentinel, [&](ColorCompType* dst)
+			                             { ccMeshBufferFill::FillSFColors(nullptr, cloud, sf, dst, mode); });
+		case FillKind::SFColorsExpanded:
+			return Filled<ColorCompType>(tris * 9, sentinel, [&](ColorCompType* dst)
+			                             { ccMeshBufferFill::FillSFColors(&mesh, cloud, sf, dst, mode); });
+		case FillKind::VertexNormalIndexesIndexed:
+			return Filled<float>(verts, sentinel, [&](float* dst)
+			                     { ccMeshBufferFill::FillVertexNormalIndexes(nullptr, cloud, dst, mode); });
+		case FillKind::VertexNormalIndexesExpanded:
+			return Filled<float>(tris * 3, sentinel, [&](float* dst)
+			                     { ccMeshBufferFill::FillVertexNormalIndexes(&mesh, cloud, dst, mode); });
+		case FillKind::TriNormalIndexes:
+			return Filled<float>(tris * 3, sentinel, [&](float* dst)
+			                     { ccMeshBufferFill::FillTriNormalIndexes(mesh, dst, mode); });
+		case FillKind::TexCoords:
+			return Filled<float>(tris * 6, sentinel, [&](float* dst)
+			                     { ccMeshBufferFill::FillTexCoords(mesh, dst, mode); });
+		case FillKind::SubMeshTrianglesIndexed:
+			return Filled<unsigned>(static_cast<size_t>(sub.size()) * 3, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Indexed, dst, mode); });
+		case FillKind::SubMeshTrianglesExpanded:
+			return Filled<unsigned>(static_cast<size_t>(sub.size()) * 3, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Expanded, dst, mode); });
+		case FillKind::WireMeshIndexed:
+			return Filled<unsigned>(tris * 6, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillWire(mesh, Layout::Indexed, dst, mode); });
+		case FillKind::WireMeshExpanded:
+			return Filled<unsigned>(tris * 6, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillWire(mesh, Layout::Expanded, dst, mode); });
+		case FillKind::WireSubMeshIndexed:
+			return Filled<unsigned>(static_cast<size_t>(sub.size()) * 6, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillWire(sub, Layout::Indexed, dst, mode); });
+		case FillKind::WireSubMeshExpanded:
+			return Filled<unsigned>(static_cast<size_t>(sub.size()) * 6, sentinel, [&](unsigned* dst)
+			                        { ccMeshBufferFill::FillWire(sub, Layout::Expanded, dst, mode); });
+		}
+		return {};
+	}
+
+	//! Returns the number of the first element that differs (bit by bit), or -1 when the arrays are equal
+	template <class T>
+	qint64 FirstMismatch(const std::vector<T>& a, const std::vector<T>& b)
+	{
+		if (a.size() != b.size())
+		{
+			return static_cast<qint64>(std::min(a.size(), b.size()));
+		}
+		for (size_t i = 0; i < a.size(); ++i)
+		{
+			if (std::memcmp(&a[i], &b[i], sizeof(T)) != 0)
+			{
+				return static_cast<qint64>(i);
+			}
+		}
+		return -1;
+	}
+
+	//! Largest vertex number of a mesh, with a plain scan (-1 for an empty mesh)
+	qint64 ScanMaxVertexIndex(const ccMesh& mesh)
+	{
+		qint64 maxIndex = -1;
+		for (unsigned t = 0; t < mesh.size(); ++t)
+		{
+			const CCCoreLib::VerticesIndexes* ti = mesh.getTriangleVertIndexes(t);
+			for (int c = 0; c < 3; ++c)
+			{
+				maxIndex = std::max<qint64>(maxIndex, ti->i[c]);
+			}
+		}
+		return maxIndex;
+	}
+
+	//! Largest vertex number of a sub-mesh, with a plain scan (-1 for an empty sub-mesh)
+	qint64 ScanMaxVertexIndex(const ccSubMesh& sub)
+	{
+		const ccMesh* parent   = sub.getAssociatedMesh();
+		qint64        maxIndex = -1;
+		for (unsigned l = 0; l < sub.size(); ++l)
+		{
+			const CCCoreLib::VerticesIndexes* ti = parent->getTriangleVertIndexes(sub.getTriGlobalIndex(l));
+			for (int c = 0; c < 3; ++c)
+			{
+				maxIndex = std::max<qint64>(maxIndex, ti->i[c]);
+			}
+		}
+		return maxIndex;
+	}
+
+	//! What a source check row breaks in the complete fixture
+	enum class Break
+	{
+		Nothing,
+		ShortRGBA,
+		ShortNormals,
+		ShortSF,
+		NoSF,
+		ShortTriNormalIndexes,
+		ShortTexCoordIndexes,
+		VertexEqualsCloudSize,
+		SubMeshTriangleEqualsParentSize,
+		ParentShrinksUnderSubMesh,
+	};
+
+	constexpr unsigned AllNeeds = ccMeshBufferFill::NeedRGBA
+	                              | ccMeshBufferFill::NeedVertexNormals
+	                              | ccMeshBufferFill::NeedSF
+	                              | ccMeshBufferFill::NeedTriNormals
+	                              | ccMeshBufferFill::NeedTexCoords
+	                              | ccMeshBufferFill::NeedExpanded;
+} // namespace
+
+Q_DECLARE_METATYPE(FillKind)
+Q_DECLARE_METATYPE(Break)
+Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
+
+class TestMeshBufferFill : public QObject
+{
+	Q_OBJECT
+
+  private:
+	//! Large grid. No test changes it.
+	MeshFixtures::Grid m_big;
+
+  private Q_SLOTS:
+	void initTestCase()
+	{
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, m_big));
+		// the last block of every fill is ragged
+		QVERIFY(m_big.mesh->size() % ccParallel::DefaultBlockSize != 0);
+		QVERIFY(m_big.mesh->size() > 2 * ccParallel::DefaultBlockSize);
+	}
+
+	void parallelEqualsSerial_data()
+	{
+		QTest::addColumn<FillKind>("kind");
+
+		QTest::newRow("expanded positions") << FillKind::ExpandedPositions;
+		QTest::newRow("expanded RGBA") << FillKind::ExpandedRGBA;
+		QTest::newRow("SF colors, indexed") << FillKind::SFColorsIndexed;
+		QTest::newRow("SF colors, expanded") << FillKind::SFColorsExpanded;
+		QTest::newRow("vertex normal indexes, indexed") << FillKind::VertexNormalIndexesIndexed;
+		QTest::newRow("vertex normal indexes, expanded") << FillKind::VertexNormalIndexesExpanded;
+		QTest::newRow("triangle normal indexes") << FillKind::TriNormalIndexes;
+		QTest::newRow("texture coordinates") << FillKind::TexCoords;
+		QTest::newRow("sub-mesh triangles, indexed") << FillKind::SubMeshTrianglesIndexed;
+		QTest::newRow("sub-mesh triangles, expanded") << FillKind::SubMeshTrianglesExpanded;
+		QTest::newRow("wire, mesh, indexed") << FillKind::WireMeshIndexed;
+		QTest::newRow("wire, mesh, expanded") << FillKind::WireMeshExpanded;
+		QTest::newRow("wire, sub-mesh, indexed") << FillKind::WireSubMeshIndexed;
+		QTest::newRow("wire, sub-mesh, expanded") << FillKind::WireSubMeshExpanded;
+	}
+
+	void parallelEqualsSerial()
+	{
+		QFETCH(FillKind, kind);
+
+		// The two buffers start with different bytes: an entry that a fill skips makes them differ.
+		const Bytes parallelOut = RunFill(kind, m_big, Mode::Parallel, 0xAA);
+		const Bytes serialOut   = RunFill(kind, m_big, Mode::Serial, 0x55);
+
+		QVERIFY(!serialOut.empty());
+		QCOMPARE(parallelOut.size(), serialOut.size());
+		QVERIFY(std::memcmp(parallelOut.data(), serialOut.data(), serialOut.size()) == 0);
+	}
+
+	//! Each expanded fill gives the array of today's per-frame loop (ccGenericMesh::drawMeOnly, decimStep == 1)
+	void expandedEqualsPerFrameReference()
+	{
+		const ccMesh&        mesh  = *m_big.mesh;
+		const ccPointCloud&  cloud = *m_big.cloud;
+		const ccScalarField& sf    = *m_big.sf;
+		const unsigned       tris  = mesh.size();
+
+		// positions
+		{
+			std::vector<CCVector3> expected;
+			expected.reserve(static_cast<size_t>(tris) * 3);
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				const CCCoreLib::VerticesIndexes* ti = mesh.getTriangleVertIndexes(t);
+				expected.push_back(*cloud.getPoint(ti->i1));
+				expected.push_back(*cloud.getPoint(ti->i2));
+				expected.push_back(*cloud.getPoint(ti->i3));
+			}
+			std::vector<CCVector3> out(expected.size());
+			ccMeshBufferFill::FillExpandedPositions(mesh, cloud, out.data()->u, Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+
+		// RGBA colors
+		{
+			const auto                 rgbaColorsTable = cloud.rgbaColors();
+			std::vector<ccColor::Rgba> expected;
+			expected.reserve(static_cast<size_t>(tris) * 3);
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				const CCCoreLib::VerticesIndexes* ti = mesh.getTriangleVertIndexes(t);
+				expected.push_back(rgbaColorsTable->at(ti->i1));
+				expected.push_back(rgbaColorsTable->at(ti->i2));
+				expected.push_back(rgbaColorsTable->at(ti->i3));
+			}
+			std::vector<ccColor::Rgba> out(expected.size());
+			ccMeshBufferFill::FillExpandedRGBA(mesh, cloud, out.data()->rgba, Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+
+		// SF colors
+		{
+			std::vector<ccColor::Rgb> expected;
+			expected.reserve(static_cast<size_t>(tris) * 3);
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				const CCCoreLib::VerticesIndexes* ti = mesh.getTriangleVertIndexes(t);
+				expected.push_back(*sf.getValueColor(ti->i1));
+				expected.push_back(*sf.getValueColor(ti->i2));
+				expected.push_back(*sf.getValueColor(ti->i3));
+			}
+			std::vector<ccColor::Rgb> out(expected.size());
+			ccMeshBufferFill::FillSFColors(&mesh, cloud, sf, out.data()->rgb, Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+			// the fixture has more than one SF color
+			QVERIFY(expected.front() != *sf.getValueColor(cloud.size() / 2));
+		}
+
+		// vertex normal indexes
+		{
+			const auto         normalsIndexesTable = cloud.normals();
+			std::vector<float> expected;
+			expected.reserve(static_cast<size_t>(tris) * 3);
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				const CCCoreLib::VerticesIndexes* ti = mesh.getTriangleVertIndexes(t);
+				expected.push_back(static_cast<float>(normalsIndexesTable->at(ti->i1)));
+				expected.push_back(static_cast<float>(normalsIndexesTable->at(ti->i2)));
+				expected.push_back(static_cast<float>(normalsIndexesTable->at(ti->i3)));
+			}
+			std::vector<float> out(expected.size());
+			ccMeshBufferFill::FillVertexNormalIndexes(&mesh, cloud, out.data(), Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+
+		// triangle normal indexes
+		{
+			std::vector<float> expected;
+			expected.reserve(static_cast<size_t>(tris) * 3);
+			bool hasZeroCode = false;
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				CompressedNormType nc1 = 0;
+				CompressedNormType nc2 = 0;
+				CompressedNormType nc3 = 0;
+				mesh.getTriangleCompressedNormals(t, nc1, nc2, nc3);
+				expected.push_back(static_cast<float>(nc1));
+				expected.push_back(static_cast<float>(nc2));
+				expected.push_back(static_cast<float>(nc3));
+				hasZeroCode = hasZeroCode || nc3 == 0;
+			}
+			// the fixture has triangles with a normal index of -1
+			QVERIFY(hasZeroCode);
+			std::vector<float> out(expected.size());
+			ccMeshBufferFill::FillTriNormalIndexes(mesh, out.data(), Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+
+		// texture coordinates
+		{
+			std::vector<float> expected;
+			expected.reserve(static_cast<size_t>(tris) * 6);
+			bool hasMissing = false;
+			for (unsigned t = 0; t < tris; ++t)
+			{
+				const TexCoords2D* Tx1 = nullptr;
+				const TexCoords2D* Tx2 = nullptr;
+				const TexCoords2D* Tx3 = nullptr;
+				mesh.getTriangleTexCoordinates(t, Tx1, Tx2, Tx3);
+				if (Tx1 && Tx2 && Tx3)
+				{
+					expected.push_back(Tx1->tx);
+					expected.push_back(Tx1->ty);
+					expected.push_back(Tx2->tx);
+					expected.push_back(Tx2->ty);
+					expected.push_back(Tx3->tx);
+					expected.push_back(Tx3->ty);
+				}
+				else
+				{
+					hasMissing = true;
+					expected.insert(expected.end(), 6, 0.0f);
+				}
+			}
+			// the fixture has triangles with a texture index of -1
+			QVERIFY(hasMissing);
+			std::vector<float> out(expected.size());
+			ccMeshBufferFill::FillTexCoords(mesh, out.data(), Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+	}
+
+	//! The indexed set of the per-vertex fills has one entry per cloud vertex, in cloud order
+	void indexedEqualsPerVertexReference()
+	{
+		const ccPointCloud&  cloud = *m_big.cloud;
+		const ccScalarField& sf    = *m_big.sf;
+		const unsigned       verts = cloud.size();
+
+		{
+			std::vector<ccColor::Rgb> expected;
+			expected.reserve(verts);
+			for (unsigned i = 0; i < verts; ++i)
+			{
+				expected.push_back(*sf.getValueColor(i));
+			}
+			std::vector<ccColor::Rgb> out(expected.size());
+			ccMeshBufferFill::FillSFColors(nullptr, cloud, sf, out.data()->rgb, Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+
+		{
+			const auto         normalsIndexesTable = cloud.normals();
+			std::vector<float> expected;
+			expected.reserve(verts);
+			for (unsigned i = 0; i < verts; ++i)
+			{
+				expected.push_back(static_cast<float>(normalsIndexesTable->at(i)));
+			}
+			std::vector<float> out(expected.size());
+			ccMeshBufferFill::FillVertexNormalIndexes(nullptr, cloud, out.data(), Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+	}
+
+	void indexedTrianglesGiveTheSameTriangleList()
+	{
+		const ccMesh&       mesh  = *m_big.mesh;
+		const ccPointCloud& cloud = *m_big.cloud;
+		const ccSubMesh&    sub   = *m_big.sub;
+		const unsigned      tris  = mesh.size();
+
+		std::vector<CCVector3> expandedPositions(static_cast<size_t>(tris) * 3);
+		ccMeshBufferFill::FillExpandedPositions(mesh, cloud, expandedPositions.data()->u, Mode::Parallel);
+
+		// ccMesh: the indexed triangle buffer is the triangle array itself (direct upload)
+		static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned), "the triangle array is 3 unsigned per triangle");
+		const unsigned* indexed = mesh.triVertIndexesData()->i;
+		QVERIFY(indexed != nullptr);
+		qint64 firstBad = -1;
+		for (size_t e = 0; e < static_cast<size_t>(tris) * 3 && firstBad < 0; ++e)
+		{
+			if (indexed[e] >= cloud.size() || std::memcmp(cloud.getPoint(indexed[e]), &expandedPositions[e], sizeof(CCVector3)) != 0)
+			{
+				firstBad = static_cast<qint64>(e);
+			}
+		}
+		QCOMPARE(firstBad, qint64(-1));
+
+		// ccSubMesh: both index buffers name the same points
+		const size_t          subEntries = static_cast<size_t>(sub.size()) * 3;
+		std::vector<unsigned> subIndexed(subEntries);
+		std::vector<unsigned> subExpanded(subEntries);
+		ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Indexed, subIndexed.data(), Mode::Parallel);
+		ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Expanded, subExpanded.data(), Mode::Parallel);
+		QVERIFY(subEntries != 0);
+		for (size_t e = 0; e < subEntries && firstBad < 0; ++e)
+		{
+			if (subIndexed[e] >= cloud.size()
+			    || subExpanded[e] >= expandedPositions.size()
+			    || std::memcmp(cloud.getPoint(subIndexed[e]), &expandedPositions[subExpanded[e]], sizeof(CCVector3)) != 0)
+			{
+				firstBad = static_cast<qint64>(e);
+			}
+		}
+		QCOMPARE(firstBad, qint64(-1));
+	}
+
+	void subMeshIndexesMatchParent()
+	{
+		const ccMesh&    mesh = *m_big.mesh;
+		const ccSubMesh& sub  = *m_big.sub;
+
+		const size_t          subEntries = static_cast<size_t>(sub.size()) * 3;
+		std::vector<unsigned> indexed(subEntries);
+		std::vector<unsigned> expanded(subEntries);
+		ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Indexed, indexed.data(), Mode::Parallel);
+		ccMeshBufferFill::FillSubMeshTriangles(sub, Layout::Expanded, expanded.data(), Mode::Parallel);
+
+		QVERIFY(sub.size() != 0);
+		// the sub-mesh is not the whole parent: a local number is not the global one
+		QVERIFY(sub.getTriGlobalIndex(sub.size() - 1) != sub.size() - 1);
+
+		std::vector<unsigned> expectedIndexed;
+		std::vector<unsigned> expectedExpanded;
+		for (unsigned l = 0; l < sub.size(); ++l)
+		{
+			const unsigned g = sub.getTriGlobalIndex(l);
+			for (unsigned c = 0; c < 3; ++c)
+			{
+				expectedIndexed.push_back(mesh.getTriangleVertIndexes(g)->i[c]);
+				expectedExpanded.push_back(3 * g + c);
+			}
+		}
+		QCOMPARE(FirstMismatch(indexed, expectedIndexed), qint64(-1));
+		QCOMPARE(FirstMismatch(expanded, expectedExpanded), qint64(-1));
+	}
+
+	void wireHasEdges12_23_31_data()
+	{
+		QTest::addColumn<bool>("onSubMesh");
+		QTest::addColumn<bool>("expanded");
+
+		QTest::newRow("mesh, indexed") << false << false;
+		QTest::newRow("mesh, expanded") << false << true;
+		QTest::newRow("sub-mesh, indexed") << true << false;
+		QTest::newRow("sub-mesh, expanded") << true << true;
+	}
+
+	void wireHasEdges12_23_31()
+	{
+		QFETCH(bool, onSubMesh);
+		QFETCH(bool, expanded);
+
+		const ccMesh&    mesh  = *m_big.mesh;
+		const ccSubMesh& sub   = *m_big.sub;
+		const unsigned   count = onSubMesh ? sub.size() : mesh.size();
+		QVERIFY(count != 0);
+
+		std::vector<unsigned> expected;
+		expected.reserve(static_cast<size_t>(count) * 6);
+		for (unsigned l = 0; l < count; ++l)
+		{
+			const unsigned g = onSubMesh ? sub.getTriGlobalIndex(l) : l;
+			unsigned       corner[3];
+			for (unsigned c = 0; c < 3; ++c)
+			{
+				corner[c] = expanded ? 3 * g + c : mesh.getTriangleVertIndexes(g)->i[c];
+			}
+			// edges 1-2, 2-3, 3-1
+			expected.push_back(corner[0]);
+			expected.push_back(corner[1]);
+			expected.push_back(corner[1]);
+			expected.push_back(corner[2]);
+			expected.push_back(corner[2]);
+			expected.push_back(corner[0]);
+		}
+
+		std::vector<unsigned>         out(expected.size());
+		const ccGenericMesh&          subject = onSubMesh ? static_cast<const ccGenericMesh&>(sub) : mesh;
+		const ccMeshBufferFill::Layout layout  = expanded ? Layout::Expanded : Layout::Indexed;
+		ccMeshBufferFill::FillWire(subject, layout, out.data(), Mode::Parallel);
+		QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+	}
+
+	void badIndex_data()
+	{
+		QTest::addColumn<bool>("fromTableEnd");
+		QTest::addColumn<int>("offset");
+
+		QTest::newRow("index -1") << false << -1;
+		QTest::newRow("index == table size") << true << 0;
+		QTest::newRow("index == table size + 7") << true << 7;
+	}
+
+	void badTriNormalIndexGivesCodeZero_data()
+	{
+		badIndex_data();
+	}
+
+	//! A negative or too-large normal index gives code 0, and no read out of range
+	void badTriNormalIndexGivesCodeZero()
+	{
+		QFETCH(bool, fromTableEnd);
+		QFETCH(int, offset);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		ccMesh& mesh = *grid.mesh;
+
+		const NormsIndexesTableType::Shared table = mesh.getTriNormsTable();
+		QVERIFY(table && table->size() == MeshFixtures::TriNormalCount);
+		const int bad  = (fromTableEnd ? static_cast<int>(table->size()) : 0) + offset;
+		const int good = 3;
+		QVERIFY(bad < 0 || static_cast<size_t>(bad) >= table->size());
+		QVERIFY(table->at(good) != 0);
+
+		const unsigned allBad = 4;
+		const unsigned oneBad = 6;
+		mesh.setTriangleNormalIndexes(allBad, bad, bad, bad);
+		mesh.setTriangleNormalIndexes(oneBad, bad, good, good);
+
+		std::vector<float> dst(static_cast<size_t>(mesh.size()) * 3, -1.0f);
+		ccMeshBufferFill::FillTriNormalIndexes(mesh, dst.data(), Mode::Parallel);
+
+		for (unsigned c = 0; c < 3; ++c)
+		{
+			QCOMPARE(dst[3 * allBad + c], 0.0f);
+		}
+		QCOMPARE(dst[3 * oneBad + 0], 0.0f);
+		QCOMPARE(dst[3 * oneBad + 1], static_cast<float>(table->at(good)));
+		QCOMPARE(dst[3 * oneBad + 2], static_cast<float>(table->at(good)));
+		// a triangle with good indexes keeps its codes
+		QVERIFY(dst[3 * 3 + 0] != 0.0f && dst[3 * 3 + 1] != 0.0f && dst[3 * 3 + 2] != 0.0f);
+	}
+
+	void badTexCoordIndexGivesZeroZero_data()
+	{
+		badIndex_data();
+	}
+
+	//! A negative or too-large texture index gives (0, 0), and no read out of range
+	void badTexCoordIndexGivesZeroZero()
+	{
+		QFETCH(bool, fromTableEnd);
+		QFETCH(int, offset);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		ccMesh& mesh = *grid.mesh;
+
+		const TextureCoordsContainer::Shared table = mesh.getTexCoordinatesTable();
+		QVERIFY(table && table->size() == MeshFixtures::TexCoordCount);
+		const int bad  = (fromTableEnd ? static_cast<int>(table->size()) : 0) + offset;
+		const int good = 3;
+		QVERIFY(bad < 0 || static_cast<size_t>(bad) >= table->size());
+		QVERIFY(table->at(good).tx != 0.0f && table->at(good).ty != 0.0f);
+
+		const unsigned allBad = 4;
+		const unsigned oneBad = 6;
+		mesh.setTriangleTexCoordIndexes(allBad, bad, bad, bad);
+		mesh.setTriangleTexCoordIndexes(oneBad, good, good, bad);
+
+		std::vector<float> dst(static_cast<size_t>(mesh.size()) * 6, -1.0f);
+		ccMeshBufferFill::FillTexCoords(mesh, dst.data(), Mode::Parallel);
+
+		// As in the per-frame loop, one missing coordinate clears the 3 corners of the triangle.
+		for (unsigned e = 0; e < 6; ++e)
+		{
+			QCOMPARE(dst[6 * allBad + e], 0.0f);
+			QCOMPARE(dst[6 * oneBad + e], 0.0f);
+		}
+		// a triangle with good indexes keeps its coordinates
+		for (unsigned e = 0; e < 6; ++e)
+		{
+			QVERIFY(dst[6 * 3 + e] > 0.0f);
+		}
+	}
+
+	//! An index table shorter than the mesh gives code 0 and (0, 0) for the triangles past its end
+	void shortIndexTableGivesZero()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		ccMesh&        mesh  = *grid.mesh;
+		const unsigned tris  = mesh.size();
+		const unsigned held  = tris - 3;
+		const unsigned inEnd = held - 1;
+
+		mesh.removePerTriangleNormalIndexes();
+		mesh.removePerTriangleTexCoordIndexes();
+		QVERIFY(mesh.reservePerTriangleNormalIndexes());
+		QVERIFY(mesh.reservePerTriangleTexCoordIndexes());
+		for (unsigned t = 0; t < held; ++t)
+		{
+			mesh.addTriangleNormalIndexes(1, 2, 3);
+			mesh.addTriangleTexCoordIndexes(1, 2, 3);
+		}
+		QCOMPARE(mesh.triNormalIndexesCount(), held);
+		QCOMPARE(mesh.texCoordIndexesCount(), held);
+
+		std::vector<float> normalCodes(static_cast<size_t>(tris) * 3, -1.0f);
+		std::vector<float> texCoords(static_cast<size_t>(tris) * 6, -1.0f);
+		ccMeshBufferFill::FillTriNormalIndexes(mesh, normalCodes.data(), Mode::Parallel);
+		ccMeshBufferFill::FillTexCoords(mesh, texCoords.data(), Mode::Parallel);
+
+		for (unsigned t = held; t < tris; ++t)
+		{
+			for (unsigned c = 0; c < 3; ++c)
+			{
+				QCOMPARE(normalCodes[3 * t + c], 0.0f);
+			}
+			for (unsigned e = 0; e < 6; ++e)
+			{
+				QCOMPARE(texCoords[6 * t + e], 0.0f);
+			}
+		}
+		QVERIFY(normalCodes[3 * inEnd] > 0.0f);
+		QVERIFY(texCoords[6 * inEnd] > 0.0f);
+	}
+
+	void nullSFColorGivesLightGrey_data()
+	{
+		QTest::addColumn<bool>("greyDisplay");
+
+		QTest::newRow("NaN value, grey display on") << true;
+		QTest::newRow("NaN value, grey display off (null color)") << false;
+	}
+
+	void nullSFColorGivesLightGrey()
+	{
+		QFETCH(bool, greyDisplay);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		const ccMesh&       mesh  = *grid.mesh;
+		const ccPointCloud& cloud = *grid.cloud;
+		ccScalarField&      sf    = *grid.sf;
+
+		const unsigned nanVertex = mesh.getTriangleVertIndexes(3)->i2;
+		sf.setValue(nanVertex, std::numeric_limits<ScalarType>::quiet_NaN());
+		sf.computeMinAndMax();
+		sf.showNaNValuesInGrey(greyDisplay);
+
+		QVERIFY(std::isnan(sf.getValue(nanVertex)));
+		if (greyDisplay)
+		{
+			QVERIFY(sf.getValueColor(nanVertex) != nullptr);
+			QVERIFY(*sf.getValueColor(nanVertex) == ccColor::lightGreyRGB);
+		}
+		else
+		{
+			QVERIFY(sf.getValueColor(nanVertex) == nullptr);
+		}
+
+		// indexed set
+		std::vector<ccColor::Rgb> indexed(cloud.size(), ccColor::Rgb(1, 2, 3));
+		ccMeshBufferFill::FillSFColors(nullptr, cloud, sf, indexed.data()->rgb, Mode::Parallel);
+		QVERIFY(indexed[nanVertex] == ccColor::lightGreyRGB);
+
+		// expanded set
+		std::vector<ccColor::Rgb> expanded(static_cast<size_t>(mesh.size()) * 3, ccColor::Rgb(1, 2, 3));
+		ccMeshBufferFill::FillSFColors(&mesh, cloud, sf, expanded.data()->rgb, Mode::Parallel);
+		unsigned nanCorners   = 0;
+		unsigned greyCorners  = 0;
+		unsigned otherCorners = 0;
+		for (unsigned t = 0; t < mesh.size(); ++t)
+		{
+			for (unsigned c = 0; c < 3; ++c)
+			{
+				const unsigned v = mesh.getTriangleVertIndexes(t)->i[c];
+				if (v == nanVertex)
+				{
+					++nanCorners;
+					greyCorners += (expanded[3 * t + c] == ccColor::lightGreyRGB ? 1 : 0);
+				}
+				else
+				{
+					const ccColor::Rgb* color = sf.getValueColor(v);
+					otherCorners += (color && expanded[3 * t + c] == *color ? 1 : 0);
+				}
+			}
+		}
+		QVERIFY(nanCorners != 0);
+		QCOMPARE(greyCorners, nanCorners);
+		// every other corner keeps the color of its value
+		QCOMPARE(otherCorners, mesh.size() * 3 - nanCorners);
+	}
+
+	void sourceChecks_data()
+	{
+		QTest::addColumn<Break>("what");
+		QTest::addColumn<bool>("onSubMesh");
+		QTest::addColumn<unsigned>("needs");
+		QTest::addColumn<SourceCheck>("expected");
+
+		using namespace ccMeshBufferFill;
+		QTest::newRow("short RGBA table") << Break::ShortRGBA << false << unsigned(NeedRGBA) << SourceCheck::ShortColors;
+		QTest::newRow("short normals table") << Break::ShortNormals << false << unsigned(NeedVertexNormals) << SourceCheck::ShortNormals;
+		QTest::newRow("short SF") << Break::ShortSF << false << unsigned(NeedSF) << SourceCheck::ShortSF;
+		QTest::newRow("no SF") << Break::NoSF << false << unsigned(NeedSF) << SourceCheck::ShortSF;
+		QTest::newRow("short m_triNormalIndexes") << Break::ShortTriNormalIndexes << false << unsigned(NeedTriNormals | NeedExpanded) << SourceCheck::ShortTriNormalIndexes;
+		QTest::newRow("short m_texCoordIndexes") << Break::ShortTexCoordIndexes << false << unsigned(NeedTexCoords | NeedExpanded) << SourceCheck::ShortTexCoordIndexes;
+		QTest::newRow("triangle vertex == cloud size") << Break::VertexEqualsCloudSize << false << 0u << SourceCheck::VertexOutOfRange;
+		QTest::newRow("sub-mesh g == parent size") << Break::SubMeshTriangleEqualsParentSize << true << 0u << SourceCheck::SubMeshTriangleOutOfRange;
+		QTest::newRow("parent shrinks under a sub-mesh") << Break::ParentShrinksUnderSubMesh << true << AllNeeds << SourceCheck::SubMeshTriangleOutOfRange;
+		QTest::newRow("complete fixture, mesh") << Break::Nothing << false << AllNeeds << SourceCheck::Ok;
+		QTest::newRow("complete fixture, sub-mesh") << Break::Nothing << true << AllNeeds << SourceCheck::Ok;
+		// a source that no buffer needs is not checked
+		QTest::newRow("short RGBA table, not needed") << Break::ShortRGBA << false << unsigned(NeedVertexNormals | NeedSF) << SourceCheck::Ok;
+	}
+
+	void sourceChecks()
+	{
+		QFETCH(Break, what);
+		QFETCH(bool, onSubMesh);
+		QFETCH(unsigned, needs);
+		QFETCH(SourceCheck, expected);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		ccMesh&       mesh  = *grid.mesh;
+		ccPointCloud& cloud = *grid.cloud;
+		ccSubMesh&    sub   = *grid.sub;
+
+		const ccScalarField* sf = grid.sf;
+		ccScalarField        shortSF("short");
+
+		switch (what)
+		{
+		case Break::Nothing:
+			break;
+		case Break::ShortRGBA:
+			cloud.rgbaColors()->resize(cloud.size() - 1);
+			break;
+		case Break::ShortNormals:
+			cloud.normals()->resize(cloud.size() - 1);
+			break;
+		case Break::ShortSF:
+			QVERIFY(shortSF.resizeSafe(cloud.size() - 1));
+			sf = &shortSF;
+			break;
+		case Break::NoSF:
+			sf = nullptr;
+			break;
+		case Break::ShortTriNormalIndexes:
+			mesh.removePerTriangleNormalIndexes();
+			QVERIFY(mesh.reservePerTriangleNormalIndexes());
+			for (unsigned t = 0; t + 1 < mesh.size(); ++t)
+			{
+				mesh.addTriangleNormalIndexes(0, 1, 2);
+			}
+			QCOMPARE(mesh.triNormalIndexesCount(), mesh.size() - 1);
+			break;
+		case Break::ShortTexCoordIndexes:
+			mesh.removePerTriangleTexCoordIndexes();
+			QVERIFY(mesh.reservePerTriangleTexCoordIndexes());
+			for (unsigned t = 0; t + 1 < mesh.size(); ++t)
+			{
+				mesh.addTriangleTexCoordIndexes(0, 1, 2);
+			}
+			QCOMPARE(mesh.texCoordIndexesCount(), mesh.size() - 1);
+			break;
+		case Break::VertexEqualsCloudSize:
+			mesh.getTriangleVertIndexes(7)->i3 = cloud.size();
+			break;
+		case Break::SubMeshTriangleEqualsParentSize:
+			QVERIFY(sub.addTriangleIndex(mesh.size()));
+			break;
+		case Break::ParentShrinksUnderSubMesh:
+			QVERIFY(sub.getTriGlobalIndex(sub.size() - 1) >= mesh.size() - 5);
+			QVERIFY(mesh.resize(mesh.size() - 5));
+			break;
+		}
+
+		const ccGenericMesh& subject = onSubMesh ? static_cast<const ccGenericMesh&>(sub) : mesh;
+
+		unsigned maxVertexIndex    = 0;
+		unsigned maxGlobalTriangle = 0;
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(subject, maxVertexIndex, Mode::Parallel));
+		if (onSubMesh)
+		{
+			QVERIFY(ccMeshBufferFill::MaxGlobalTriangleIndex(sub, maxGlobalTriangle, Mode::Parallel));
+		}
+		if (what == Break::ParentShrinksUnderSubMesh)
+		{
+			// the scan of the vertex numbers skips the triangles that the parent lost
+			QVERIFY(maxGlobalTriangle >= mesh.size());
+			QVERIFY(maxVertexIndex < cloud.size());
+		}
+
+		QCOMPARE(ccMeshBufferFill::CheckSources(subject, cloud, sf, needs, maxVertexIndex, maxGlobalTriangle), expected);
+	}
+
+	void maxVertexIndexMatchesScan_data()
+	{
+		QTest::addColumn<bool>("parallel");
+
+		QTest::newRow("parallel") << true;
+		QTest::newRow("serial") << false;
+	}
+
+	void maxVertexIndexMatchesScan()
+	{
+		QFETCH(bool, parallel);
+		const Mode mode = parallel ? Mode::Parallel : Mode::Serial;
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		ccMesh&    mesh = *grid.mesh;
+		ccSubMesh& sub  = *grid.sub;
+
+		// the grid: the largest number is in the last block
+		unsigned maxIndex = 0;
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(mesh, maxIndex, mode));
+		QCOMPARE(qint64(maxIndex), ScanMaxVertexIndex(mesh));
+		maxIndex = 0;
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(sub, maxIndex, mode));
+		QCOMPARE(qint64(maxIndex), ScanMaxVertexIndex(sub));
+
+		// the largest number in the first block, in a triangle that the sub-mesh does not hold
+		const unsigned top = grid.cloud->size() + 1000;
+		mesh.getTriangleVertIndexes(1000)->i2 = top;
+		QVERIFY(1000 % 3 != 0);
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(mesh, maxIndex, mode));
+		QCOMPARE(maxIndex, top);
+		QCOMPARE(qint64(maxIndex), ScanMaxVertexIndex(mesh));
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(sub, maxIndex, mode));
+		QVERIFY(maxIndex != top);
+		QCOMPARE(qint64(maxIndex), ScanMaxVertexIndex(sub));
+
+		// the largest number in the middle block, in a triangle of the sub-mesh
+		const unsigned inSub = 65536 + 3 * 100 - 1;
+		QVERIFY(inSub % 3 == 0);
+		mesh.getTriangleVertIndexes(inSub)->i1 = top + 1;
+		QVERIFY(ccMeshBufferFill::MaxVertexIndex(sub, maxIndex, mode));
+		QCOMPARE(maxIndex, top + 1);
+
+		// global triangle numbers
+		unsigned maxTriangle = 0;
+		QVERIFY(ccMeshBufferFill::MaxGlobalTriangleIndex(sub, maxTriangle, mode));
+		QCOMPARE(maxTriangle, sub.getTriGlobalIndex(sub.size() - 1));
+		QVERIFY(sub.size() > 30000);
+		sub.setTriangleIndex(30000, mesh.size() + 9);
+		QVERIFY(ccMeshBufferFill::MaxGlobalTriangleIndex(sub, maxTriangle, mode));
+		QCOMPARE(maxTriangle, mesh.size() + 9);
+
+		// empty meshes
+		MeshFixtures::Grid empty;
+		QVERIFY(MeshFixtures::MakeGrid(0, empty));
+		QCOMPARE(empty.mesh->size(), 0u);
+		QCOMPARE(empty.sub->size(), 0u);
+		unsigned untouched = 123;
+		QVERIFY(!ccMeshBufferFill::MaxVertexIndex(*empty.mesh, untouched, mode));
+		QVERIFY(!ccMeshBufferFill::MaxVertexIndex(*empty.sub, untouched, mode));
+		QVERIFY(!ccMeshBufferFill::MaxGlobalTriangleIndex(*empty.sub, untouched, mode));
+		QCOMPARE(untouched, 123u);
+	}
+};
+
+QTEST_MAIN(TestMeshBufferFill)
+#include "TestMeshBufferFill.moc"

@@ -88,3 +88,19 @@ target_link_libraries( TestMeshStamps
 )
 
 add_test( NAME TestMeshStamps COMMAND TestMeshStamps )
+
+# CPU fills and source checks of the mesh buffers
+add_executable( TestMeshBufferFill
+    TestMeshBufferFill.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshBufferFill PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshBufferFill
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshBufferFill COMMAND TestMeshBufferFill )

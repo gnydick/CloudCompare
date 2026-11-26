@@ -1,0 +1,132 @@
+#pragma once
+
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// #          COPYRIGHT: EDF R&D / TELECOM ParisTech (ENST-TSI)             #
+// #                                                                        #
+// ##########################################################################
+
+// Local
+#include "ccBasicTypes.h"
+#include "ccColorTypes.h"
+#include "ccParallelBlocks.h"
+#include "qCC_db.h"
+
+class ccGenericMesh;
+class ccMesh;
+class ccPointCloud;
+class ccScalarField;
+class ccSubMesh;
+
+//! CPU side of the mesh GPU buffers: fills and source checks (no GL call, no GL header)
+/** A fill writes every entry of its destination. The caller sizes the destination.
+    A fill reads its sources with no range check on vertex numbers and per-vertex tables:
+    call CheckSources first, and fill only when it returns SourceCheck::Ok.
+    In ccParallel::Mode::Parallel the fill runs on OpenMP threads (release builds with OpenMP).
+**/
+namespace ccMeshBufferFill
+{
+	//! Layout of the vertex buffers that a mesh draws from
+	enum class Layout
+	{
+		Indexed, //!< one entry per vertex of the associated cloud, in cloud order
+		Expanded //!< 3 entries per triangle of the parent ccMesh: triangle t owns 3t, 3t+1, 3t+2
+	};
+
+	//! Fills the positions of the expanded set (9 values per triangle of 'parent')
+	QCC_DB_LIB_API void FillExpandedPositions(const ccMesh& parent, const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode);
+	//! Fills the RGBA colors of the expanded set (12 values per triangle of 'parent')
+	QCC_DB_LIB_API void FillExpandedRGBA(const ccMesh& parent, const ccPointCloud& cloud, ColorCompType* dst, ccParallel::Mode mode);
+
+	//! Fills the scalar field colors (3 values per entry)
+	/** parent == nullptr: indexed set, one entry per cloud vertex. Otherwise: expanded set.
+	    A value with no color (ccScalarField::getValueColor returns nullptr) gives ccColor::lightGreyRGB.
+	**/
+	QCC_DB_LIB_API void FillSFColors(const ccMesh* parent, const ccPointCloud& cloud, const ccScalarField& sf, ColorCompType* dst, ccParallel::Mode mode);
+	//! Fills the per-vertex normal codes (1 value per entry: the compressed normal as a float)
+	/** parent == nullptr: indexed set, one entry per cloud vertex. Otherwise: expanded set.
+	 **/
+	QCC_DB_LIB_API void FillVertexNormalIndexes(const ccMesh* parent, const ccPointCloud& cloud, float* dst, ccParallel::Mode mode);
+
+	//! Fills the per-triangle normal codes of the expanded set (3 values per triangle of 'parent')
+	/** A negative index, an index past the end of the normals table,
+	    and a triangle past the end of the index table all give code 0.
+	**/
+	QCC_DB_LIB_API void FillTriNormalIndexes(const ccMesh& parent, float* dst, ccParallel::Mode mode);
+	//! Fills the texture coordinates of the expanded set (6 values per triangle of 'parent')
+	/** A triangle with a negative index, an index past the end of the coordinates table,
+	    or no entry in the index table gets (0, 0) at its 3 corners.
+	**/
+	QCC_DB_LIB_API void FillTexCoords(const ccMesh& parent, float* dst, ccParallel::Mode mode);
+
+	//! Fills the triangle index buffer of a sub-mesh (3 values per local triangle)
+	/** With g = sub.getTriGlobalIndex(local):
+	    Indexed: the 3 cloud vertex numbers of the parent's triangle g. Expanded: 3g, 3g+1, 3g+2.
+	**/
+	QCC_DB_LIB_API void FillSubMeshTriangles(const ccSubMesh& sub, Layout layout, unsigned* dst, ccParallel::Mode mode);
+	//! Fills the wire index buffer of a ccMesh or a ccSubMesh (6 values per triangle: edges 1-2, 2-3, 3-1)
+	/** For a ccMesh, g == t. For a ccSubMesh, g == getTriGlobalIndex(local).
+	 **/
+	QCC_DB_LIB_API void FillWire(const ccGenericMesh& mesh, Layout layout, unsigned* dst, ccParallel::Mode mode);
+
+	//! Largest cloud vertex number used by the mesh's triangles. False when the mesh is empty.
+	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.
+	    An index cache computes it once per change of the triangles, and gives it to CheckSources.
+	    For a ccSubMesh, a global triangle number past the parent's size is skipped (see MaxGlobalTriangleIndex).
+	**/
+	QCC_DB_LIB_API bool MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode);
+	//! Largest global triangle number of a sub-mesh. False when the sub-mesh is empty.
+	QCC_DB_LIB_API bool MaxGlobalTriangleIndex(const ccSubMesh& sub, unsigned& maxIndex, ccParallel::Mode mode);
+
+	//! Sources that the buffers of one draw read (bit mask)
+	enum Need : unsigned
+	{
+		NeedRGBA          = 1,
+		NeedVertexNormals = 2,
+		NeedSF            = 4,
+		NeedTriNormals    = 8,
+		NeedTexCoords     = 16,
+		NeedExpanded      = 32
+	};
+
+	//! Result of CheckSources
+	enum class SourceCheck
+	{
+		Ok,
+		ShortColors,               //!< the RGBA table holds less than one entry per cloud vertex
+		ShortNormals,              //!< the normals table holds less than one entry per cloud vertex
+		ShortSF,                   //!< the scalar field holds less than one value per cloud vertex
+		ShortTriNormalIndexes,     //!< less than one triplet of normal indexes per triangle of the parent
+		ShortTexCoordIndexes,      //!< less than one triplet of texture indexes per triangle of the parent
+		SubMeshTriangleOutOfRange, //!< a global triangle number is not below the parent's size
+		VertexOutOfRange           //!< a vertex number is not below the cloud's size
+	};
+
+	//! Checks the size of the sources that the fills read, and the range of the indexes
+	/** O(1). maxVertexIndex and maxGlobalTriangle come from the two functions above.
+	    \param mesh a ccMesh or a ccSubMesh
+	    \param cloud the associated cloud
+	    \param sf the displayed scalar field (read with NeedSF only)
+	    \param needs a mask of Need values
+	    \param maxVertexIndex the largest vertex number that the fills and the draw use (not read for an empty mesh)
+	    \param maxGlobalTriangle the largest global triangle number (read for a sub-mesh with triangles only)
+	**/
+	QCC_DB_LIB_API SourceCheck CheckSources(const ccGenericMesh&  mesh,
+	                                        const ccPointCloud&   cloud,
+	                                        const ccScalarField* sf,
+	                                        unsigned              needs,
+	                                        unsigned              maxVertexIndex,
+	                                        unsigned              maxGlobalTriangle);
+} // namespace ccMeshBufferFill

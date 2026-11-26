@@ -466,6 +466,19 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 		return m_texCoordsStamp;
 	}
 
+	//! Returns the number of entries of the per-triangle normal indexes table (0 without a table)
+	/** Read by the mesh buffer fills: the table can be shorter than the mesh.
+	 **/
+	unsigned triNormalIndexesCount() const;
+	//! Returns the number of entries of the per-triangle texture coordinate indexes table (0 without a table)
+	/** Read by the mesh buffer fills: the table can be shorter than the mesh.
+	 **/
+	unsigned texCoordIndexesCount() const;
+	//! Returns the triangle array: size() triangles, 3 vertex numbers each (nullptr for a mesh with no triangle)
+	/** The pointer is valid until the next change of the triangles (see trianglesStamp).
+	 **/
+	const CCCoreLib::VerticesIndexes* triVertIndexesData() const;
+
 	//! Default octree level for the 'mergeDuplicatedVertices' algorithm
 	static const unsigned char DefaultMergeDuplicateVerticesLevel = 10;
 
