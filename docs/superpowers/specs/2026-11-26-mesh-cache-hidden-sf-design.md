@@ -21,7 +21,10 @@
 
 ## Goals
 1. A mesh whose only fallback reason is `showSF && sfMayHaveHiddenValues` draws on the cached path.
-2. The cached picture equals the `glBegin` picture in every pixel and channel, in normal draw and in entity picking.
+2. The cached picture equals the `glBegin` picture in every pixel and channel, in normal draw and in entity picking, when the light is off.
+   - With the light on, the `glBegin` path and the shader light pixels differently even when no value is hidden (measured 2026-11-26: 53,462 of 65,536 pixels differ with no hidden value; 0 with the light off).
+   - Owner decision (2026-11-26, "Split check"): with the light on, the drawn pixels (coverage) equal the `glBegin` picture exactly, and the colours equal the shader picture of a mesh made of only the kept triangles.
+   - Result: a lit mesh with hidden SF values changes from `glBegin` lighting to the shader lighting that other meshes use.
 3. A change of display range, grey, color scale, SF values notice or displayed SF shows on the next frame.
 4. A frame with no change does no per-triangle CPU work.
 
