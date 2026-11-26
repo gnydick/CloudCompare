@@ -14,3 +14,32 @@ target_link_libraries( TestQccDbSmoke
 )
 
 add_test( NAME TestQccDbSmoke COMMAND TestQccDbSmoke )
+
+# Change stamp
+# The probe is a second shared library: it reads the stamp sequence from outside qCC_db.
+add_library( StampSequenceProbe SHARED
+    StampSequenceProbe.cpp
+    StampSequenceProbe.h
+)
+
+target_compile_definitions( StampSequenceProbe PRIVATE STAMP_SEQUENCE_PROBE_BUILD )
+
+target_link_libraries( StampSequenceProbe
+    PRIVATE
+        QCC_DB_LIB
+)
+
+add_executable( TestChangeStamp
+    TestChangeStamp.cpp
+)
+
+set_target_properties( TestChangeStamp PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestChangeStamp
+    PRIVATE
+        QCC_DB_LIB
+        StampSequenceProbe
+        Qt6::Test
+)
+
+add_test( NAME TestChangeStamp COMMAND TestChangeStamp )
