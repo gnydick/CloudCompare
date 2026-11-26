@@ -172,6 +172,7 @@ add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
 # Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCachedDraw
     TestMeshCachedDraw.cpp
+    CachedDrawTestHelpers.h
     MeshFixtures.h
     StubDisplay.h
 )
@@ -190,6 +191,7 @@ add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
 # Cached draw of a sub-mesh from the buffers of its parent (needs an OpenGL 2.1 compatibility context)
 add_executable( TestSubMeshCachedDraw
     TestSubMeshCachedDraw.cpp
+    CachedDrawTestHelpers.h
     MeshFixtures.h
 )
 
@@ -221,3 +223,22 @@ target_link_libraries( TestMeshBufferLife
 )
 
 add_test( NAME TestMeshBufferLife COMMAND TestMeshBufferLife )
+
+# Each change of a source reaches the next cached frame of a mesh (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshCacheFreshness
+    TestMeshCacheFreshness.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+    StampTestHelpers.h
+)
+
+set_target_properties( TestMeshCacheFreshness PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshCacheFreshness
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshCacheFreshness COMMAND TestMeshCacheFreshness )

@@ -35,6 +35,8 @@
 
 namespace
 {
+	using StampTestHelpers::FillCloud;
+
 	//! Cloud that opens two protected touch sites to the test
 	class TestCloud : public ccPointCloud
 	{
@@ -43,24 +45,6 @@ namespace
 		using ccPointCloud::notifyGeometryUpdate;
 		using ccPointCloud::swapPoints;
 	};
-
-	//! Cloud with 4 points, colors and normals
-	/** \return false if an allocation fails (the caller asserts it)
-	 **/
-	bool FillCloud(ccPointCloud& cloud)
-	{
-		if (!cloud.reserve(4) || !cloud.reserveTheRGBTable() || !cloud.reserveTheNormsTable())
-		{
-			return false;
-		}
-		for (int i = 0; i < 4; ++i)
-		{
-			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 1, 2));
-			cloud.addColor(ccColor::Rgba(static_cast<ColorCompType>(10 * i), 0, 0, 255));
-			cloud.addNorm(CCVector3(0, 0, 1));
-		}
-		return true;
-	}
 
 	//! Scalar field with 4 values
 	/** \return false if the allocation fails (the caller asserts it)

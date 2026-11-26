@@ -25,6 +25,7 @@
 #include <ccScalarField.h>
 
 // Local
+#include "CachedDrawTestHelpers.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -41,6 +42,10 @@
 
 namespace
 {
+	using CachedDrawTestHelpers::RebuildCounts;
+	using CachedDrawTestHelpers::Render;
+	using CachedDrawTestHelpers::Total;
+
 	using DrawPath = ccGenericMesh::DrawPath;
 	using Kind     = ccMeshBufferKind;
 
@@ -77,44 +82,6 @@ namespace
 		//! Text of every warning
 		QStringList texts;
 	};
-
-	//! Rebuild count of each buffer of the two caches of a mesh, in the order of the kinds
-	std::vector<unsigned> RebuildCounts(ccMesh& mesh)
-	{
-		std::vector<unsigned> counts;
-		ccMeshVertexCache*    vertexCache = mesh.vertexCacheForDraw();
-		for (unsigned k = 0; k < static_cast<unsigned>(Kind::Count); ++k)
-		{
-			const Kind kind = static_cast<Kind>(k);
-			if (k < ccMeshVertexKindCount)
-			{
-				counts.push_back(vertexCache ? vertexCache->slot(kind).rebuildCount() : 0u);
-			}
-			else
-			{
-				counts.push_back(mesh.indexCache().slot(kind).rebuildCount());
-			}
-		}
-		return counts;
-	}
-
-	//! Sum of the rebuild counts
-	unsigned Total(const std::vector<unsigned>& counts)
-	{
-		unsigned total = 0;
-		for (unsigned count : counts)
-		{
-			total += count;
-		}
-		return total;
-	}
-
-	//! Draws the mesh with the GPU caches switched on or off
-	QImage Render(GLTestHarness& h, ccMesh& mesh, bool cacheEnabled)
-	{
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
-		return h.render(mesh);
-	}
 
 	//! Largest vertex number that the triangles of the mesh use
 	bool LargestUsedVertex(ccMesh& mesh, unsigned& maxIndex)

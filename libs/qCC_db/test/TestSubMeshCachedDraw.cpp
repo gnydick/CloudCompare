@@ -26,6 +26,7 @@
 #include <ccSubMesh.h>
 
 // Local
+#include "CachedDrawTestHelpers.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -41,6 +42,14 @@
 
 namespace
 {
+	using CachedDrawTestHelpers::ApplyModeToBoth;
+	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::IndexRebuildCounts;
+	using CachedDrawTestHelpers::Render;
+	using CachedDrawTestHelpers::ShowLikeParent;
+	using CachedDrawTestHelpers::Total;
+	using CachedDrawTestHelpers::VertexRebuildCounts;
+
 	using DrawPath = ccGenericMesh::DrawPath;
 	using Kind     = ccMeshBufferKind;
 	using Layout   = ccMeshBufferFill::Layout;
@@ -51,81 +60,6 @@ namespace
 
 	//! Smallest fraction of the image that a draw of the sub-mesh must cover (it holds a third of the triangles)
 	constexpr double MinSubMeshFraction = 0.05;
-
-	//! Rebuild count of each buffer of the index cache of a mesh, in the order of the kinds
-	std::vector<unsigned> IndexRebuildCounts(ccGenericMesh& mesh)
-	{
-		std::vector<unsigned> counts;
-		for (unsigned k = static_cast<unsigned>(ccMeshVertexKindCount); k < static_cast<unsigned>(Kind::Count); ++k)
-		{
-			counts.push_back(mesh.indexCache().slot(static_cast<Kind>(k)).rebuildCount());
-		}
-		return counts;
-	}
-
-	//! Rebuild count of each buffer of the vertex cache of a mesh, in the order of the kinds
-	std::vector<unsigned> VertexRebuildCounts(ccMesh& mesh)
-	{
-		std::vector<unsigned> counts;
-		ccMeshVertexCache*    vertexCache = mesh.vertexCacheForDraw();
-		for (unsigned k = 0; k < static_cast<unsigned>(ccMeshVertexKindCount); ++k)
-		{
-			counts.push_back(vertexCache ? vertexCache->slot(static_cast<Kind>(k)).rebuildCount() : 0u);
-		}
-		return counts;
-	}
-
-	//! Sum of the rebuild counts
-	unsigned Total(const std::vector<unsigned>& counts)
-	{
-		unsigned total = 0;
-		for (unsigned count : counts)
-		{
-			total += count;
-		}
-		return total;
-	}
-
-	//! Draws one entity with the GPU caches switched on or off
-	QImage Render(GLTestHarness& h, ccHObject& entity, bool cacheEnabled)
-	{
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
-		return h.render(entity);
-	}
-
-	//! Gives the sub-mesh the display state that 'applyMode' gave to its parent
-	/** The clip planes and the GL transformation of the parent are not copied.
-	 **/
-	void ShowLikeParent(ccSubMesh& sub, const ccMesh& parent)
-	{
-		sub.setEnabled(true);
-		sub.setVisible(true);
-		sub.showColors(parent.colorsShown());
-		sub.showSF(parent.sfShown());
-		sub.showNormals(parent.normalsShown()); // also sets the per-triangle flag
-		sub.showTriNorms(parent.triNormsShown());
-		sub.showMaterials(parent.materialsShown());
-		sub.showWired(parent.isShownAsWire());
-		sub.enableStippling(parent.stipplingEnabled());
-		sub.setTempColor(parent.getTempColor(), parent.isColorOverridden());
-		sub.setName(QString()); // no PNG file
-	}
-
-	//! Sets the mode on the parent and on the sub-mesh
-	bool ApplyModeToBoth(MeshFixtures::Grid& grid, ccSubMesh& sub, CC_DRAW_CONTEXT& ctx, Mode mode, bool wire = false)
-	{
-		if (!applyMode(*grid.mesh, ctx, mode))
-		{
-			return false;
-		}
-		grid.mesh->setName(QString()); // no PNG file
-		if (wire)
-		{
-			grid.mesh->showWired(true);
-		}
-		ShowLikeParent(sub, *grid.mesh);
-		return true;
-	}
 
 	//! A second sub-mesh of the grid: the triangles 1, 4, 7...
 	std::unique_ptr<ccSubMesh> MakeSecondSubMesh(ccMesh& parent)
@@ -139,23 +73,6 @@ namespace
 			}
 		}
 		return sub;
-	}
-
-	//! Number of pixels that differ between two images of the same size
-	int DifferingPixels(const QImage& a, const QImage& b)
-	{
-		int differing = 0;
-		for (int y = 0; y < a.height(); ++y)
-		{
-			for (int x = 0; x < a.width(); ++x)
-			{
-				if (a.pixel(x, y) != b.pixel(x, y))
-				{
-					++differing;
-				}
-			}
-		}
-		return differing;
 	}
 } // namespace
 

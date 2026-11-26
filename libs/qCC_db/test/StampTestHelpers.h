@@ -18,9 +18,10 @@
 
 // qCC_db
 #include <ccObject.h>
+#include <ccPointCloud.h>
 #include <ccSerializableObject.h>
 
-//! Helpers shared by the stamp tests (file round trips)
+//! Helpers shared by the stamp tests (file round trips, a small cloud)
 namespace StampTestHelpers
 {
 	//! File version of the round trips: the current DB version
@@ -38,5 +39,23 @@ namespace StampTestHelpers
 			flags |= ccSerializableObject::DF_POINT_COORDS_64_BITS;
 		}
 		return flags;
+	}
+
+	//! Cloud with 4 points, colors and normals
+	/** \return false if an allocation fails (the caller asserts it)
+	 **/
+	inline bool FillCloud(ccPointCloud& cloud)
+	{
+		if (!cloud.reserve(4) || !cloud.reserveTheRGBTable() || !cloud.reserveTheNormsTable())
+		{
+			return false;
+		}
+		for (int i = 0; i < 4; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 1, 2));
+			cloud.addColor(ccColor::Rgba(static_cast<ColorCompType>(10 * i), 0, 0, 255));
+			cloud.addNorm(CCVector3(0, 0, 1));
+		}
+		return true;
 	}
 } // namespace StampTestHelpers
