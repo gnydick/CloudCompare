@@ -174,7 +174,9 @@ endfunction()
 # InstallRuntimeDlls should be called once for each application, after its plugins are installed.
 # At install time, it copies next to the executable the third-party DLLs that the executable
 # and the DLLs in its plugins folder load, found in the folders of CC_RUNTIME_DLL_DIRS.
-# Windows DLLs and Qt DLLs (copied by DeployQt) are not copied.
+# Windows DLLs and Qt DLLs (copied by DeployQt) are not copied. A DLL whose content differs
+# from the copy next to the executable replaces it.
+# Not found: DLLs loaded at run time with LoadLibrary, or delay-loaded, are not import-table entries.
 #
 # If CC_RUNTIME_DLL_DIRS is empty, or the platform is not Windows, this function does nothing.
 #
@@ -197,9 +199,9 @@ function( InstallRuntimeDlls )
 		message( FATAL_ERROR "InstallRuntimeDlls: DEST_FOLDER not specified" )
 	endif()
 
-	# file(GET_RUNTIME_DEPENDENCIES) needs 3.16, CMAKE_CURRENT_FUNCTION_LIST_FILE needs 3.17
-	if( CMAKE_VERSION VERSION_LESS "3.17" )
-		message( FATAL_ERROR "InstallRuntimeDlls: CC_RUNTIME_DLL_DIRS needs CMake 3.17 or newer" )
+	# file(GET_RUNTIME_DEPENDENCIES) needs 3.16, CMAKE_CURRENT_FUNCTION_LIST_FILE 3.17, file(COPY_FILE) 3.21
+	if( CMAKE_VERSION VERSION_LESS "3.21" )
+		message( FATAL_ERROR "InstallRuntimeDlls: CC_RUNTIME_DLL_DIRS needs CMake 3.21 or newer" )
 	endif()
 
 	# The install folder of a multi-configuration generator depends on the configuration
@@ -219,7 +221,13 @@ function( InstallRuntimeDlls )
 	# No generator expression: the project leaves CMP0087 unset, so install(CODE) does not expand them
 	get_target_property( executable_name ${PROJECT_NAME} NAME )
 
+	# CMP0207: file(GET_RUNTIME_DEPENDENCIES) normalizes the paths before the exclude regexes
+	# (the system regex accepts both separators either way). Set before the include, because
+	# a function keeps the policies of the place where it is defined.
 	install( CODE "
+		if( POLICY CMP0207 )
+			cmake_policy( SET CMP0207 NEW )
+		endif()
 		include( \"${CMAKE_CURRENT_FUNCTION_LIST_FILE}\" )
 		_InstallRuntimeDllsNow(
 			DEST_FOLDER \"\${CMAKE_INSTALL_PREFIX}/${INSTALL_RUNTIME_DLLS_DEST_FOLDER}\"
@@ -229,9 +237,45 @@ function( InstallRuntimeDlls )
 	" )
 endfunction()
 
-# _RuntimeDllSystemRegex returns the regex of the paths of the Windows DLLs, which are never copied.
+# _RuntimeDllSystemRegex returns the regex of the paths of the Windows DLLs, which are never copied:
+# the paths under %SystemRoot% (else %windir%), in any case and with either separator.
+# If neither is set, it warns and falls back to any path with a folder named Windows.
 function( _RuntimeDllSystemRegex out_var )
-	set( ${out_var} "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]" PARENT_SCOPE )
+	set( root "$ENV{SystemRoot}" )
+	if( root STREQUAL "" )
+		set( root "$ENV{windir}" )
+	endif()
+	if( root STREQUAL "" )
+		message( WARNING "InstallRuntimeDlls: neither SystemRoot nor windir is set; any folder named Windows is treated as the system folder" )
+		set( ${out_var} "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]" PARENT_SCOPE )
+		return()
+	endif()
+
+	file( TO_CMAKE_PATH "${root}" root )
+	string( REGEX REPLACE "/+$" "" root "${root}" )
+
+	set( regex "^" )
+	string( LENGTH "${root}" length )
+	if( length GREATER 0 )
+		math( EXPR last "${length} - 1" )
+		foreach( index RANGE 0 ${last} )
+			string( SUBSTRING "${root}" ${index} 1 char )
+			if( char MATCHES "^[A-Za-z]$" )
+				string( TOUPPER "${char}" upper )
+				string( TOLOWER "${char}" lower )
+				string( APPEND regex "[${upper}${lower}]" )
+			elseif( char STREQUAL "/" )
+				string( APPEND regex "[/\\\\]" )
+			elseif( char MATCHES "^[.^$*+?(){}|]$" OR char STREQUAL "[" OR char STREQUAL "]" )
+				string( APPEND regex "\\${char}" )
+			else()
+				string( APPEND regex "${char}" )
+			endif()
+		endforeach()
+	endif()
+	string( APPEND regex "[/\\\\]" )
+
+	set( ${out_var} "${regex}" PARENT_SCOPE )
 endfunction()
 
 # _InstallRuntimeDllsNow runs at install time only (see InstallRuntimeDlls).
@@ -255,7 +299,9 @@ function( _InstallRuntimeDllsNow )
 
 	set( resolved "" )
 	set( missing "" )
-	# One call per file, so that each unresolved DLL names the file that needs it
+	# One call per file, so that each unresolved DLL names the file that needs it.
+	# "Needed by" is that scanned file (the exe or a plugin DLL), also for a DLL that one of
+	# its dependencies imports.
 	foreach( file "${dest}/${RUNTIME_DLLS_EXECUTABLE}" ${plugin_dlls} )
 		if( file IN_LIST plugin_dlls )
 			set( kind MODULES )
@@ -283,6 +329,10 @@ function( _InstallRuntimeDllsNow )
 		endforeach()
 	endforeach()
 
+	if( NOT resolved )
+		message( WARNING "InstallRuntimeDlls: no runtime DLL resolved in ${dest}; check CC_RUNTIME_DLL_DIRS" )
+	endif()
+
 	_RuntimeDllPlan(
 		DEST_FOLDER "${dest}"
 		RESOLVED ${resolved}
@@ -295,20 +345,23 @@ function( _InstallRuntimeDllsNow )
 		message( STATUS "${line}" )
 	endforeach()
 
-	if( copy )
-		file( COPY ${copy} DESTINATION "${dest}" )
-	endif()
+	# _RuntimeDllPlan lists only absent or changed DLLs, so each copy is a real one
+	foreach( path ${copy} )
+		get_filename_component( name "${path}" NAME )
+		file( COPY_FILE "${path}" "${dest}/${name}" )
+	endforeach()
 endfunction()
 
 # _RuntimeDllPlan is the filter and the report of _InstallRuntimeDllsNow.
-# It touches no file, so cmake/tests/RuntimeDllCopyTest.cmake calls it on fixed lists.
+# It only reads files, so cmake/tests/RuntimeDllCopyTest.cmake calls it on fixed lists.
 #
 # Arguments:
 #	DEST_FOLDER The absolute install folder of the executable.
 #	RESOLVED The paths of the resolved DLLs, in any order, with repeats.
 #	MISSING One "<DLL name>|<path of the file that needs it>" entry per unresolved DLL.
-#	COPY_VAR Receives the paths to copy into DEST_FOLDER: one per DLL name, none under Windows,
-#		none whose name is already in DEST_FOLDER or DEST_FOLDER/plugins.
+#	COPY_VAR Receives the paths to copy into DEST_FOLDER: one per DLL name; none under the
+#		system folder; none resolved inside DEST_FOLDER or DEST_FOLDER/plugins (part of the
+#		install); none whose content equals DEST_FOLDER/<name>.
 #	REPORT_VAR Receives the report lines: one per missing entry, then the copied count.
 function( _RuntimeDllPlan )
 	cmake_parse_arguments(
@@ -321,10 +374,22 @@ function( _RuntimeDllPlan )
 
 	_RuntimeDllSystemRegex( system_regex )
 
+	file( TO_CMAKE_PATH "${PLAN_DEST_FOLDER}" dest_key )
+	string( REGEX REPLACE "/+$" "" dest_key "${dest_key}" )
+	string( TOLOWER "${dest_key}" dest_key )
+
 	set( copy "" )
 	set( seen "" )
 	foreach( path ${PLAN_RESOLVED} )
 		if( path MATCHES "${system_regex}" )
+			continue()
+		endif()
+
+		# Resolved inside the install: already part of it
+		get_filename_component( folder "${path}" DIRECTORY )
+		file( TO_CMAKE_PATH "${folder}" folder )
+		string( TOLOWER "${folder}" folder )
+		if( folder STREQUAL dest_key OR folder STREQUAL "${dest_key}/plugins" )
 			continue()
 		endif()
 
@@ -335,8 +400,18 @@ function( _RuntimeDllPlan )
 		endif()
 		list( APPEND seen "${key}" )
 
-		if( EXISTS "${PLAN_DEST_FOLDER}/${name}" OR EXISTS "${PLAN_DEST_FOLDER}/plugins/${name}" )
-			continue()
+		# Same content next to the exe: nothing to copy
+		set( installed "${PLAN_DEST_FOLDER}/${name}" )
+		if( EXISTS "${installed}" )
+			file( SIZE "${path}" source_size )
+			file( SIZE "${installed}" installed_size )
+			if( source_size EQUAL installed_size )
+				file( SHA256 "${path}" source_hash )
+				file( SHA256 "${installed}" installed_hash )
+				if( source_hash STREQUAL installed_hash )
+					continue()
+				endif()
+			endif()
 		endif()
 		list( APPEND copy "${path}" )
 	endforeach()
