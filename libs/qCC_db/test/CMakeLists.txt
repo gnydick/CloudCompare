@@ -62,6 +62,7 @@ add_test( NAME TestParallelBlocks COMMAND TestParallelBlocks )
 # Change stamps on cloud, scalar field and color scale
 add_executable( TestSourceStamps
     TestSourceStamps.cpp
+    StubDisplay.h
 )
 
 set_target_properties( TestSourceStamps PROPERTIES AUTOMOC ON )
@@ -172,6 +173,7 @@ add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
 add_executable( TestMeshCachedDraw
     TestMeshCachedDraw.cpp
     MeshFixtures.h
+    StubDisplay.h
 )
 
 set_target_properties( TestMeshCachedDraw PROPERTIES AUTOMOC ON )
@@ -206,6 +208,7 @@ add_test( NAME TestSubMeshCachedDraw COMMAND TestSubMeshCachedDraw )
 add_executable( TestMeshBufferLife
     TestMeshBufferLife.cpp
     MeshFixtures.h
+    StubDisplay.h
 )
 
 set_target_properties( TestMeshBufferLife PROPERTIES AUTOMOC ON )

@@ -79,6 +79,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	/** Here: the index buffers. The next draw that needs a buffer builds it again.
 	    It needs no current GL context, and makes none current.
 	    A mesh never releases buffers that another mesh owns: a sub-mesh keeps the vertex buffers of its parent.
+	    The memory of the "drawn without GPU cache" warnings of this mesh stays: only the marks of the caches are cleared.
 	**/
 	virtual void releaseGLCache();
 

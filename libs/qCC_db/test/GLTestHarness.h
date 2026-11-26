@@ -109,9 +109,11 @@ class GLTestHarness
 /** Shared setup of the share-group tests and of the tests that delete with no context.
     Both harnesses are on the heap, so a test can destroy one before the objects it built
     ('first.reset()'). The second one is destroyed first.
-    Sharing::NotShared with a live first harness is only for tests that do not draw:
-    a draw creates process statics of qCC_db in one share group (see GLTestHarness).
-    A test that draws destroys the first harness before it creates a not-shared second one.
+    A draw creates process statics of qCC_db in one share group (see GLTestHarness).
+    With Sharing::NotShared, a test may draw in the second harness only after the statics of the
+    first group are released: it destroys the first harness, or, with the first context current,
+    it calls ccGenericMesh::ReleaseOpenGLRessources() and ccMaterial::ReleaseTextures()
+    before it creates the second one. It then draws no more in the first harness.
 **/
 struct GLTestHarnessPair
 {

@@ -18,6 +18,7 @@
 #include <ccGLBufferSlot.h>
 #include <ccGenericGLDisplay.h>
 #include <ccGenericMesh.h>
+#include <ccMaterial.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
@@ -26,6 +27,7 @@
 // Local
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QImage>
@@ -47,69 +49,6 @@ namespace
 
 	//! Smallest fraction of the image that a draw of the sub-mesh must cover (it holds a third of the triangles)
 	constexpr double MinSubMeshFraction = 0.05;
-
-	//! A display that does nothing: a mesh only compares its address
-	class StubDisplay : public ccGenericGLDisplay
-	{
-	  public:
-		QSize getScreenSize() const override
-		{
-			return {};
-		}
-		void redraw(bool, bool) override
-		{
-		}
-		void toBeRefreshed() override
-		{
-		}
-		void refresh(bool) override
-		{
-		}
-		void invalidateViewport() override
-		{
-		}
-		void deprecate3DLayer() override
-		{
-		}
-		QFont getTextDisplayFont() const override
-		{
-			return {};
-		}
-		QFont getLabelDisplayFont() const override
-		{
-			return {};
-		}
-		void displayText(QString, int, int, unsigned char, float, const ccColor::Rgba*, const QFont*) override
-		{
-		}
-		void display3DLabel(const QString&, const CCVector3&, const ccColor::Rgba*, const QFont&) override
-		{
-		}
-		void getGLCameraParameters(ccGLCameraParameters&) override
-		{
-		}
-		QPointF toCenteredGLCoordinates(int, int) const override
-		{
-			return {};
-		}
-		QPointF toCornerGLCoordinates(int, int) const override
-		{
-			return {};
-		}
-		const ccViewportParameters& getViewportParameters() const override
-		{
-			return m_viewportParameters;
-		}
-		void setupProjectiveViewport(const ccGLMatrixd&, float, bool, bool, const QPointF&) override
-		{
-		}
-		void aboutToBeRemoved(ccDrawableObject*) override
-		{
-		}
-
-	  private:
-		ccViewportParameters m_viewportParameters;
-	};
 
 	//! Sums over the buffers of one cache object
 	struct CacheState
@@ -583,8 +522,9 @@ void TestMeshBufferLife::drawInSecondShareGroupRebuilds()
 
 	// The first context stays alive, so the buffers of the mesh still exist in its share group.
 	// The process statics of qCC_db (programs, per-frame buffers) are released here, in their group:
-	// the draw in the second group creates them again there.
-	ccGenericMesh::ReleaseOpenGLRessources();
+	// the draw in the second group creates them again there. The same two calls as the destructor of the harness.
+	ccGenericMesh::ReleaseOpenGLRessources(); // programs and per-frame buffers
+	ccMaterial::ReleaseTextures();            // material textures and the normal LUT texture
 	QOpenGLContext* firstContext = pair.first->context().qGLContext;
 	QVERIFY(firstContext);
 

@@ -23,6 +23,7 @@
 
 // Local
 #include "StampTestHelpers.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QObject>
@@ -34,69 +35,6 @@
 
 namespace
 {
-	//! Display that does nothing: lets a cloud switch displays without a GL context
-	class StubDisplay : public ccGenericGLDisplay
-	{
-	  public:
-		QSize getScreenSize() const override
-		{
-			return {};
-		}
-		void redraw(bool, bool) override
-		{
-		}
-		void toBeRefreshed() override
-		{
-		}
-		void refresh(bool) override
-		{
-		}
-		void invalidateViewport() override
-		{
-		}
-		void deprecate3DLayer() override
-		{
-		}
-		QFont getTextDisplayFont() const override
-		{
-			return {};
-		}
-		QFont getLabelDisplayFont() const override
-		{
-			return {};
-		}
-		void displayText(QString, int, int, unsigned char, float, const ccColor::Rgba*, const QFont*) override
-		{
-		}
-		void display3DLabel(const QString&, const CCVector3&, const ccColor::Rgba*, const QFont&) override
-		{
-		}
-		void getGLCameraParameters(ccGLCameraParameters&) override
-		{
-		}
-		QPointF toCenteredGLCoordinates(int, int) const override
-		{
-			return {};
-		}
-		QPointF toCornerGLCoordinates(int, int) const override
-		{
-			return {};
-		}
-		const ccViewportParameters& getViewportParameters() const override
-		{
-			return m_params;
-		}
-		void setupProjectiveViewport(const ccGLMatrixd&, float, bool, bool, const QPointF&) override
-		{
-		}
-		void aboutToBeRemoved(ccDrawableObject*) override
-		{
-		}
-
-	  private:
-		ccViewportParameters m_params;
-	};
-
 	//! Cloud that opens two protected touch sites to the test
 	class TestCloud : public ccPointCloud
 	{

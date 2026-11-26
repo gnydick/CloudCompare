@@ -27,6 +27,7 @@
 // Local
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QFont>
@@ -75,69 +76,6 @@ namespace
 		int cacheWarnings = 0;
 		//! Text of every warning
 		QStringList texts;
-	};
-
-	//! A display that does nothing (a cloud builds its VBOs only when it has a display)
-	class NullDisplay : public ccGenericGLDisplay
-	{
-	  public:
-		QSize getScreenSize() const override
-		{
-			return QSize(GLTestHarness::ImageSize, GLTestHarness::ImageSize);
-		}
-		void redraw(bool, bool) override
-		{
-		}
-		void toBeRefreshed() override
-		{
-		}
-		void refresh(bool) override
-		{
-		}
-		void invalidateViewport() override
-		{
-		}
-		void deprecate3DLayer() override
-		{
-		}
-		QFont getTextDisplayFont() const override
-		{
-			return QFont();
-		}
-		QFont getLabelDisplayFont() const override
-		{
-			return QFont();
-		}
-		void displayText(QString, int, int, unsigned char, float, const ccColor::Rgba*, const QFont*) override
-		{
-		}
-		void display3DLabel(const QString&, const CCVector3&, const ccColor::Rgba*, const QFont&) override
-		{
-		}
-		void getGLCameraParameters(ccGLCameraParameters&) override
-		{
-		}
-		QPointF toCenteredGLCoordinates(int x, int y) const override
-		{
-			return QPointF(x, y);
-		}
-		QPointF toCornerGLCoordinates(int x, int y) const override
-		{
-			return QPointF(x, y);
-		}
-		const ccViewportParameters& getViewportParameters() const override
-		{
-			return m_viewport;
-		}
-		void setupProjectiveViewport(const ccGLMatrixd&, float, bool, bool, const QPointF&) override
-		{
-		}
-		void aboutToBeRemoved(ccDrawableObject*) override
-		{
-		}
-
-	  private:
-		ccViewportParameters m_viewport;
 	};
 
 	//! Rebuild count of each buffer of the two caches of a mesh, in the order of the kinds
@@ -721,7 +659,7 @@ void TestMeshCachedDraw::cloudVBODrawWorksAfterCachedDraw()
 		CC_GL_SKIP();
 
 	// the display outlives the entities
-	NullDisplay display;
+	StubDisplay display;
 
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
