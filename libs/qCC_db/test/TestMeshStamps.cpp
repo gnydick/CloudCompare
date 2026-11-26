@@ -22,6 +22,9 @@
 #include <ccSphere.h>
 #include <ccSubMesh.h>
 
+// Local
+#include "StampTestHelpers.h"
+
 // Qt
 #include <QObject>
 #include <QTemporaryFile>
@@ -94,21 +97,6 @@ namespace
 		mesh.addTriangleTexCoordIndexes(0, 1, 2);
 
 		return mesh.size() == 2 && mesh.hasTriNormals() && mesh.hasPerTriangleTexCoordIndexes();
-	}
-
-	short FileVersion()
-	{
-		return static_cast<short>(ccObject::GetCurrentDBVersion());
-	}
-
-	int FileFlags()
-	{
-		int flags = ccSerializableObject::DF_SCALAR_VAL_32_BITS;
-		if (sizeof(PointCoordinateType) == 8)
-		{
-			flags |= ccSerializableObject::DF_POINT_COORDS_64_BITS;
-		}
-		return flags;
 	}
 
 	enum class MeshAction
@@ -244,9 +232,9 @@ class TestMeshStamps : public QObject
 		case MeshAction::FromFile:
 			// the round trip writes 'mesh' and reads it into 'target'
 			QVERIFY(file.open());
-			QVERIFY(mesh->toFile(file, FileVersion()));
+			QVERIFY(mesh->toFile(file, StampTestHelpers::FileVersion()));
 			QVERIFY(file.seek(0));
-			QCOMPARE(ccObject::ReadClassIDFromFile(file, FileVersion()), mesh->getClassID());
+			QCOMPARE(ccObject::ReadClassIDFromFile(file, StampTestHelpers::FileVersion()), mesh->getClassID());
 			break;
 		case MeshAction::SetDrawingPrecision:
 		case MeshAction::PrimitiveAppend:
@@ -339,7 +327,7 @@ class TestMeshStamps : public QObject
 		}
 		case MeshAction::FromFile:
 		{
-			ccSerializableObject::LoadingContext context(FileVersion(), FileFlags());
+			ccSerializableObject::LoadingContext context(StampTestHelpers::FileVersion(), StampTestHelpers::FileFlags());
 			QVERIFY(target->fromFile(file, context));
 			QCOMPARE(target->size(), 2u);
 			break;
@@ -530,9 +518,9 @@ class TestMeshStamps : public QObject
 		if (action == SubMeshAction::FromFile)
 		{
 			QVERIFY(file.open());
-			QVERIFY(subMesh->toFile(file, FileVersion()));
+			QVERIFY(subMesh->toFile(file, StampTestHelpers::FileVersion()));
 			QVERIFY(file.seek(0));
-			QCOMPARE(ccObject::ReadClassIDFromFile(file, FileVersion()), subMesh->getClassID());
+			QCOMPARE(ccObject::ReadClassIDFromFile(file, StampTestHelpers::FileVersion()), subMesh->getClassID());
 		}
 		ccSubMesh* subject = (action == SubMeshAction::FromFile ? target.get() : subMesh.get());
 
@@ -576,7 +564,7 @@ class TestMeshStamps : public QObject
 			break;
 		case SubMeshAction::FromFile:
 		{
-			ccSerializableObject::LoadingContext context(FileVersion(), FileFlags());
+			ccSerializableObject::LoadingContext context(StampTestHelpers::FileVersion(), StampTestHelpers::FileFlags());
 			QVERIFY(target->fromFile(file, context));
 			QCOMPARE(target->size(), 2u);
 			break;

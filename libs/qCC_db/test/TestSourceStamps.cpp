@@ -21,6 +21,9 @@
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
 
+// Local
+#include "StampTestHelpers.h"
+
 // Qt
 #include <QObject>
 #include <QTemporaryFile>
@@ -148,21 +151,6 @@ namespace
 		return scale;
 	}
 
-	short FileVersion()
-	{
-		return static_cast<short>(ccObject::GetCurrentDBVersion());
-	}
-
-	int FileFlags()
-	{
-		int flags = ccSerializableObject::DF_SCALAR_VAL_32_BITS;
-		if (sizeof(PointCoordinateType) == 8)
-		{
-			flags |= ccSerializableObject::DF_POINT_COORDS_64_BITS;
-		}
-		return flags;
-	}
-
 	enum class CloudAction
 	{
 		PointsHaveChanged,
@@ -272,9 +260,9 @@ class TestSourceStamps : public QObject
 		if (action == CloudAction::FromFile)
 		{
 			QVERIFY(file.open());
-			QVERIFY(cloud.toFile(file, FileVersion()));
+			QVERIFY(cloud.toFile(file, StampTestHelpers::FileVersion()));
 			QVERIFY(file.seek(0));
-			QCOMPARE(ccObject::ReadClassIDFromFile(file, FileVersion()), cloud.getClassID());
+			QCOMPARE(ccObject::ReadClassIDFromFile(file, StampTestHelpers::FileVersion()), cloud.getClassID());
 		}
 		TestCloud& subject = (action == CloudAction::FromFile ? target : cloud);
 
@@ -330,7 +318,7 @@ class TestSourceStamps : public QObject
 			break;
 		case CloudAction::FromFile:
 		{
-			ccSerializableObject::LoadingContext context(FileVersion(), FileFlags());
+			ccSerializableObject::LoadingContext context(StampTestHelpers::FileVersion(), StampTestHelpers::FileFlags());
 			QVERIFY(target.fromFile(file, context));
 			QCOMPARE(target.size(), 4u);
 			break;
@@ -387,7 +375,7 @@ class TestSourceStamps : public QObject
 		if (action == SFAction::FromFile)
 		{
 			QVERIFY(file.open());
-			QVERIFY(sf.toFile(file, FileVersion()));
+			QVERIFY(sf.toFile(file, StampTestHelpers::FileVersion()));
 			QVERIFY(file.seek(0));
 		}
 		ccScalarField& subject = (action == SFAction::FromFile ? target : sf);
@@ -437,7 +425,7 @@ class TestSourceStamps : public QObject
 			break;
 		case SFAction::FromFile:
 		{
-			ccSerializableObject::LoadingContext context(FileVersion(), FileFlags());
+			ccSerializableObject::LoadingContext context(StampTestHelpers::FileVersion(), StampTestHelpers::FileFlags());
 			QVERIFY(target.fromFile(file, context));
 			QCOMPARE(target.currentSize(), 4u);
 			break;
