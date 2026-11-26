@@ -40,6 +40,7 @@ namespace CCCoreLib
 
 class ccColorScale;
 class ccGenericPointCloud;
+class ccMeshCacheFailureState;
 class ccMeshIndexCache;
 class ccMeshVertexCache;
 class ccPointCloud;
@@ -516,8 +517,22 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Draws from the GPU caches (the program is bound). Leaves both buffer bindings at 0.
 	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw);
 
+	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
+	enum class CachedDrawRefusal
+	{
+		LayoutMismatch,
+		ShortExpandedBuffer,
+		ShortIndexedBuffer
+	};
+
+	//! Logs a warning for a refused cached draw, once per mesh and per reason
+	void warnCachedDrawRefused(CachedDrawRefusal refusal);
+
 	//! Index buffers of this mesh (null until the first call of indexCache)
 	std::unique_ptr<ccMeshIndexCache> m_indexCache;
+
+	//! Memory of the warnings of warnCachedDrawRefused (null until the first warning)
+	std::unique_ptr<ccMeshCacheFailureState> m_cachedDrawWarnings;
 
 	//! Whether the mesh has a unique material (i.e. all triangles share the same material)
 	std::optional<bool> m_hasUniqueMaterial;

@@ -214,6 +214,8 @@ class TestMeshCachedDraw : public QObject
 	void pickingPassRebuildsNothing();
 	void layoutToggleBackRebuildsNothing();
 	void switchOffUsesPerFramePath();
+	void firstCachedDrawRestoresTextureAndArrayState_data();
+	void firstCachedDrawRestoresTextureAndArrayState();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -883,6 +885,95 @@ void TestMeshCachedDraw::switchOffUsesPerFramePath()
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(RebuildCounts(*grid.mesh), counts);
 	QVERIFY(cachedAgain == cachedImage);
+}
+
+void TestMeshCachedDraw::firstCachedDrawRestoresTextureAndArrayState_data()
+{
+	QTest::addColumn<Mode>("mode");
+	// meshes with normals: their first cached frame creates the normal acceleration texture
+	QTest::newRow("VertexNormals") << Mode::VertexNormals;
+	QTest::newRow("TriNormals") << Mode::TriNormals;
+	// position, color and texture coordinate arrays
+	QTest::newRow("RGB") << Mode::RGB;
+	QTest::newRow("Texture") << Mode::Texture;
+}
+
+void TestMeshCachedDraw::firstCachedDrawRestoresTextureAndArrayState()
+{
+	QFETCH(Mode, mode);
+
+	// a new harness: no shader program and no texture exists before the draw
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	QOpenGLFunctions_2_1* gl = h.gl();
+	QVERIFY(gl);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	grid.mesh->setName(QString());
+
+	auto textureBinding = [gl](GLenum unit)
+	{
+		GLint binding = -1;
+		gl->glActiveTexture(unit);
+		gl->glGetIntegerv(GL_TEXTURE_BINDING_2D, &binding);
+		gl->glActiveTexture(GL_TEXTURE0);
+		return binding;
+	};
+	// the attribute arrays of the mesh programs: position, normal, color, SF, visibility, texture coordinate
+	constexpr GLuint AttributeArrayCount = 6;
+	auto             enabledArrays       = [gl]()
+	{
+		unsigned mask = 0;
+		for (GLuint i = 0; i < AttributeArrayCount; ++i)
+		{
+			GLint enabled = -1;
+			gl->glGetVertexAttribiv(i, GL_VERTEX_ATTRIB_ARRAY_ENABLED, &enabled);
+			if (enabled != GL_FALSE)
+			{
+				mask |= (1u << i);
+			}
+		}
+		return mask;
+	};
+
+	h.makeCurrent();
+	// the queries see a bound texture and an enabled array
+	{
+		GLuint texture = 0;
+		gl->glGenTextures(1, &texture);
+		gl->glActiveTexture(GL_TEXTURE1);
+		gl->glBindTexture(GL_TEXTURE_2D, texture);
+		gl->glActiveTexture(GL_TEXTURE0);
+		QCOMPARE(textureBinding(GL_TEXTURE1), static_cast<GLint>(texture));
+		gl->glActiveTexture(GL_TEXTURE1);
+		gl->glBindTexture(GL_TEXTURE_2D, 0);
+		gl->glActiveTexture(GL_TEXTURE0);
+		gl->glDeleteTextures(1, &texture);
+
+		gl->glEnableVertexAttribArray(1);
+		QCOMPARE(enabledArrays(), 2u);
+		gl->glDisableVertexAttribArray(1);
+	}
+
+	const GLint unit0Before = textureBinding(GL_TEXTURE0);
+	const GLint unit1Before = textureBinding(GL_TEXTURE1);
+	QCOMPARE(enabledArrays(), 0u);
+
+	// first frame, on the cached path
+	const QImage image = Render(h, *grid.mesh, true);
+	QVERIFY(!image.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(GLTestHarness::DrawnFraction(image) > MinGridFraction);
+
+	QCOMPARE(textureBinding(GL_TEXTURE0), unit0Before);
+	QCOMPARE(textureBinding(GL_TEXTURE1), unit1Before);
+	QCOMPARE(enabledArrays(), 0u);
+	GLint activeUnit = -1;
+	gl->glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
+	QCOMPARE(activeUnit, static_cast<GLint>(GL_TEXTURE0));
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

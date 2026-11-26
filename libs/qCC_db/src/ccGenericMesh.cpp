@@ -424,6 +424,14 @@ struct ccGenericMesh::CachedDraw
 	QSharedPointer<QOpenGLShaderProgram> prog;
 	//! Normal acceleration texture (null when no normal is shown)
 	QSharedPointer<QOpenGLTexture> lutTex;
+	//! Whether 'prog' is the result of a lookup of this frame (also a failed one), for 'progAttributes'
+	/** A draw that leaves the cached path takes the result: a failed build is tried once per frame.
+	 **/
+	bool progLookedUp = false;
+	//! Attributes of the lookup of 'prog'
+	int progAttributes = 0;
+	//! Whether 'lutTex' is the result of a lookup of this frame (also a failed one)
+	bool lutTexLookedUp = false;
 
 	//! One vertex attribute array and its buffer
 	struct Attribute
@@ -480,7 +488,9 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// step 3: the program and the normal acceleration texture (not bound here).
 	// When one is missing, the caller takes today's path choice: it logs and keeps the failure.
-	draw.prog = ccGLSL::BuildDisplayProgram(glFunc, DisplayProgramAttributes(flags));
+	draw.progAttributes = DisplayProgramAttributes(flags);
+	draw.prog           = ccGLSL::BuildDisplayProgram(glFunc, draw.progAttributes);
+	draw.progLookedUp   = true;
 	if (!draw.prog)
 	{
 		return false;
@@ -488,7 +498,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const glDrawParams& glParams = flags.glParams;
 	if (glParams.showNorms)
 	{
-		draw.lutTex = ccGLSL::GetNormalLUTTexture(glFunc);
+		draw.lutTex         = ccGLSL::GetNormalLUTTexture(glFunc);
+		draw.lutTexLookedUp = true;
 		if (draw.lutTex.isNull())
 		{
 			return false;
@@ -501,6 +512,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	{
 		// the indexed set has no per-triangle data (the layout rule and the flags disagree)
 		assert(false);
+		warnCachedDrawRefused(CachedDrawRefusal::LayoutMismatch);
 		return false;
 	}
 
@@ -586,6 +598,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		if (expandedCount > entryLimit)
 		{
 			assert(false);
+			warnCachedDrawRefused(CachedDrawRefusal::ShortExpandedBuffer);
 			return false;
 		}
 	}
@@ -595,6 +608,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		if (!indexes->maxVertexIndex(maxVertex) || maxVertex >= entryLimit)
 		{
 			assert(false);
+			warnCachedDrawRefused(CachedDrawRefusal::ShortIndexedBuffer);
 			return false;
 		}
 	}
@@ -615,6 +629,42 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// step 5: the mesh is on the cached path for this frame
 	return true;
+}
+
+void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
+{
+	const char* reason = "unknown";
+	switch (refusal)
+	{
+	case CachedDrawRefusal::LayoutMismatch:
+		reason = "the buffer layout has no per-triangle data for the shown normals or texture";
+		break;
+	case CachedDrawRefusal::ShortExpandedBuffer:
+		reason = "a GPU buffer has less entries than the triangles need";
+		break;
+	case CachedDrawRefusal::ShortIndexedBuffer:
+		reason = "a GPU buffer has less entries than the largest vertex number of the triangles";
+		break;
+	}
+
+	try
+	{
+		if (!m_cachedDrawWarnings)
+		{
+			m_cachedDrawWarnings = std::make_unique<ccMeshCacheFailureState>();
+		}
+		// constant values: once per mesh and per reason
+		if (!m_cachedDrawWarnings->warningIsDue(static_cast<int>(refusal), ccMeshCacheFailureState::Values{}))
+		{
+			return;
+		}
+	}
+	catch (const std::bad_alloc&)
+	{
+		// not remembered: the warning comes again
+	}
+
+	ccLog::Warning(QString("[Mesh GPU cache] Mesh '%1' is drawn without GPU cache: %2").arg(getName(), reason));
 }
 
 void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw)
@@ -865,14 +915,16 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// get the right GLSL program
 		const int attributes = DisplayProgramAttributes(flags);
 
-		prog = ccGLSL::BuildDisplayProgram(glFunc, attributes);
+		// a lookup that 'prepareCachedDraw' made on this frame is not made again (a failed build warns once per frame)
+		const bool progKnown = cachedDrawData.progLookedUp && cachedDrawData.progAttributes == attributes;
+		prog                 = progKnown ? cachedDrawData.prog : ccGLSL::BuildDisplayProgram(glFunc, attributes);
 
 		if (prog)
 		{
 			if (glParams.showNorms)
 			{
 				// create or retrieve the LUT texture
-				lutTex = ccGLSL::GetNormalLUTTexture(glFunc);
+				lutTex = cachedDrawData.lutTexLookedUp ? cachedDrawData.lutTex : ccGLSL::GetNormalLUTTexture(glFunc);
 				if (lutTex.isNull())
 				{
 					ccLog::Warning("Failed to create normals LUT texture! Cannot render fast normals.");
