@@ -59,9 +59,17 @@ class QCC_DB_LIB_API ccGLBufferSlot
 
 	//! True when the buffer exists in the current share group, isCreated() is true,
 	//! and the stored stamps and entry count equal the arguments.
-	/** False with no current context.
-	 **/
+	/** For an empty slot (see makeEmpty): true when entryCount is 0 and the stamps are equal.
+	    False with no current context.
+	**/
 	bool isFresh(const Stamps& stamps, std::size_t entryCount) const;
+
+	//! Makes the slot empty: no GL buffer, 0 entries, and fresh for 'stamps' (nothing to draw)
+	/** Releases the buffer; no GL call, no current context needed.
+	    It counts as a build: rebuildCount() grows by one. bind() returns false.
+	    release(), upload() and rebuild() end the empty state.
+	**/
+	void makeEmpty(const Stamps& stamps);
 
 	//! Result of upload() and rebuild()
 	enum class Result
@@ -140,6 +148,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	//! Share group of the context that created the buffer (compared, never dereferenced)
 	const QOpenGLContextGroup* m_shareGroup;
 	Stamps                     m_stamps;
+	//! Set by makeEmpty only (then there is no GL buffer); release() clears it
+	bool                       m_empty;
 	std::size_t                m_entryCount;
 	std::size_t                m_byteCount;
 	unsigned                   m_rebuildCount;

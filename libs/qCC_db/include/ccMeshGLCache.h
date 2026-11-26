@@ -59,6 +59,11 @@ enum class ccMeshBufferKind
 	TrianglesExpanded,
 	WireIndexed,
 	WireExpanded,
+	//! The kept triangles of a SF with hidden values (same entries as the kind without 'SF', for the kept triangles only)
+	TrianglesIndexedSF,
+	TrianglesExpandedSF,
+	WireIndexedSF,
+	WireExpandedSF,
 	Count
 };
 
@@ -70,7 +75,7 @@ constexpr unsigned ccMeshBufferBit(ccMeshBufferKind k)
 
 //! Number of kinds of the vertex cache (IdxPosition to ExpTexCoord)
 constexpr std::size_t ccMeshVertexKindCount = static_cast<std::size_t>(ccMeshBufferKind::TrianglesIndexed);
-//! Number of kinds of the index cache (TrianglesIndexed to WireExpanded)
+//! Number of kinds of the index cache (TrianglesIndexed to WireExpandedSF)
 constexpr std::size_t ccMeshIndexKindCount = static_cast<std::size_t>(ccMeshBufferKind::Count) - ccMeshVertexKindCount;
 
 //! Result of ccMeshVertexCache::prepare and ccMeshIndexCache::prepare
@@ -205,6 +210,11 @@ class ccMeshCacheCore
 	template <class PlanFn, class BuildFn>
 	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
 
+	//! The one end of an allocation failure: releases every slot, sets the mark with markValues, and warns
+	/** \return RebuildFailed
+	 **/
+	ccMeshCachePrepare allocationFailed(const ccGenericMesh& owner, const Values& markValues, const QString& reason, QString& warning);
+
 	//! Releases every buffer. Also clears the failed mark and the memory of the warnings.
 	void releaseAll();
 
@@ -277,6 +287,12 @@ class QCC_DB_LIB_API ccMeshVertexCache
     The dependencies of a sub-mesh: TrianglesIndexed and WireIndexed read the parent's triangles
     and the sub-mesh's triangle numbers; TrianglesExpanded and WireExpanded read the triangle numbers only.
 
+    The SF kinds (TrianglesIndexedSF to WireExpandedSF) hold the kept triangles only (see ccMeshBufferFill::KeptTriangles)
+    of the cloud's displayed SF at prepare time. A ccMesh holds all four, also TrianglesExpandedSF.
+    They are built from one kept list that the cache keeps with the stamps it was made for:
+    the triangles, the sub-mesh, the SF and its color scale. Each SF kind depends on those four stamps.
+    A kept list of 0 triangles gives empty slots (ccGLBufferSlot::makeEmpty): fresh, 0 entries, no GL buffer.
+
     The same rules as ccMeshVertexCache hold for the GL context and for the life of the owner.
 **/
 class QCC_DB_LIB_API ccMeshIndexCache
@@ -297,8 +313,11 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Makes the asked buffers fresh. Leaves the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings at 0.
 	/** The checks: each vertex number of the owner is below the cloud's size,
 	    and each global triangle number of a sub-mesh is below the parent's size.
+	    With a SF kind: the cloud has a displayed SF, with at least one value per vertex.
 	    A failed check builds no buffer at all. A mask with a kind of the vertex cache,
 	    or with TrianglesExpanded for a ccMesh owner, is a failed check.
+	    With a SF kind, the kept list is made again first when one of its stamps differs
+	    (a failed allocation of the list is an allocation failure: RebuildFailed and the failed mark).
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccMeshBufferBit values of index kinds
 	    \param warning text to log (empty when there is nothing new to say): the mesh name and the reason
@@ -319,15 +338,22 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	 **/
 	ccMeshBufferFill::ParentMaxVertex parentMaxVertex();
 
-	//! Releases every buffer. Also clears the failed mark.
+	//! Number of triangles of the stored kept list (0 when none was made)
+	std::size_t keptTriangleCount() const;
+
+	//! Releases every buffer and the kept list. Also clears the failed mark.
 	void releaseAll();
 
   private:
 	struct Sources;
-	//! Reads the owner's kind, its parent and the change stamps (before any read of the triangles)
+	//! Reads the owner's kind, its parent, the displayed SF and the change stamps (before any read of the triangles)
 	Sources readSources() const;
 	//! Computes the largest indexes again if a stamp differs from the stored ones
 	void updateMaxIndexes(const Sources& sources);
+	//! Makes the kept list again if a stamp differs from the stored ones (needs a displayed SF)
+	/** \return false when an allocation fails (then no list is stored)
+	 **/
+	bool updateKeptList(const Sources& sources);
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
@@ -346,4 +372,16 @@ class QCC_DB_LIB_API ccMeshIndexCache
 		unsigned      triangle       = 0;
 	};
 	MaxIndexes m_max;
+
+	//! Kept triangles of the SF kinds, and the stamp values they were made for
+	struct KeptList
+	{
+		bool                  valid          = false;
+		std::uint64_t         trianglesStamp = 0;
+		std::uint64_t         subMeshStamp   = 0;
+		std::uint64_t         sfStamp        = 0;
+		std::uint64_t         scaleStamp     = 0;
+		std::vector<unsigned> triangles;
+	};
+	KeptList m_kept;
 };

@@ -41,7 +41,9 @@ static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned) && size
 
 // the kinds of each cache are next to each other (ccMeshCacheCore maps a kind to a slot by its offset)
 static_assert(static_cast<unsigned>(ccMeshBufferKind::IdxPosition) == 0 && ccMeshVertexKindCount == 10, "the vertex kinds are the first 10 kinds");
-static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpanded) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 4, "the index kinds are the last 4 kinds");
+static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpandedSF) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 8, "the index kinds are the last 8 kinds");
+// a mask of ccMeshBufferBit values is an unsigned
+static_assert(static_cast<unsigned>(ccMeshBufferKind::Count) <= 32, "every kind has a bit in an unsigned");
 
 namespace
 {
@@ -54,6 +56,24 @@ namespace
 
 	constexpr unsigned ExpandedVertexKinds = ccMeshBufferBit(Kind::ExpPosition) | ccMeshBufferBit(Kind::ExpRGBA) | ccMeshBufferBit(Kind::ExpSFColor)
 	                                         | ccMeshBufferBit(Kind::ExpVertexNormal) | ccMeshBufferBit(Kind::ExpTriNormal) | ccMeshBufferBit(Kind::ExpTexCoord);
+	//! The index kinds of the kept triangles (they read the displayed SF)
+	constexpr unsigned SFIndexKinds = ccMeshBufferBit(Kind::TrianglesIndexedSF) | ccMeshBufferBit(Kind::TrianglesExpandedSF)
+	                                  | ccMeshBufferBit(Kind::WireIndexedSF) | ccMeshBufferBit(Kind::WireExpandedSF);
+
+	//! Reads the displayed SF of a cloud, and the stamps of the SF and of the color scale that a fill reads
+	/** The one reader of the displayed SF for both caches. The cloud keeps the SF alive during a 'prepare' call.
+	 **/
+	void ReadDisplayedSF(const ccPointCloud& cloud, ccScalarField*& sf, std::uint64_t& sfStamp, std::uint64_t& scaleStamp)
+	{
+		sf         = cloud.getCurrentDisplayedScalarField().get();
+		sfStamp    = sf ? sf->changeStamp().current() : 0;
+		scaleStamp = 0;
+		if (sf)
+		{
+			const ccColorScale::Shared& scale = sf->getColorScale();
+			scaleStamp                        = scale ? scale->changeStamp().current() : 0;
+		}
+	}
 
 	// codes of the warnings that are not a SourceCheck value (the memory of the warnings keeps one entry per code)
 	constexpr int NoCloudCode     = -1;
@@ -91,6 +111,12 @@ namespace
 		case Kind::WireIndexed:
 		case Kind::WireExpanded:
 			return "wireframe indexes";
+		case Kind::TrianglesIndexedSF:
+		case Kind::TrianglesExpandedSF:
+			return "triangle indexes of the shown scalar values";
+		case Kind::WireIndexedSF:
+		case Kind::WireExpandedSF:
+			return "wireframe indexes of the shown scalar values";
 		case Kind::Count:
 			break;
 		}
@@ -238,11 +264,7 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 		const ccGLBufferSlot::Result result = build(target, kind, kindPlan);
 		if (result == ccGLBufferSlot::Result::AllocationFailed)
 		{
-			// no draw holds a buffer between two draws: the release cannot break another mesh
-			releaseSlots();
-			m_failure.setMark(markValues);
-			warning = Warning(owner, BuildFailureReason(result, kind, kindPlan.entryCount));
-			return ccMeshCachePrepare::RebuildFailed;
+			return allocationFailed(owner, markValues, BuildFailureReason(result, kind, kindPlan.entryCount), warning);
 		}
 		if (result == ccGLBufferSlot::Result::UnmapFailed)
 		{
@@ -256,6 +278,16 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 	}
 
 	return ccMeshCachePrepare::Ready;
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::allocationFailed(const ccGenericMesh& owner, const Values& markValues, const QString& reason, QString& warning)
+{
+	// no draw holds a buffer between two draws: the release cannot break another mesh
+	releaseSlots();
+	m_failure.setMark(markValues);
+	warning = Warning(owner, reason);
+	return ccMeshCachePrepare::RebuildFailed;
 }
 
 // the cores of the two caches (buildStale is a member template: its two uses below instantiate it)
@@ -366,16 +398,7 @@ ccMeshVertexCache::Sources ccMeshVertexCache::readSources() const
 		s.points  = s.cloud->pointsStamp().current();
 		s.colors  = s.cloud->colorsStamp().current();
 		s.normals = s.cloud->normalsStamp().current();
-
-		// the cloud keeps the scalar field alive during this call
-		s.sf = s.cloud->getCurrentDisplayedScalarField().get();
-		if (s.sf)
-		{
-			s.sfStamp = s.sf->changeStamp().current();
-			// the scale that the fill reads
-			const ccColorScale::Shared& scale = s.sf->getColorScale();
-			s.scale                           = scale ? scale->changeStamp().current() : 0;
-		}
+		ReadDisplayedSF(*s.cloud, s.sf, s.sfStamp, s.scale);
 
 		s.cloudSize = s.cloud->size();
 	}
@@ -542,9 +565,12 @@ struct ccMeshIndexCache::Sources
 	const ccSubMesh* sub    = nullptr; //!< the owner, if it is a ccSubMesh
 	const ccMesh*    parent = nullptr; //!< the mesh that holds the triangle array
 	ccPointCloud*    cloud  = nullptr;
+	ccScalarField*   sf     = nullptr; //!< the displayed scalar field of the cloud (read by the SF kinds only)
 
 	std::uint64_t triangles = 0;
 	std::uint64_t subMesh   = 0;
+	std::uint64_t sfStamp   = 0;
+	std::uint64_t scale     = 0;
 
 	std::size_t cloudSize     = 0;
 	std::size_t triangleCount = 0; //!< of the owner
@@ -555,9 +581,17 @@ struct ccMeshIndexCache::Sources
 		return Values{triangles, subMesh, 0, 0, 0, 0};
 	}
 
-	Plan plan(Kind kind) const
+	//! The plan of a kind. The SF kinds read the kept list (made for these sources by updateKeptList).
+	Plan plan(Kind kind, const KeptList& kept) const
 	{
-		const bool        wire     = (kind == Kind::WireIndexed || kind == Kind::WireExpanded);
+		const bool wire = (kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF);
+		if (SFIndexKinds & ccMeshBufferBit(kind))
+		{
+			// the stamps that the kept list was made for: the list and its buffers cannot disagree
+			assert(kept.valid);
+			return Plan{Stamps{kept.trianglesStamp, kept.subMeshStamp, kept.sfStamp, kept.scaleStamp}, (wire ? 6 : 3) * kept.triangles.size(), sizeof(GLuint)};
+		}
+
 		const bool        expanded = (kind == Kind::TrianglesExpanded || kind == Kind::WireExpanded);
 		const std::size_t count    = (wire ? 6 : 3) * triangleCount;
 		// the expanded index buffers of a sub-mesh hold triangle numbers only: they do not read the parent's triangles
@@ -566,6 +600,17 @@ struct ccMeshIndexCache::Sources
 			return Plan{Stamps{subMesh, 0, 0, 0}, count, sizeof(GLuint)};
 		}
 		return Plan{Stamps{triangles, subMesh, 0, 0}, count, sizeof(GLuint)};
+	}
+
+	//! Values that a new warning for a failed check waits for
+	Values warningValues(SourceCheck check) const
+	{
+		if (check == SourceCheck::ShortSF)
+		{
+			// the SF (or its absence) and the cloud's size
+			return Values{sfStamp, cloudSize, 0, 0, 0, 0};
+		}
+		return Values{triangles, subMesh, cloudSize, 0, 0, 0};
 	}
 };
 
@@ -596,11 +641,47 @@ ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 	// the stamps before the sizes
 	s.triangles = s.parent ? s.parent->trianglesStamp().current() : 0;
 
-	s.cloud         = dynamic_cast<ccPointCloud*>(m_owner.getAssociatedCloud());
+	s.cloud = dynamic_cast<ccPointCloud*>(m_owner.getAssociatedCloud());
+	if (s.cloud)
+	{
+		ReadDisplayedSF(*s.cloud, s.sf, s.sfStamp, s.scale);
+	}
 	s.cloudSize     = s.cloud ? s.cloud->size() : 0;
 	s.triangleCount = m_owner.size();
 
 	return s;
+}
+
+bool ccMeshIndexCache::updateKeptList(const Sources& s)
+{
+	assert(s.sf);
+	if (m_kept.valid && m_kept.trianglesStamp == s.triangles && m_kept.subMeshStamp == s.subMesh && m_kept.sfStamp == s.sfStamp && m_kept.scaleStamp == s.scale)
+	{
+		return true;
+	}
+
+	// the old list is dropped first: a failure leaves no list
+	m_kept = KeptList();
+	try
+	{
+		ccMeshBufferFill::KeptTriangles(m_owner, *s.sf, m_kept.triangles, ccParallel::Mode::Parallel);
+	}
+	catch (const std::bad_alloc&)
+	{
+		m_kept = KeptList();
+		return false;
+	}
+	m_kept.trianglesStamp = s.triangles;
+	m_kept.subMeshStamp   = s.subMesh;
+	m_kept.sfStamp        = s.sfStamp;
+	m_kept.scaleStamp     = s.scale;
+	m_kept.valid          = true;
+	return true;
+}
+
+std::size_t ccMeshIndexCache::keptTriangleCount() const
+{
+	return m_kept.triangles.size();
 }
 
 void ccMeshIndexCache::updateMaxIndexes(const Sources& s)
@@ -665,6 +746,7 @@ ccGLBufferSlot& ccMeshIndexCache::slot(ccMeshBufferKind kind)
 void ccMeshIndexCache::releaseAll()
 {
 	m_core.releaseAll();
+	m_kept = KeptList();
 }
 
 ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& s, const ccMeshBufferPlan& plan)
@@ -703,6 +785,27 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	case Kind::WireExpanded:
 		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
 		                      { ccMeshBufferFill::FillWire(*owner, Layout::Expanded, static_cast<unsigned*>(dst), Mode::Parallel); });
+	case Kind::TrianglesIndexedSF:
+	case Kind::TrianglesExpandedSF:
+	case Kind::WireIndexedSF:
+	case Kind::WireExpandedSF:
+	{
+		// no kept triangle: nothing to draw, and no GL buffer
+		if (entryCount == 0)
+		{
+			target.makeEmpty(stamps);
+			return ccGLBufferSlot::Result::Ok;
+		}
+		const std::vector<unsigned>* kept   = &m_kept.triangles;
+		const Layout                 layout = (kind == Kind::TrianglesExpandedSF || kind == Kind::WireExpandedSF) ? Layout::Expanded : Layout::Indexed;
+		if (kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF)
+		{
+			return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
+			                      { ccMeshBufferFill::FillKeptWire(*owner, *kept, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+		}
+		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
+		                      { ccMeshBufferFill::FillKeptTriangles(*owner, *kept, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+	}
 	default:
 		break;
 	}
@@ -753,30 +856,37 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	// index ranges, before any fill or upload (O(1) while no stamp changes)
+	// index ranges and, for the SF kinds, the SF size, before any fill or upload (O(1) while no stamp changes)
 	updateMaxIndexes(s);
-	const SourceCheck check = ccMeshBufferFill::CheckSources(m_owner,
-	                                                        *s.cloud,
-	                                                        nullptr,
-	                                                        0,
-	                                                        m_max.hasVertex ? m_max.vertex : 0,
-	                                                        ccMeshBufferFill::ParentMaxVertex(),
-	                                                        m_max.hasTriangle ? m_max.triangle : 0);
+	const bool        withSF = (kindBits & SFIndexKinds) != 0;
+	const SourceCheck check  = ccMeshBufferFill::CheckSources(m_owner,
+	                                                         *s.cloud,
+	                                                         s.sf,
+	                                                         withSF ? ccMeshBufferFill::NeedSF : 0,
+	                                                         m_max.hasVertex ? m_max.vertex : 0,
+	                                                         ccMeshBufferFill::ParentMaxVertex(),
+	                                                         m_max.hasTriangle ? m_max.triangle : 0);
 	if (check != SourceCheck::Ok)
 	{
-		if (m_core.warningIsDue(static_cast<int>(check), Values{s.triangles, s.subMesh, s.cloudSize, 0, 0, 0}))
+		if (m_core.warningIsDue(static_cast<int>(check), s.warningValues(check)))
 		{
 			warning = Warning(m_owner, CheckReason(check));
 		}
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
+	// the kept list of the SF kinds (made again when one of its stamps differs)
+	if (withSF && !updateKeptList(s))
+	{
+		return m_core.allocationFailed(m_owner, s.markValues(), "not enough memory for the list of the shown triangles", warning);
+	}
+
 	return m_core.buildStale(
 	    m_owner,
 	    kindBits,
 	    s.markValues(),
-	    [&s](Kind kind)
-	    { return s.plan(kind); },
+	    [this, &s](Kind kind)
+	    { return s.plan(kind, m_kept); },
 	    [this, gl, &s](ccGLBufferSlot& target, Kind kind, const Plan& plan)
 	    { return build(gl, target, kind, s, plan); },
 	    warning);

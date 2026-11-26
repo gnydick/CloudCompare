@@ -30,9 +30,11 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <vector>
 
 using ccMeshBufferFill::Layout;
@@ -205,10 +207,132 @@ namespace
 	                              | ccMeshBufferFill::NeedTriNormals
 	                              | ccMeshBufferFill::NeedTexCoords
 	                              | ccMeshBufferFill::NeedExpanded;
+
+	//! Kept triangles of a mesh or a sub-mesh, with a plain serial loop over getValueColor
+	std::vector<unsigned> ScanKeptTriangles(const ccGenericMesh& mesh, const ccMesh& parent, const ccSubMesh* sub, const ccScalarField& sf)
+	{
+		std::vector<unsigned> kept;
+		for (unsigned l = 0; l < mesh.size(); ++l)
+		{
+			const unsigned                    g  = sub ? sub->getTriGlobalIndex(l) : l;
+			const CCCoreLib::VerticesIndexes* ti = parent.getTriangleVertIndexes(g);
+			if (sf.getValueColor(ti->i1) && sf.getValueColor(ti->i2) && sf.getValueColor(ti->i3))
+			{
+				kept.push_back(l);
+			}
+		}
+		return kept;
+	}
+
+	//! How a row of keptTrianglesSkipsHiddenVertex hides values
+	enum class Hide
+	{
+		NaNValue,
+		BelowStart,
+		AboveStop,
+		GreyOn,
+		EveryVertex
+	};
+
+	//! Hides the values of the SF of a grid, as a row asks
+	void ApplyHide(Hide hide, MeshFixtures::Grid& grid)
+	{
+		ccScalarField& sf    = *grid.sf;
+		const unsigned count = static_cast<unsigned>(sf.size());
+		if (hide == Hide::NaNValue || hide == Hide::GreyOn || hide == Hide::EveryVertex)
+		{
+			const unsigned step = (hide == Hide::EveryVertex ? 1 : 7);
+			for (unsigned v = 0; v < count; v += step)
+			{
+				sf.setValue(v, std::numeric_limits<ScalarType>::quiet_NaN());
+			}
+		}
+		sf.computeMinAndMax();
+		// the values of the first and the last quarter (a grid row holds a run of values: a range cut could hide every triangle)
+		// (the values of the vertices of the triangles only: a small grid uses few vertices of its cloud)
+		std::vector<ScalarType> sorted;
+		for (unsigned t = 0; t < grid.mesh->size(); ++t)
+		{
+			for (unsigned c = 0; c < 3; ++c)
+			{
+				const ScalarType value = sf.getValue(grid.mesh->getTriangleVertIndexes(t)->i[c]);
+				if (!std::isnan(value))
+				{
+					sorted.push_back(value);
+				}
+			}
+		}
+		std::sort(sorted.begin(), sorted.end());
+		if (sorted.empty())
+		{
+			sorted.push_back(0);
+		}
+		if (hide == Hide::BelowStart || hide == Hide::GreyOn)
+		{
+			sf.setMinDisplayed(sorted[sorted.size() / 4]);
+		}
+		if (hide == Hide::AboveStop)
+		{
+			sf.setMaxDisplayed(sorted[sorted.size() - 1 - sorted.size() / 4]);
+		}
+		sf.showNaNValuesInGrey(hide == Hide::GreyOn);
+	}
+
+	//! A small mesh, or a sub-mesh of 3 of its triangles, with one hidden triangle
+	struct KeptCase
+	{
+		MeshFixtures::Grid         grid;
+		std::unique_ptr<ccSubMesh> sub;
+		//! The mesh or the sub-mesh
+		const ccGenericMesh* subject = nullptr;
+
+		//! onSubMesh false: a grid of 4 triangles, triangle 1 hidden (vertex 257 is NaN).
+		//! onSubMesh true: a grid of 8 triangles, a sub-mesh of the triangles {5, 2, 7}, local triangle 1 hidden (vertex 1 is NaN).
+		bool make(bool onSubMesh)
+		{
+			if (!MeshFixtures::MakeGrid(onSubMesh ? 8 : 4, grid))
+			{
+				return false;
+			}
+			const unsigned hiddenVertex = (onSubMesh ? 1 : 257);
+			grid.sf->setValue(hiddenVertex, std::numeric_limits<ScalarType>::quiet_NaN());
+			grid.sf->computeMinAndMax();
+			grid.sf->showNaNValuesInGrey(false);
+			if (grid.sf->getValueColor(hiddenVertex) != nullptr)
+			{
+				return false;
+			}
+			subject = grid.mesh.get();
+			if (onSubMesh)
+			{
+				sub = std::make_unique<ccSubMesh>(grid.mesh.get());
+				for (unsigned g : {5u, 2u, 7u})
+				{
+					if (!sub->addTriangleIndex(g))
+					{
+						return false;
+					}
+				}
+				subject = sub.get();
+			}
+			return true;
+		}
+
+		//! The vertex numbers of a global triangle
+		std::vector<unsigned> vertices(unsigned g) const
+		{
+			const CCCoreLib::VerticesIndexes* ti = grid.mesh->getTriangleVertIndexes(g);
+			return {ti->i1, ti->i2, ti->i3};
+		}
+	};
+
+	//! The value one past the end of each filled buffer: a fill must not write it
+	constexpr unsigned PastEndSentinel = 0xDEADBEEF;
 } // namespace
 
 Q_DECLARE_METATYPE(FillKind)
 Q_DECLARE_METATYPE(Break)
+Q_DECLARE_METATYPE(Hide)
 Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
 
 class TestMeshBufferFill : public QObject
@@ -881,6 +1005,183 @@ class TestMeshBufferFill : public QObject
 		{
 			QCOMPARE(ccMeshBufferFill::CheckSources(subject, cloud, sf, needs, maxVertexIndex, ccMeshBufferFill::ParentMaxVertex(), maxGlobalTriangle),
 			         SourceCheck::VertexOutOfRange);
+		}
+	}
+
+	void keptTrianglesSkipsHiddenVertex_data()
+	{
+		QTest::addColumn<Hide>("hide");
+		QTest::addColumn<bool>("onSubMesh");
+
+		for (bool onSubMesh : {false, true})
+		{
+			const char* const owner = (onSubMesh ? "sub-mesh" : "mesh");
+			QTest::addRow("NaN value, %s", owner) << Hide::NaNValue << onSubMesh;
+			QTest::addRow("value below start, %s", owner) << Hide::BelowStart << onSubMesh;
+			QTest::addRow("value above stop, %s", owner) << Hide::AboveStop << onSubMesh;
+			QTest::addRow("grey on, %s", owner) << Hide::GreyOn << onSubMesh;
+			QTest::addRow("every vertex hidden, %s", owner) << Hide::EveryVertex << onSubMesh;
+		}
+	}
+
+	void keptTrianglesSkipsHiddenVertex()
+	{
+		QFETCH(Hide, hide);
+		QFETCH(bool, onSubMesh);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		ApplyHide(hide, grid);
+
+		const ccGenericMesh&        subject  = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+		const std::vector<unsigned> expected = ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, *grid.sf);
+		QVERIFY(subject.size() != 0);
+
+		// the row hides what it says
+		switch (hide)
+		{
+		case Hide::GreyOn:
+			QCOMPARE(expected.size(), static_cast<size_t>(subject.size()));
+			break;
+		case Hide::EveryVertex:
+			QVERIFY(expected.empty());
+			break;
+		default:
+			QVERIFY(!expected.empty());
+			QVERIFY(expected.size() < subject.size());
+			break;
+		}
+
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			// the output is replaced, not appended to
+			std::vector<unsigned> kept{1234u, 5678u};
+			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, kept, mode);
+			QCOMPARE(kept, expected);
+		}
+	}
+
+	void keptTrianglesParallelEqualsSerial()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		ApplyHide(Hide::BelowStart, grid);
+		QVERIFY(grid.mesh->size() > 2 * ccParallel::DefaultBlockSize);
+		QVERIFY(grid.cloud->size() > ccParallel::DefaultBlockSize);
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			std::vector<unsigned> parallelKept;
+			std::vector<unsigned> serialKept;
+			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, parallelKept, Mode::Parallel);
+			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, serialKept, Mode::Serial);
+			QVERIFY(!serialKept.empty());
+			QVERIFY(serialKept.size() < subject.size());
+			QCOMPARE(parallelKept, serialKept);
+			QCOMPARE(serialKept, ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, *grid.sf));
+		}
+	}
+
+	void fillKeptTrianglesIndexedAndExpanded_data()
+	{
+		QTest::addColumn<bool>("onSubMesh");
+		QTest::addColumn<std::vector<unsigned>>("expectedKept");
+		QTest::addColumn<std::vector<unsigned>>("expectedIndexed");
+		QTest::addColumn<std::vector<unsigned>>("expectedExpanded");
+
+		// triangles 0 to 3: (0,1,258) (0,258,257) (1,2,259) (1,259,258)
+		QTest::newRow("mesh, triangle 1 hidden") << false << std::vector<unsigned>{0, 2, 3}
+		                                          << std::vector<unsigned>{0, 1, 258, 1, 2, 259, 1, 259, 258}
+		                                          << std::vector<unsigned>{0, 1, 2, 6, 7, 8, 9, 10, 11};
+		// global triangles 5 (2,260,259), 2 (1,2,259), 7 (3,261,260)
+		QTest::newRow("sub-mesh {5, 2, 7}, local triangle 1 hidden") << true << std::vector<unsigned>{0, 2}
+		                                                              << std::vector<unsigned>{2, 260, 259, 3, 261, 260}
+		                                                              << std::vector<unsigned>{15, 16, 17, 21, 22, 23};
+	}
+
+	void fillKeptTrianglesIndexedAndExpanded()
+	{
+		QFETCH(bool, onSubMesh);
+		QFETCH(std::vector<unsigned>, expectedKept);
+		QFETCH(std::vector<unsigned>, expectedIndexed);
+		QFETCH(std::vector<unsigned>, expectedExpanded);
+
+		KeptCase kc;
+		QVERIFY(kc.make(onSubMesh));
+		// the fixture has the triangles that the rows name
+		if (onSubMesh)
+		{
+			QCOMPARE(kc.vertices(5), (std::vector<unsigned>{2, 260, 259}));
+			QCOMPARE(kc.vertices(2), (std::vector<unsigned>{1, 2, 259}));
+			QCOMPARE(kc.vertices(7), (std::vector<unsigned>{3, 261, 260}));
+		}
+		else
+		{
+			QCOMPARE(kc.vertices(0), (std::vector<unsigned>{0, 1, 258}));
+			QCOMPARE(kc.vertices(1), (std::vector<unsigned>{0, 258, 257}));
+			QCOMPARE(kc.vertices(2), (std::vector<unsigned>{1, 2, 259}));
+			QCOMPARE(kc.vertices(3), (std::vector<unsigned>{1, 259, 258}));
+		}
+
+		std::vector<unsigned> kept;
+		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		QCOMPARE(kept, expectedKept);
+
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			std::vector<unsigned> indexed(3 * kept.size() + 1, PastEndSentinel);
+			std::vector<unsigned> expanded(3 * kept.size() + 1, PastEndSentinel);
+			ccMeshBufferFill::FillKeptTriangles(*kc.subject, kept, Layout::Indexed, indexed.data(), mode);
+			ccMeshBufferFill::FillKeptTriangles(*kc.subject, kept, Layout::Expanded, expanded.data(), mode);
+			QCOMPARE(indexed.back(), PastEndSentinel);
+			QCOMPARE(expanded.back(), PastEndSentinel);
+			indexed.pop_back();
+			expanded.pop_back();
+			QCOMPARE(indexed, expectedIndexed);
+			QCOMPARE(expanded, expectedExpanded);
+		}
+	}
+
+	void fillKeptWire_data()
+	{
+		QTest::addColumn<bool>("onSubMesh");
+		QTest::addColumn<std::vector<unsigned>>("expectedIndexed");
+		QTest::addColumn<std::vector<unsigned>>("expectedExpanded");
+
+		// edges 1-2, 2-3, 3-1 of the kept triangles of fillKeptTrianglesIndexedAndExpanded
+		QTest::newRow("mesh, triangle 1 hidden") << false
+		                                          << std::vector<unsigned>{0, 1, 1, 258, 258, 0, 1, 2, 2, 259, 259, 1, 1, 259, 259, 258, 258, 1}
+		                                          << std::vector<unsigned>{0, 1, 1, 2, 2, 0, 6, 7, 7, 8, 8, 6, 9, 10, 10, 11, 11, 9};
+		QTest::newRow("sub-mesh {5, 2, 7}, local triangle 1 hidden") << true
+		                                                              << std::vector<unsigned>{2, 260, 260, 259, 259, 2, 3, 261, 261, 260, 260, 3}
+		                                                              << std::vector<unsigned>{15, 16, 16, 17, 17, 15, 21, 22, 22, 23, 23, 21};
+	}
+
+	void fillKeptWire()
+	{
+		QFETCH(bool, onSubMesh);
+		QFETCH(std::vector<unsigned>, expectedIndexed);
+		QFETCH(std::vector<unsigned>, expectedExpanded);
+
+		KeptCase kc;
+		QVERIFY(kc.make(onSubMesh));
+		std::vector<unsigned> kept;
+		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		QCOMPARE(kept.size(), onSubMesh ? size_t(2) : size_t(3));
+
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			std::vector<unsigned> indexed(6 * kept.size() + 1, PastEndSentinel);
+			std::vector<unsigned> expanded(6 * kept.size() + 1, PastEndSentinel);
+			ccMeshBufferFill::FillKeptWire(*kc.subject, kept, Layout::Indexed, indexed.data(), mode);
+			ccMeshBufferFill::FillKeptWire(*kc.subject, kept, Layout::Expanded, expanded.data(), mode);
+			QCOMPARE(indexed.back(), PastEndSentinel);
+			QCOMPARE(expanded.back(), PastEndSentinel);
+			indexed.pop_back();
+			expanded.pop_back();
+			QCOMPARE(indexed, expectedIndexed);
+			QCOMPARE(expanded, expectedExpanded);
 		}
 	}
 

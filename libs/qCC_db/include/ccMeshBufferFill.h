@@ -24,6 +24,9 @@
 #include "ccParallelBlocks.h"
 #include "qCC_db.h"
 
+// System
+#include <vector>
+
 class ccGenericMesh;
 class ccMesh;
 class ccPointCloud;
@@ -80,6 +83,24 @@ namespace ccMeshBufferFill
 	/** For a ccMesh, g == t. For a ccSubMesh, g == getTriGlobalIndex(local).
 	 **/
 	QCC_DB_LIB_API void FillWire(const ccGenericMesh& mesh, Layout layout, unsigned* dst, ccParallel::Mode mode);
+
+	//! Local numbers of the triangles whose 3 vertices all have a color in 'sf' (ascending order)
+	/** A ccMesh gives t; a ccSubMesh gives its local triangle numbers. 'kept' is replaced.
+	    A vertex with no value in 'sf' (a number not below sf.size()) has no color.
+	    A SF with no color scale gives no color to any value (as FillSFColors): nothing is kept.
+	    A global triangle number of a sub-mesh past the parent's size is not kept.
+	    Two passes: one hidden bit per vertex, then per-block kept counts, a prefix sum and a write per block.
+	    \throws std::bad_alloc when a work array or 'kept' cannot be allocated
+	**/
+	QCC_DB_LIB_API void KeptTriangles(const ccGenericMesh& mesh, const ccScalarField& sf, std::vector<unsigned>& kept, ccParallel::Mode mode);
+	//! Fills the triangle index buffer of the kept triangles (3 values per entry of 'kept')
+	/** With g = t for a ccMesh, g = getTriGlobalIndex(local) for a ccSubMesh:
+	    Indexed: the 3 cloud vertex numbers of the triangle g. Expanded: 3g, 3g+1, 3g+2.
+	    An entry of 'kept' that is not a local triangle number gives an empty triangle (0, 0, 0).
+	**/
+	QCC_DB_LIB_API void FillKeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
+	//! Fills the wire index buffer of the kept triangles (6 values per entry of 'kept', as FillWire)
+	QCC_DB_LIB_API void FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
 
 	//! Largest cloud vertex number used by the mesh's triangles. False when the mesh is empty.
 	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.

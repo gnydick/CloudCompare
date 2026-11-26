@@ -26,6 +26,7 @@
 #include "../include/ccSubMesh.h"
 
 // System
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -36,6 +37,7 @@ static_assert(sizeof(ccColor::Rgb) == 3 * sizeof(ColorCompType), "an RGB color i
 
 namespace
 {
+	using ccMeshBufferFill::Layout;
 	using ccParallel::Mode;
 
 	//! Triangles of a ccMesh or of a ccSubMesh
@@ -166,6 +168,87 @@ namespace
 		const ccColor::Rgb* color = sf->getValueColor(vertexIndex);
 		std::memcpy(out, color ? color->rgb : ccColor::lightGreyRGB.rgb, 3 * sizeof(ColorCompType));
 	}
+
+	//! The 3 corners of the local triangle l: 3g, 3g+1, 3g+2 (expanded) or its 3 vertex numbers (indexed)
+	/** A local number past the mesh's size gives 0, 0, 0. So does, in the indexed layout,
+	    a global number past the parent's size (CheckSources reports it).
+	**/
+	inline void Corners(const TriangleSource& source, size_t l, bool expanded, unsigned* corner)
+	{
+		corner[0] = corner[1] = corner[2] = 0;
+		if (l >= source.count)
+		{
+			return;
+		}
+		const unsigned g = source.global(l);
+		if (expanded)
+		{
+			corner[0] = 3 * g;
+			corner[1] = 3 * g + 1;
+			corner[2] = 3 * g + 2;
+		}
+		else if (g < source.parentSize)
+		{
+			const CCCoreLib::VerticesIndexes* ti = source.parent->getTriangleVertIndexes(g);
+			corner[0]                            = ti->i1;
+			corner[1]                            = ti->i2;
+			corner[2]                            = ti->i3;
+		}
+	}
+
+	//! Fills 3 values per entry: the corners of the local triangle localOf(i)
+	/** The one triangle index fill: FillSubMeshTriangles and FillKeptTriangles differ by localOf only.
+	 **/
+	template <class LocalOf>
+	void FillTrianglesOf(const TriangleSource& source, size_t entryCount, const LocalOf& localOf, Layout layout, unsigned* dst, Mode mode)
+	{
+		const bool expanded = (layout == Layout::Expanded);
+		ForEach(entryCount, mode, [&source, &localOf, expanded, dst](size_t i)
+		        { Corners(source, localOf(i), expanded, dst + i * 3); });
+	}
+
+	//! Fills 6 values per entry: the edges 1-2, 2-3, 3-1 of the local triangle localOf(i)
+	/** The one wire fill: FillWire and FillKeptWire differ by localOf only.
+	 **/
+	template <class LocalOf>
+	void FillWireOf(const TriangleSource& source, size_t entryCount, const LocalOf& localOf, Layout layout, unsigned* dst, Mode mode)
+	{
+		const bool expanded = (layout == Layout::Expanded);
+		ForEach(entryCount, mode, [&source, &localOf, expanded, dst](size_t i)
+		        {
+			        unsigned corner[3];
+			        Corners(source, localOf(i), expanded, corner);
+			        unsigned* out = dst + i * 6;
+			        out[0]        = corner[0];
+			        out[1]        = corner[1];
+			        out[2]        = corner[1];
+			        out[3]        = corner[2];
+			        out[4]        = corner[2];
+			        out[5]        = corner[0]; });
+	}
+
+	//! Every local triangle, in order
+	struct AllLocal
+	{
+		inline size_t operator()(size_t i) const
+		{
+			return i;
+		}
+	};
+
+	//! Vertices per word of the bit array of KeptTriangles
+	constexpr size_t BitsPerWord = 64;
+
+	//! The local triangles of a kept list
+	struct KeptLocal
+	{
+		const unsigned* kept;
+
+		inline size_t operator()(size_t i) const
+		{
+			return kept[i];
+		}
+	};
 } // namespace
 
 void ccMeshBufferFill::FillExpandedPositions(const ccMesh& parent, const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode)
@@ -358,35 +441,7 @@ void ccMeshBufferFill::FillSubMeshTriangles(const ccSubMesh& sub, Layout layout,
 	{
 		return;
 	}
-
-	if (layout == Layout::Expanded)
-	{
-		ForEach(source.count, mode, [source, dst](size_t l)
-		        {
-			        const unsigned g   = source.global(l);
-			        unsigned*      out = dst + l * 3;
-			        out[0]             = 3 * g;
-			        out[1]             = 3 * g + 1;
-			        out[2]             = 3 * g + 2; });
-		return;
-	}
-
-	ForEach(source.count, mode, [source, dst](size_t l)
-	        {
-		        const unsigned g   = source.global(l);
-		        unsigned*      out = dst + l * 3;
-		        if (g < source.parentSize)
-		        {
-			        const CCCoreLib::VerticesIndexes* ti = source.parent->getTriangleVertIndexes(g);
-			        out[0]                               = ti->i1;
-			        out[1]                               = ti->i2;
-			        out[2]                               = ti->i3;
-		        }
-		        else
-		        {
-			        // no such triangle in the parent (CheckSources reports it): an empty triangle
-			        out[0] = out[1] = out[2] = 0;
-		        } });
+	FillTrianglesOf(source, source.count, AllLocal{}, layout, dst, mode);
 }
 
 void ccMeshBufferFill::FillWire(const ccGenericMesh& mesh, Layout layout, unsigned* dst, ccParallel::Mode mode)
@@ -396,34 +451,112 @@ void ccMeshBufferFill::FillWire(const ccGenericMesh& mesh, Layout layout, unsign
 	{
 		return;
 	}
+	FillWireOf(source, source.count, AllLocal{}, layout, dst, mode);
+}
 
-	const bool expanded = (layout == Layout::Expanded);
+void ccMeshBufferFill::KeptTriangles(const ccGenericMesh& mesh, const ccScalarField& sf, std::vector<unsigned>& kept, ccParallel::Mode mode)
+{
+	kept.clear();
+	const TriangleSource source = Resolve(mesh);
+	if (source.count == 0 || !source.parent || !sf.getColorScale())
+	{
+		// no triangle, or no value with a color (see FillSFColors)
+		return;
+	}
 
-	ForEach(source.count, mode, [source, expanded, dst](size_t t)
-	        {
-		        const unsigned g = source.global(t);
-		        unsigned       corner[3]{0, 0, 0};
-		        if (expanded)
-		        {
-			        corner[0] = 3 * g;
-			        corner[1] = 3 * g + 1;
-			        corner[2] = 3 * g + 2;
-		        }
-		        else if (g < source.parentSize)
-		        {
-			        const CCCoreLib::VerticesIndexes* ti = source.parent->getTriangleVertIndexes(g);
-			        corner[0]                            = ti->i1;
-			        corner[1]                            = ti->i2;
-			        corner[2]                            = ti->i3;
-		        }
-		        // edges 1-2, 2-3, 3-1
-		        unsigned* out = dst + t * 6;
-		        out[0]        = corner[0];
-		        out[1]        = corner[1];
-		        out[2]        = corner[1];
-		        out[3]        = corner[2];
-		        out[4]        = corner[2];
-		        out[5]        = corner[0]; });
+	// pass 1: one bit per vertex, set when its value has a color (a block of vertices writes whole words only)
+	static_assert(ccParallel::DefaultBlockSize % BitsPerWord == 0, "two blocks of vertices never write the same word");
+	const size_t               valueCount = sf.size();
+	std::vector<std::uint64_t> shownBits((valueCount + BitsPerWord - 1) / BitsPerWord, 0);
+	std::uint64_t*             words = shownBits.data();
+	const ccScalarField*       field = &sf;
+	ccParallel::ForBlocks(
+	    valueCount,
+	    ccParallel::DefaultBlockSize,
+	    [words, field](size_t begin, size_t end)
+	    {
+		    for (size_t v = begin; v < end; ++v)
+		    {
+			    if (field->getValueColor(static_cast<unsigned>(v)))
+			    {
+				    words[v / BitsPerWord] |= (std::uint64_t(1) << (v % BitsPerWord));
+			    }
+		    }
+	    },
+	    mode);
+
+	const auto shown = [words, valueCount](unsigned v)
+	{
+		return v < valueCount && ((words[v / BitsPerWord] >> (v % BitsPerWord)) & 1u) != 0;
+	};
+	const auto isKept = [&source, &shown](size_t l)
+	{
+		const unsigned g = source.global(l);
+		if (g >= source.parentSize)
+		{
+			return false;
+		}
+		const CCCoreLib::VerticesIndexes* ti = source.parent->getTriangleVertIndexes(g);
+		return shown(ti->i1) && shown(ti->i2) && shown(ti->i3);
+	};
+
+	// pass 2: the kept count of each block, a prefix sum (the write offset of each block), then the write
+	const size_t        blockSize = ccParallel::DefaultBlockSize;
+	std::vector<size_t> offsets((source.count + blockSize - 1) / blockSize + 1, 0);
+	size_t*             offsetData = offsets.data();
+	ccParallel::ForBlocks(
+	    source.count,
+	    blockSize,
+	    [&isKept, offsetData, blockSize](size_t begin, size_t end)
+	    {
+		    size_t n = 0;
+		    for (size_t l = begin; l < end; ++l)
+		    {
+			    n += (isKept(l) ? 1 : 0);
+		    }
+		    offsetData[begin / blockSize + 1] = n;
+	    },
+	    mode);
+	for (size_t b = 1; b < offsets.size(); ++b)
+	{
+		offsets[b] += offsets[b - 1];
+	}
+
+	kept.resize(offsets.back());
+	unsigned* out = kept.data();
+	ccParallel::ForBlocks(
+	    source.count,
+	    blockSize,
+	    [&isKept, offsetData, blockSize, out](size_t begin, size_t end)
+	    {
+		    size_t o = offsetData[begin / blockSize];
+		    for (size_t l = begin; l < end; ++l)
+		    {
+			    if (isKept(l))
+			    {
+				    out[o++] = static_cast<unsigned>(l);
+			    }
+		    }
+	    },
+	    mode);
+}
+
+void ccMeshBufferFill::FillKeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode)
+{
+	if (!dst || kept.empty())
+	{
+		return;
+	}
+	FillTrianglesOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
+}
+
+void ccMeshBufferFill::FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode)
+{
+	if (!dst || kept.empty())
+	{
+		return;
+	}
+	FillWireOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
 }
 
 bool ccMeshBufferFill::MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode)

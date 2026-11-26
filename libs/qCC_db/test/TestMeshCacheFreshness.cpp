@@ -313,7 +313,11 @@ namespace
 		                                      "TrianglesIndexed",
 		                                      "TrianglesExpanded",
 		                                      "WireIndexed",
-		                                      "WireExpanded"};
+		                                      "WireExpanded",
+		                                      "TrianglesIndexedSF",
+		                                      "TrianglesExpandedSF",
+		                                      "WireIndexedSF",
+		                                      "WireExpandedSF"};
 		static_assert(sizeof(s_names) / sizeof(s_names[0]) == static_cast<std::size_t>(Kind::Count), "one name per kind");
 
 		QStringList names;

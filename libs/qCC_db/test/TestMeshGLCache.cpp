@@ -36,6 +36,7 @@
 
 // System
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -59,6 +60,23 @@ namespace
 	//! A ccMesh draws its expanded triangles with glDrawArrays: it has no TrianglesExpanded buffer
 	const unsigned MeshIndexKinds = Bit(Kind::TrianglesIndexed) | Bit(Kind::WireIndexed) | Bit(Kind::WireExpanded);
 	const unsigned SubIndexKinds  = MeshIndexKinds | Bit(Kind::TrianglesExpanded);
+	//! The kept-triangle kinds (SF values that hide triangles). A ccMesh holds all four.
+	const unsigned SFIndexKinds = Bit(Kind::TrianglesIndexedSF) | Bit(Kind::TrianglesExpandedSF) | Bit(Kind::WireIndexedSF) | Bit(Kind::WireExpandedSF);
+
+	//! Whether a kind is a wire kind (6 entries per triangle)
+	bool IsWire(Kind kind)
+	{
+		return kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF;
+	}
+
+	//! Hides the values of the displayed SF below the middle of its range (grey display off)
+	bool HideLowSFValues(MeshFixtures::Grid& grid)
+	{
+		ccScalarField& sf = *grid.sf;
+		sf.showNaNValuesInGrey(false);
+		sf.setMinDisplayed(sf.displayRange().min() + (sf.displayRange().max() - sf.displayRange().min()) / 2);
+		return sf.mayHaveHiddenValues();
+	}
 
 	//! Size of one entry of each kind of buffer (bytes)
 	std::size_t BytesPerEntry(Kind kind)
@@ -310,6 +328,12 @@ class TestMeshGLCache : public QObject
 	void bindingsAreZeroAfterPrepare();
 	void slotFreshnessFollowsStampsAndEntryCount();
 	void slotRefusesMoreEntriesThanOneDrawCall();
+	void emptySlotIsFreshWithNoBuffer();
+	void sfKindsRebuildOnSFStampOnly();
+	void sfKindEntryCountFollowsKeptList();
+	void meshAcceptsTrianglesExpandedSF();
+	void allHiddenGivesEmptyReadySlot();
+	void sfKindWithoutDisplayedSFFailsCheck();
 	void secondShareGroupRebuilds();
 	void sharedContextReusesBuffers();
 	void deleteWithNoCurrentContext();
@@ -464,9 +488,9 @@ void TestMeshGLCache::entryCountsAndByteCounts()
 			// the GL implementation holds a buffer of that size
 			QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ARRAY_BUFFER)), slot.byteCount());
 		}
-		else
+		else if (SubIndexKinds & Bit(kind))
 		{
-			const std::size_t perTriangle = (kind == Kind::WireIndexed || kind == Kind::WireExpanded) ? 6 : 3;
+			const std::size_t perTriangle = IsWire(kind) ? 6 : 3;
 			if (MeshIndexKinds & Bit(kind))
 			{
 				ccGLBufferSlot& slot = c.meshIndex->slot(kind);
@@ -478,6 +502,13 @@ void TestMeshGLCache::entryCountsAndByteCounts()
 			QCOMPARE(slot.entryCount(), perTriangle * subCount);
 			QCOMPARE(slot.byteCount(), perTriangle * subCount * 4);
 			QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ELEMENT_ARRAY_BUFFER)), slot.byteCount());
+		}
+		else
+		{
+			// the kept-triangle kinds were not asked for (see sfKindEntryCountFollowsKeptList)
+			QVERIFY(SFIndexKinds & Bit(kind));
+			QCOMPARE(c.meshIndex->slot(kind).rebuildCount(), 0u);
+			QCOMPARE(c.subIndex->slot(kind).rebuildCount(), 0u);
 		}
 	}
 }
@@ -1152,6 +1183,278 @@ void TestMeshGLCache::slotRefusesMoreEntriesThanOneDrawCall()
 	         ccGLBufferSlot::Result::AllocationFailed);
 	QVERIFY(!called);
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
+}
+
+void TestMeshGLCache::emptySlotIsFreshWithNoBuffer()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const ccGLBufferSlot::Stamps stamps{31, 32, 33, 34};
+	const unsigned               indexes[3]{0, 1, 2};
+
+	// a slot with a GL buffer
+	ccGLBufferSlot slot;
+	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, indexes, sizeof(indexes), 3, ccGLBufferSlot::Stamps{1, 0, 0, 0}), ccGLBufferSlot::Result::Ok);
+	QVERIFY(slot.bind());
+	h.gl()->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+	// empty: fresh for its stamps and 0 entries, with no GL buffer
+	slot.makeEmpty(stamps);
+	QVERIFY(slot.isFresh(stamps, 0));
+	QVERIFY(!slot.isFresh(stamps, 3));
+	QVERIFY(!slot.isFresh(ccGLBufferSlot::Stamps{31, 32, 33, 35}, 0));
+	QVERIFY(!slot.bind());
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+	QCOMPARE(slot.entryCount(), std::size_t(0));
+	QCOMPARE(slot.byteCount(), std::size_t(0));
+	QCOMPARE(slot.rebuildCount(), 2u);
+
+	// no context is current: not fresh, as a slot with a buffer
+	h.doneCurrent();
+	QVERIFY(!slot.isFresh(stamps, 0));
+	h.makeCurrent();
+	QVERIFY(slot.isFresh(stamps, 0));
+
+	// a release ends it
+	slot.release();
+	QVERIFY(!slot.isFresh(stamps, 0));
+	QCOMPARE(slot.rebuildCount(), 2u);
+
+	// a slot that was never built is not fresh for zero stamps and 0 entries
+	ccGLBufferSlot never;
+	QVERIFY(!never.isFresh(ccGLBufferSlot::Stamps{}, 0));
+
+	// an upload after an empty state gives a normal buffer
+	slot.makeEmpty(stamps);
+	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, indexes, sizeof(indexes), 3, stamps), ccGLBufferSlot::Result::Ok);
+	QVERIFY(slot.isFresh(stamps, 3));
+	QVERIFY(!slot.isFresh(stamps, 0));
+	QVERIFY(SameBytes(ReadBack(h, slot, GL_ELEMENT_ARRAY_BUFFER), indexes, 3));
+}
+
+void TestMeshGLCache::sfKindsRebuildOnSFStampOnly()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(HideLowSFValues(c.grid));
+
+	const unsigned meshKinds   = SFIndexKinds | MeshIndexKinds;
+	const unsigned subKinds    = SFIndexKinds | SubIndexKinds;
+	const auto     prepareBoth = [&]()
+	{
+		QString meshWarning;
+		QString subWarning;
+		return c.meshIndex->prepare(h.gl(), meshKinds, meshWarning) == ccMeshCachePrepare::Ready
+		       && c.subIndex->prepare(h.gl(), subKinds, subWarning) == ccMeshCachePrepare::Ready
+		       && meshWarning.isEmpty() && subWarning.isEmpty();
+	};
+
+	QVERIFY(prepareBoth());
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), meshKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), subKinds);
+
+	// no change: nothing is built
+	QVERIFY(prepareBoth());
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), meshKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), subKinds);
+
+	// the SF stamp: the SF kinds are built again once, the other kinds stay
+	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().start() + 1);
+	QVERIFY(prepareBoth());
+	QVERIFY(prepareBoth());
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+
+	// the color scale stamp (the kept list stays the same): the SF kinds are built again once
+	const std::size_t keptBefore = c.meshIndex->keptTriangleCount();
+	QVERIFY(c.grid.sf->getColorScale());
+	c.grid.sf->getColorScale()->update();
+	QVERIFY(prepareBoth());
+	QVERIFY(prepareBoth());
+	QCOMPARE(c.meshIndex->keptTriangleCount(), keptBefore);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 3), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 3), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+
+	// the triangles stamp: every kind that reads the triangles is built again
+	c.grid.mesh->swapTriangles(0, 1);
+	QVERIFY(prepareBoth());
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 4), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), MeshIndexKinds);
+}
+
+void TestMeshGLCache::sfKindEntryCountFollowsKeptList()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QCOMPARE(c.meshIndex->keptTriangleCount(), std::size_t(0));
+	QVERIFY(HideLowSFValues(c.grid));
+
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache&    cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		const ccGenericMesh& owner = onSubMesh ? static_cast<const ccGenericMesh&>(*c.grid.sub) : *c.grid.mesh;
+
+		QString warning;
+		QCOMPARE(cache.prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+		QVERIFY(warning.isEmpty());
+
+		std::vector<unsigned> reference;
+		ccMeshBufferFill::KeptTriangles(owner, *c.grid.sf, reference, ccParallel::Mode::Serial);
+		const std::size_t kept = cache.keptTriangleCount();
+		QCOMPARE(kept, reference.size());
+		QVERIFY(kept != 0 && kept < owner.size());
+
+		for (Kind kind : {Kind::TrianglesIndexedSF, Kind::TrianglesExpandedSF, Kind::WireIndexedSF, Kind::WireExpandedSF})
+		{
+			ccGLBufferSlot&   slot    = cache.slot(kind);
+			const std::size_t entries = (IsWire(kind) ? 6 : 3) * kept;
+			QCOMPARE(slot.entryCount(), entries);
+			QCOMPARE(slot.byteCount(), entries * 4);
+			QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ELEMENT_ARRAY_BUFFER)), slot.byteCount());
+		}
+
+		// the content is the fill of the kept list
+		std::vector<unsigned> triangles(3 * kept);
+		std::vector<unsigned> wire(6 * kept);
+		ccMeshBufferFill::FillKeptTriangles(owner, reference, ccMeshBufferFill::Layout::Indexed, triangles.data(), ccParallel::Mode::Serial);
+		ccMeshBufferFill::FillKeptWire(owner, reference, ccMeshBufferFill::Layout::Expanded, wire.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::TrianglesIndexedSF), GL_ELEMENT_ARRAY_BUFFER), triangles.data(), triangles.size()));
+		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::WireExpandedSF), GL_ELEMENT_ARRAY_BUFFER), wire.data(), wire.size()));
+	}
+
+	// a lower start shows more triangles: the count follows
+	const std::size_t before = c.meshIndex->keptTriangleCount();
+	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().min() + (c.grid.sf->displayRange().max() - c.grid.sf->displayRange().min()) / 4);
+	QString warning;
+	QCOMPARE(c.meshIndex->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QVERIFY(c.meshIndex->keptTriangleCount() > before);
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesIndexedSF).entryCount(), 3 * c.meshIndex->keptTriangleCount());
+	QCOMPARE(c.meshIndex->slot(Kind::WireIndexedSF).entryCount(), 6 * c.meshIndex->keptTriangleCount());
+}
+
+void TestMeshGLCache::meshAcceptsTrianglesExpandedSF()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(HideLowSFValues(c.grid));
+
+	QString warning;
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpandedSF), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedSF).rebuildCount(), 1u);
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedSF).entryCount(), 3 * c.meshIndex->keptTriangleCount());
+
+	// the unfiltered kind stays refused
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpanded).rebuildCount(), 0u);
+}
+
+void TestMeshGLCache::allHiddenGivesEmptyReadySlot()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	for (unsigned v = 0; v < c.grid.sf->size(); ++v)
+	{
+		c.grid.sf->setValue(v, std::numeric_limits<ScalarType>::quiet_NaN());
+	}
+	c.grid.sf->computeMinAndMax();
+	c.grid.sf->showNaNValuesInGrey(false);
+	QVERIFY(c.grid.sf->getValueColor(0) == nullptr);
+
+	// buffers of other code, bound before each call
+	QOpenGLBuffer otherArray(QOpenGLBuffer::VertexBuffer);
+	QOpenGLBuffer otherIndex(QOpenGLBuffer::IndexBuffer);
+	QVERIFY(otherArray.create());
+	QVERIFY(otherIndex.create());
+
+	for (ccMeshIndexCache* cache : {c.meshIndex.get(), c.subIndex.get()})
+	{
+		for (unsigned round = 1; round <= 2; ++round)
+		{
+			QVERIFY(otherArray.bind() && otherIndex.bind());
+			QVERIFY(h.arrayBufferBinding() != 0 && h.elementArrayBufferBinding() != 0);
+
+			QString warning;
+			QCOMPARE(cache->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+			QVERIFY(warning.isEmpty());
+			QCOMPARE(h.arrayBufferBinding(), 0);
+			QCOMPARE(h.elementArrayBufferBinding(), 0);
+			QCOMPARE(cache->keptTriangleCount(), std::size_t(0));
+
+			for (Kind kind : {Kind::TrianglesIndexedSF, Kind::TrianglesExpandedSF, Kind::WireIndexedSF, Kind::WireExpandedSF})
+			{
+				ccGLBufferSlot& slot = cache->slot(kind);
+				QCOMPARE(slot.entryCount(), std::size_t(0));
+				QCOMPARE(slot.byteCount(), std::size_t(0));
+				// no GL buffer
+				QVERIFY(!slot.bind());
+				// built once: the second round finds it fresh
+				QCOMPARE(slot.rebuildCount(), 1u);
+			}
+		}
+	}
+
+	otherArray.destroy();
+	otherIndex.destroy();
+}
+
+void TestMeshGLCache::sfKindWithoutDisplayedSFFailsCheck()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	const unsigned allKinds = (1u << KindCount) - 1;
+	const int      sfIndex  = c.grid.cloud->getScalarFieldIndexByName("grid.sf");
+
+	// no displayed SF
+	c.grid.cloud->setCurrentDisplayedScalarField(-1);
+	QVERIFY(!c.grid.cloud->getCurrentDisplayedScalarField());
+	for (ccMeshIndexCache* cache : {c.meshIndex.get(), c.subIndex.get()})
+	{
+		QString warning;
+		QCOMPARE(cache->prepare(h.gl(), Bit(Kind::TrianglesIndexedSF) | Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(!warning.isEmpty());
+		QCOMPARE(KindsWithRebuildCount(*cache, 0), allKinds);
+		QVERIFY(!cache->failed());
+		QCOMPARE(cache->keptTriangleCount(), std::size_t(0));
+	}
+	// the other kinds need no SF
+	QString warning;
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+
+	// a displayed SF shorter than the cloud
+	c.grid.cloud->setCurrentDisplayedScalarField(sfIndex);
+	QVERIFY(c.grid.cloud->getCurrentDisplayedScalarField().get() == c.grid.sf);
+	QVERIFY(c.grid.sf->resizeSafe(c.grid.cloud->size() - 1));
+	QCOMPARE(c.subIndex->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains(c.grid.sub->getName()));
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 0), allKinds);
+	QCOMPARE(c.subIndex->keptTriangleCount(), std::size_t(0));
 }
 
 void TestMeshGLCache::secondShareGroupRebuilds()

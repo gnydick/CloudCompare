@@ -50,6 +50,7 @@ namespace
 ccGLBufferSlot::ccGLBufferSlot()
     : m_shareGroup(nullptr)
     , m_stamps{}
+    , m_empty(false)
     , m_entryCount(0)
     , m_byteCount(0)
     , m_rebuildCount(0)
@@ -62,6 +63,12 @@ ccGLBufferSlot::~ccGLBufferSlot() = default;
 
 bool ccGLBufferSlot::isFresh(const Stamps& stamps, std::size_t entryCount) const
 {
+	if (m_empty)
+	{
+		// no GL buffer: any share group can use it
+		return entryCount == 0 && m_stamps == stamps && CurrentShareGroup() != nullptr;
+	}
+
 	// The pointer test alone is not enough: a new group can get the address of a dead one.
 	// Qt clears the buffer id when its group dies, so isCreated() is then false.
 	return m_buffer.isCreated()
@@ -81,8 +88,16 @@ void ccGLBufferSlot::release()
 	m_buffer.destroy();
 	m_shareGroup = nullptr;
 	m_stamps     = Stamps{};
+	m_empty      = false;
 	m_entryCount = 0;
 	m_byteCount  = 0;
+}
+
+void ccGLBufferSlot::makeEmpty(const Stamps& stamps)
+{
+	release();
+	m_empty = true;
+	finish(0, 0, stamps);
 }
 
 void ccGLBufferSlot::finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps)
