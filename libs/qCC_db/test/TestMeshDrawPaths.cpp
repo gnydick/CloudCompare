@@ -55,12 +55,19 @@ class TestMeshDrawPaths : public QObject
 	Q_OBJECT
 
   private slots:
+	void init();
 	void perFramePathDrawsEachMode_data();
 	void perFramePathDrawsEachMode();
 	void modesGiveDistinctImages();
 	void fallbackMeshDrawsPointsDuringMotion();
 	void bindingsAreZeroAfterPerFrameDraw();
 };
+
+void TestMeshDrawPaths::init()
+{
+	// these tests define the per-frame reference: no mesh draws from its GPU caches
+	ccGenericMesh::SetGLCacheEnabled(false);
+}
 
 void TestMeshDrawPaths::perFramePathDrawsEachMode_data()
 {

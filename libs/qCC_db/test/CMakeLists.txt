@@ -167,3 +167,20 @@ target_link_libraries( TestMeshGLCache
 )
 
 add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
+
+# Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshCachedDraw
+    TestMeshCachedDraw.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )

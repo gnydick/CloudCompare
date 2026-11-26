@@ -20,6 +20,7 @@
 // Local
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccHObjectCaster.h"
+#include "../include/ccMeshGLCache.h"
 #include "../include/ccNormalCompressor.h"
 #include "../include/ccNormalVectors.h"
 #include "../include/ccPolyline.h"
@@ -1536,6 +1537,15 @@ void ccMesh::notifyMeshDataChanged()
 	m_trianglesStamp.touch();
 	m_triNormalsStamp.touch();
 	m_texCoordsStamp.touch();
+}
+
+ccMeshVertexCache* ccMesh::vertexCacheForDraw()
+{
+	if (!m_vertexCache)
+	{
+		m_vertexCache = std::make_unique<ccMeshVertexCache>(*this);
+	}
+	return m_vertexCache.get();
 }
 
 void ccMesh::addTriangle(unsigned i1, unsigned i2, unsigned i3)

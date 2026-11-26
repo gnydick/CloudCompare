@@ -40,8 +40,17 @@ namespace CCCoreLib
 
 class ccColorScale;
 class ccGenericPointCloud;
+class ccMeshIndexCache;
+class ccMeshVertexCache;
 class ccPointCloud;
 class ccScalarField;
+class QOpenGLFunctions_2_1;
+
+namespace ccMeshBufferFill
+{
+	// defined in ccMeshBufferFill.h
+	enum class Layout;
+} // namespace ccMeshBufferFill
 
 //! Generic mesh interface
 class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
@@ -56,7 +65,9 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	ccGenericMesh(QString name = QString(), unsigned uniqueID = ccUniqueIDGenerator::InvalidUniqueID);
 
 	//! Destructor
-	~ccGenericMesh() override = default;
+	/** Defined in the source file: the GPU caches are incomplete types here.
+	 **/
+	~ccGenericMesh() override;
 
 	// inherited methods (ccDrawableObject)
 	void showNormals(bool state) override;
@@ -360,6 +371,27 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		return m_lastDrawPath;
 	}
 
+	//! Sets whether meshes draw from their per-mesh GPU caches (default: false)
+	/** With 'false', every mesh uses the per-frame shader path or the immediate mode, and keeps its L.O.D.
+	    The buffers that exist stay as they are.
+	**/
+	static void SetGLCacheEnabled(bool state);
+
+	//! Returns whether meshes draw from their per-mesh GPU caches
+	static bool IsGLCacheEnabled();
+
+	//! Vertex cache to draw from. Default: nullptr (the mesh uses the per-frame shader path).
+	virtual ccMeshVertexCache* vertexCacheForDraw();
+
+	//! Index cache of this mesh (created on the first call)
+	ccMeshIndexCache& indexCache();
+
+	//! Layout of the vertex buffers that this mesh draws from
+	/** Expanded when (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown()).
+	    It does not depend on entity picking, on the light or on the L.O.D.
+	**/
+	ccMeshBufferFill::Layout cacheLayout() const;
+
 	//! Display flags of one draw of a mesh (for internal use)
 	/** The result of ccGenericMesh::evaluateDisplayFlags.
 	 **/
@@ -469,6 +501,24 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	bool m_forceSunLightOn;
 
   private:
+	//! What one cached draw binds and draws (defined in the source file)
+	struct CachedDraw;
+
+	//! Steps 2 to 5 of the frame order: decides whether this draw uses the GPU caches, and makes its buffers fresh
+	/** It changes no GL state: the buffer bindings are 0 on return.
+	    \param glFunc the GL functions of the current context
+	    \param flags the display flags of the evaluation with no L.O.D.
+	    \param[out] draw the program, the texture and the buffers of the draw (valid when the result is true)
+	    \return false if the mesh must use another path for this frame
+	**/
+	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
+
+	//! Draws from the GPU caches (the program is bound). Leaves both buffer bindings at 0.
+	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw);
+
+	//! Index buffers of this mesh (null until the first call of indexCache)
+	std::unique_ptr<ccMeshIndexCache> m_indexCache;
+
 	//! Whether the mesh has a unique material (i.e. all triangles share the same material)
 	std::optional<bool> m_hasUniqueMaterial;
 

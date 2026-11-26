@@ -466,6 +466,11 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 		return m_texCoordsStamp;
 	}
 
+	//! Returns the vertex cache of this mesh (created on the first call)
+	/** The sub-meshes of this mesh draw from it too.
+	 **/
+	ccMeshVertexCache* vertexCacheForDraw() override;
+
 	//! Returns the number of entries of the per-triangle normal indexes table (0 without a table)
 	/** Read by the mesh buffer fills: the table can be shorter than the mesh.
 	 **/
@@ -596,4 +601,7 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	mutable ccChangeStamp m_trianglesStamp;
 	mutable ccChangeStamp m_triNormalsStamp;
 	mutable ccChangeStamp m_texCoordsStamp;
+
+	//! Vertex attribute buffers of this mesh and of its sub-meshes (null until the first call of vertexCacheForDraw)
+	std::unique_ptr<ccMeshVertexCache> m_vertexCache;
 };

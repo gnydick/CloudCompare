@@ -1,0 +1,889 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// qCC_db
+#include <ccGLBufferSlot.h>
+#include <ccGenericGLDisplay.h>
+#include <ccGenericMesh.h>
+#include <ccLog.h>
+#include <ccMesh.h>
+#include <ccMeshGLCache.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
+
+// Local
+#include "GLTestHarness.h"
+#include "MeshFixtures.h"
+
+// Qt
+#include <QFont>
+#include <QImage>
+#include <QObject>
+#include <QStringList>
+#include <QTest>
+
+// System
+#include <vector>
+
+namespace
+{
+	using DrawPath = ccGenericMesh::DrawPath;
+	using Kind     = ccMeshBufferKind;
+
+	//! Two full chunks of the per-frame path and a ragged last chunk (as in TestMeshDrawPaths)
+	constexpr unsigned TriangleCount = 65536 * 2 + 5;
+
+	//! Smallest fraction of the image that a draw of the whole grid must cover (see TestMeshDrawPaths)
+	constexpr double MinGridFraction = 0.25;
+
+	//! Triangle count above which the context decimates a mesh during camera motion, in the L.O.D. tests
+	constexpr unsigned MinLODTriangleCount = 16;
+
+	//! Start of every warning of the mesh GPU caches
+	const char* CacheWarningStart = "[Mesh GPU cache]";
+
+	//! Counts the warnings of the log
+	class WarningCounter : public ccLog
+	{
+	  public:
+		void logMessage(const Message& message) override
+		{
+			if ((message.level & 7) == LOG_WARNING)
+			{
+				texts << message.text;
+				if (message.text.startsWith(QLatin1String(CacheWarningStart)))
+				{
+					++cacheWarnings;
+				}
+			}
+		}
+
+		//! Number of warnings of the mesh GPU caches
+		int cacheWarnings = 0;
+		//! Text of every warning
+		QStringList texts;
+	};
+
+	//! A display that does nothing (a cloud builds its VBOs only when it has a display)
+	class NullDisplay : public ccGenericGLDisplay
+	{
+	  public:
+		QSize getScreenSize() const override
+		{
+			return QSize(GLTestHarness::ImageSize, GLTestHarness::ImageSize);
+		}
+		void redraw(bool, bool) override
+		{
+		}
+		void toBeRefreshed() override
+		{
+		}
+		void refresh(bool) override
+		{
+		}
+		void invalidateViewport() override
+		{
+		}
+		void deprecate3DLayer() override
+		{
+		}
+		QFont getTextDisplayFont() const override
+		{
+			return QFont();
+		}
+		QFont getLabelDisplayFont() const override
+		{
+			return QFont();
+		}
+		void displayText(QString, int, int, unsigned char, float, const ccColor::Rgba*, const QFont*) override
+		{
+		}
+		void display3DLabel(const QString&, const CCVector3&, const ccColor::Rgba*, const QFont&) override
+		{
+		}
+		void getGLCameraParameters(ccGLCameraParameters&) override
+		{
+		}
+		QPointF toCenteredGLCoordinates(int x, int y) const override
+		{
+			return QPointF(x, y);
+		}
+		QPointF toCornerGLCoordinates(int x, int y) const override
+		{
+			return QPointF(x, y);
+		}
+		const ccViewportParameters& getViewportParameters() const override
+		{
+			return m_viewport;
+		}
+		void setupProjectiveViewport(const ccGLMatrixd&, float, bool, bool, const QPointF&) override
+		{
+		}
+		void aboutToBeRemoved(ccDrawableObject*) override
+		{
+		}
+
+	  private:
+		ccViewportParameters m_viewport;
+	};
+
+	//! Rebuild count of each buffer of the two caches of a mesh, in the order of the kinds
+	std::vector<unsigned> RebuildCounts(ccMesh& mesh)
+	{
+		std::vector<unsigned> counts;
+		ccMeshVertexCache*    vertexCache = mesh.vertexCacheForDraw();
+		for (unsigned k = 0; k < static_cast<unsigned>(Kind::Count); ++k)
+		{
+			const Kind kind = static_cast<Kind>(k);
+			if (k < ccMeshVertexKindCount)
+			{
+				counts.push_back(vertexCache ? vertexCache->slot(kind).rebuildCount() : 0u);
+			}
+			else
+			{
+				counts.push_back(mesh.indexCache().slot(kind).rebuildCount());
+			}
+		}
+		return counts;
+	}
+
+	//! Sum of the rebuild counts
+	unsigned Total(const std::vector<unsigned>& counts)
+	{
+		unsigned total = 0;
+		for (unsigned count : counts)
+		{
+			total += count;
+		}
+		return total;
+	}
+
+	//! Draws the mesh with the GPU caches switched on or off
+	QImage Render(GLTestHarness& h, ccMesh& mesh, bool cacheEnabled)
+	{
+		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		return h.render(mesh);
+	}
+
+	//! Largest vertex number that the triangles of the mesh use
+	bool LargestUsedVertex(ccMesh& mesh, unsigned& maxIndex)
+	{
+		return mesh.indexCache().maxVertexIndex(maxIndex);
+	}
+} // namespace
+
+//! Cached draw of a mesh and the frame order, in an offscreen GL context
+class TestMeshCachedDraw : public QObject
+{
+	Q_OBJECT
+
+  private slots:
+	void init();
+	void cleanup();
+
+	void switchIsOffByDefault();
+	void cachedImageEqualsPerFrameImage_data();
+	void cachedImageEqualsPerFrameImage();
+	void motionFrameEqualsStillFrame();
+	void textureStaysDuringMotion();
+	void wireStaysDuringMotion();
+	void fallbackMeshStillDrawsPoints();
+	void bindingsAreZeroAfterDraw_data();
+	void bindingsAreZeroAfterDraw();
+	void shortColorTableUsesPerFramePath();
+	void shortSFUsesPerFramePath();
+	void unmapFailureDrawsPerFrameThenRetries();
+	void allocationFailureMarksAndWarnsOnce();
+	void failedMeshKeepsLOD();
+	void clientPointerDrawWorksAfterCachedDraw();
+	void cloudVBODrawWorksAfterCachedDraw();
+	void pickingPassRebuildsNothing_data();
+	void pickingPassRebuildsNothing();
+	void layoutToggleBackRebuildsNothing();
+	void switchOffUsesPerFramePath();
+
+  private:
+	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
+	void motionEqualsStill(Mode mode);
+
+	//! Value of the switch before the first test
+	bool m_switchAtStart = ccGenericMesh::IsGLCacheEnabled();
+};
+
+void TestMeshCachedDraw::init()
+{
+	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLBufferTestHooks::failNextAllocation = false;
+	ccGLBufferTestHooks::failNextUnmap      = false;
+}
+
+void TestMeshCachedDraw::cleanup()
+{
+	ccLog::RegisterInstance(nullptr);
+	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLBufferTestHooks::failNextAllocation = false;
+	ccGLBufferTestHooks::failNextUnmap      = false;
+}
+
+void TestMeshCachedDraw::switchIsOffByDefault()
+{
+	// the cached path stays unreachable for the users until the switch default changes
+	QVERIFY(!m_switchAtStart);
+
+	ccGenericMesh::SetGLCacheEnabled(true);
+	QVERIFY(ccGenericMesh::IsGLCacheEnabled());
+	ccGenericMesh::SetGLCacheEnabled(false);
+	QVERIFY(!ccGenericMesh::IsGLCacheEnabled());
+}
+
+void TestMeshCachedDraw::cachedImageEqualsPerFrameImage_data()
+{
+	addModeRows();
+}
+
+void TestMeshCachedDraw::cachedImageEqualsPerFrameImage()
+{
+	QFETCH(Mode, mode);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	grid.mesh->setName(QString()); // no PNG file
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	// the reference has content: two blank images would also be equal
+	const double drawn = GLTestHarness::DrawnFraction(ref);
+	QVERIFY2(drawn > MinGridFraction, qPrintable(QString::number(drawn)));
+	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+
+	// the picking table gives the same color to the same entity on the second pass
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	const QImage img = Render(h, *grid.mesh, true);
+	QVERIFY(!img.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(Total(RebuildCounts(*grid.mesh)) > 0u);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// every pixel, every channel
+	if (img != ref)
+	{
+		int differing = 0;
+		for (int y = 0; y < ref.height(); ++y)
+		{
+			for (int x = 0; x < ref.width(); ++x)
+			{
+				if (img.pixel(x, y) != ref.pixel(x, y))
+				{
+					++differing;
+				}
+			}
+		}
+		qWarning("%s: %d of %d pixels differ", modeName(mode), differing, ref.width() * ref.height());
+	}
+	QVERIFY(img == ref);
+
+	// a second cached frame builds nothing and gives the same image
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	const QImage again = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QVERIFY(again == ref);
+}
+
+void TestMeshCachedDraw::motionEqualsStill(Mode mode)
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	grid.mesh->setName(QString());
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(ctx.decimateMeshOnMove);
+	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
+
+	// the per-frame path decimates this mesh during motion: the test can see a L.O.D.
+	const QImage perFrameStill = Render(h, *grid.mesh, false);
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+	const QImage perFrameMotion = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(perFrameMotion != perFrameStill);
+
+	// the cached path draws the full mesh on both frames
+	ctx.drawingFlags &= ~CC_LOD_ACTIVATED;
+	const QImage stillImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(stillImage == perFrameStill);
+
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+	const QImage motionImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(!motionImage.isNull());
+	QVERIFY(motionImage == stillImage);
+}
+
+void TestMeshCachedDraw::motionFrameEqualsStillFrame()
+{
+	motionEqualsStill(Mode::RGB);
+}
+
+void TestMeshCachedDraw::textureStaysDuringMotion()
+{
+	motionEqualsStill(Mode::Texture);
+}
+
+void TestMeshCachedDraw::wireStaysDuringMotion()
+{
+	motionEqualsStill(Mode::Wire);
+}
+
+void TestMeshCachedDraw::fallbackMeshStillDrawsPoints()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+
+	// a full vertex visibility table sends the mesh to the glBegin path
+	QVERIFY(grid.cloud->resetVisibilityArray());
+	QVERIFY(grid.cloud->getTheVisibilityArray().size() >= grid.cloud->size());
+
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
+
+	const QImage stillImage = Render(h, *grid.mesh, true);
+	QVERIFY(!stillImage.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const double stillDrawn = GLTestHarness::DrawnFraction(stillImage);
+	QVERIFY2(stillDrawn > MinGridFraction, qPrintable(QString::number(stillDrawn)));
+
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	const QImage motionImage = Render(h, *grid.mesh, true);
+	QVERIFY(!motionImage.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const double motionDrawn = GLTestHarness::DrawnFraction(motionImage);
+	QVERIFY2(motionDrawn > 0.0, qPrintable(QString::number(motionDrawn)));
+	QVERIFY2(motionDrawn < stillDrawn, qPrintable(QString::number(motionDrawn)));
+	QVERIFY(motionImage != stillImage);
+
+	// the fallback path is the same with the switch off
+	const QImage motionOff = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	QVERIFY(motionOff == motionImage);
+
+	// no buffer was built for a mesh that never draws from the caches
+	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+}
+
+namespace
+{
+	enum class BindingCase
+	{
+		CachedDraw,
+		ShortColorTable,
+		UnmapFailure,
+		AllocationFailure
+	};
+} // namespace
+
+Q_DECLARE_METATYPE(BindingCase)
+Q_DECLARE_METATYPE(ccGenericMesh::DrawPath)
+
+void TestMeshCachedDraw::bindingsAreZeroAfterDraw_data()
+{
+	QTest::addColumn<BindingCase>("testCase");
+	QTest::addColumn<Mode>("mode");
+	QTest::addColumn<DrawPath>("expectedPath");
+
+	// Wire binds an index buffer and three vertex buffers
+	QTest::newRow("cached draw") << BindingCase::CachedDraw << Mode::Wire << DrawPath::Cached;
+	QTest::newRow("cached draw without index buffer") << BindingCase::CachedDraw << Mode::TriNormals << DrawPath::Cached;
+	QTest::newRow("short color table") << BindingCase::ShortColorTable << Mode::RGB << DrawPath::PerFrameShader;
+	// SF: the scalar field colors are written through a mapped buffer
+	QTest::newRow("injected unmap failure") << BindingCase::UnmapFailure << Mode::SF << DrawPath::PerFrameShader;
+	QTest::newRow("injected allocation failure") << BindingCase::AllocationFailure << Mode::RGB << DrawPath::PerFrameShader;
+}
+
+void TestMeshCachedDraw::bindingsAreZeroAfterDraw()
+{
+	QFETCH(BindingCase, testCase);
+	QFETCH(Mode, mode);
+	QFETCH(DrawPath, expectedPath);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	grid.mesh->setName(QString());
+
+	switch (testCase)
+	{
+	case BindingCase::CachedDraw:
+		break;
+	case BindingCase::ShortColorTable:
+	{
+		// the last vertex has no color, and no triangle uses it (the per-frame path reads no missing color)
+		unsigned maxVertex = 0;
+		QVERIFY(LargestUsedVertex(*grid.mesh, maxVertex));
+		QVERIFY(maxVertex + 1 < grid.cloud->size());
+		grid.cloud->rgbaColors()->resize(grid.cloud->size() - 1);
+		break;
+	}
+	case BindingCase::UnmapFailure:
+		ccGLBufferTestHooks::failNextUnmap = true;
+		break;
+	case BindingCase::AllocationFailure:
+		ccGLBufferTestHooks::failNextAllocation = true;
+		break;
+	}
+
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	const QImage image = Render(h, *grid.mesh, true);
+
+	QVERIFY(!image.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), expectedPath);
+	// the injected failure was used by this draw
+	QVERIFY(!ccGLBufferTestHooks::failNextUnmap);
+	QVERIFY(!ccGLBufferTestHooks::failNextAllocation);
+	QVERIFY(GLTestHarness::DrawnFraction(image) > MinGridFraction);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+}
+
+void TestMeshCachedDraw::shortColorTableUsesPerFramePath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	// the last vertex has no color, and no triangle uses it
+	unsigned maxVertex = 0;
+	QVERIFY(LargestUsedVertex(*grid.mesh, maxVertex));
+	QVERIFY(maxVertex + 1 < grid.cloud->size());
+	grid.cloud->rgbaColors()->resize(grid.cloud->size() - 1);
+	QVERIFY(grid.mesh->hasColors());
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = Render(h, *grid.mesh, true);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+		QVERIFY(image == ref);
+	}
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.join(" | ").contains("color table"), qPrintable(counter.texts.join(" | ")));
+	// a failed check does not set the failed mark
+	QVERIFY(!grid.mesh->vertexCacheForDraw()->failed());
+	QVERIFY(!grid.mesh->indexCache().failed());
+
+	// a full table again: the mesh returns to the cached path
+	QVERIFY(grid.cloud->resizeTheRGBTable());
+	const QImage repaired = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(repaired == ref);
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+}
+
+void TestMeshCachedDraw::shortSFUsesPerFramePath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString());
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	// the last vertex has no scalar value, and no triangle uses it
+	unsigned maxVertex = 0;
+	QVERIFY(LargestUsedVertex(*grid.mesh, maxVertex));
+	QVERIFY(maxVertex + 1 < grid.cloud->size());
+	QVERIFY(grid.sf->resizeSafe(grid.cloud->size() - 1));
+	QVERIFY(grid.sf->size() < grid.cloud->size());
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = Render(h, *grid.mesh, true);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+		QVERIFY(image == ref);
+	}
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.join(" | ").contains("scalar field"), qPrintable(counter.texts.join(" | ")));
+	QCOMPARE(grid.mesh->vertexCacheForDraw()->slot(Kind::IdxSFColor).rebuildCount(), 0u);
+}
+
+void TestMeshCachedDraw::unmapFailureDrawsPerFrameThenRetries()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	// SF: the scalar field colors are written through a mapped buffer
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString());
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	// frame 1: the driver loses the content of a buffer
+	ccGLBufferTestHooks::failNextUnmap = true;
+	const QImage frame1                = Render(h, *grid.mesh, true);
+	QVERIFY(!ccGLBufferTestHooks::failNextUnmap); // the failure was used
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(frame1 == ref);
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+	// no failed mark: the next frame tries again
+	QVERIFY(!grid.mesh->vertexCacheForDraw()->failed());
+	QVERIFY(!grid.mesh->indexCache().failed());
+
+	// frame 2: the build succeeds
+	const QImage frame2 = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(frame2 == ref);
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+}
+
+void TestMeshCachedDraw::allocationFailureMarksAndWarnsOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	ccGLBufferTestHooks::failNextAllocation = true;
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = Render(h, *grid.mesh, true);
+		QVERIFY(!ccGLBufferTestHooks::failNextAllocation); // the failure was used by the first frame
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+		QVERIFY(image == ref);
+		QVERIFY(grid.mesh->vertexCacheForDraw()->failed() || grid.mesh->indexCache().failed());
+	}
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+	// the marked mesh holds no buffer, and the second frame tried no build
+	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+}
+
+void TestMeshCachedDraw::failedMeshKeepsLOD()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
+
+	// still frame: the allocation fails, and the mesh is marked
+	ccGLBufferTestHooks::failNextAllocation = true;
+	const QImage stillImage                 = Render(h, *grid.mesh, true);
+	QVERIFY(!ccGLBufferTestHooks::failNextAllocation);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(grid.mesh->vertexCacheForDraw()->failed() || grid.mesh->indexCache().failed());
+	const double stillDrawn = GLTestHarness::DrawnFraction(stillImage);
+	QVERIFY2(stillDrawn > MinGridFraction, qPrintable(QString::number(stillDrawn)));
+
+	// motion frame: the marked mesh is decimated, as on the per-frame path today
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+	const QImage motionImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(!motionImage.isNull());
+	QVERIFY(motionImage != stillImage);
+	QVERIFY(GLTestHarness::DrawnFraction(motionImage) < stillDrawn);
+
+	// the same frame with the switch off
+	const QImage motionOff = Render(h, *grid.mesh, false);
+	QVERIFY(motionOff == motionImage);
+}
+
+void TestMeshCachedDraw::clientPointerDrawWorksAfterCachedDraw()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// mesh B: wired, on the per-frame path (its draw gives a client pointer to glDrawElements)
+	MeshFixtures::Grid gridB;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridB));
+	QVERIFY(applyMode(*gridB.mesh, h.context(), Mode::Wire));
+	gridB.mesh->setName(QString());
+	const QImage referenceImageOfB = Render(h, *gridB.mesh, false);
+	QCOMPARE(gridB.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(GLTestHarness::DrawnFraction(referenceImageOfB) > MinGridFraction);
+
+	// mesh A: wired, on the cached path (its draw binds an index buffer)
+	MeshFixtures::Grid gridA;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridA));
+	QVERIFY(applyMode(*gridA.mesh, h.context(), Mode::Wire));
+	gridA.mesh->setName(QString());
+	const QImage imageOfA = Render(h, *gridA.mesh, true);
+	QCOMPARE(gridA.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(gridA.mesh->indexCache().slot(Kind::WireIndexed).rebuildCount() == 1u);
+	QVERIFY(imageOfA == referenceImageOfB); // the two meshes have the same data
+
+	// mesh B again, with the switch off
+	const QImage imageOfB = Render(h, *gridB.mesh, false);
+	QCOMPARE(gridB.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(imageOfB == referenceImageOfB);
+
+	// and with the switch on, for a mesh that the caches refuse: the same client pointer draw
+	unsigned maxVertex = 0;
+	QVERIFY(LargestUsedVertex(*gridB.mesh, maxVertex));
+	QVERIFY(maxVertex + 1 < gridB.cloud->size());
+	gridB.cloud->rgbaColors()->resize(gridB.cloud->size() - 1);
+	const QImage imageOfA2 = Render(h, *gridA.mesh, true);
+	QCOMPARE(gridA.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(imageOfA2 == referenceImageOfB);
+	const QImage imageOfB2 = Render(h, *gridB.mesh, true);
+	QCOMPARE(gridB.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(imageOfB2 == referenceImageOfB);
+}
+
+void TestMeshCachedDraw::cloudVBODrawWorksAfterCachedDraw()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// the display outlives the entities
+	NullDisplay display;
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	// the clip plane cuts half of the mesh only: the points of the other half are not hidden by the mesh
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::ClipPlane));
+	grid.mesh->setName(QString());
+
+	// mesh alone
+	const QImage meshOnly = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	// the vertex cloud is visible, with its own display state (the scalar field) and its own VBOs
+	grid.mesh->setDisplay_recursive(&display);
+	ctx.display = &display;
+	QVERIFY(ctx.useVBOs);
+	grid.cloud->setEnabled(true);
+	grid.cloud->setVisible(true);
+	grid.cloud->showSF(true);
+	QCOMPARE(grid.cloud->vboSize(), size_t(0));
+
+	// reference: the mesh on the per-frame path, then the cloud
+	const QImage ref = Render(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(grid.cloud->vboSize() > 0); // the cloud draws from its VBOs
+	QVERIFY(ref != meshOnly);           // the points are in the picture
+
+	// the mesh on the cached path, then the cloud
+	const size_t vboSize = grid.cloud->vboSize();
+	const QImage img     = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(grid.cloud->vboSize(), vboSize);
+	QVERIFY(img == ref);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// a second frame
+	const QImage again = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(again == ref);
+
+	// the cloud frees its VBOs while its context is current
+	h.makeCurrent();
+	grid.cloud->releaseVBOs();
+	QCOMPARE(grid.cloud->vboSize(), size_t(0));
+	ctx.display = nullptr;
+}
+
+void TestMeshCachedDraw::pickingPassRebuildsNothing_data()
+{
+	QTest::addColumn<Mode>("mode");
+	// indexed layout, then expanded layout
+	QTest::newRow("RGB") << Mode::RGB;
+	QTest::newRow("TriNormals") << Mode::TriNormals;
+	QTest::newRow("Texture") << Mode::Texture;
+}
+
+void TestMeshCachedDraw::pickingPassRebuildsNothing()
+{
+	QFETCH(Mode, mode);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	grid.mesh->setName(QString());
+
+	// reference of the picking pass, on the per-frame path
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const QImage pickingRef = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(GLTestHarness::DrawnFraction(pickingRef) > MinGridFraction);
+
+	// normal pass
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	const QImage normalImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const ccMeshBufferFill::Layout layout = grid.mesh->cacheLayout();
+	const std::vector<unsigned>    before = RebuildCounts(*grid.mesh);
+	QVERIFY(Total(before) > 0u);
+
+	// picking pass: the display state of the mesh is the same, the context asks for the picking colors
+	ctx.entityPicking.reset();
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const QImage pickingImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(grid.mesh->cacheLayout() == layout);
+	QCOMPARE(RebuildCounts(*grid.mesh), before);
+	QVERIFY(pickingImage != normalImage);
+	QVERIFY(pickingImage == pickingRef);
+}
+
+void TestMeshCachedDraw::layoutToggleBackRebuildsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::TriNormals));
+	grid.mesh->setName(QString());
+
+	// expanded layout
+	QVERIFY(grid.mesh->triNormsShown());
+	QVERIFY(grid.mesh->cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+	const QImage first = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(grid.mesh->vertexCacheForDraw()->slot(Kind::ExpPosition).rebuildCount(), 1u);
+	QCOMPARE(grid.mesh->vertexCacheForDraw()->slot(Kind::IdxPosition).rebuildCount(), 0u);
+
+	// indexed layout (the vertex normals are shown)
+	grid.mesh->showTriNorms(false);
+	QVERIFY(grid.mesh->cacheLayout() == ccMeshBufferFill::Layout::Indexed);
+	const QImage second = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(grid.mesh->vertexCacheForDraw()->slot(Kind::IdxPosition).rebuildCount(), 1u);
+	QVERIFY(second != first);
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+
+	// back to the expanded layout: its buffers are still there
+	grid.mesh->showTriNorms(true);
+	QVERIFY(grid.mesh->cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+	const QImage third = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QVERIFY(third == first);
+}
+
+void TestMeshCachedDraw::switchOffUsesPerFramePath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const QImage cachedImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	QVERIFY(Total(counts) > 0u);
+
+	// switch off: the per-frame path, and the buffers stay as they are
+	const QImage perFrameImage = Render(h, *grid.mesh, false);
+	QVERIFY(!ccGenericMesh::IsGLCacheEnabled());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QVERIFY(perFrameImage == cachedImage);
+	QVERIFY(GLTestHarness::DrawnFraction(perFrameImage) > MinGridFraction);
+
+	// switch on again: the cached path, with no rebuild
+	const QImage cachedAgain = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QVERIFY(cachedAgain == cachedImage);
+}
+
+QTEST_MAIN(TestMeshCachedDraw)
+#include "TestMeshCachedDraw.moc"

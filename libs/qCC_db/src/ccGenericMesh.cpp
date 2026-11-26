@@ -24,6 +24,7 @@
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericPointCloud.h"
 #include "../include/ccHObjectCaster.h"
+#include "../include/ccMeshGLCache.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
 
@@ -39,8 +40,12 @@
 #include <QPainter>
 
 // System
+#include <algorithm>
+#include <array>
 #include <cassert>
+#include <limits>
 #include <memory>
+#include <new>
 
 #if defined(_OPENMP)
 // OpenMP
@@ -60,6 +65,9 @@ ccGenericMesh::ccGenericMesh(QString name /*=QString()*/, unsigned uniqueID /*=c
 	setVisible(true);
 	lockVisibility(false);
 }
+
+// defined here: the type of the index cache is complete
+ccGenericMesh::~ccGenericMesh() = default;
 
 void ccGenericMesh::showNormals(bool state)
 {
@@ -357,6 +365,305 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	return flags;
 }
 
+// Whether meshes draw from their per-mesh GPU caches
+static bool s_glCacheEnabled = false;
+
+void ccGenericMesh::SetGLCacheEnabled(bool state)
+{
+	s_glCacheEnabled = state;
+}
+
+bool ccGenericMesh::IsGLCacheEnabled()
+{
+	return s_glCacheEnabled;
+}
+
+ccMeshVertexCache* ccGenericMesh::vertexCacheForDraw()
+{
+	return nullptr;
+}
+
+ccMeshIndexCache& ccGenericMesh::indexCache()
+{
+	if (!m_indexCache)
+	{
+		m_indexCache = std::make_unique<ccMeshIndexCache>(*this);
+	}
+	return *m_indexCache;
+}
+
+ccMeshBufferFill::Layout ccGenericMesh::cacheLayout() const
+{
+	const bool expanded = (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown());
+	return expanded ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
+}
+
+//! Attributes of the GLSL program that draws a mesh with the given flags
+static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
+{
+	int attributes = ccGLSL::ATTR_POS_FLAG;
+	if (flags.glParams.showNorms)
+	{
+		attributes |= ccGLSL::ATTR_NOR_FLAG;
+	}
+	if (flags.glParams.showColors || flags.glParams.showSF)
+	{
+		attributes |= ccGLSL::ATTR_COL_FLAG;
+	}
+	if (flags.showTextures)
+	{
+		assert(flags.uniqueMaterial);
+		attributes |= ccGLSL::ATTR_TEX_FLAG;
+	}
+	return attributes;
+}
+
+struct ccGenericMesh::CachedDraw
+{
+	//! GLSL program of the draw (not bound by prepareCachedDraw)
+	QSharedPointer<QOpenGLShaderProgram> prog;
+	//! Normal acceleration texture (null when no normal is shown)
+	QSharedPointer<QOpenGLTexture> lutTex;
+
+	//! One vertex attribute array and its buffer
+	struct Attribute
+	{
+		ccGLBufferSlot* slot       = nullptr;
+		GLuint          location   = 0;
+		GLint           components = 0;
+		GLenum          type       = GL_FLOAT;
+		GLboolean       normalized = GL_FALSE;
+	};
+	//! Position, color, normal, texture coordinate (the first 'attributeCount' entries are used)
+	std::array<Attribute, 4> attributes{};
+	unsigned                 attributeCount = 0;
+
+	//! Index buffer (null: the draw is glDrawArrays)
+	ccGLBufferSlot* indexes = nullptr;
+	//! GL_TRIANGLES or GL_LINES
+	GLenum primitive = GL_TRIANGLES;
+	//! Number of indexes (glDrawElements) or of vertices (glDrawArrays)
+	GLsizei count = 0;
+};
+
+bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw)
+{
+	using Kind = ccMeshBufferKind;
+
+	// step 2 of the frame order: is this mesh a candidate?
+	if (!s_glCacheEnabled || flags.fallBackDisplay)
+	{
+		return false;
+	}
+	assert(!flags.lodEnabled && flags.decimStep == 1);
+
+	ccMeshVertexCache* vertexCache = nullptr;
+	ccMeshIndexCache*  indexes     = nullptr;
+	try
+	{
+		vertexCache = vertexCacheForDraw();
+		if (!vertexCache)
+		{
+			return false;
+		}
+		indexes = &indexCache();
+	}
+	catch (const std::bad_alloc&)
+	{
+		// no memory for a cache object: the mesh still draws on the per-frame path
+		return false;
+	}
+	if (vertexCache->failed() || indexes->failed())
+	{
+		return false;
+	}
+
+	// step 3: the program and the normal acceleration texture (not bound here).
+	// When one is missing, the caller takes today's path choice: it logs and keeps the failure.
+	draw.prog = ccGLSL::BuildDisplayProgram(glFunc, DisplayProgramAttributes(flags));
+	if (!draw.prog)
+	{
+		return false;
+	}
+	const glDrawParams& glParams = flags.glParams;
+	if (glParams.showNorms)
+	{
+		draw.lutTex = ccGLSL::GetNormalLUTTexture(glFunc);
+		if (draw.lutTex.isNull())
+		{
+			return false;
+		}
+	}
+
+	// step 4: the buffers of this draw, from the layout and the flags
+	const bool expanded = (cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+	if (!expanded && (flags.showTriNormals || flags.showTextures))
+	{
+		// the indexed set has no per-triangle data (the layout rule and the flags disagree)
+		assert(false);
+		return false;
+	}
+
+	struct Wanted
+	{
+		Kind      kind;
+		GLuint    location;
+		GLint     components;
+		GLenum    type;
+		GLboolean normalized;
+	};
+	std::array<Wanted, 4> wanted{};
+	unsigned              wantedCount = 0;
+
+	wanted[wantedCount++] = Wanted{expanded ? Kind::ExpPosition : Kind::IdxPosition, ccGLSL::ATTR_POS_ARRAY, 3, GL_FLOAT, GL_FALSE};
+	if (glParams.showSF)
+	{
+		// RGB: the fourth component (alpha) is 1
+		wanted[wantedCount++] = Wanted{expanded ? Kind::ExpSFColor : Kind::IdxSFColor, ccGLSL::ATTR_COL_ARRAY, 3, GL_UNSIGNED_BYTE, GL_TRUE};
+	}
+	else if (glParams.showColors)
+	{
+		wanted[wantedCount++] = Wanted{expanded ? Kind::ExpRGBA : Kind::IdxRGBA, ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE};
+	}
+	if (glParams.showNorms)
+	{
+		// one float per entry: the index of the normal in the LUT texture
+		const Kind normalKind = flags.showTriNormals ? Kind::ExpTriNormal : (expanded ? Kind::ExpVertexNormal : Kind::IdxVertexNormal);
+		wanted[wantedCount++] = Wanted{normalKind, ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE};
+	}
+	if (flags.showTextures)
+	{
+		wanted[wantedCount++] = Wanted{Kind::ExpTexCoord, ccGLSL::ATTR_TEX_ARRAY, 2, GL_FLOAT, GL_FALSE};
+	}
+
+	unsigned vertexBits = 0;
+	for (unsigned i = 0; i < wantedCount; ++i)
+	{
+		vertexBits |= ccMeshBufferBit(wanted[i].kind);
+	}
+
+	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer
+	const bool     hasIndexKind = flags.showWired || !expanded;
+	const Kind     indexKind    = flags.showWired ? (expanded ? Kind::WireExpanded : Kind::WireIndexed) : Kind::TrianglesIndexed;
+	const unsigned indexBits    = hasIndexKind ? ccMeshBufferBit(indexKind) : 0;
+
+	// the index cache first: it checks the vertex numbers that the vertex cache relies on.
+	// Each 'prepare' leaves both buffer bindings at 0, also when it fails.
+	QString                  warning;
+	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, warning);
+	if (!warning.isEmpty())
+	{
+		ccLog::Warning(warning);
+	}
+	if (indexResult != ccMeshCachePrepare::Ready)
+	{
+		return false;
+	}
+	const ccMeshCachePrepare vertexResult = vertexCache->prepare(glFunc, vertexBits, indexes->parentMaxVertex(), warning);
+	if (!warning.isEmpty())
+	{
+		ccLog::Warning(warning);
+	}
+	if (vertexResult != ccMeshCachePrepare::Ready)
+	{
+		return false;
+	}
+
+	// the largest index of the draw must be below the entry count of every vertex buffer
+	std::size_t entryLimit = std::numeric_limits<std::size_t>::max();
+	for (unsigned i = 0; i < wantedCount; ++i)
+	{
+		ccGLBufferSlot& slot = vertexCache->slot(wanted[i].kind);
+		entryLimit           = std::min(entryLimit, slot.entryCount());
+		draw.attributes[i]   = CachedDraw::Attribute{&slot, wanted[i].location, wanted[i].components, wanted[i].type, wanted[i].normalized};
+	}
+	draw.attributeCount = wantedCount;
+
+	const std::size_t expandedCount = 3 * static_cast<std::size_t>(size());
+	if (expanded)
+	{
+		// the draw reads the entries 0 to 3 * size() - 1
+		if (expandedCount > entryLimit)
+		{
+			assert(false);
+			return false;
+		}
+	}
+	else
+	{
+		unsigned maxVertex = 0;
+		if (!indexes->maxVertexIndex(maxVertex) || maxVertex >= entryLimit)
+		{
+			assert(false);
+			return false;
+		}
+	}
+
+	if (hasIndexKind)
+	{
+		draw.indexes   = &indexes->slot(indexKind);
+		draw.primitive = flags.showWired ? GL_LINES : GL_TRIANGLES;
+		// an entry count is never above ccGLBufferSlot::MaxEntryCount
+		draw.count = static_cast<GLsizei>(draw.indexes->entryCount());
+	}
+	else
+	{
+		draw.indexes   = nullptr;
+		draw.primitive = GL_TRIANGLES;
+		draw.count     = static_cast<GLsizei>(expandedCount);
+	}
+
+	// step 5: the mesh is on the cached path for this frame
+	return true;
+}
+
+void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw)
+{
+	// 'prepareCachedDraw' built every buffer in this context: each bind succeeds
+	bool bound = true;
+	for (unsigned i = 0; i < draw.attributeCount; ++i)
+	{
+		const CachedDraw::Attribute& attribute = draw.attributes[i];
+		if (attribute.slot->bind())
+		{
+			glFunc->glEnableVertexAttribArray(attribute.location);
+			glFunc->glVertexAttribPointer(attribute.location, attribute.components, attribute.type, attribute.normalized, 0, nullptr);
+		}
+		else
+		{
+			bound = false;
+		}
+	}
+	if (draw.indexes && !draw.indexes->bind())
+	{
+		bound = false;
+	}
+
+	assert(bound);
+	if (bound)
+	{
+		if (draw.indexes)
+		{
+			glFunc->glDrawElements(draw.primitive, draw.count, GL_UNSIGNED_INT, nullptr);
+		}
+		else
+		{
+			glFunc->glDrawArrays(draw.primitive, 0, draw.count);
+		}
+	}
+
+	for (unsigned i = 0; i < draw.attributeCount; ++i)
+	{
+		glFunc->glDisableVertexAttribArray(draw.attributes[i].location);
+	}
+
+	// the per-frame path and the clouds give client pointers to GL: no buffer stays bound
+	glFunc->glBindBuffer(GL_ARRAY_BUFFER, 0);
+	glFunc->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+	ccGLDrawContext::CatchGLErrors(glFunc->glGetError(), "ccMesh::cached.draw");
+}
+
 void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
 	handleColorRamp(context);
@@ -405,7 +712,22 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	}
 
 	// display flags (L.O.D., wireframe, materials, light, etc.)
-	const DisplayFlags flags = evaluateDisplayFlags(context, *vertices, lodWanted(context));
+	// - a mesh that draws from its GPU caches has no L.O.D.: it keeps the flags of the evaluation with no L.O.D. (A)
+	// - every other mesh keeps the flags of the evaluation with today's L.O.D. (B)
+	// Nothing below changes the choice: the GL state, the program and the textures depend on the kept flags.
+	CachedDraw   cachedDrawData;
+	DisplayFlags chosenFlags;
+	bool         cachedDraw = false;
+	if (s_glCacheEnabled)
+	{
+		chosenFlags = evaluateDisplayFlags(context, *vertices, false);
+		cachedDraw  = prepareCachedDraw(glFunc, chosenFlags, cachedDrawData);
+	}
+	if (!cachedDraw)
+	{
+		chosenFlags = evaluateDisplayFlags(context, *vertices, lodWanted(context));
+	}
+	const DisplayFlags& flags = chosenFlags;
 
 	const glDrawParams&          glParams                    = flags.glParams;
 	const bool                   lodEnabled                  = flags.lodEnabled;
@@ -532,23 +854,16 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	QSharedPointer<QOpenGLTexture> lutTex;
 
 	QSharedPointer<QOpenGLShaderProgram> prog;
-	if (!fallBackDisplay)
+	if (cachedDraw)
+	{
+		// the program and the texture that 'prepareCachedDraw' got for these flags (no per-frame VBO is needed)
+		prog   = cachedDrawData.prog;
+		lutTex = cachedDrawData.lutTex;
+	}
+	else if (!fallBackDisplay)
 	{
 		// get the right GLSL program
-		int attributes = ccGLSL::ATTR_POS_FLAG;
-		if (glParams.showNorms)
-		{
-			attributes |= ccGLSL::ATTR_NOR_FLAG;
-		}
-		if (glParams.showColors || glParams.showSF)
-		{
-			attributes |= ccGLSL::ATTR_COL_FLAG;
-		}
-		if (showTextures)
-		{
-			assert(uniqueMaterial);
-			attributes |= ccGLSL::ATTR_TEX_FLAG;
-		}
+		const int attributes = DisplayProgramAttributes(flags);
 
 		prog = ccGLSL::BuildDisplayProgram(glFunc, attributes);
 
@@ -602,7 +917,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	}
 
 	// the path of this draw (a record only: it changes no draw behaviour)
-	m_lastDrawPath = prog ? DrawPath::PerFrameShader : DrawPath::Fallback;
+	m_lastDrawPath = cachedDraw ? DrawPath::Cached : (prog ? DrawPath::PerFrameShader : DrawPath::Fallback);
 
 	if (prog)
 	{
@@ -644,8 +959,14 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			ccGLSL::SetLUTTextureUniforms(glFunc, prog.data(), lutTex.data(), 1);
 		}
 
+		// a mesh on the cached path draws from its GPU buffers, and skips the chunk loop
+		if (cachedDraw)
+		{
+			DrawFromCaches(glFunc, cachedDrawData);
+		}
+
 		// we can scan and process each chunk separately in an optimized way
-		size_t chunkCount = ccChunk::Count(size());
+		size_t chunkCount = cachedDraw ? 0 : ccChunk::Count(size());
 		for (size_t k = 0; k < chunkCount; ++k)
 		{
 			const size_t chunkSize  = ccChunk::Size(k, size());
