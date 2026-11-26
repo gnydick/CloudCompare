@@ -335,6 +335,7 @@ function( _InstallRuntimeDllsNow )
 
 	_RuntimeDllPlan(
 		DEST_FOLDER "${dest}"
+		DIRECTORIES ${RUNTIME_DLLS_DIRECTORIES}
 		RESOLVED ${resolved}
 		MISSING ${missing}
 		COPY_VAR copy
@@ -346,9 +347,9 @@ function( _InstallRuntimeDllsNow )
 	endforeach()
 
 	# _RuntimeDllPlan lists only absent or changed DLLs, so each copy is a real one
-	foreach( path ${copy} )
-		get_filename_component( name "${path}" NAME )
-		file( COPY_FILE "${path}" "${dest}/${name}" )
+	foreach( entry ${copy} )
+		string( REGEX MATCH "^([^|]+)\\|(.+)$" pair "${entry}" )
+		file( COPY_FILE "${CMAKE_MATCH_1}" "${CMAKE_MATCH_2}" )
 	endforeach()
 endfunction()
 
@@ -357,18 +358,22 @@ endfunction()
 #
 # Arguments:
 #	DEST_FOLDER The absolute install folder of the executable.
+#	DIRECTORIES The folders that hold the third-party DLLs (CC_RUNTIME_DLL_DIRS), in search order.
 #	RESOLVED The paths of the resolved DLLs, in any order, with repeats.
 #	MISSING One "<DLL name>|<path of the file that needs it>" entry per unresolved DLL.
-#	COPY_VAR Receives the paths to copy into DEST_FOLDER: one per DLL name; none under the
-#		system folder; none resolved inside DEST_FOLDER or DEST_FOLDER/plugins (part of the
-#		install); none whose content equals DEST_FOLDER/<name>.
+#	COPY_VAR Receives one "<source>|<target>" entry per target file whose content differs from
+#		its source, or that does not exist:
+#		- a path outside the install: source = that path, target = DEST_FOLDER/<name>;
+#		- a path inside DEST_FOLDER or DEST_FOLDER/plugins with a twin in DIRECTORIES:
+#		  source = the first twin, target = that path;
+#		- nothing for a path under the system folder, or inside the install without a twin.
 #	REPORT_VAR Receives the report lines: one per missing entry, then the copied count.
 function( _RuntimeDllPlan )
 	cmake_parse_arguments(
 			PLAN
 			""
 			"DEST_FOLDER;COPY_VAR;REPORT_VAR"
-			"RESOLVED;MISSING"
+			"DIRECTORIES;RESOLVED;MISSING"
 			${ARGN}
 	)
 
@@ -385,35 +390,51 @@ function( _RuntimeDllPlan )
 			continue()
 		endif()
 
-		# Resolved inside the install: already part of it
+		get_filename_component( name "${path}" NAME )
 		get_filename_component( folder "${path}" DIRECTORY )
 		file( TO_CMAKE_PATH "${folder}" folder )
 		string( TOLOWER "${folder}" folder )
+
 		if( folder STREQUAL dest_key OR folder STREQUAL "${dest_key}/plugins" )
-			continue()
+			# Resolved inside the install: refreshed from its twin, the first same-named file
+			# in DIRECTORIES. No twin: it belongs to the install (CC libraries, plugins, Qt,
+			# copy_files outputs) and is not touched.
+			set( source "" )
+			foreach( directory ${PLAN_DIRECTORIES} )
+				if( EXISTS "${directory}/${name}" )
+					set( source "${directory}/${name}" )
+					break()
+				endif()
+			endforeach()
+			if( source STREQUAL "" )
+				continue()
+			endif()
+			set( target "${path}" )
+		else()
+			set( source "${path}" )
+			set( target "${PLAN_DEST_FOLDER}/${name}" )
 		endif()
 
-		get_filename_component( name "${path}" NAME )
-		string( TOLOWER "${name}" key )
+		file( TO_CMAKE_PATH "${target}" key )
+		string( TOLOWER "${key}" key )
 		if( key IN_LIST seen )
 			continue()
 		endif()
 		list( APPEND seen "${key}" )
 
-		# Same content next to the exe: nothing to copy
-		set( installed "${PLAN_DEST_FOLDER}/${name}" )
-		if( EXISTS "${installed}" )
-			file( SIZE "${path}" source_size )
-			file( SIZE "${installed}" installed_size )
-			if( source_size EQUAL installed_size )
-				file( SHA256 "${path}" source_hash )
-				file( SHA256 "${installed}" installed_hash )
-				if( source_hash STREQUAL installed_hash )
+		# Same content at the target: nothing to copy
+		if( EXISTS "${target}" )
+			file( SIZE "${source}" source_size )
+			file( SIZE "${target}" target_size )
+			if( source_size EQUAL target_size )
+				file( SHA256 "${source}" source_hash )
+				file( SHA256 "${target}" target_hash )
+				if( source_hash STREQUAL target_hash )
 					continue()
 				endif()
 			endif()
 		endif()
-		list( APPEND copy "${path}" )
+		list( APPEND copy "${source}|${target}" )
 	endforeach()
 
 	set( report "" )
