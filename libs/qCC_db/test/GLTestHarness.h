@@ -105,6 +105,37 @@ class GLTestHarness
 	CC_DRAW_CONTEXT                           m_drawContext;
 };
 
+//! Two harnesses, for the tests of GL objects that change context or outlive one
+/** Shared setup of the share-group tests and of the tests that delete with no context.
+    Both harnesses are on the heap, so a test can destroy one before the objects it built
+    ('first.reset()'). The second one is destroyed first.
+    Sharing::NotShared with a live first harness is only for tests that do not draw:
+    a draw creates process statics of qCC_db in one share group (see GLTestHarness).
+    A test that draws destroys the first harness before it creates a not-shared second one.
+**/
+struct GLTestHarnessPair
+{
+	//! Whether the second context shares its GL objects with the first one
+	enum class Sharing
+	{
+		Shared,
+		NotShared
+	};
+
+	std::unique_ptr<GLTestHarness> first;
+	std::unique_ptr<GLTestHarness> second;
+
+	//! Creates the first harness. Its context is current on return.
+	/** \return false when GLTestHarness::create fails (the caller skips: CC_GL_SKIP)
+	 **/
+	bool createFirst();
+
+	//! Creates the second harness. Its context is current on return.
+	/** \return false when GLTestHarness::create fails, or with Sharing::Shared and no first harness
+	 **/
+	bool createSecond(Sharing sharing);
+};
+
 //! Skips a GL test when no GL context exists
 /** Fails the test instead when the environment variable CC_TEST_REQUIRE_GL is "1".
     Use: if (!h.create()) CC_GL_SKIP();

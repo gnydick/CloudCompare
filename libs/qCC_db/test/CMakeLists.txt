@@ -150,3 +150,20 @@ target_link_libraries( TestMeshDisplayFlags
 )
 
 add_test( NAME TestMeshDisplayFlags COMMAND TestMeshDisplayFlags )
+
+# GL buffer slot, vertex cache and index cache of a mesh (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshGLCache
+    TestMeshGLCache.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshGLCache PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshGLCache
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )

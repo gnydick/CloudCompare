@@ -30,6 +30,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPointCloud.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPrimitive.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccGLSLHelper.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGriddedTools.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccHObject.cpp
@@ -43,6 +44,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.cpp

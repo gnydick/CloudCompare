@@ -230,6 +230,38 @@ QOpenGLFunctions_2_1* GLTestHarness::gl()
 	return m_gl;
 }
 
+bool GLTestHarnessPair::createFirst()
+{
+	first = std::make_unique<GLTestHarness>();
+	if (!first->create())
+	{
+		first.reset();
+		return false;
+	}
+	return true;
+}
+
+bool GLTestHarnessPair::createSecond(Sharing sharing)
+{
+	QOpenGLContext* shareWith = nullptr;
+	if (sharing == Sharing::Shared)
+	{
+		shareWith = first ? first->context().qGLContext : nullptr;
+		if (!shareWith)
+		{
+			return false;
+		}
+	}
+
+	second = std::make_unique<GLTestHarness>();
+	if (!second->create(shareWith))
+	{
+		second.reset();
+		return false;
+	}
+	return true;
+}
+
 QImage GLTestHarness::BlankImage()
 {
 	QImage image(ImageSize, ImageSize, QImage::Format_RGBA8888);

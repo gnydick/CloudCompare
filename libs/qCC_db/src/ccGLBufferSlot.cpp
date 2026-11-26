@@ -1,0 +1,225 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// #          COPYRIGHT: EDF R&D / TELECOM ParisTech (ENST-TSI)             #
+// #                                                                        #
+// ##########################################################################
+
+#include "../include/ccGLBufferSlot.h"
+
+// Qt
+#include <QOpenGLContext>
+#include <QOpenGLFunctions_2_1>
+
+// System
+#include <cassert>
+
+bool ccGLBufferTestHooks::failNextAllocation = false;
+bool ccGLBufferTestHooks::failNextUnmap      = false;
+
+namespace
+{
+	//! Share group of the current context (nullptr with no current context)
+	const QOpenGLContextGroup* CurrentShareGroup()
+	{
+		const QOpenGLContext* context = QOpenGLContext::currentContext();
+		return context ? context->shareGroup() : nullptr;
+	}
+
+	//! Drops the GL errors that older calls left, so the next glGetError speaks for the next call
+	void DropPendingErrors(QOpenGLFunctions_2_1* gl)
+	{
+		// bounded: a lost context returns an error on every call
+		for (int i = 0; i < 16 && gl->glGetError() != GL_NO_ERROR; ++i)
+		{
+		}
+	}
+} // namespace
+
+ccGLBufferSlot::ccGLBufferSlot()
+    : m_shareGroup(nullptr)
+    , m_stamps{}
+    , m_entryCount(0)
+    , m_byteCount(0)
+    , m_rebuildCount(0)
+{
+}
+
+// The QOpenGLBuffer member frees the GL buffer: at once in its own context, queued in its
+// share group otherwise, and not at all when the group is already gone.
+ccGLBufferSlot::~ccGLBufferSlot() = default;
+
+bool ccGLBufferSlot::isFresh(const Stamps& stamps, std::size_t entryCount) const
+{
+	// The pointer test alone is not enough: a new group can get the address of a dead one.
+	// Qt clears the buffer id when its group dies, so isCreated() is then false.
+	return m_buffer.isCreated()
+	       && m_shareGroup != nullptr
+	       && m_shareGroup == CurrentShareGroup()
+	       && m_entryCount == entryCount
+	       && m_stamps == stamps;
+}
+
+bool ccGLBufferSlot::bind()
+{
+	return m_buffer.isCreated() && m_buffer.bind();
+}
+
+void ccGLBufferSlot::release()
+{
+	m_buffer.destroy();
+	m_shareGroup = nullptr;
+	m_stamps     = Stamps{};
+	m_entryCount = 0;
+	m_byteCount  = 0;
+}
+
+void ccGLBufferSlot::finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps)
+{
+	m_stamps     = stamps;
+	m_entryCount = entryCount;
+	m_byteCount  = byteCount;
+	++m_rebuildCount;
+}
+
+ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount)
+{
+	const QOpenGLContextGroup* group = CurrentShareGroup();
+	assert(gl && group);
+
+	bool refused = (!gl || !group || entryCount > MaxEntryCount);
+	if (ccGLBufferTestHooks::failNextAllocation)
+	{
+		ccGLBufferTestHooks::failNextAllocation = false;
+		refused                                 = true;
+	}
+	if (refused)
+	{
+		release();
+		return Result::AllocationFailed;
+	}
+
+	// a buffer of another share group (or of the other type) cannot be used here
+	if (!m_buffer.isCreated() || m_shareGroup != group || m_buffer.type() != type)
+	{
+		release();
+		m_buffer = QOpenGLBuffer(type);
+		if (!m_buffer.create())
+		{
+			release();
+			return Result::AllocationFailed;
+		}
+		m_shareGroup = group;
+	}
+
+	// the content is not valid until the build ends
+	m_stamps     = Stamps{};
+	m_entryCount = 0;
+	m_byteCount  = 0;
+
+	const GLenum target = static_cast<GLenum>(type);
+	if (!m_buffer.bind())
+	{
+		release();
+		return Result::AllocationFailed;
+	}
+
+	// QOpenGLBuffer::allocate takes an int: the size goes through glBufferData (GLsizeiptr)
+	DropPendingErrors(gl);
+	gl->glBufferData(target, static_cast<GLsizeiptr>(byteCount), nullptr, usage);
+	if (gl->glGetError() != GL_NO_ERROR)
+	{
+		// GL_OUT_OF_MEMORY, or a size that the implementation refuses
+		gl->glBindBuffer(target, 0);
+		release();
+		return Result::AllocationFailed;
+	}
+
+	return Result::Ok;
+}
+
+ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
+                                              QOpenGLBuffer::Type   type,
+                                              GLenum                usage,
+                                              const void*           src,
+                                              std::size_t           byteCount,
+                                              std::size_t           entryCount,
+                                              const Stamps&         stamps)
+{
+	const Result result = allocate(gl, type, usage, byteCount, entryCount);
+	if (result != Result::Ok)
+	{
+		return result;
+	}
+
+	const GLenum target = static_cast<GLenum>(type);
+	if (byteCount != 0 && src)
+	{
+		gl->glBufferSubData(target, 0, static_cast<GLsizeiptr>(byteCount), src);
+	}
+	gl->glBindBuffer(target, 0);
+
+	finish(byteCount, entryCount, stamps);
+	return Result::Ok;
+}
+
+ccGLBufferSlot::Result ccGLBufferSlot::rebuild(QOpenGLFunctions_2_1*             gl,
+                                               QOpenGLBuffer::Type               type,
+                                               GLenum                            usage,
+                                               std::size_t                       byteCount,
+                                               std::size_t                       entryCount,
+                                               const Stamps&                     stamps,
+                                               const std::function<void(void*)>& fill)
+{
+	const Result result = allocate(gl, type, usage, byteCount, entryCount);
+	if (result != Result::Ok)
+	{
+		return result;
+	}
+
+	const GLenum target   = static_cast<GLenum>(type);
+	bool         unmapped = true;
+	if (byteCount != 0)
+	{
+		void* mapped = gl->glMapBuffer(target, GL_WRITE_ONLY);
+		if (!mapped)
+		{
+			// the implementation found no memory for the mapping
+			gl->glBindBuffer(target, 0);
+			release();
+			return Result::AllocationFailed;
+		}
+		if (fill)
+		{
+			fill(mapped);
+		}
+		unmapped = (gl->glUnmapBuffer(target) != GL_FALSE);
+	}
+	if (ccGLBufferTestHooks::failNextUnmap)
+	{
+		ccGLBufferTestHooks::failNextUnmap = false;
+		unmapped                           = false;
+	}
+	gl->glBindBuffer(target, 0);
+
+	if (!unmapped)
+	{
+		// the content of the buffer is undefined
+		release();
+		return Result::UnmapFailed;
+	}
+
+	finish(byteCount, entryCount, stamps);
+	return Result::Ok;
+}

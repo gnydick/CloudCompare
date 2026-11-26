@@ -41,6 +41,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericMesh.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericPointCloud.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericPrimitive.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawContext.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrix.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrixTpl.h
@@ -60,6 +61,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMesh.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.h
+		${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.h

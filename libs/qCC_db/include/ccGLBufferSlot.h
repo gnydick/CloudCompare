@@ -1,0 +1,155 @@
+#pragma once
+
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// #          COPYRIGHT: EDF R&D / TELECOM ParisTech (ENST-TSI)             #
+// #                                                                        #
+// ##########################################################################
+
+// Local
+#include "qCC_db.h"
+
+// Qt
+#include <QOpenGLBuffer>
+
+// System
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+
+class QOpenGLContextGroup;
+class QOpenGLFunctions_2_1;
+
+//! One cached GL buffer. Generic: it knows nothing about meshes.
+/** The slot keeps, with the buffer: the change stamp values of the sources it was built from,
+    its entry count, its byte count, and the GL share group of the context that built it.
+    A caller asks isFresh() before a draw, and builds the buffer again when the answer is false.
+
+    The GL buffer is freed only through its QOpenGLBuffer. The destructor and release()
+    need no current context, and never make one current.
+    upload(), rebuild() and bind() need a current context, on the calling thread.
+**/
+class QCC_DB_LIB_API ccGLBufferSlot
+{
+  public:
+	//! Change stamp values of the sources of the buffer (unused entries are 0)
+	using Stamps = std::array<std::uint64_t, 4>;
+
+	//! Largest entry count of a buffer: one draw call takes a signed 32-bit count
+	static constexpr std::size_t MaxEntryCount = 2147483647;
+
+	ccGLBufferSlot();
+	~ccGLBufferSlot();
+
+	ccGLBufferSlot(const ccGLBufferSlot&)            = delete;
+	ccGLBufferSlot& operator=(const ccGLBufferSlot&) = delete;
+
+	//! True when the buffer exists in the current share group, isCreated() is true,
+	//! and the stored stamps and entry count equal the arguments.
+	/** False with no current context.
+	 **/
+	bool isFresh(const Stamps& stamps, std::size_t entryCount) const;
+
+	//! Result of upload() and rebuild()
+	enum class Result
+	{
+		Ok,
+		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more than MaxEntryCount entries
+		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
+	};
+
+	//! Sizes the buffer with glBufferData, then copies src with glBufferSubData. Leaves the binding at 0.
+	/** On a failure the buffer is released.
+	    \param gl the GL functions of the current context
+	    \param type vertex buffer or index buffer
+	    \param usage GL usage hint (GL_STATIC_DRAW, GL_DYNAMIC_DRAW...)
+	    \param src byteCount bytes (not read if byteCount is 0)
+	    \param byteCount size of the buffer
+	    \param entryCount number of entries (kept for isFresh and entryCount)
+	    \param stamps values kept for isFresh
+	**/
+	Result upload(QOpenGLFunctions_2_1* gl,
+	              QOpenGLBuffer::Type   type,
+	              GLenum                usage,
+	              const void*           src,
+	              std::size_t           byteCount,
+	              std::size_t           entryCount,
+	              const Stamps&         stamps);
+
+	//! Sizes the buffer, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
+	/** On a failure the buffer is released.
+	    'fill' runs on the calling thread and must write every byte. It is not called if byteCount is 0.
+	    It can hand the memory to worker threads, if it waits for them. It must not call GL.
+	**/
+	Result rebuild(QOpenGLFunctions_2_1*             gl,
+	               QOpenGLBuffer::Type               type,
+	               GLenum                            usage,
+	               std::size_t                       byteCount,
+	               std::size_t                       entryCount,
+	               const Stamps&                     stamps,
+	               const std::function<void(void*)>& fill);
+
+	//! Binds the buffer (the caller resets the binding)
+	/** \return false if the buffer does not exist
+	 **/
+	bool bind();
+
+	//! Destroys the QOpenGLBuffer; safe with no current context
+	/** The rebuild count stays.
+	 **/
+	void release();
+
+	//! Number of entries of the buffer (0 if it does not exist)
+	inline std::size_t entryCount() const
+	{
+		return m_entryCount;
+	}
+
+	//! Size of the buffer in bytes (own count; never QOpenGLBuffer::size())
+	inline std::size_t byteCount() const
+	{
+		return m_byteCount;
+	}
+
+	//! Number of upload() and rebuild() calls that returned Ok
+	inline unsigned rebuildCount() const
+	{
+		return m_rebuildCount;
+	}
+
+  private:
+	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
+	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
+	//! Stores the description of a finished build
+	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);
+
+	QOpenGLBuffer m_buffer;
+	//! Share group of the context that created the buffer (compared, never dereferenced)
+	const QOpenGLContextGroup* m_shareGroup;
+	Stamps                     m_stamps;
+	std::size_t                m_entryCount;
+	std::size_t                m_byteCount;
+	unsigned                   m_rebuildCount;
+};
+
+//! Failure injection for the tests of ccGLBufferSlot (GL thread only)
+struct QCC_DB_LIB_API ccGLBufferTestHooks
+{
+	//! The next upload() or rebuild() returns AllocationFailed, then the flag resets
+	static bool failNextAllocation;
+	//! The next rebuild() returns UnmapFailed, then the flag resets
+	static bool failNextUnmap;
+};

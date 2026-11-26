@@ -1,0 +1,1166 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// qCC_db
+#include <ccColorScale.h>
+#include <ccGLBufferSlot.h>
+#include <ccMesh.h>
+#include <ccMeshBufferFill.h>
+#include <ccMeshGLCache.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
+#include <ccSubMesh.h>
+
+// Local
+#include "GLTestHarness.h"
+#include "MeshFixtures.h"
+
+// Qt
+#include <QObject>
+#include <QOpenGLBuffer>
+#include <QOpenGLContext>
+#include <QTest>
+
+// System
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace
+{
+	using Kind = ccMeshBufferKind;
+
+	//! Three full rows of the grid and a ragged last one
+	constexpr unsigned TriangleCount = MeshFixtures::GridWidth * 2 * 3 + 5;
+
+	constexpr unsigned KindCount = static_cast<unsigned>(Kind::Count);
+
+	unsigned Bit(Kind kind)
+	{
+		return ccMeshBufferBit(kind);
+	}
+
+	const unsigned IndexedVertexKinds  = Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA) | Bit(Kind::IdxSFColor) | Bit(Kind::IdxVertexNormal);
+	const unsigned ExpandedVertexKinds = Bit(Kind::ExpPosition) | Bit(Kind::ExpRGBA) | Bit(Kind::ExpSFColor) | Bit(Kind::ExpVertexNormal) | Bit(Kind::ExpTriNormal) | Bit(Kind::ExpTexCoord);
+	const unsigned AllVertexKinds      = IndexedVertexKinds | ExpandedVertexKinds;
+	//! A ccMesh draws its expanded triangles with glDrawArrays: it has no TrianglesExpanded buffer
+	const unsigned MeshIndexKinds = Bit(Kind::TrianglesIndexed) | Bit(Kind::WireIndexed) | Bit(Kind::WireExpanded);
+	const unsigned SubIndexKinds  = MeshIndexKinds | Bit(Kind::TrianglesExpanded);
+
+	//! Size of one entry of each kind of buffer (bytes)
+	std::size_t BytesPerEntry(Kind kind)
+	{
+		switch (kind)
+		{
+		case Kind::IdxPosition:
+		case Kind::ExpPosition:
+			return 12;
+		case Kind::IdxSFColor:
+		case Kind::ExpSFColor:
+			return 3;
+		case Kind::ExpTexCoord:
+			return 8;
+		default:
+			return 4;
+		}
+	}
+
+	//! A grid with the three cache objects of a mesh and its sub-mesh
+	/** The caches are on the heap, so a test can destroy them at a chosen time.
+	    Members are destroyed in reverse order: the caches before the meshes.
+	**/
+	struct Caches
+	{
+		MeshFixtures::Grid                 grid;
+		std::unique_ptr<ccMeshVertexCache> vertex;
+		std::unique_ptr<ccMeshIndexCache>  meshIndex;
+		std::unique_ptr<ccMeshIndexCache>  subIndex;
+		//! Index of a second scalar field (not the displayed one)
+		int otherSF = -1;
+
+		bool make()
+		{
+			if (!MeshFixtures::MakeGrid(TriangleCount, grid))
+			{
+				return false;
+			}
+			// a second scalar field (the cloud touches every stamp when it gets one, so it is added first)
+			grid.sub->setName("grid.sub");
+			otherSF = grid.cloud->addScalarField("grid.sf2");
+			if (otherSF < 0)
+			{
+				return false;
+			}
+			const int firstSF = grid.cloud->getScalarFieldIndexByName("grid.sf");
+			grid.cloud->setCurrentDisplayedScalarField(firstSF);
+			if (grid.cloud->getCurrentDisplayedScalarField().get() != grid.sf || otherSF == firstSF)
+			{
+				return false;
+			}
+			// room for one more vertex: 'reserve' touches the stamps of the cloud, so it runs before any build
+			if (!grid.cloud->reserve(grid.cloud->size() + 1))
+			{
+				return false;
+			}
+			vertex    = std::make_unique<ccMeshVertexCache>(*grid.mesh);
+			meshIndex = std::make_unique<ccMeshIndexCache>(*grid.mesh);
+			subIndex  = std::make_unique<ccMeshIndexCache>(*grid.sub);
+			return true;
+		}
+
+		//! Prepares the vertex cache as a draw does: with the largest vertex number of the parent's index cache
+		ccMeshCachePrepare prepareVertex(QOpenGLFunctions_2_1* gl, unsigned kinds, QString& warning)
+		{
+			return vertex->prepare(gl, kinds, meshIndex->parentMaxVertex(), warning);
+		}
+
+		//! Prepares every buffer of the three caches
+		bool prepareAll(QOpenGLFunctions_2_1* gl)
+		{
+			QString warning;
+			return prepareVertex(gl, AllVertexKinds, warning) == ccMeshCachePrepare::Ready
+			       && meshIndex->prepare(gl, MeshIndexKinds, warning) == ccMeshCachePrepare::Ready
+			       && subIndex->prepare(gl, SubIndexKinds, warning) == ccMeshCachePrepare::Ready
+			       && warning.isEmpty();
+		}
+	};
+
+	//! Mask of the kinds whose slot has this rebuild count
+	template <class Cache>
+	unsigned KindsWithRebuildCount(Cache& cache, unsigned count)
+	{
+		unsigned mask = 0;
+		for (unsigned k = 0; k < KindCount; ++k)
+		{
+			if (cache.slot(static_cast<Kind>(k)).rebuildCount() == count)
+			{
+				mask |= 1u << k;
+			}
+		}
+		return mask;
+	}
+
+	//! Reads the content of a built slot
+	std::vector<unsigned char> ReadBack(GLTestHarness& h, ccGLBufferSlot& slot, GLenum target)
+	{
+		std::vector<unsigned char> bytes(slot.byteCount());
+		if (!bytes.empty() && slot.bind())
+		{
+			h.gl()->glGetBufferSubData(target, 0, static_cast<GLsizeiptr>(bytes.size()), bytes.data());
+		}
+		else
+		{
+			bytes.clear();
+		}
+		h.gl()->glBindBuffer(target, 0);
+		return bytes;
+	}
+
+	//! Size of a GL buffer, as the GL implementation reports it
+	GLint BufferSize(GLTestHarness& h, ccGLBufferSlot& slot, GLenum target)
+	{
+		GLint size = -1;
+		if (slot.bind())
+		{
+			h.gl()->glGetBufferParameteriv(target, GL_BUFFER_SIZE, &size);
+		}
+		h.gl()->glBindBuffer(target, 0);
+		return size;
+	}
+
+	template <class T>
+	bool SameBytes(const std::vector<unsigned char>& bytes, const T* expected, std::size_t count)
+	{
+		return bytes.size() == count * sizeof(T) && count != 0 && std::memcmp(bytes.data(), expected, bytes.size()) == 0;
+	}
+
+	//! Changes of the sources (one per row of changeRebuildsOnlyDependents)
+	enum class Change
+	{
+		Points,
+		Colors,
+		Normals,
+		SFDisplayRange,
+		ColorScale,
+		DisplayedSF,
+		TriNormalIndexes,
+		TexCoordIndexes,
+		SwapTriangles,
+		SubMeshTriangle,
+		CloudGrowsWithNoNotice
+	};
+
+	bool Apply(Change change, Caches& c)
+	{
+		MeshFixtures::Grid& grid = c.grid;
+		switch (change)
+		{
+		case Change::Points:
+			grid.cloud->pointsHaveChanged();
+			return true;
+		case Change::Colors:
+			grid.cloud->colorsHaveChanged();
+			return true;
+		case Change::Normals:
+			grid.cloud->normalsHaveChanged();
+			return true;
+		case Change::SFDisplayRange:
+			grid.sf->setMinDisplayed(grid.sf->displayRange().start() + 1);
+			return true;
+		case Change::ColorScale:
+			if (!grid.sf->getColorScale())
+			{
+				return false;
+			}
+			grid.sf->getColorScale()->update();
+			return true;
+		case Change::DisplayedSF:
+			grid.cloud->setCurrentDisplayedScalarField(c.otherSF);
+			return grid.cloud->getCurrentDisplayedScalarField().get() != grid.sf
+			       && grid.cloud->getCurrentDisplayedScalarField().get() != nullptr;
+		case Change::TriNormalIndexes:
+			grid.mesh->setTriangleNormalIndexes(0, 3, 2, 1);
+			return true;
+		case Change::TexCoordIndexes:
+			grid.mesh->setTriangleTexCoordIndexes(0, 3, 2, 1);
+			return true;
+		case Change::SwapTriangles:
+			grid.mesh->swapTriangles(0, 1);
+			return true;
+		case Change::SubMeshTriangle:
+			grid.sub->setTriangleIndex(0, 1);
+			return true;
+		case Change::CloudGrowsWithNoNotice:
+		{
+			// one more vertex in each per-vertex array, written with no call that touches a stamp
+			const unsigned oldSize = grid.cloud->size();
+			if (grid.cloud->capacity() <= oldSize || grid.cloud->rgbaColors()->capacity() <= oldSize || grid.cloud->normals()->capacity() <= oldSize)
+			{
+				// Caches::make reserved the room
+				return false;
+			}
+			grid.cloud->addPoint(CCVector3(1, 2, 3));
+			grid.cloud->rgbaColors()->emplace_back(ccColor::Rgba(1, 2, 3, 4));
+			grid.cloud->normals()->emplace_back(static_cast<CompressedNormType>(5));
+			for (unsigned i = 0; i < grid.cloud->getNumberOfScalarFields(); ++i)
+			{
+				if (!grid.cloud->getScalarField(static_cast<int>(i))->resizeSafe(oldSize + 1, true, 7.0f))
+				{
+					return false;
+				}
+			}
+			return grid.cloud->size() == oldSize + 1;
+		}
+		}
+		return false;
+	}
+
+	//! Results of 'prepare' that a row of bindingsAreZeroAfterPrepare asks for
+	enum class Outcome
+	{
+		Ready,
+		SourceCheckFailed,
+		RebuildFailed,
+		Marked
+	};
+} // namespace
+
+Q_DECLARE_METATYPE(Change)
+Q_DECLARE_METATYPE(Outcome)
+Q_DECLARE_METATYPE(ccMeshBufferKind)
+
+//! Buffer slot, vertex cache and index cache of a mesh, in an offscreen GL context
+class TestMeshGLCache : public QObject
+{
+	Q_OBJECT
+
+  private slots:
+	void cleanup();
+
+	void firstPrepareBuildsOnlyTheAskedBuffers();
+	void secondPrepareRebuildsNothing();
+	void changeRebuildsOnlyDependents_data();
+	void changeRebuildsOnlyDependents();
+	void entryCountsAndByteCounts();
+	void buffersHoldTheSourceData();
+	void largestIndexesFollowTheStamps();
+	void shortSourceFailsTheCheck_data();
+	void shortSourceFailsTheCheck();
+	void indexOutOfRangeFailsTheCheck();
+	void shortSourceWarnsOncePerStampValue();
+	void unmapFailureIsRetried();
+	void allocationFailureSetsTheMark();
+	void markClearsOnStampChangeAndOnRelease();
+	void bindingsAreZeroAfterPrepare_data();
+	void bindingsAreZeroAfterPrepare();
+	void slotFreshnessFollowsStampsAndEntryCount();
+	void slotRefusesMoreEntriesThanOneDrawCall();
+	void secondShareGroupRebuilds();
+	void sharedContextReusesBuffers();
+	void deleteWithNoCurrentContext();
+	void deleteAfterContextDestroyed();
+};
+
+void TestMeshGLCache::cleanup()
+{
+	// a failed test must not leave an injected failure for the next one
+	ccGLBufferTestHooks::failNextAllocation = false;
+	ccGLBufferTestHooks::failNextUnmap      = false;
+}
+
+void TestMeshGLCache::firstPrepareBuildsOnlyTheAskedBuffers()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA));
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).rebuildCount(), 1u);
+	QCOMPARE(c.vertex->slot(Kind::IdxVertexNormal).rebuildCount(), 0u);
+	QVERIFY(!c.vertex->slot(Kind::IdxVertexNormal).bind());
+	QVERIFY(!c.vertex->failed());
+
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), Bit(Kind::TrianglesIndexed));
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), ~Bit(Kind::TrianglesIndexed) & ((1u << KindCount) - 1));
+
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), Bit(Kind::WireExpanded));
+}
+
+void TestMeshGLCache::secondPrepareRebuildsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QVERIFY(c.prepareAll(h.gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+
+	QVERIFY(c.prepareAll(h.gl()));
+	QVERIFY(c.prepareAll(h.gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+}
+
+void TestMeshGLCache::changeRebuildsOnlyDependents_data()
+{
+	QTest::addColumn<Change>("change");
+	QTest::addColumn<unsigned>("vertexKinds");
+	QTest::addColumn<unsigned>("meshIndexKinds");
+	QTest::addColumn<unsigned>("subIndexKinds");
+
+	const unsigned none = 0;
+	QTest::newRow("pointsHaveChanged") << Change::Points << (Bit(Kind::IdxPosition) | Bit(Kind::ExpPosition)) << none << none;
+	QTest::newRow("colorsHaveChanged") << Change::Colors << (Bit(Kind::IdxRGBA) | Bit(Kind::ExpRGBA)) << none << none;
+	QTest::newRow("normalsHaveChanged") << Change::Normals << (Bit(Kind::IdxVertexNormal) | Bit(Kind::ExpVertexNormal)) << none << none;
+	QTest::newRow("sf.setMinDisplayed") << Change::SFDisplayRange << (Bit(Kind::IdxSFColor) | Bit(Kind::ExpSFColor)) << none << none;
+	QTest::newRow("scale.update") << Change::ColorScale << (Bit(Kind::IdxSFColor) | Bit(Kind::ExpSFColor)) << none << none;
+	QTest::newRow("switch of displayed SF") << Change::DisplayedSF << (Bit(Kind::IdxSFColor) | Bit(Kind::ExpSFColor)) << none << none;
+	QTest::newRow("mesh.setTriangleNormalIndexes") << Change::TriNormalIndexes << Bit(Kind::ExpTriNormal) << none << none;
+	QTest::newRow("mesh.setTriangleTexCoordIndexes") << Change::TexCoordIndexes << Bit(Kind::ExpTexCoord) << none << none;
+	// the expanded index buffers of a sub-mesh hold triangle numbers only: they do not read the parent's triangles
+	QTest::newRow("mesh.swapTriangles") << Change::SwapTriangles << ExpandedVertexKinds << MeshIndexKinds << (Bit(Kind::TrianglesIndexed) | Bit(Kind::WireIndexed));
+	QTest::newRow("sub.setTriangleIndex") << Change::SubMeshTriangle << none << none << SubIndexKinds;
+	// no stamp changes: the entry count of the indexed set (the cloud size) differs
+	QTest::newRow("cloud grows with no notice") << Change::CloudGrowsWithNoNotice << IndexedVertexKinds << none << none;
+}
+
+void TestMeshGLCache::changeRebuildsOnlyDependents()
+{
+	QFETCH(Change, change);
+	QFETCH(unsigned, vertexKinds);
+	QFETCH(unsigned, meshIndexKinds);
+	QFETCH(unsigned, subIndexKinds);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QVERIFY(c.prepareAll(h.gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+
+	QVERIFY(Apply(change, c));
+	QVERIFY(c.prepareAll(h.gl()));
+
+	// the dependents were built a second time, every other buffer was not
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 2), vertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds & ~vertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), meshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds & ~meshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), subIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds & ~subIndexKinds);
+
+	// and the change is consumed
+	QVERIFY(c.prepareAll(h.gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 2), vertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), meshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), subIndexKinds);
+}
+
+void TestMeshGLCache::entryCountsAndByteCounts()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(h.gl()));
+
+	const std::size_t vertexCount   = c.grid.cloud->size();
+	const std::size_t triangleCount = c.grid.mesh->size();
+	const std::size_t subCount      = c.grid.sub->size();
+	QVERIFY(vertexCount != 0 && triangleCount == TriangleCount && subCount != 0 && subCount != triangleCount);
+
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).entryCount(), vertexCount);
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).byteCount(), vertexCount * 12);
+	QCOMPARE(c.vertex->slot(Kind::ExpSFColor).entryCount(), 3 * triangleCount);
+	QCOMPARE(c.vertex->slot(Kind::ExpSFColor).byteCount(), 3 * triangleCount * 3);
+
+	for (unsigned k = 0; k < KindCount; ++k)
+	{
+		const Kind kind = static_cast<Kind>(k);
+		if (AllVertexKinds & Bit(kind))
+		{
+			const std::size_t entries = (IndexedVertexKinds & Bit(kind)) ? vertexCount : 3 * triangleCount;
+			ccGLBufferSlot&   slot    = c.vertex->slot(kind);
+			QCOMPARE(slot.entryCount(), entries);
+			QCOMPARE(slot.byteCount(), entries * BytesPerEntry(kind));
+			// the GL implementation holds a buffer of that size
+			QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ARRAY_BUFFER)), slot.byteCount());
+		}
+		else
+		{
+			const std::size_t perTriangle = (kind == Kind::WireIndexed || kind == Kind::WireExpanded) ? 6 : 3;
+			if (MeshIndexKinds & Bit(kind))
+			{
+				ccGLBufferSlot& slot = c.meshIndex->slot(kind);
+				QCOMPARE(slot.entryCount(), perTriangle * triangleCount);
+				QCOMPARE(slot.byteCount(), perTriangle * triangleCount * 4);
+				QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ELEMENT_ARRAY_BUFFER)), slot.byteCount());
+			}
+			ccGLBufferSlot& slot = c.subIndex->slot(kind);
+			QCOMPARE(slot.entryCount(), perTriangle * subCount);
+			QCOMPARE(slot.byteCount(), perTriangle * subCount * 4);
+			QCOMPARE(static_cast<std::size_t>(BufferSize(h, slot, GL_ELEMENT_ARRAY_BUFFER)), slot.byteCount());
+		}
+	}
+}
+
+void TestMeshGLCache::buffersHoldTheSourceData()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(h.gl()));
+
+	const ccMesh&       mesh          = *c.grid.mesh;
+	const ccPointCloud& cloud         = *c.grid.cloud;
+	const std::size_t   vertexCount   = cloud.size();
+	const std::size_t   triangleCount = mesh.size();
+	const std::size_t   subCount      = c.grid.sub->size();
+
+	// direct uploads
+	QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::IdxPosition), GL_ARRAY_BUFFER), cloud.getPoint(0)->u, vertexCount * 3));
+	QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::IdxRGBA), GL_ARRAY_BUFFER), cloud.rgbaColors()->data(), vertexCount));
+	QVERIFY(SameBytes(ReadBack(h, c.meshIndex->slot(Kind::TrianglesIndexed), GL_ELEMENT_ARRAY_BUFFER), mesh.triVertIndexesData(), triangleCount));
+
+	// fills into the mapped buffer: the same bytes as a serial fill into memory
+	{
+		std::vector<ColorCompType> expected(vertexCount * 3);
+		ccMeshBufferFill::FillSFColors(nullptr, cloud, *c.grid.sf, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::IdxSFColor), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<float> expected(vertexCount);
+		ccMeshBufferFill::FillVertexNormalIndexes(nullptr, cloud, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::IdxVertexNormal), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<PointCoordinateType> expected(triangleCount * 9);
+		ccMeshBufferFill::FillExpandedPositions(mesh, cloud, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpPosition), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<ColorCompType> expected(triangleCount * 12);
+		ccMeshBufferFill::FillExpandedRGBA(mesh, cloud, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpRGBA), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<ColorCompType> expected(triangleCount * 9);
+		ccMeshBufferFill::FillSFColors(&mesh, cloud, *c.grid.sf, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpSFColor), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<float> expected(triangleCount * 3);
+		ccMeshBufferFill::FillVertexNormalIndexes(&mesh, cloud, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpVertexNormal), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<float> expected(triangleCount * 3);
+		ccMeshBufferFill::FillTriNormalIndexes(mesh, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpTriNormal), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	{
+		std::vector<float> expected(triangleCount * 6);
+		ccMeshBufferFill::FillTexCoords(mesh, expected.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.vertex->slot(Kind::ExpTexCoord), GL_ARRAY_BUFFER), expected.data(), expected.size()));
+	}
+	for (ccMeshBufferFill::Layout layout : {ccMeshBufferFill::Layout::Indexed, ccMeshBufferFill::Layout::Expanded})
+	{
+		const bool indexed = (layout == ccMeshBufferFill::Layout::Indexed);
+
+		std::vector<unsigned> wire(triangleCount * 6);
+		ccMeshBufferFill::FillWire(mesh, layout, wire.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.meshIndex->slot(indexed ? Kind::WireIndexed : Kind::WireExpanded), GL_ELEMENT_ARRAY_BUFFER), wire.data(), wire.size()));
+
+		std::vector<unsigned> subWire(subCount * 6);
+		ccMeshBufferFill::FillWire(*c.grid.sub, layout, subWire.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.subIndex->slot(indexed ? Kind::WireIndexed : Kind::WireExpanded), GL_ELEMENT_ARRAY_BUFFER), subWire.data(), subWire.size()));
+
+		std::vector<unsigned> subTriangles(subCount * 3);
+		ccMeshBufferFill::FillSubMeshTriangles(*c.grid.sub, layout, subTriangles.data(), ccParallel::Mode::Serial);
+		QVERIFY(SameBytes(ReadBack(h, c.subIndex->slot(indexed ? Kind::TrianglesIndexed : Kind::TrianglesExpanded), GL_ELEMENT_ARRAY_BUFFER), subTriangles.data(), subTriangles.size()));
+	}
+}
+
+void TestMeshGLCache::largestIndexesFollowTheStamps()
+{
+	// no GL call: the index cache computes the values from the triangles
+	Caches c;
+	QVERIFY(c.make());
+
+	unsigned expected = 0;
+	QVERIFY(ccMeshBufferFill::MaxVertexIndex(*c.grid.mesh, expected, ccParallel::Mode::Serial));
+	unsigned value = 0;
+	QVERIFY(c.meshIndex->maxVertexIndex(value));
+	QCOMPARE(value, expected);
+	QVERIFY(c.meshIndex->parentMaxVertex().any);
+	QCOMPARE(c.meshIndex->parentMaxVertex().value, expected);
+	// a ccMesh has no global triangle number
+	QVERIFY(!c.meshIndex->maxGlobalTriangle(value));
+
+	unsigned subExpected = 0;
+	QVERIFY(ccMeshBufferFill::MaxVertexIndex(*c.grid.sub, subExpected, ccParallel::Mode::Serial));
+	QVERIFY(c.subIndex->maxVertexIndex(value));
+	QCOMPARE(value, subExpected);
+	QVERIFY(c.subIndex->maxGlobalTriangle(value));
+	QCOMPARE(value, 3 * ((TriangleCount - 1) / 3));
+	// the largest vertex number of a sub-mesh never stands for the parent's
+	QVERIFY(!c.subIndex->parentMaxVertex().any);
+
+	// a new triangle with a larger vertex number
+	const unsigned larger = c.grid.cloud->size() + 10;
+	c.grid.mesh->addTriangle(0, 1, larger);
+	QVERIFY(c.meshIndex->maxVertexIndex(value));
+	QCOMPARE(value, larger);
+	QCOMPARE(c.meshIndex->parentMaxVertex().value, larger);
+	// the sub-mesh does not hold it yet
+	QVERIFY(c.subIndex->maxVertexIndex(value));
+	QCOMPARE(value, subExpected);
+	QVERIFY(c.grid.sub->addTriangleIndex(c.grid.mesh->size() - 1));
+	QVERIFY(c.subIndex->maxVertexIndex(value));
+	QCOMPARE(value, larger);
+	QVERIFY(c.subIndex->maxGlobalTriangle(value));
+	QCOMPARE(value, c.grid.mesh->size() - 1);
+}
+
+void TestMeshGLCache::shortSourceFailsTheCheck_data()
+{
+	QTest::addColumn<ccMeshBufferKind>("kind");
+
+	QTest::newRow("short RGBA, indexed") << Kind::IdxRGBA;
+	QTest::newRow("short RGBA, expanded") << Kind::ExpRGBA;
+	QTest::newRow("short normals, indexed") << Kind::IdxVertexNormal;
+	QTest::newRow("short normals, expanded") << Kind::ExpVertexNormal;
+	QTest::newRow("short SF, indexed") << Kind::IdxSFColor;
+	QTest::newRow("short SF, expanded") << Kind::ExpSFColor;
+}
+
+void TestMeshGLCache::shortSourceFailsTheCheck()
+{
+	QFETCH(ccMeshBufferKind, kind);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	const unsigned shortSize = c.grid.cloud->size() - 1;
+	if (kind == Kind::IdxRGBA || kind == Kind::ExpRGBA)
+	{
+		c.grid.cloud->rgbaColors()->resize(shortSize);
+	}
+	else if (kind == Kind::IdxVertexNormal || kind == Kind::ExpVertexNormal)
+	{
+		c.grid.cloud->normals()->resize(shortSize);
+	}
+	else
+	{
+		QVERIFY(c.grid.sf->resizeSafe(shortSize));
+		QCOMPARE(c.grid.sf->size(), std::size_t(shortSize));
+	}
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(kind) | Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	// a failed check builds nothing (also not the buffers with good sources) and sets no mark
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 0), (1u << KindCount) - 1);
+	QVERIFY(!c.vertex->failed());
+
+	// the buffers with good sources are still served
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).rebuildCount(), 1u);
+}
+
+void TestMeshGLCache::indexOutOfRangeFailsTheCheck()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// a global triangle number past the parent's size
+	{
+		Caches c;
+		QVERIFY(c.make());
+		c.grid.sub->setTriangleIndex(0, c.grid.mesh->size());
+
+		QString warning;
+		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(warning.contains(c.grid.sub->getName()));
+		QCOMPARE(KindsWithRebuildCount(*c.subIndex, 0), (1u << KindCount) - 1);
+		QVERIFY(!c.subIndex->failed());
+		// the parent is not concerned
+		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	}
+
+	// a vertex number past the cloud's size
+	{
+		Caches c;
+		QVERIFY(c.make());
+		c.grid.mesh->addTriangle(0, 1, c.grid.cloud->size());
+		c.grid.mesh->addTriangleNormalIndexes(0, 1, 2);
+		c.grid.mesh->addTriangleTexCoordIndexes(0, 1, 2);
+
+		QString warning;
+		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(warning.contains(c.grid.mesh->getName()));
+		QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), (1u << KindCount) - 1);
+		QVERIFY(!c.meshIndex->failed());
+
+		// an expanded fill would read that vertex: it does not start
+		warning.clear();
+		QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(!warning.isEmpty());
+		QCOMPARE(KindsWithRebuildCount(*c.vertex, 0), (1u << KindCount) - 1);
+		QVERIFY(!c.vertex->failed());
+
+		// a default value (no parent index cache was asked) also stops an expanded fill
+		QCOMPARE(c.vertex->prepare(h.gl(), Bit(Kind::ExpPosition), ccMeshBufferFill::ParentMaxVertex(), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QCOMPARE(KindsWithRebuildCount(*c.vertex, 0), (1u << KindCount) - 1);
+	}
+}
+
+void TestMeshGLCache::shortSourceWarnsOncePerStampValue()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	c.grid.cloud->rgbaColors()->resize(c.grid.cloud->size() - 1);
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(!warning.isEmpty());
+
+	warning = "old text";
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+
+	// a change of another source gives no new warning
+	c.grid.cloud->pointsHaveChanged();
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+
+	c.grid.cloud->colorsHaveChanged();
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(!warning.isEmpty());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+
+	// the repaired table is served, with no warning
+	QVERIFY(c.grid.cloud->resizeTheRGBTable());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+}
+
+void TestMeshGLCache::unmapFailureIsRetried()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QString warning;
+	ccGLBufferTestHooks::failNextUnmap = true;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(!ccGLBufferTestHooks::failNextUnmap);
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	QVERIFY(!c.vertex->failed());
+	QCOMPARE(c.vertex->slot(Kind::ExpPosition).rebuildCount(), 0u);
+	QVERIFY(!c.vertex->slot(Kind::ExpPosition).bind());
+
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(c.vertex->slot(Kind::ExpPosition).rebuildCount(), 1u);
+
+	// the same for an index cache
+	ccGLBufferTestHooks::failNextUnmap = true;
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(warning.contains(c.grid.sub->getName()));
+	QVERIFY(!c.subIndex->failed());
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
+}
+
+void TestMeshGLCache::allocationFailureSetsTheMark()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QVERIFY(c.vertex->slot(Kind::IdxPosition).entryCount() != 0);
+
+	ccGLBufferTestHooks::failNextAllocation = true;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(!ccGLBufferTestHooks::failNextAllocation);
+	QVERIFY(c.vertex->failed());
+	// the warning names the mesh and the reason
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	QVERIFY(warning.contains("memory", Qt::CaseInsensitive));
+	// every slot of that cache object is released
+	for (unsigned k = 0; k < KindCount; ++k)
+	{
+		ccGLBufferSlot& slot = c.vertex->slot(static_cast<Kind>(k));
+		QVERIFY(!slot.bind());
+		QCOMPARE(slot.entryCount(), std::size_t(0));
+		QCOMPARE(slot.byteCount(), std::size_t(0));
+	}
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	// the other cache objects keep their buffers
+	QVERIFY(!c.meshIndex->failed());
+	QVERIFY(c.meshIndex->slot(Kind::TrianglesIndexed).entryCount() != 0);
+
+	// a marked cache builds nothing and warns no more
+	warning = "old text";
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Marked);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).rebuildCount(), 1u);
+
+	// the same for an index cache
+	ccGLBufferTestHooks::failNextAllocation = true;
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(c.subIndex->failed());
+	QVERIFY(warning.contains(c.grid.sub->getName()));
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::Marked);
+	QVERIFY(warning.isEmpty());
+	QVERIFY(!c.meshIndex->failed());
+}
+
+void TestMeshGLCache::markClearsOnStampChangeAndOnRelease()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QString warning;
+
+	// vertex cache: the three cloud stamps and the three mesh stamps
+	const auto markVertexCache = [&]()
+	{
+		// no buffer is left, so the next call must build one
+		c.vertex->releaseAll();
+		ccGLBufferTestHooks::failNextAllocation = true;
+		return c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning) == ccMeshCachePrepare::RebuildFailed && c.vertex->failed();
+	};
+
+	QVERIFY(markVertexCache());
+	// the stamp of the scalar field is not one of the stored values
+	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().start() + 1);
+	QVERIFY(c.vertex->failed());
+	QVERIFY(c.vertex->failed()); // the test itself changes nothing
+
+	c.grid.cloud->pointsHaveChanged();
+	QVERIFY(!c.vertex->failed());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+
+	QVERIFY(markVertexCache());
+	c.grid.cloud->colorsHaveChanged();
+	QVERIFY(!c.vertex->failed());
+
+	QVERIFY(markVertexCache());
+	c.grid.cloud->normalsHaveChanged();
+	QVERIFY(!c.vertex->failed());
+
+	QVERIFY(markVertexCache());
+	c.grid.mesh->setTriangleNormalIndexes(0, 3, 2, 1);
+	QVERIFY(!c.vertex->failed());
+
+	QVERIFY(markVertexCache());
+	c.grid.mesh->setTriangleTexCoordIndexes(0, 3, 2, 1);
+	QVERIFY(!c.vertex->failed());
+
+	QVERIFY(markVertexCache());
+	c.grid.mesh->flipTriangles();
+	QVERIFY(!c.vertex->failed());
+
+	// 'prepare' also runs the test: a changed stamp gives a new try in the same call
+	QVERIFY(markVertexCache());
+	c.grid.cloud->pointsHaveChanged();
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+
+	QVERIFY(markVertexCache());
+	c.vertex->releaseAll();
+	QVERIFY(!c.vertex->failed());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+
+	// index cache of a sub-mesh: the triangles stamp of the parent and the sub-mesh stamp
+	const auto markSubIndexCache = [&]()
+	{
+		c.subIndex->releaseAll();
+		ccGLBufferTestHooks::failNextAllocation = true;
+		return c.subIndex->prepare(h.gl(), SubIndexKinds, warning) == ccMeshCachePrepare::RebuildFailed && c.subIndex->failed();
+	};
+
+	QVERIFY(markSubIndexCache());
+	c.grid.cloud->pointsHaveChanged();
+	QVERIFY(c.subIndex->failed());
+
+	c.grid.mesh->flipTriangles();
+	QVERIFY(!c.subIndex->failed());
+
+	QVERIFY(markSubIndexCache());
+	c.grid.sub->setTriangleIndex(0, 1);
+	QVERIFY(!c.subIndex->failed());
+
+	QVERIFY(markSubIndexCache());
+	c.subIndex->releaseAll();
+	QVERIFY(!c.subIndex->failed());
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::Ready);
+}
+
+void TestMeshGLCache::bindingsAreZeroAfterPrepare_data()
+{
+	QTest::addColumn<Outcome>("outcome");
+
+	QTest::newRow("Ready") << Outcome::Ready;
+	QTest::newRow("SourceCheckFailed") << Outcome::SourceCheckFailed;
+	QTest::newRow("RebuildFailed") << Outcome::RebuildFailed;
+	QTest::newRow("Marked") << Outcome::Marked;
+}
+
+void TestMeshGLCache::bindingsAreZeroAfterPrepare()
+{
+	QFETCH(Outcome, outcome);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// buffers of other code, bound before each call
+	QOpenGLBuffer otherArray(QOpenGLBuffer::VertexBuffer);
+	QOpenGLBuffer otherIndex(QOpenGLBuffer::IndexBuffer);
+	QVERIFY(otherArray.create());
+	QVERIFY(otherIndex.create());
+	const auto bindOthers = [&]()
+	{
+		return otherArray.bind() && otherIndex.bind() && h.arrayBufferBinding() != 0 && h.elementArrayBufferBinding() != 0;
+	};
+
+	{
+		Caches c;
+		QVERIFY(c.make());
+		QString warning;
+
+		ccMeshCachePrepare expected = ccMeshCachePrepare::Ready;
+		switch (outcome)
+		{
+		case Outcome::Ready:
+			break;
+		case Outcome::SourceCheckFailed:
+			// short colors for the vertex cache, a bad triangle number for the index cache
+			c.grid.cloud->rgbaColors()->resize(c.grid.cloud->size() - 1);
+			c.grid.sub->setTriangleIndex(0, c.grid.mesh->size());
+			expected = ccMeshCachePrepare::SourceCheckFailed;
+			break;
+		case Outcome::RebuildFailed:
+			expected = ccMeshCachePrepare::RebuildFailed;
+			break;
+		case Outcome::Marked:
+			ccGLBufferTestHooks::failNextAllocation = true;
+			QCOMPARE(c.prepareVertex(h.gl(), AllVertexKinds, warning), ccMeshCachePrepare::RebuildFailed);
+			ccGLBufferTestHooks::failNextAllocation = true;
+			QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::RebuildFailed);
+			expected = ccMeshCachePrepare::Marked;
+			break;
+		}
+
+		QVERIFY(bindOthers());
+		ccGLBufferTestHooks::failNextUnmap = (outcome == Outcome::RebuildFailed);
+		QCOMPARE(c.prepareVertex(h.gl(), AllVertexKinds, warning), expected);
+		QCOMPARE(h.arrayBufferBinding(), 0);
+		QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+		QVERIFY(bindOthers());
+		ccGLBufferTestHooks::failNextUnmap = (outcome == Outcome::RebuildFailed);
+		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), expected);
+		QCOMPARE(h.arrayBufferBinding(), 0);
+		QCOMPARE(h.elementArrayBufferBinding(), 0);
+	}
+
+	otherArray.destroy();
+	otherIndex.destroy();
+}
+
+void TestMeshGLCache::slotFreshnessFollowsStampsAndEntryCount()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const ccGLBufferSlot::Stamps stamps{11, 12, 0, 0};
+	const std::vector<float>     data{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+	const std::size_t            byteCount = data.size() * sizeof(float);
+
+	ccGLBufferSlot slot;
+	QVERIFY(!slot.isFresh(stamps, 2));
+	QVERIFY(!slot.bind());
+
+	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, data.data(), byteCount, 2, stamps), ccGLBufferSlot::Result::Ok);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(slot.rebuildCount(), 1u);
+	QCOMPARE(slot.entryCount(), std::size_t(2));
+	QCOMPARE(slot.byteCount(), byteCount);
+	QVERIFY(slot.isFresh(stamps, 2));
+	// another entry count, or one other stamp value
+	QVERIFY(!slot.isFresh(stamps, 3));
+	QVERIFY(!slot.isFresh(ccGLBufferSlot::Stamps{11, 13, 0, 0}, 2));
+	QVERIFY(!slot.isFresh(ccGLBufferSlot::Stamps{11, 12, 0, 1}, 2));
+	QVERIFY(SameBytes(ReadBack(h, slot, GL_ARRAY_BUFFER), data.data(), data.size()));
+
+	// a rebuild writes through the mapped pointer, into the same slot
+	const ccGLBufferSlot::Stamps newStamps{21, 0, 0, 0};
+	const std::vector<float>     newData{9.0f, 8.0f, 7.0f};
+	bool                         called = false;
+	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, newData.size() * sizeof(float), 3, newStamps,
+	                      [&](void* mapped)
+	                      {
+		                      called = true;
+		                      std::memcpy(mapped, newData.data(), newData.size() * sizeof(float));
+	                      }),
+	         ccGLBufferSlot::Result::Ok);
+	QVERIFY(called);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(slot.rebuildCount(), 2u);
+	QVERIFY(slot.isFresh(newStamps, 3));
+	QVERIFY(!slot.isFresh(stamps, 2));
+	QVERIFY(SameBytes(ReadBack(h, slot, GL_ARRAY_BUFFER), newData.data(), newData.size()));
+
+	// no context is current: the buffer cannot be used, so it is not fresh
+	h.doneCurrent();
+	QVERIFY(!slot.isFresh(newStamps, 3));
+	h.makeCurrent();
+	QVERIFY(slot.isFresh(newStamps, 3));
+
+	slot.release();
+	QVERIFY(!slot.isFresh(newStamps, 3));
+	QVERIFY(!slot.bind());
+	QCOMPARE(slot.entryCount(), std::size_t(0));
+	QCOMPARE(slot.byteCount(), std::size_t(0));
+	QCOMPARE(slot.rebuildCount(), 2u);
+}
+
+void TestMeshGLCache::slotRefusesMoreEntriesThanOneDrawCall()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const ccGLBufferSlot::Stamps stamps{11, 0, 0, 0};
+	const unsigned char          bytes[4]{1, 2, 3, 4};
+
+	ccGLBufferSlot slot;
+	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), ccGLBufferSlot::MaxEntryCount, stamps), ccGLBufferSlot::Result::Ok);
+	QVERIFY(slot.isFresh(stamps, ccGLBufferSlot::MaxEntryCount));
+
+	// one entry more: refused, and the old buffer is released
+	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), ccGLBufferSlot::MaxEntryCount + 1, stamps), ccGLBufferSlot::Result::AllocationFailed);
+	QVERIFY(!slot.bind());
+	QCOMPARE(slot.rebuildCount(), 1u);
+	bool called = false;
+	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, sizeof(bytes), ccGLBufferSlot::MaxEntryCount + 1, stamps, [&](void*)
+	                      { called = true; }),
+	         ccGLBufferSlot::Result::AllocationFailed);
+	QVERIFY(!called);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+}
+
+void TestMeshGLCache::secondShareGroupRebuilds()
+{
+	GLTestHarnessPair pair;
+	if (!pair.createFirst())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(pair.first->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+
+	// a second context that shares nothing with the first one (no test here draws: see GLTestHarnessPair)
+	if (!pair.createSecond(GLTestHarnessPair::Sharing::NotShared))
+		CC_GL_SKIP();
+	QVERIFY(QOpenGLContext::currentContext() == pair.second->context().qGLContext);
+	QVERIFY(!QOpenGLContext::areSharing(pair.first->context().qGLContext, pair.second->context().qGLContext));
+
+	QVERIFY(c.prepareAll(pair.second->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 2), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), SubIndexKinds);
+	// the new buffers hold the data, in the second context
+	QVERIFY(SameBytes(ReadBack(*pair.second, c.vertex->slot(Kind::IdxPosition), GL_ARRAY_BUFFER), c.grid.cloud->getPoint(0)->u, std::size_t(c.grid.cloud->size()) * 3));
+
+	// and back in the first group: a third build
+	pair.first->makeCurrent();
+	QVERIFY(c.prepareAll(pair.first->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 3), AllVertexKinds);
+}
+
+void TestMeshGLCache::sharedContextReusesBuffers()
+{
+	GLTestHarnessPair pair;
+	if (!pair.createFirst())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(pair.first->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+
+	if (!pair.createSecond(GLTestHarnessPair::Sharing::Shared))
+		CC_GL_SKIP();
+	QVERIFY(QOpenGLContext::currentContext() == pair.second->context().qGLContext);
+	QVERIFY(QOpenGLContext::areSharing(pair.first->context().qGLContext, pair.second->context().qGLContext));
+
+	QVERIFY(c.prepareAll(pair.second->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
+	// the second context reads the buffer that the first one built
+	QVERIFY(SameBytes(ReadBack(*pair.second, c.vertex->slot(Kind::IdxPosition), GL_ARRAY_BUFFER), c.grid.cloud->getPoint(0)->u, std::size_t(c.grid.cloud->size()) * 3));
+}
+
+void TestMeshGLCache::deleteWithNoCurrentContext()
+{
+	GLTestHarnessPair pair;
+	if (!pair.createFirst())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(pair.first->gl()));
+	// the cache objects hold built buffers
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QVERIFY(c.vertex->slot(Kind::IdxPosition).byteCount() != 0);
+	QVERIFY(c.subIndex->slot(Kind::TrianglesIndexed).byteCount() != 0);
+
+	pair.first->doneCurrent();
+	QVERIFY(QOpenGLContext::currentContext() == nullptr);
+
+	c.vertex.reset();
+	c.meshIndex.reset();
+	c.subIndex.reset();
+
+	// the destructors made no context current, and the context still works
+	QVERIFY(QOpenGLContext::currentContext() == nullptr);
+	pair.first->makeCurrent();
+	QVERIFY(QOpenGLContext::currentContext() == pair.first->context().qGLContext);
+	QCOMPARE(pair.first->gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+}
+
+void TestMeshGLCache::deleteAfterContextDestroyed()
+{
+	GLTestHarnessPair pair;
+	if (!pair.createFirst())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(pair.first->gl()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+	QVERIFY(c.vertex->slot(Kind::IdxPosition).byteCount() != 0);
+
+	pair.first.reset();
+	QVERIFY(QOpenGLContext::currentContext() == nullptr);
+	// the buffers died with their share group: the slots know it, with no GL call
+	QVERIFY(!c.vertex->slot(Kind::IdxPosition).bind());
+	QVERIFY(!c.subIndex->slot(Kind::TrianglesIndexed).bind());
+
+	c.vertex.reset();
+	c.meshIndex.reset();
+	c.subIndex.reset();
+	QVERIFY(QOpenGLContext::currentContext() == nullptr);
+}
+
+QTEST_MAIN(TestMeshGLCache)
+#include "TestMeshGLCache.moc"
