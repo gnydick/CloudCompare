@@ -25,6 +25,7 @@
 #include "../include/ccGenericPointCloud.h"
 #include "../include/ccHObjectCaster.h"
 #include "../include/ccPointCloud.h"
+#include "../include/ccScalarField.h"
 
 // CCCoreLib
 #include <GenericProgressCallback.h>
@@ -255,8 +256,9 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 
 	// L.O.D.
 	const size_t triNum = size();
-	flags.lodEnabled    = lodEnabled;
-	flags.decimStep     = (lodEnabled ? static_cast<unsigned>(ceil(static_cast<double>(triNum * 3) / context.minLODTriangleCount)) : 1);
+	assert(!lodEnabled || context.minLODTriangleCount > 0); // the step below divides by it
+	flags.lodEnabled = lodEnabled;
+	flags.decimStep  = (lodEnabled ? static_cast<unsigned>(ceil(static_cast<double>(triNum * 3) / context.minLODTriangleCount)) : 1);
 
 	// wireframe ? (not compatible with LOD)
 	flags.showWired = !lodEnabled && isShownAsWire();

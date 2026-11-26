@@ -217,7 +217,7 @@ void TestMeshDisplayFlags::fallbackReasons()
 
 	// the mode without the reason gives no fallback
 	const Mode mode = (reason == Reason::TwoMaterials ? Mode::Texture : reason == Reason::HiddenSFValues ? Mode::SF
-	                                                                                                      : Mode::RGB);
+	                                                                                                     : Mode::RGB);
 	QVERIFY(applyMode(*grid.mesh, ctx, mode));
 	QVERIFY(!grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).fallBackDisplay);
 

@@ -21,11 +21,16 @@
 #include "ccAdvancedTypes.h"
 #include "ccGenericGLDisplay.h"
 #include "ccMaterialSet.h"
-#include "ccScalarField.h"
 #include "ccShiftedObject.h"
 
 // CCCoreLib
 #include <GenericIndexedMesh.h>
+
+// Qt
+#include <QSharedPointer>
+
+// System
+#include <memory>
 
 namespace CCCoreLib
 {
@@ -33,8 +38,10 @@ namespace CCCoreLib
 	class ReferenceCloud;
 } // namespace CCCoreLib
 
+class ccColorScale;
 class ccGenericPointCloud;
 class ccPointCloud;
+class ccScalarField;
 
 //! Generic mesh interface
 class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
@@ -359,41 +366,46 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	struct DisplayFlags
 	{
 		//! What to show (SF, colors, normals), after all the rules below
-		glDrawParams glParams;
+		glDrawParams glParams{};
 		//! Whether the draw is decimated (the input of the evaluation)
-		bool lodEnabled;
+		bool lodEnabled = false;
 		//! Step between two drawn triangles (1 without LOD)
-		unsigned decimStep;
+		unsigned decimStep = 1;
 		//! Wireframe (never with LOD)
-		bool showWired;
+		bool showWired = false;
 		//! Whether the vertices have a visibility table
-		bool visibilityFiltering;
+		bool visibilityFiltering = false;
 		//! Whether materials are applied
-		bool applyMaterials;
+		bool applyMaterials = false;
 		//! Whether materials are applied and all triangles share one material
-		bool uniqueMaterial;
+		bool uniqueMaterial = false;
 		//! Whether textures are shown (never with LOD)
-		bool showTextures;
+		bool showTextures = false;
 		//! Whether the shown normals are the per-triangle ones
-		bool showTriNormals;
+		bool showTriNormals = false;
 		//! Whether the light is on
-		bool lightIsEnabled;
+		bool lightIsEnabled = false;
 		//! Whether the temporary color replaces the colors (glParams.showColors is then false)
-		bool showOverridenColor;
+		bool showOverridenColor = false;
 		//! Color-based entity picking
-		bool entityPickingMode;
+		bool entityPickingMode = false;
 		//! Whether the displayed SF may hide some values
-		bool sfMayHaveHiddenValues;
+		bool sfMayHaveHiddenValues = false;
 		//! Displayed scalar field (null if no SF is found for glParams.showSF)
-		ccScalarField::Shared displayedSF;
+		/** The type is ccScalarField::Shared (spelled out, so this header does not include ccScalarField.h).
+		 **/
+		std::shared_ptr<ccScalarField> displayedSF;
 		//! Color scale of the displayed scalar field (null if 'displayedSF' is null)
-		ccColorScale::Shared colorScale;
+		/** The type is ccColorScale::Shared (spelled out, so this header does not include ccColorScale.h).
+		 **/
+		QSharedPointer<ccColorScale> colorScale;
 		//! Whether the draw must use the immediate mode (glBegin)
-		bool fallBackDisplay;
+		bool fallBackDisplay = false;
 	};
 
 	//! Evaluates the display flags of one draw (for internal use)
 	/** No GL call. No registerEntity call. No write to a static.
+	    The method is not const: hasUniqueMaterial() keeps its result in a member of the mesh.
 	    \param context draw context
 	    \param vertices the vertices of this mesh
 	    \param lodEnabled whether the draw is decimated (see ccGenericMesh::lodWanted)
