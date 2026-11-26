@@ -98,6 +98,7 @@
 - 2026-11-25, owner: no LOD on the cached path, like Blender (see Draw).
 - 2026-11-25, owner: keep the LOD control, with a tooltip that says it applies only to meshes that cannot use the cache.
 - 2026-11-25, owner: start with Windows (see Constraints).
+- 2026-11-25, owner: the evaluation also resolves the color override flags (`:429`–`:433`). State setup still sets `defaultColor = m_tempColor`.
 - Every other decision below is marked "(designer's call)".
 
 ### Scope of the code change
@@ -105,6 +106,7 @@
 - A mesh on the cached path takes the branch and skips the chunk loop.
 - The chunk loop stays the per-frame shader path. It is the path after a cache failure and the reference for tests.
 - The display-flag computation (`:276`–`:369`) and `fallBackDisplay` (`:481`) change order only (see "Path choice and LOD").
+- The color override flags (`:429`–`:433`) move into the evaluation, so the program lookup (`:497`) reads the final `showColors`.
 - GL state setup (`:371`–`:473`), program bind and texture bind (`:558`–`:597`, `:822`–`:833`) keep their content.
 - One static switch turns the cached path off (default: on). Tests and timing use it. (designer's call)
 
