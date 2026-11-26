@@ -307,7 +307,8 @@ class QCC_DB_LIB_API ccScalarField : public CCCoreLib::ScalarField
 	}
 
 	//! Change stamp of the display parameters and values (read by GPU buffer caches)
-	/** Touched by each statement that turns the modification flag on.
+	/** Touched by each internal change (see markModified).
+	    setModificationFlag does not touch it.
 	    A copy takes a new value.
 	**/
 	inline ccChangeStamp& changeStamp() const

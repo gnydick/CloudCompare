@@ -104,28 +104,38 @@ namespace
 	};
 
 	//! Cloud with 4 points, colors and normals
-	void FillCloud(ccPointCloud& cloud)
+	/** eturn false if an allocation fails (the caller asserts it)
+	 **/
+	bool FillCloud(ccPointCloud& cloud)
 	{
-		QVERIFY(cloud.reserve(4));
-		QVERIFY(cloud.reserveTheRGBTable());
-		QVERIFY(cloud.reserveTheNormsTable());
+		if (!cloud.reserve(4) || !cloud.reserveTheRGBTable() || !cloud.reserveTheNormsTable())
+		{
+			return false;
+		}
 		for (int i = 0; i < 4; ++i)
 		{
 			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 1, 2));
 			cloud.addColor(ccColor::Rgba(static_cast<ColorCompType>(10 * i), 0, 0, 255));
 			cloud.addNorm(CCVector3(0, 0, 1));
 		}
+		return true;
 	}
 
 	//! Scalar field with 4 values
-	void FillSF(ccScalarField& sf)
+	/** eturn false if the allocation fails (the caller asserts it)
+	 **/
+	bool FillSF(ccScalarField& sf)
 	{
-		QVERIFY(sf.resizeSafe(4));
+		if (!sf.resizeSafe(4))
+		{
+			return false;
+		}
 		for (int i = 0; i < 4; ++i)
 		{
 			sf.setValue(i, static_cast<ScalarType>(i));
 		}
 		sf.computeMinAndMax();
+		return true;
 	}
 
 	//! Color scale with 3 steps
@@ -247,7 +257,7 @@ class TestSourceStamps : public QObject
 		StubDisplay displayA;
 		StubDisplay displayB;
 		TestCloud   cloud("cloud");
-		FillCloud(cloud);
+		QVERIFY(FillCloud(cloud));
 		TestCloud target("target");
 
 		// precondition of the display rows: the cloud has a display
@@ -300,7 +310,7 @@ class TestSourceStamps : public QObject
 		case CloudAction::Append:
 		{
 			ccPointCloud added("added");
-			FillCloud(added);
+			QVERIFY(FillCloud(added));
 			cloud.append(&added, cloud.size());
 			QCOMPARE(cloud.size(), 8u);
 			break;
@@ -369,7 +379,7 @@ class TestSourceStamps : public QObject
 		QFETCH(bool, changes);
 
 		ccScalarField sf("sf");
-		FillSF(sf);
+		QVERIFY(FillSF(sf));
 		ccScalarField target("target");
 
 		// the round trip writes 'sf' and reads it into 'target'
@@ -448,7 +458,7 @@ class TestSourceStamps : public QObject
 	void copyTakesANewValue()
 	{
 		ccScalarField a("a");
-		FillSF(a);
+		QVERIFY(FillSF(a));
 		ccScalarField b(a);
 		QVERIFY(b.changeStamp().current() != a.changeStamp().current());
 	}
