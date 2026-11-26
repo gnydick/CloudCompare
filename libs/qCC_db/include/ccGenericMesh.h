@@ -442,7 +442,15 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		/** The type is ccColorScale::Shared (spelled out, so this header does not include ccColorScale.h).
 		 **/
 		QSharedPointer<ccColorScale> colorScale;
+		//! Whether the draw must hide the triangles with a hidden SF value (glParams.showSF && sfMayHaveHiddenValues)
+		/** Also in entity picking: there, glParams.showSF stays on for a SF with hidden values.
+		 **/
+		bool filterHiddenSF = false;
+		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the hidden SF reason)
+		bool cacheRefused = false;
 		//! Whether the draw must use the immediate mode (glBegin)
+		/** Always cacheRefused || filterHiddenSF.
+		 **/
 		bool fallBackDisplay = false;
 	};
 

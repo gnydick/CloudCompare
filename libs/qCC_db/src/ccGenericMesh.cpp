@@ -357,12 +357,16 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 		}
 	}
 
-	flags.fallBackDisplay = (flags.visibilityFiltering
-	                         || ((flags.applyMaterials || flags.showTextures) && !flags.uniqueMaterial)
-	                         || (glParams.showSF && flags.sfMayHaveHiddenValues)
-	                         || (glParams.showNorms && s_normalLUTTextureFailed))
-	                        || s_globalVBOCreationFailed
-	                        || MACRO_NoShader(context);
+	// hidden SF values (read after the picking block, which keeps 'showSF' in this case)
+	flags.filterHiddenSF = (glParams.showSF && flags.sfMayHaveHiddenValues);
+
+	flags.cacheRefused = (flags.visibilityFiltering
+	                      || ((flags.applyMaterials || flags.showTextures) && !flags.uniqueMaterial)
+	                      || (glParams.showNorms && s_normalLUTTextureFailed))
+	                     || s_globalVBOCreationFailed
+	                     || MACRO_NoShader(context);
+
+	flags.fallBackDisplay = (flags.cacheRefused || flags.filterHiddenSF);
 
 	return flags;
 }
