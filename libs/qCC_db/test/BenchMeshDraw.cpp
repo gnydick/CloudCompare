@@ -15,16 +15,18 @@
 // ##########################################################################
 
 //! Draw-time benchmark of a mesh: cached GPU buffers against the per-frame shader path
-/** Use: BenchMeshDraw <triangleCount> <frames>
+/** Use: BenchMeshDraw <triangleCount> <frames> [mode] [full]
     It prints two lines on stdout:
       static cached_ms=<median> perframe_ms=<median>
       dynamic cached_ms=<median> perframe_ms=<median>
     Each value is the median time of one draw() call (no glFinish inside the timed region).
+    'mode': a display mode name of GLTestHarness (modeName), default RGB.
+    'full': glFinish goes inside the timed region (full frame time, GPU included).
     'static': nothing changes between frames. 'dynamic': before each frame, one vertex moves
     and pointsHaveChanged() is called.
     The first frame of each series is a warm-up (the cached path builds its buffers then):
     it is left out of the median and printed on stderr.
-    Display mode: RGB (per-vertex colors), drawn with shaders on both paths.
+    The mode must be one that both paths draw with shaders (RGB: per-vertex colors).
     The program stops with a message when a draw takes another path than the expected one.
 **/
 
@@ -46,6 +48,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 namespace
@@ -111,6 +114,7 @@ namespace
 	               bool                 cached,
 	               bool                 dynamic,
 	               unsigned             frames,
+	               bool                 full,
 	               Series&              result)
 	{
 		using Clock = std::chrono::steady_clock;
@@ -138,6 +142,11 @@ namespace
 
 			const Clock::time_point start = Clock::now();
 			grid.mesh->draw(ctx);
+			if (full)
+			{
+				// full frame time: the GPU work of this draw is inside the timed region
+				gl.glFinish();
+			}
 			const Clock::time_point stop = Clock::now();
 
 			// drains the GPU queue outside the timed region, so each frame starts from the same state
@@ -168,6 +177,20 @@ namespace
 		value     = std::strtoul(text, &end, 10);
 		return end && end != text && *end == '\0';
 	}
+
+	//! Display mode of a name given by modeName
+	bool ParseMode(const char* text, Mode& mode)
+	{
+		for (Mode candidate : allModes())
+		{
+			if (std::strcmp(text, modeName(candidate)) == 0)
+			{
+				mode = candidate;
+				return true;
+			}
+		}
+		return false;
+	}
 } // namespace
 
 int main(int argc, char** argv)
@@ -176,12 +199,17 @@ int main(int argc, char** argv)
 
 	unsigned long triangleCount = 0;
 	unsigned long frames        = 0;
-	if (argc != 3 || !ParseUnsigned(argv[1], triangleCount) || !ParseUnsigned(argv[2], frames)
-	    || triangleCount == 0 || triangleCount > 0xFFFFFFFFul || frames < 2)
+	Mode          mode          = Mode::RGB;
+	bool          full          = false;
+	if (argc < 3 || argc > 5 || !ParseUnsigned(argv[1], triangleCount) || !ParseUnsigned(argv[2], frames)
+	    || triangleCount == 0 || triangleCount > 0xFFFFFFFFul || frames < 2
+	    || (argc >= 4 && !ParseMode(argv[3], mode))
+	    || (argc == 5 && std::strcmp(argv[4], "full") != 0))
 	{
-		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames>   (triangleCount >= 1, frames >= 2)\n");
+		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full]   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB)\n");
 		return 2;
 	}
+	full = (argc == 5);
 
 	GLTestHarness h;
 	if (!h.create())
@@ -196,6 +224,7 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "BenchMeshDraw: GL_RENDERER = '%s', GL_VERSION = '%s'\n",
 		             renderer ? reinterpret_cast<const char*>(renderer) : "(null)",
 		             version ? reinterpret_cast<const char*>(version) : "(null)");
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s\n", modeName(mode), full ? "full" : "cpu");
 	}
 
 	int exitCode = 0;
@@ -207,9 +236,9 @@ int main(int argc, char** argv)
 			return 1;
 		}
 		grid.mesh->setName(QString());
-		if (!applyMode(*grid.mesh, h.context(), Mode::RGB))
+		if (!applyMode(*grid.mesh, h.context(), mode))
 		{
-			std::fprintf(stderr, "BenchMeshDraw: cannot apply the RGB display mode\n");
+			std::fprintf(stderr, "BenchMeshDraw: cannot apply the display mode %s\n", modeName(mode));
 			return 1;
 		}
 
@@ -227,10 +256,10 @@ int main(int argc, char** argv)
 
 		Series staticCached, staticPerFrame, dynamicCached, dynamicPerFrame;
 		const unsigned n = static_cast<unsigned>(frames);
-		if (RunSeries(h, grid, true, false, n, staticCached)
-		    && RunSeries(h, grid, false, false, n, staticPerFrame)
-		    && RunSeries(h, grid, true, true, n, dynamicCached)
-		    && RunSeries(h, grid, false, true, n, dynamicPerFrame))
+		if (RunSeries(h, grid, true, false, n, full, staticCached)
+		    && RunSeries(h, grid, false, false, n, full, staticPerFrame)
+		    && RunSeries(h, grid, true, true, n, full, dynamicCached)
+		    && RunSeries(h, grid, false, true, n, full, dynamicPerFrame))
 		{
 			std::printf("static cached_ms=%.4f perframe_ms=%.4f\n", staticCached.medianMs, staticPerFrame.medianMs);
 			std::printf("dynamic cached_ms=%.4f perframe_ms=%.4f\n", dynamicCached.medianMs, dynamicPerFrame.medianMs);
