@@ -1237,6 +1237,30 @@ void TestMeshCachedDraw::cacheIsOnByDefault()
 
 ---
 
+### Task 15: Refresh GPU cache command (owner, 2026-11-26)
+
+**Tier:** Opus.
+
+**Files:**
+- Modify: `qCC/ui_templates/mainWindow.ui` (Display menu, `menuDisplay` at `:61`), `qCC/mainwindow.h`, `qCC/mainwindow.cpp`
+- Modify or create in `libs/qCC_db`: one generic helper that releases the GL caches of every mesh under a `ccHObject` tree (the builder picks the most sharable place)
+- Create: a qCC_db test for the helper; modify `libs/qCC_db/test/CMakeLists.txt`
+
+**Interfaces:**
+- Consumes: `virtual ccGenericMesh::releaseGLCache()` (Task 12).
+- Produces: the helper, and the action `Refresh GPU cache` in the Display menu.
+
+- [ ] **Step 1: Write the failing helper test (GL)**
+  - A tree with a mesh, a sub-mesh and a nested mesh, each drawn once on the cached path.
+  - After the helper: every cache slot of each mesh has entry count 0; the next draw rebuilds each needed slot once; the picture equals the per-frame picture.
+  - A tree with no mesh: no effect, no crash.
+- [ ] **Step 2: Implement the helper.** No GL call outside a current context; release only through `releaseGLCache()`.
+- [ ] **Step 3: Add the menu item.** Text `Refresh GPU cache`; status tip `Rebuild the GPU buffers of all meshes. Use it if a mesh shows an out-of-date picture.` On trigger: call the helper on the DB root, then redraw all views.
+- [ ] **Step 4: Build the app (`win-release-app` preset) and run all tests.**
+- [ ] **Step 5: Commit.** Subject: `feat: add a Display menu command that refreshes the mesh GPU cache`
+
+---
+
 ## Self-review record
 
 - Spec coverage: each spec section maps to a task.

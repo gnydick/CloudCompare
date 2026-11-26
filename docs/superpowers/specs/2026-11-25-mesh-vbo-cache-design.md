@@ -99,6 +99,7 @@
 - 2026-11-25, owner: keep the LOD control, with a tooltip that says it applies only to meshes that cannot use the cache.
 - 2026-11-25, owner: start with Windows (see Constraints).
 - 2026-11-25, owner: the evaluation also resolves the color override flags (`:429`–`:433`). State setup still sets `defaultColor = m_tempColor`.
+- 2026-11-26, owner: add a "Refresh GPU cache" item to the Display menu as a workaround for a stale picture. It frees the cached buffers of every mesh in the scene; the next frame rebuilds them (owner: "Would it be possible to add a control to expire the cache and refresh it as a work around"; placement: Display menu item).
 - Every other decision below is marked "(designer's call)".
 
 ### Scope of the code change
