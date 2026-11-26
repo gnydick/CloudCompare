@@ -368,7 +368,7 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 }
 
 // Whether meshes draw from their per-mesh GPU caches
-static bool s_glCacheEnabled = false;
+static bool s_glCacheEnabled = true;
 
 void ccGenericMesh::SetGLCacheEnabled(bool state)
 {

@@ -382,7 +382,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		return m_lastDrawPath;
 	}
 
-	//! Sets whether meshes draw from their per-mesh GPU caches (default: false)
+	//! Sets whether meshes draw from their per-mesh GPU caches (default: true)
 	/** With 'false', every mesh uses the per-frame shader path or the immediate mode, and keeps its L.O.D.
 	    The buffers that exist stay as they are.
 	**/

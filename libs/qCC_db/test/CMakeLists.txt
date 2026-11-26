@@ -243,6 +243,21 @@ target_link_libraries( TestMeshCacheFreshness
 
 add_test( NAME TestMeshCacheFreshness COMMAND TestMeshCacheFreshness )
 
+# Default of the mesh GPU cache switch (a process of its own, so no other test changes the switch first)
+add_executable( TestMeshCacheDefault
+    TestMeshCacheDefault.cpp
+)
+
+set_target_properties( TestMeshCacheDefault PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshCacheDefault
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshCacheDefault COMMAND TestMeshCacheDefault )
+
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
     BenchMeshDraw.cpp

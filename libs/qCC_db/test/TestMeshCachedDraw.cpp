@@ -99,7 +99,7 @@ class TestMeshCachedDraw : public QObject
 	void init();
 	void cleanup();
 
-	void switchIsOffByDefault();
+	void switchSetsAndReads();
 	void cachedImageEqualsPerFrameImage_data();
 	void cachedImageEqualsPerFrameImage();
 	void motionFrameEqualsStillFrame();
@@ -125,9 +125,6 @@ class TestMeshCachedDraw : public QObject
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
 	void motionEqualsStill(Mode mode);
-
-	//! Value of the switch before the first test
-	bool m_switchAtStart = ccGenericMesh::IsGLCacheEnabled();
 };
 
 void TestMeshCachedDraw::init()
@@ -145,11 +142,9 @@ void TestMeshCachedDraw::cleanup()
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
 
-void TestMeshCachedDraw::switchIsOffByDefault()
+void TestMeshCachedDraw::switchSetsAndReads()
 {
-	// the cached path stays unreachable for the users until the switch default changes
-	QVERIFY(!m_switchAtStart);
-
+	// the default of the switch is checked in TestMeshCacheDefault, a process of its own
 	ccGenericMesh::SetGLCacheEnabled(true);
 	QVERIFY(ccGenericMesh::IsGLCacheEnabled());
 	ccGenericMesh::SetGLCacheEnabled(false);
