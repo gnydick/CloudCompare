@@ -51,6 +51,8 @@ namespace
 {
 	using CachedDrawTestHelpers::ApplyModeToBoth;
 	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::FixedFrame;
+	using CachedDrawTestHelpers::FrameAround;
 	using CachedDrawTestHelpers::RebuildCounts;
 	using CachedDrawTestHelpers::Render;
 	using CachedDrawTestHelpers::ShowLikeParent;
@@ -167,45 +169,6 @@ namespace
 		SubMeshFromFile,
 		SubMeshNotifyMeshDataChanged,
 	};
-
-	//! A fixed box around the drawn entity: the view of GLTestHarness::render does not follow the entity
-	/** The entity is a child with no dependency: the frame never deletes it.
-	    Destroy the frame before the entity.
-	**/
-	class FixedFrame : public ccHObject
-	{
-	  public:
-		FixedFrame(ccHObject& entity, const ccBBox& box)
-		    : ccHObject(QString()) // no name: no PNG file
-		    , m_box(box)
-		{
-			addChild(&entity, DP_NONE);
-		}
-
-		~FixedFrame() override
-		{
-			detachAllChildren();
-		}
-
-		ccBBox getOwnBB(bool /*withGLFeatures*/ = false) override
-		{
-			return m_box;
-		}
-
-	  private:
-		ccBBox m_box;
-	};
-
-	//! A box twice as large as 'box' around its center (in Z: at least 10 units on each side)
-	ccBBox FrameAround(const ccBBox& box)
-	{
-		const CCVector3 center = box.getCenter();
-		CCVector3       half   = box.getDiagVec() / 2;
-		half.x                 = std::max(half.x * 2, static_cast<PointCoordinateType>(1));
-		half.y                 = std::max(half.y * 2, static_cast<PointCoordinateType>(1));
-		half.z                 = std::max(half.z * 5, static_cast<PointCoordinateType>(10));
-		return ccBBox(center - half, center + half, true);
-	}
 
 	//! Opens the protected swapPoints of a ccPointCloud (the grid's cloud is a plain ccPointCloud)
 	struct CloudAccess : public ccPointCloud
@@ -401,6 +364,9 @@ class TestMeshCacheFreshness : public QObject
 	void getOwnBBAfterVertexMoveRebuildsNothing();
 	void twoMeshesOnOneCloudBothRebuild();
 	void hiddenMeshIsNotRebuilt();
+	void hiddenSFChangeShowsNextFrame_data();
+	void hiddenSFChangeShowsNextFrame();
+	void switchToSFWithoutHiddenUsesUnfilteredKind();
 
   private:
 	//! Builds the subject, sets the mode, sets the state before the first frame
@@ -483,8 +449,8 @@ void TestMeshCacheFreshness::changeShowsOnNextFrame_data()
 	Row("sf setSaturationStop", Change::SFSetSaturationStop, M, Mode::SF, S);
 	Row("sf setLogScale", Change::SFSetLogScale, M, Mode::SF, S);
 	Row("sf setSymmetricalScale", Change::SFSetSymmetricalScale, M, Mode::SF, S);
-	// hidden values send the first frame to the glBegin path; grey values bring the mesh to the caches (first build)
-	Row("sf showNaNValuesInGrey (hidden values become grey)", Change::SFShowNaNValuesInGrey, M, Mode::SF, P | S | TI, true, DrawPath::Fallback);
+	// the first frame draws the kept triangles of the hidden values (SF kind); grey values draw every triangle (first build of the unfiltered kind)
+	Row("sf showNaNValuesInGrey (hidden values become grey)", Change::SFShowNaNValuesInGrey, M, Mode::SF, S | TI);
 	// 'always show zero' is read by the color scale legend only
 	Row("sf alwaysShowZero", Change::SFAlwaysShowZero, M, Mode::SF, S, false);
 	Row("sf fromFile round trip", Change::SFFromFile, M, Mode::SF, S);
@@ -1383,6 +1349,193 @@ void TestMeshCacheFreshness::hiddenMeshIsNotRebuilt()
 	const QImage perFrame = Render(h, *grid.mesh, false);
 	QCOMPARE(DifferingPixels(shown, perFrame), 0);
 	QVERIFY(shown != first);
+}
+
+namespace
+{
+	//! One change of the displayed SF of a mesh with hidden values
+	enum class HiddenSFChange
+	{
+		SetMinDisplayed,
+		SetMaxDisplayed,
+		GreyOn,
+		GreyOff,
+		ScaleUpdate,
+		DisplayedSFSwitched,
+	};
+
+	//! Adds a second SF to the cloud of the grid, with values from 0 to 12 (grey display on)
+	/** \return the index of the SF, or -1
+	 **/
+	int AddSecondSF(MeshFixtures::Grid& grid)
+	{
+		const int      index = grid.cloud->addScalarField("grid.sf2");
+		ccScalarField* sf2   = (index < 0 ? nullptr : grid.cloud->getCCScalarField(index).get());
+		if (!sf2)
+		{
+			return -1;
+		}
+		for (unsigned i = 0; i < sf2->size(); ++i)
+		{
+			sf2->setValue(i, static_cast<ScalarType>((i * 7u) % 13u));
+		}
+		sf2->computeMinAndMax();
+		return index;
+	}
+
+	//! The value at a fraction of the range of a SF
+	ScalarType AtFraction(const ccScalarField& sf, ScalarType fraction)
+	{
+		return sf.displayRange().min() + (sf.displayRange().max() - sf.displayRange().min()) * fraction;
+	}
+} // namespace
+
+Q_DECLARE_METATYPE(HiddenSFChange)
+
+void TestMeshCacheFreshness::hiddenSFChangeShowsNextFrame_data()
+{
+	QTest::addColumn<HiddenSFChange>("change");
+	QTest::newRow("setMinDisplayed") << HiddenSFChange::SetMinDisplayed;
+	QTest::newRow("setMaxDisplayed") << HiddenSFChange::SetMaxDisplayed;
+	QTest::newRow("showNaNValuesInGrey(true)") << HiddenSFChange::GreyOn;
+	QTest::newRow("showNaNValuesInGrey(false)") << HiddenSFChange::GreyOff;
+	QTest::newRow("color scale update()") << HiddenSFChange::ScaleUpdate;
+	QTest::newRow("switch of displayed SF") << HiddenSFChange::DisplayedSFSwitched;
+}
+
+void TestMeshCacheFreshness::hiddenSFChangeShowsNextFrame()
+{
+	QFETCH(HiddenSFChange, change);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString());
+	ccScalarField& sf = *grid.sf;
+
+	// the state before the first frame: values below the middle are hidden (grey for the GreyOff row)
+	int secondSF = -1;
+	switch (change)
+	{
+	case HiddenSFChange::GreyOff:
+		sf.setMinDisplayed(AtFraction(sf, 0.5f));
+		QVERIFY(!sf.mayHaveHiddenValues());
+		break;
+	case HiddenSFChange::ScaleUpdate:
+		sf.setColorScale(TestScale());
+		QVERIFY(MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::BelowStart));
+		break;
+	case HiddenSFChange::DisplayedSFSwitched:
+	{
+		QVERIFY(MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::BelowStart));
+		secondSF = AddSecondSF(grid);
+		QVERIFY(secondSF > 0);
+		ccScalarField* sf2 = grid.cloud->getCCScalarField(secondSF).get();
+		sf2->showNaNValuesInGrey(false);
+		sf2->setMinDisplayed(6);
+		QVERIFY(sf2->mayHaveHiddenValues());
+		grid.cloud->setCurrentDisplayedScalarField(grid.cloud->getScalarFieldIndexByName("grid.sf"));
+		QCOMPARE(grid.cloud->getCurrentDisplayedScalarField().get(), &sf);
+		break;
+	}
+	default:
+		QVERIFY(MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::BelowStart));
+		break;
+	}
+
+	const QImage first = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const double drawn = GLTestHarness::DrawnFraction(first);
+	QVERIFY2(drawn > MinDrawnFraction, qPrintable(QString::number(drawn)));
+
+	switch (change)
+	{
+	case HiddenSFChange::SetMinDisplayed:
+		sf.setMinDisplayed(AtFraction(sf, 0.75f));
+		break;
+	case HiddenSFChange::SetMaxDisplayed:
+		sf.setMaxDisplayed(AtFraction(sf, 0.75f));
+		break;
+	case HiddenSFChange::GreyOn:
+		sf.showNaNValuesInGrey(true);
+		break;
+	case HiddenSFChange::GreyOff:
+		sf.showNaNValuesInGrey(false);
+		break;
+	case HiddenSFChange::ScaleUpdate:
+	{
+		ccColorScale::Shared scale = sf.getColorScale();
+		scale->step(1).setColor(Qt::cyan);
+		scale->update();
+		break;
+	}
+	case HiddenSFChange::DisplayedSFSwitched:
+		grid.cloud->setCurrentDisplayedScalarField(secondSF);
+		break;
+	}
+	const bool hiddenAfter = grid.cloud->getCurrentDisplayedScalarField()->mayHaveHiddenValues();
+	QCOMPARE(hiddenAfter, change != HiddenSFChange::GreyOn);
+
+	// the next cached frame
+	const QImage cached = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+
+	// the reference: the same mesh with the cache switched off (the glBegin path when values are hidden)
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), hiddenAfter ? DrawPath::Fallback : DrawPath::PerFrameShader);
+
+	const int stale = DifferingPixels(cached, ref);
+	QVERIFY2(stale == 0, qPrintable(QString("cached frame: %1 of %2 pixels differ from the reference").arg(stale).arg(cached.width() * cached.height())));
+	QVERIFY2(ref != first, qPrintable("the change does not show in the reference"));
+}
+
+void TestMeshCacheFreshness::switchToSFWithoutHiddenUsesUnfilteredKind()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString());
+	QVERIFY(MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::BelowStart));
+	const int firstSF  = grid.cloud->getScalarFieldIndexByName("grid.sf");
+	const int secondSF = AddSecondSF(grid);
+	QVERIFY(secondSF > 0);
+	QVERIFY(!grid.cloud->getCCScalarField(secondSF)->mayHaveHiddenValues());
+	ccMeshIndexCache& indexes = grid.mesh->indexCache();
+
+	// the SF without hidden values: the unfiltered kind
+	grid.cloud->setCurrentDisplayedScalarField(secondSF);
+	const QImage unfiltered = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedSF).rebuildCount(), 0u);
+
+	// the SF with hidden values: the SF kind
+	grid.cloud->setCurrentDisplayedScalarField(firstSF);
+	const QImage filtered = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedSF).rebuildCount(), 1u);
+	QVERIFY(filtered != unfiltered);
+
+	// back to the SF without hidden values: the unfiltered kind is drawn, and not built again
+	grid.cloud->setCurrentDisplayedScalarField(secondSF);
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	const QImage                again  = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
+	QCOMPARE(KindNames(RebuiltKinds(counts, RebuildCounts(*grid.mesh))), KindNames(S));
+	QVERIFY(again == unfiltered);
+
+	const QImage ref = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(DifferingPixels(again, ref), 0);
 }
 
 QTEST_MAIN(TestMeshCacheFreshness)

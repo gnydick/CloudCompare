@@ -434,6 +434,8 @@ ccMeshBufferFill::Layout ccGenericMesh::cacheLayout() const
 }
 
 //! Attributes of the GLSL program that draws a mesh with the given flags
+/** The cached draw binds one vertex array per attribute of this set, and no other.
+ **/
 static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 {
 	int attributes = ccGLSL::ATTR_POS_FLAG;
@@ -441,7 +443,8 @@ static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 	{
 		attributes |= ccGLSL::ATTR_NOR_FLAG;
 	}
-	if (flags.glParams.showColors || flags.glParams.showSF)
+	// in entity picking a shown SF only filters the triangles (the picking color is glColor)
+	if (!flags.entityPickingMode && (flags.glParams.showColors || flags.glParams.showSF))
 	{
 		attributes |= ccGLSL::ATTR_COL_FLAG;
 	}
@@ -493,8 +496,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 {
 	using Kind = ccMeshBufferKind;
 
-	// step 2 of the frame order: is this mesh a candidate?
-	if (!s_glCacheEnabled || flags.fallBackDisplay)
+	// step 2 of the frame order: is this mesh a candidate? (hidden SF values are filtered by the index kind)
+	if (!s_glCacheEnabled || flags.cacheRefused)
 	{
 		return false;
 	}
@@ -574,23 +577,26 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	std::array<Wanted, 4> wanted{};
 	unsigned              wantedCount = 0;
 
+	// one vertex array per attribute of the program: the program and the arrays cannot disagree
+	const int attributes  = draw.progAttributes;
 	wanted[wantedCount++] = Wanted{expanded ? Kind::ExpPosition : Kind::IdxPosition, ccGLSL::ATTR_POS_ARRAY, 3, GL_FLOAT, GL_FALSE};
-	if (glParams.showSF)
+	if ((attributes & ccGLSL::ATTR_COL_FLAG) && glParams.showSF)
 	{
 		// RGB: the fourth component (alpha) is 1
 		wanted[wantedCount++] = Wanted{expanded ? Kind::ExpSFColor : Kind::IdxSFColor, ccGLSL::ATTR_COL_ARRAY, 3, GL_UNSIGNED_BYTE, GL_TRUE};
 	}
-	else if (glParams.showColors)
+	else if (attributes & ccGLSL::ATTR_COL_FLAG)
 	{
+		assert(glParams.showColors);
 		wanted[wantedCount++] = Wanted{expanded ? Kind::ExpRGBA : Kind::IdxRGBA, ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE};
 	}
-	if (glParams.showNorms)
+	if (attributes & ccGLSL::ATTR_NOR_FLAG)
 	{
 		// one float per entry: the index of the normal in the LUT texture
 		const Kind normalKind = flags.showTriNormals ? Kind::ExpTriNormal : (expanded ? Kind::ExpVertexNormal : Kind::IdxVertexNormal);
 		wanted[wantedCount++] = Wanted{normalKind, ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE};
 	}
-	if (flags.showTextures)
+	if (attributes & ccGLSL::ATTR_TEX_FLAG)
 	{
 		wanted[wantedCount++] = Wanted{Kind::ExpTexCoord, ccGLSL::ATTR_TEX_ARRAY, 2, GL_FLOAT, GL_FALSE};
 	}
@@ -603,8 +609,18 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer.
 	// A sub-mesh draws them with glDrawElements: its index buffer gives the entries of its triangles in the parent's expanded set.
-	const bool     hasIndexKind = flags.showWired || !expanded || subMesh;
-	const Kind     indexKind    = flags.showWired ? (expanded ? Kind::WireExpanded : Kind::WireIndexed) : (expanded ? Kind::TrianglesExpanded : Kind::TrianglesIndexed);
+	// With hidden SF values, the SF kind holds the kept triangles only: a ccMesh then also draws its expanded set with glDrawElements.
+	const bool filtered     = flags.filterHiddenSF;
+	const bool hasIndexKind = flags.showWired || !expanded || subMesh || filtered;
+	Kind       indexKind    = Kind::TrianglesIndexed;
+	if (flags.showWired)
+	{
+		indexKind = expanded ? (filtered ? Kind::WireExpandedSF : Kind::WireExpanded) : (filtered ? Kind::WireIndexedSF : Kind::WireIndexed);
+	}
+	else
+	{
+		indexKind = expanded ? (filtered ? Kind::TrianglesExpandedSF : Kind::TrianglesExpanded) : (filtered ? Kind::TrianglesIndexedSF : Kind::TrianglesIndexed);
+	}
 	const unsigned indexBits    = hasIndexKind ? ccMeshBufferBit(indexKind) : 0;
 
 	// the index cache first: it checks the vertex numbers that the vertex cache relies on.
@@ -729,6 +745,13 @@ void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
 
 void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw)
 {
+	if (draw.count == 0)
+	{
+		// every triangle is hidden: the index buffer has no GL buffer, and there is nothing to draw.
+		// 'prepareCachedDraw' left both buffer bindings at 0.
+		return;
+	}
+
 	// 'prepareCachedDraw' built every buffer in this context: each bind succeeds
 	bool bound = true;
 	for (unsigned i = 0; i < draw.attributeCount; ++i)
@@ -1033,7 +1056,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	if (prog)
 	{
-		assert(!entityPickingMode || !glParams.showSF);
+		// in entity picking, a shown SF reaches only the cached path: its index kind filters the hidden triangles, and its program has no color
+		assert(!entityPickingMode || !glParams.showSF || cachedDraw);
 		assert(prog.isNull() == false);
 
 		auto*  verticesBuffer = GetVertexBuffer();

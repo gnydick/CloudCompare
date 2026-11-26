@@ -24,6 +24,7 @@
 #include <ccSubMesh.h>
 
 // System
+#include <limits>
 #include <memory>
 
 //! Test meshes shared by the mesh buffer tests
@@ -197,5 +198,46 @@ namespace MeshFixtures
 		       && cloud->hasNormals()
 		       && (triangleCount == 0 || (grid.mesh->hasTriNormals() && grid.mesh->hasPerTriangleTexCoordIndexes()))
 		       && grid.sub->size() == (triangleCount + 2) / 3;
+	}
+
+	//! How the displayed SF of a grid hides values
+	enum class SFHiding
+	{
+		None,       //!< no hidden value: grey display on
+		NaN,        //!< every 5th vertex has a NaN value
+		BelowStart, //!< the values below the middle of the range
+		AboveStop,  //!< the values above the middle of the range
+		All,        //!< every value is NaN
+	};
+
+	//! Sets the hidden values of the displayed SF of a grid (grey display off, except for None)
+	/** \return false when the SF does not say what the hiding asks (mayHaveHiddenValues)
+	 **/
+	inline bool HideSFValues(Grid& grid, SFHiding hiding)
+	{
+		ccScalarField& sf = *grid.sf;
+		if (hiding == SFHiding::NaN || hiding == SFHiding::All)
+		{
+			for (unsigned i = 0; i < sf.size(); ++i)
+			{
+				if (hiding == SFHiding::All || i % 5u == 0)
+				{
+					sf.setValue(i, std::numeric_limits<ScalarType>::quiet_NaN());
+				}
+			}
+			sf.computeMinAndMax();
+		}
+		sf.showNaNValuesInGrey(hiding == SFHiding::None);
+
+		const ScalarType middle = sf.displayRange().min() + (sf.displayRange().max() - sf.displayRange().min()) / 2;
+		if (hiding == SFHiding::BelowStart)
+		{
+			sf.setMinDisplayed(middle);
+		}
+		else if (hiding == SFHiding::AboveStop)
+		{
+			sf.setMaxDisplayed(middle);
+		}
+		return sf.mayHaveHiddenValues() == (hiding != SFHiding::None);
 	}
 } // namespace MeshFixtures

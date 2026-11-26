@@ -43,12 +43,18 @@
 namespace
 {
 	using CachedDrawTestHelpers::ApplyModeToBoth;
+	using CachedDrawTestHelpers::ApplySFShape;
 	using CachedDrawTestHelpers::DifferingPixels;
 	using CachedDrawTestHelpers::IndexRebuildCounts;
+	using CachedDrawTestHelpers::IsExpanded;
+	using CachedDrawTestHelpers::LitSplitCheck;
 	using CachedDrawTestHelpers::Render;
+	using CachedDrawTestHelpers::SFIndexKind;
+	using CachedDrawTestHelpers::SFShape;
 	using CachedDrawTestHelpers::ShowLikeParent;
 	using CachedDrawTestHelpers::Total;
 	using CachedDrawTestHelpers::VertexRebuildCounts;
+	using MeshFixtures::SFHiding;
 
 	using DrawPath = ccGenericMesh::DrawPath;
 	using Kind     = ccMeshBufferKind;
@@ -98,6 +104,8 @@ class TestSubMeshCachedDraw : public QObject
 	void parentShrinkUsesPerFramePath();
 	void multiMaterialSubMeshStaysOnFallback();
 	void switchOffUsesPerFramePath();
+	void hiddenSFSubMesh_data();
+	void hiddenSFSubMesh();
 };
 
 void TestSubMeshCachedDraw::init()
@@ -610,6 +618,90 @@ void TestSubMeshCachedDraw::switchOffUsesPerFramePath()
 	Render(h, sub, false);
 	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
 	QCOMPARE(IndexRebuildCounts(sub), indexCounts);
+}
+
+void TestSubMeshCachedDraw::hiddenSFSubMesh_data()
+{
+	QTest::addColumn<SFShape>("shape");
+	QTest::addColumn<bool>("parentShowsRGB");
+
+	QTest::newRow("indexed") << SFShape::Indexed << false;
+	QTest::newRow("expanded (tri normals)") << SFShape::Expanded << false;
+	QTest::newRow("parent shows RGB, sub-mesh shows the SF") << SFShape::Indexed << true;
+}
+
+void TestSubMeshCachedDraw::hiddenSFSubMesh()
+{
+	QFETCH(SFShape, shape);
+	QFETCH(bool, parentShowsRGB);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::HideSFValues(grid, SFHiding::BelowStart));
+	ccSubMesh& sub = *grid.sub;
+	QVERIFY(ApplySFShape(*grid.mesh, h.context(), shape));
+	ShowLikeParent(sub, *grid.mesh);
+	if (parentShowsRGB)
+	{
+		grid.mesh->showSF(false);
+		grid.mesh->showColors(true);
+	}
+	QCOMPARE(sub.cacheLayout(), IsExpanded(shape) ? Layout::Expanded : Layout::Indexed);
+
+	// the references: the cache switched off
+	const QImage subRef = Render(h, sub, false);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
+	const double drawn = GLTestHarness::DrawnFraction(subRef);
+	QVERIFY2(drawn > MinSubMeshFraction / 2, qPrintable(QString::number(drawn)));
+	const QImage parentRef = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), parentShowsRGB ? DrawPath::PerFrameShader : DrawPath::Fallback);
+
+	const QImage subImg = Render(h, sub, true);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	// the glBegin path lights a mesh another way than the shader: a lit image takes the split check (below)
+	const bool litSplit = IsExpanded(shape);
+	if (!litSplit)
+	{
+		const int differing = DifferingPixels(subImg, subRef);
+		QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(subRef.width() * subRef.height())));
+	}
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// the sub-mesh filters its own triangles, in its own index cache
+	QCOMPARE(sub.indexCache().slot(SFIndexKind(shape)).rebuildCount(), 1u);
+	QVERIFY(sub.indexCache().keptTriangleCount() != 0);
+	QVERIFY(sub.indexCache().keptTriangleCount() < sub.size());
+	QCOMPARE(grid.mesh->indexCache().slot(SFIndexKind(shape)).rebuildCount(), 0u);
+
+	const QImage parentImg = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	if (!litSplit)
+	{
+		QVERIFY(parentImg == parentRef);
+	}
+
+	// a second cached frame builds nothing and gives the same image
+	const std::vector<unsigned> indexCounts  = IndexRebuildCounts(sub);
+	const std::vector<unsigned> vertexCounts = VertexRebuildCounts(*grid.mesh);
+	const QImage                again        = Render(h, sub, true);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(IndexRebuildCounts(sub), indexCounts);
+	QCOMPARE(VertexRebuildCounts(*grid.mesh), vertexCounts);
+	QVERIFY(again == subImg);
+
+	if (litSplit)
+	{
+		const auto    apply   = [&](ccMesh& kept) { return ApplySFShape(kept, h.context(), shape); };
+		const QString failure = LitSplitCheck(h, subImg, subRef, sub, *grid.sf, apply);
+		QVERIFY2(failure.isEmpty(), qPrintable(failure));
+		const QString parentFailure = LitSplitCheck(h, parentImg, parentRef, *grid.mesh, *grid.sf, apply);
+		QVERIFY2(parentFailure.isEmpty(), qPrintable("parent: " + parentFailure));
+	}
 }
 
 QTEST_MAIN(TestSubMeshCachedDraw)

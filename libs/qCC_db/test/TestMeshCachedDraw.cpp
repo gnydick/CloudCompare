@@ -38,13 +38,21 @@
 #include <QTest>
 
 // System
+#include <utility>
 #include <vector>
 
 namespace
 {
+	using CachedDrawTestHelpers::ApplySFShape;
+	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::IsExpanded;
+	using CachedDrawTestHelpers::LitSplitCheck;
 	using CachedDrawTestHelpers::RebuildCounts;
 	using CachedDrawTestHelpers::Render;
+	using CachedDrawTestHelpers::SFIndexKind;
+	using CachedDrawTestHelpers::SFShape;
 	using CachedDrawTestHelpers::Total;
+	using MeshFixtures::SFHiding;
 
 	using DrawPath = ccGenericMesh::DrawPath;
 	using Kind     = ccMeshBufferKind;
@@ -121,6 +129,11 @@ class TestMeshCachedDraw : public QObject
 	void switchOffUsesPerFramePath();
 	void firstCachedDrawRestoresTextureAndArrayState_data();
 	void firstCachedDrawRestoresTextureAndArrayState();
+	void hiddenSFCachedEqualsFallback_data();
+	void hiddenSFCachedEqualsFallback();
+	void hiddenSFPickingEqualsFallback_data();
+	void hiddenSFPickingEqualsFallback();
+	void hiddenSFMotionFrameEqualsStillFrame();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -874,6 +887,226 @@ void TestMeshCachedDraw::firstCachedDrawRestoresTextureAndArrayState()
 	GLint activeUnit = -1;
 	gl->glGetIntegerv(GL_ACTIVE_TEXTURE, &activeUnit);
 	QCOMPARE(activeUnit, static_cast<GLint>(GL_TEXTURE0));
+}
+
+namespace
+{
+	//! Adds one row per shape and hiding of the displayed SF
+	void AddHiddenSFRows()
+	{
+		QTest::addColumn<SFShape>("shape");
+		QTest::addColumn<SFHiding>("hiding");
+
+		const std::pair<const char*, SFShape> shapes[] = {
+		    {"indexed", SFShape::Indexed},
+		    {"expanded (tri normals)", SFShape::Expanded},
+		    {"wire indexed", SFShape::WireIndexed},
+		    {"wire expanded", SFShape::WireExpanded},
+		};
+		const std::pair<const char*, SFHiding> hidings[] = {
+		    {"NaN hidden", SFHiding::NaN},
+		    {"below start", SFHiding::BelowStart},
+		    {"above stop", SFHiding::AboveStop},
+		    {"all hidden", SFHiding::All},
+		    {"none hidden", SFHiding::None},
+		};
+		for (const auto& shape : shapes)
+		{
+			for (const auto& hiding : hidings)
+			{
+				QTest::newRow(qPrintable(QString("%1, %2").arg(shape.first, hiding.first))) << shape.second << hiding.second;
+			}
+		}
+	}
+
+	//! Path of the reference frame (cache off) of a mesh that shows its SF
+	DrawPath ReferencePath(SFHiding hiding)
+	{
+		// hidden values send the per-frame draw to the glBegin path, which skips the hidden triangles
+		return hiding == SFHiding::None ? DrawPath::PerFrameShader : DrawPath::Fallback;
+	}
+} // namespace
+
+void TestMeshCachedDraw::hiddenSFCachedEqualsFallback_data()
+{
+	AddHiddenSFRows();
+}
+
+void TestMeshCachedDraw::hiddenSFCachedEqualsFallback()
+{
+	QFETCH(SFShape, shape);
+	QFETCH(SFHiding, hiding);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::HideSFValues(grid, hiding));
+	QVERIFY(ApplySFShape(*grid.mesh, h.context(), shape));
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	// the reference: the same mesh with the cache switched off
+	const QImage ref = Render(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ReferencePath(hiding));
+	const double drawn = GLTestHarness::DrawnFraction(ref);
+	if (hiding == SFHiding::All)
+	{
+		QCOMPARE(drawn, 0.0);
+	}
+	else
+	{
+		// the reference has content: two blank images would also be equal
+		QVERIFY2(drawn > 0.1, qPrintable(QString::number(drawn)));
+	}
+	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+
+	const QImage img = Render(h, *grid.mesh, true);
+	QVERIFY(!img.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+	// the glBegin path lights a mesh another way than the shader: a lit image with hidden values takes the split check
+	const bool litSplit = IsExpanded(shape) && hiding != SFHiding::None && hiding != SFHiding::All;
+	if (!litSplit)
+	{
+		const int differing = DifferingPixels(img, ref);
+		QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(ref.width() * ref.height())));
+	}
+	else
+	{
+		// the split check is needed: the colors of the glBegin image differ
+		QVERIFY(DifferingPixels(img, ref) > 0);
+	}
+
+	// the index kind of the draw: the SF kind when values are hidden, else today's kind
+	ccMeshIndexCache& indexes = grid.mesh->indexCache();
+	const Kind        sfKind  = SFIndexKind(shape);
+	QCOMPARE(indexes.slot(sfKind).rebuildCount(), hiding == SFHiding::None ? 0u : 1u);
+	if (hiding == SFHiding::All)
+	{
+		QCOMPARE(indexes.keptTriangleCount(), std::size_t(0));
+		QCOMPARE(indexes.slot(sfKind).entryCount(), std::size_t(0));
+	}
+
+	// a second cached frame builds nothing and gives the same image
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	const QImage                again  = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QVERIFY(again == img);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// no refusal of the cached path
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(counter.texts.join(" | ")));
+
+	if (litSplit)
+	{
+		const auto    apply   = [&](ccMesh& kept) { return ApplySFShape(kept, h.context(), shape); };
+		const QString failure = LitSplitCheck(h, img, ref, *grid.mesh, *grid.sf, apply);
+		QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+		// the two parts of the check can fail: the glBegin colors, and a blank coverage
+		QVERIFY(LitSplitCheck(h, ref, ref, *grid.mesh, *grid.sf, apply).startsWith("colors"));
+		QVERIFY(LitSplitCheck(h, img, GLTestHarness::BlankImage(), *grid.mesh, *grid.sf, apply).startsWith("coverage"));
+	}
+}
+
+void TestMeshCachedDraw::hiddenSFPickingEqualsFallback_data()
+{
+	QTest::addColumn<SFShape>("shape");
+	QTest::newRow("indexed") << SFShape::Indexed;
+	QTest::newRow("expanded (tri normals)") << SFShape::Expanded;
+}
+
+void TestMeshCachedDraw::hiddenSFPickingEqualsFallback()
+{
+	QFETCH(SFShape, shape);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+
+	// picking of the whole mesh (no hidden value), with the cache switched off
+	QVERIFY(MeshFixtures::HideSFValues(grid, SFHiding::None));
+	QVERIFY(ApplySFShape(*grid.mesh, ctx, shape));
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const QImage wholeRef = Render(h, *grid.mesh, false);
+
+	// reference of the picking pass with hidden values, cache off: the hidden triangles are not picked
+	QVERIFY(MeshFixtures::HideSFValues(grid, SFHiding::BelowStart));
+	QVERIFY(ApplySFShape(*grid.mesh, ctx, shape));
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const QImage pickingRef = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const double drawn = GLTestHarness::DrawnFraction(pickingRef);
+	QVERIFY2(drawn > 0.1, qPrintable(QString::number(drawn)));
+	// the hidden triangles leave holes: the test can see the filter
+	QVERIFY(wholeRef != pickingRef);
+
+	// only the picking pass draws on the cached path
+	QVERIFY(ApplySFShape(*grid.mesh, ctx, shape));
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const QImage pickingImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const int differing = DifferingPixels(pickingImage, pickingRef);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(pickingRef.width() * pickingRef.height())));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// the picking pass draws the positions and the SF kind only: no SF color buffer
+	ccMeshVertexCache* vertexCache = grid.mesh->vertexCacheForDraw();
+	QVERIFY(vertexCache);
+	QCOMPARE(vertexCache->slot(Kind::IdxSFColor).rebuildCount(), 0u);
+	QCOMPARE(vertexCache->slot(Kind::ExpSFColor).rebuildCount(), 0u);
+	QCOMPARE(grid.mesh->indexCache().slot(SFIndexKind(shape)).rebuildCount(), 1u);
+}
+
+void TestMeshCachedDraw::hiddenSFMotionFrameEqualsStillFrame()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::HideSFValues(grid, SFHiding::BelowStart));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(ApplySFShape(*grid.mesh, ctx, SFShape::Indexed));
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(ctx.decimateMeshOnMove);
+	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
+
+	// the glBegin path decimates this mesh during motion: the test can see a L.O.D.
+	const QImage fallbackStill = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+	const QImage fallbackMotion = Render(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	QVERIFY(fallbackMotion != fallbackStill);
+
+	// the cached path draws the full mesh on both frames
+	ctx.drawingFlags &= ~CC_LOD_ACTIVATED;
+	const QImage stillImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(stillImage == fallbackStill);
+
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+	const QImage motionImage = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(!motionImage.isNull());
+	QVERIFY(motionImage == stillImage);
 }
 
 QTEST_MAIN(TestMeshCachedDraw)
