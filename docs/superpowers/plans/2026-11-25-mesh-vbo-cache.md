@@ -1188,13 +1188,13 @@ void TestMeshCacheFreshness::hiddenMeshIsNotRebuilt(); // setVisible(false); cha
 
 - [ ] **Step 2: Run the timings (Sonnet)**
   - The machine is idle. Runs are serial.
-  - Mesh sizes and frame count: the values the owner agrees before the run.
+  - Mesh sizes: 10,000, 1,000,000 and 10,000,000 triangles (owner, 2026-11-25). Frame count: the implementer's call, stated in the report.
   - Record each output line in the task report.
 
 - [ ] **Step 3: Timing verdict (Fable)**
   - Goal 1: `static cached_ms` shows no per-vertex work.
   - Anti-goal 3: `dynamic cached_ms` is not higher than `dynamic perframe_ms`.
-  - The pass margin is the one the owner agrees. A fail stops the plan here; the switch stays off.
+  - Pass margin (owner, 2026-11-25): `dynamic cached_ms` <= `dynamic perframe_ms`, no margin. `static cached_ms` is expected to be much lower than `static perframe_ms`. A fail stops the plan here; the switch stays off.
 
 - [ ] **Step 4: Commit the benchmark**
   - Message subject: `test: add a draw-time benchmark for the mesh cache`
