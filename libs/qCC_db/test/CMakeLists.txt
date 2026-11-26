@@ -43,3 +43,18 @@ target_link_libraries( TestChangeStamp
 )
 
 add_test( NAME TestChangeStamp COMMAND TestChangeStamp )
+
+# Parallel block loop
+add_executable( TestParallelBlocks
+    TestParallelBlocks.cpp
+)
+
+set_target_properties( TestParallelBlocks PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestParallelBlocks
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestParallelBlocks COMMAND TestParallelBlocks )

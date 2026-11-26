@@ -67,6 +67,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccOctree.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccParallelBlocks.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlane.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPointCloud.h
