@@ -242,3 +242,15 @@ target_link_libraries( TestMeshCacheFreshness
 )
 
 add_test( NAME TestMeshCacheFreshness COMMAND TestMeshCacheFreshness )
+
+# Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
+add_executable( BenchMeshDraw
+    BenchMeshDraw.cpp
+    MeshFixtures.h
+)
+
+target_link_libraries( BenchMeshDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+)
