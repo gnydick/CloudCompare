@@ -488,6 +488,7 @@ void TestMeshCacheFreshness::changeShowsOnNextFrame_data()
 	Row("relative color scale edited in place, then update()", Change::ScaleUpdate, M, Mode::SF, S);
 	Row("color scale insert", Change::ScaleInsert, M, Mode::SF, S);
 	// a cleared scale keeps its last color table until the next update: the picture stays
+	// (passes in release only: getColorByRelativePos asserts m_updated, which clear() resets)
 	Row("color scale clear", Change::ScaleClear, M, Mode::SF, S, false);
 	Row("color scale remove", Change::ScaleRemove, M, Mode::SF, S);
 	// the scalar field reads the scale bounds when the scale is set (setColorScale): the picture stays
@@ -497,8 +498,9 @@ void TestMeshCacheFreshness::changeShowsOnNextFrame_data()
 	// mesh triangles (Task 5). Indexed layout: the index buffer only.
 	Row("mesh addTriangle", Change::MeshAddTriangle, M, Mode::RGB, TI);
 	Row("mesh shiftTriangleIndexes", Change::MeshShiftTriangleIndexes, M, Mode::RGB, TI);
-	// the light does not depend on the winding (measured: 0 pixels differ on both paths): the picture stays
-	Row("mesh flipTriangles", Change::MeshFlipTriangles, M, Mode::VertexNormals, TI, false);
+	// flipTriangles swaps the vertices of each triangle, not its per-triangle normal indexes:
+	// each corner gets another normal. Expanded layout: positions and triangle normals.
+	Row("mesh flipTriangles", Change::MeshFlipTriangles, M, Mode::TriNormals, EP | ET);
 	// all three mesh stamps. Expanded layout (texture): no index buffer for a ccMesh.
 	Row("mesh resize", Change::MeshResize, M, Mode::Texture, EP | EX);
 	// every per-triangle table is swapped with the triangles: the picture stays
