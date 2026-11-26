@@ -39,6 +39,9 @@ class QOpenGLFramebufferObject;
     The destructor makes the context current, releases the static GL resources of qCC_db
     (shader programs, per-frame VBOs, textures), then releases the context.
     Destroy every entity that owns GL objects before the harness.
+    Keep one harness alive at a time: the destructor releases process statics of qCC_db,
+    and a draw in another live harness would use them. A harness created with 'shareWith'
+    is the one exception (the statics are created again on the next draw).
 **/
 class GLTestHarness
 {
@@ -54,7 +57,9 @@ class GLTestHarness
 
 	//! Creates the surface, the context and the framebuffer. The context is current on return.
 	/** \param shareWith optional context to share GL objects with
-	    \return false when no 2.1 compatibility context exists
+	    It prints the GL_VENDOR, GL_RENDERER and GL_VERSION strings (qInfo).
+	    When the environment variable CC_TEST_REQUIRE_GL is "1", a software renderer is refused.
+	    \return false when no 2.1 compatibility context exists, or when the renderer is refused
 	**/
 	bool create(QOpenGLContext* shareWith = nullptr);
 
@@ -81,6 +86,11 @@ class GLTestHarness
 
 	//! The image that 'render' gives when nothing is drawn
 	static QImage BlankImage();
+
+	//! Fraction (0 to 1) of the pixels of an image that differ from the clear color
+	/** \return 0 for a null image
+	 **/
+	static double DrawnFraction(const QImage& image);
 
 	//! Current GL_ARRAY_BUFFER binding
 	GLint arrayBufferBinding();
@@ -148,5 +158,6 @@ void addModeRows();
     It disables the vertices cloud, so only the mesh is drawn.
     Texture adds one textured material to a mesh without materials.
     Picking resets the picking table of the context, so the picking color is the same on each call.
+    \return false if the Texture mode cannot add its material (not enough memory)
 **/
-void applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode);
+bool applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode);

@@ -46,11 +46,13 @@ namespace
 	const char* TextureName = "GLTestHarness.texture";
 
 	//! Adds one textured material to a mesh without materials
-	void AddTexturedMaterial(ccMesh& mesh)
+	/** \return false if the per-triangle material indexes cannot be reserved
+	 **/
+	bool AddTexturedMaterial(ccMesh& mesh)
 	{
 		if (mesh.hasMaterials())
 		{
-			return;
+			return true;
 		}
 
 		QImage texture(16, 16, QImage::Format_RGB32);
@@ -69,14 +71,34 @@ namespace
 		materials->addMaterial(material);
 		mesh.setMaterialSet(materials);
 
-		if (!mesh.hasPerTriangleMtlIndexes() && mesh.reservePerTriangleMtlIndexes())
+		if (!mesh.hasPerTriangleMtlIndexes())
 		{
+			if (!mesh.reservePerTriangleMtlIndexes())
+			{
+				return false;
+			}
 			for (unsigned i = 0; i < mesh.size(); ++i)
 			{
 				mesh.addTriangleMtlIndex(0);
 			}
 		}
 		mesh.resetHasUniqueMaterial();
+
+		return mesh.hasMaterials();
+	}
+
+	//! Whether a GL_RENDERER string names a software renderer
+	bool IsSoftwareRenderer(const QString& renderer)
+	{
+		static const char* const s_names[] = {"GDI Generic", "llvmpipe", "softpipe", "SwiftShader", "Basic Render"};
+		for (const char* name : s_names)
+		{
+			if (renderer.contains(QLatin1String(name), Qt::CaseInsensitive))
+			{
+				return true;
+			}
+		}
+		return false;
 	}
 } // namespace
 
@@ -144,6 +166,22 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 		return false;
 	}
 
+	// which implementation draws (the images of two implementations are not comparable)
+	auto glString = [gl](GLenum name)
+	{
+		const GLubyte* text = gl->glGetString(name);
+		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
+	};
+	const QString renderer = glString(GL_RENDERER);
+	qInfo("GLTestHarness: GL_VENDOR = '%s', GL_RENDERER = '%s', GL_VERSION = '%s'",
+	      qPrintable(glString(GL_VENDOR)), qPrintable(renderer), qPrintable(glString(GL_VERSION)));
+	if (qgetenv("CC_TEST_REQUIRE_GL") == "1" && IsSoftwareRenderer(renderer))
+	{
+		qCritical("GLTestHarness: CC_TEST_REQUIRE_GL is 1 and GL_RENDERER '%s' is a software renderer", qPrintable(renderer));
+		context->doneCurrent();
+		return false;
+	}
+
 	QOpenGLFramebufferObjectFormat fboFormat;
 	fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
 	fboFormat.setInternalTextureFormat(GL_RGBA8);
@@ -197,6 +235,31 @@ QImage GLTestHarness::BlankImage()
 	QImage image(ImageSize, ImageSize, QImage::Format_RGBA8888);
 	image.fill(QColor(ClearRed, ClearGreen, ClearBlue, 255));
 	return image;
+}
+
+double GLTestHarness::DrawnFraction(const QImage& image)
+{
+	if (image.isNull())
+	{
+		return 0.0;
+	}
+
+	const QImage rgba  = image.convertToFormat(QImage::Format_RGBA8888);
+	qsizetype    drawn = 0;
+	for (int y = 0; y < rgba.height(); ++y)
+	{
+		const uchar* row = rgba.constScanLine(y);
+		for (int x = 0; x < rgba.width(); ++x)
+		{
+			const uchar* pixel = row + x * 4;
+			if (pixel[0] != ClearRed || pixel[1] != ClearGreen || pixel[2] != ClearBlue)
+			{
+				++drawn;
+			}
+		}
+	}
+
+	return static_cast<double>(drawn) / (static_cast<double>(rgba.width()) * rgba.height());
 }
 
 QImage GLTestHarness::render(ccHObject& entity)
@@ -355,7 +418,7 @@ void addModeRows()
 	}
 }
 
-void applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode)
+bool applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode)
 {
 	// common state
 	ctx.drawingFlags = CC_DRAW_3D;
@@ -414,7 +477,10 @@ void applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode)
 		break;
 
 	case Mode::Texture:
-		AddTexturedMaterial(mesh);
+		if (!AddTexturedMaterial(mesh))
+		{
+			return false;
+		}
 		mesh.showMaterials(true);
 		break;
 
@@ -449,4 +515,6 @@ void applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode)
 		break;
 	}
 	}
+
+	return true;
 }

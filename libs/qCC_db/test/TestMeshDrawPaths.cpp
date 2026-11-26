@@ -36,6 +36,17 @@ namespace
 {
 	//! Two full chunks of the per-frame path and a ragged last chunk
 	constexpr unsigned TriangleCount = 65536 * 2 + 5;
+
+	//! Smallest fraction of the image that a draw of the whole grid must cover
+	/** The grid covers about 81% of the image (a margin of 5% on each side).
+	    ClipPlane keeps half of it, Stipple keeps every second pixel, GLTransform turns its corners out of the view.
+	    Wire draws lines one pixel wide, less than one pixel apart, so it also covers the grid.
+	**/
+	constexpr double MinGridFraction = 0.25;
+	//! Smallest fraction of the image for the fallback draw during motion
+	/** That draw gives a few points of one pixel (one triangle out of 24577). The bound is one pixel.
+	 **/
+	constexpr double MinPointsFraction = 1.0 / (GLTestHarness::ImageSize * GLTestHarness::ImageSize);
 } // namespace
 
 //! Draw paths of a mesh, in an offscreen GL context
@@ -66,7 +77,7 @@ void TestMeshDrawPaths::perFramePathDrawsEachMode()
 
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
-	applyMode(*grid.mesh, h.context(), mode);
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
 	grid.mesh->setName(modeName(mode)); // name of the PNG file
 
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::None);
@@ -75,22 +86,25 @@ void TestMeshDrawPaths::perFramePathDrawsEachMode()
 
 	QVERIFY(!image.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::PerFrameShader);
-	QVERIFY(image != GLTestHarness::BlankImage());
+	const double drawn = GLTestHarness::DrawnFraction(image);
+	qInfo("drawn fraction of %s: %.4f", modeName(mode), drawn);
+	QVERIFY2(drawn > MinGridFraction, qPrintable(QString::number(drawn)));
 }
 
 void TestMeshDrawPaths::modesGiveDistinctImages()
 {
-	GLTestHarness h;
-	if (!h.create())
-		CC_GL_SKIP();
-
 	// a mode that changes nothing would give the picture of another mode
 	std::vector<QImage> images;
 	for (Mode mode : allModes())
 	{
+		// a fresh harness per mode, as in perFramePathDrawsEachMode
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+
 		MeshFixtures::Grid grid;
 		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
-		applyMode(*grid.mesh, h.context(), mode);
+		QVERIFY(applyMode(*grid.mesh, h.context(), mode));
 		grid.mesh->setName(QString()); // no PNG file
 
 		images.push_back(h.render(*grid.mesh));
@@ -122,7 +136,7 @@ void TestMeshDrawPaths::fallbackMeshDrawsPointsDuringMotion()
 	QVERIFY(grid.cloud->getTheVisibilityArray().size() >= grid.cloud->size());
 
 	CC_DRAW_CONTEXT& ctx = h.context();
-	applyMode(*grid.mesh, ctx, Mode::RGB);
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
 	ctx.minLODTriangleCount = 16;
 	QVERIFY(ctx.decimateMeshOnMove);
 	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
@@ -132,7 +146,8 @@ void TestMeshDrawPaths::fallbackMeshDrawsPointsDuringMotion()
 	const QImage stillImage = h.render(*grid.mesh);
 	QVERIFY(!stillImage.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
-	QVERIFY(stillImage != GLTestHarness::BlankImage());
+	const double stillDrawn = GLTestHarness::DrawnFraction(stillImage);
+	QVERIFY2(stillDrawn > MinGridFraction, qPrintable(QString::number(stillDrawn)));
 
 	// camera in motion: a few points
 	ctx.drawingFlags |= CC_LOD_ACTIVATED;
@@ -140,7 +155,10 @@ void TestMeshDrawPaths::fallbackMeshDrawsPointsDuringMotion()
 	const QImage motionImage = h.render(*grid.mesh);
 	QVERIFY(!motionImage.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
-	QVERIFY(motionImage != GLTestHarness::BlankImage());
+	const double motionDrawn = GLTestHarness::DrawnFraction(motionImage);
+	qInfo("drawn fraction: still %.4f, motion %.6f", stillDrawn, motionDrawn);
+	QVERIFY2(motionDrawn >= MinPointsFraction, qPrintable(QString::number(motionDrawn)));
+	QVERIFY2(motionDrawn < stillDrawn, qPrintable(QString::number(motionDrawn)));
 	QVERIFY(motionImage != stillImage);
 }
 
@@ -173,7 +191,7 @@ void TestMeshDrawPaths::bindingsAreZeroAfterPerFrameDraw()
 	{
 		MeshFixtures::Grid grid;
 		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
-		applyMode(*grid.mesh, h.context(), mode);
+		QVERIFY(applyMode(*grid.mesh, h.context(), mode));
 		grid.mesh->setName(QString()); // no PNG file
 
 		const QImage image = h.render(*grid.mesh);
