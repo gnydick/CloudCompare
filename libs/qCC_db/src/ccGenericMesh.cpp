@@ -234,6 +234,127 @@ void ccGenericMesh::ReleaseOpenGLRessources()
 	releaseVBO(s_vboTexCoords);
 }
 
+// Failed marks of the shader display (each one sends the later draws to the glBegin path)
+// - the normal acceleration texture (for fast normals display) could not be created
+static bool s_normalLUTTextureFailed = false;
+// - a global VBO could not be created
+static bool s_globalVBOCreationFailed = false;
+
+bool ccGenericMesh::lodWanted(const CC_DRAW_CONTEXT& context) const
+{
+	return (size() > context.minLODTriangleCount && context.decimateMeshOnMove && MACRO_LODActivated(context));
+}
+
+ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CONTEXT& context, ccPointCloud& vertices, bool lodEnabled)
+{
+	DisplayFlags flags;
+
+	// get default display parameters (we'll refine them later)
+	glDrawParams& glParams = flags.glParams;
+	getDrawingParameters(glParams);
+
+	// L.O.D.
+	const size_t triNum = size();
+	flags.lodEnabled    = lodEnabled;
+	flags.decimStep     = (lodEnabled ? static_cast<unsigned>(ceil(static_cast<double>(triNum * 3) / context.minLODTriangleCount)) : 1);
+
+	// wireframe ? (not compatible with LOD)
+	flags.showWired = !lodEnabled && isShownAsWire();
+
+	// vertices visibility
+	flags.visibilityFiltering = (vertices.getTheVisibilityArray().size() >= vertices.size());
+
+	// other dispaly parameters
+	flags.applyMaterials     = false;
+	flags.uniqueMaterial     = false;
+	flags.showOverridenColor = false;
+	flags.showTextures       = false;
+	flags.showTriNormals     = false;
+	flags.lightIsEnabled     = false;
+
+	// in the case we need to display scalar field colors (this can also impact the entity picking mode)
+	flags.sfMayHaveHiddenValues = false;
+
+	if (glParams.showSF)
+	{
+		flags.displayedSF = vertices.getCurrentDisplayedScalarField();
+		if (flags.displayedSF)
+		{
+			flags.sfMayHaveHiddenValues = flags.displayedSF->mayHaveHiddenValues();
+			flags.colorScale            = flags.displayedSF->getColorScale();
+
+			// get default color ramp if vertices have no scale associated?!
+			if (!flags.colorScale)
+			{
+				assert(false);
+				flags.colorScale = ccColorScalesManager::GetUniqueInstance()->getDefaultScale(ccColorScalesManager::BGYR);
+			}
+		}
+		else
+		{
+			glParams.showSF = false;
+		}
+	}
+
+	// color-based entity picking
+	flags.entityPickingMode = MACRO_EntityPicking(context);
+	if (flags.entityPickingMode)
+	{
+		// minimal display for picking mode!
+		glParams.showNorms  = false;
+		glParams.showColors = false;
+		if (!flags.sfMayHaveHiddenValues)
+		{
+			glParams.showSF = false; // we keep it only if point with 'NaN' SF values are hidden)
+		}
+		flags.applyMaterials = false;
+		flags.showTextures   = false;
+		flags.lightIsEnabled = false;
+	}
+	else
+	{
+		// per-triangle or per-vertex normals?
+		flags.showTriNormals   = (hasTriNormals() && triNormsShown());
+		bool showVertexNormals = (vertices.hasNormals() && m_normalsDisplayed);
+		// fix 'showNorms'
+		glParams.showNorms = flags.showTriNormals || showVertexNormals;
+
+		// materials & textures
+		flags.applyMaterials = (hasMaterials() && materialsShown());
+		flags.uniqueMaterial = (flags.applyMaterials && hasUniqueMaterial());
+		flags.showTextures   = (hasTextures() && materialsShown() && !lodEnabled);
+
+		// whether to enable light or not
+		flags.lightIsEnabled = m_forceSunLightOn || MACRO_LightIsEnabled(context);
+
+		// if there's no light, no use showing normals, and vice versa
+		if (!flags.lightIsEnabled)
+		{
+			glParams.showNorms = false;
+		}
+		else if (!glParams.showNorms)
+		{
+			flags.lightIsEnabled = false;
+		}
+
+		// color override: the temporary color replaces the colors (a displayed SF comes first)
+		if (!glParams.showSF && glParams.showColors && isColorOverridden())
+		{
+			glParams.showColors      = false;
+			flags.showOverridenColor = true;
+		}
+	}
+
+	flags.fallBackDisplay = (flags.visibilityFiltering
+	                         || ((flags.applyMaterials || flags.showTextures) && !flags.uniqueMaterial)
+	                         || (glParams.showSF && flags.sfMayHaveHiddenValues)
+	                         || (glParams.showNorms && s_normalLUTTextureFailed))
+	                        || s_globalVBOCreationFailed
+	                        || MACRO_NoShader(context);
+
+	return flags;
+}
+
 void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
 	handleColorRamp(context);
@@ -268,59 +389,9 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		return;
 	}
 
-	// get default display parameters (we'll refine them later)
-	glDrawParams glParams;
-	getDrawingParameters(glParams);
-
-	// L.O.D.
-	bool     lodEnabled = (triNum > context.minLODTriangleCount && context.decimateMeshOnMove && MACRO_LODActivated(context));
-	unsigned decimStep  = (lodEnabled ? static_cast<unsigned>(ceil(static_cast<double>(triNum * 3) / context.minLODTriangleCount)) : 1);
-
-	// wireframe ? (not compatible with LOD)
-	bool showWired = !lodEnabled && isShownAsWire();
-
-	// vertices visibility
-	const ccGenericPointCloud::VisibilityTableType& verticesVisibility  = vertices->getTheVisibilityArray();
-	bool                                            visibilityFiltering = (verticesVisibility.size() >= vertices->size());
-
-	// other dispaly parameters
-	bool applyMaterials     = false;
-	bool uniqueMaterial     = false;
-	bool showOverridenColor = false;
-	bool showTextures       = false;
-	bool showTriNormals     = false;
-	bool lightIsEnabled     = false;
-
-	// in the case we need to display scalar field colors (this can also impact the entity picking mode)
-	ccScalarField::Shared currentDisplayedScalarField;
-	bool                  sfMayHaveHiddenValues = false;
-	ccColorScale::Shared  colorScale;
-
-	if (glParams.showSF)
-	{
-		currentDisplayedScalarField = vertices->getCurrentDisplayedScalarField();
-		if (currentDisplayedScalarField)
-		{
-			sfMayHaveHiddenValues = currentDisplayedScalarField->mayHaveHiddenValues();
-			colorScale            = currentDisplayedScalarField->getColorScale();
-
-			// get default color ramp if vertices have no scale associated?!
-			if (!colorScale)
-			{
-				assert(false);
-				colorScale = ccColorScalesManager::GetUniqueInstance()->getDefaultScale(ccColorScalesManager::BGYR);
-			}
-		}
-		else
-		{
-			glParams.showSF = false;
-		}
-	}
-
 	// color-based entity picking
 	ccColor::Rgb pickingColor;
-	bool         entityPickingMode = MACRO_EntityPicking(context);
-	if (entityPickingMode)
+	if (MACRO_EntityPicking(context))
 	{
 		// not fast at all!
 		if (MACRO_FastEntityPicking(context))
@@ -329,44 +400,29 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 
 		pickingColor = context.entityPicking.registerEntity(this);
-
-		// minimal display for picking mode!
-		glParams.showNorms  = false;
-		glParams.showColors = false;
-		if (!sfMayHaveHiddenValues)
-		{
-			glParams.showSF = false; // we keep it only if point with 'NaN' SF values are hidden)
-		}
-		applyMaterials = false;
-		showTextures   = false;
-		lightIsEnabled = false;
 	}
-	else
-	{
-		// per-triangle or per-vertex normals?
-		showTriNormals         = (hasTriNormals() && triNormsShown());
-		bool showVertexNormals = (vertices->hasNormals() && m_normalsDisplayed);
-		// fix 'showNorms'
-		glParams.showNorms = showTriNormals || showVertexNormals;
 
-		// materials & textures
-		applyMaterials = (hasMaterials() && materialsShown());
-		uniqueMaterial = (applyMaterials && hasUniqueMaterial());
-		showTextures   = (hasTextures() && materialsShown() && !lodEnabled);
+	// display flags (L.O.D., wireframe, materials, light, etc.)
+	const DisplayFlags flags = evaluateDisplayFlags(context, *vertices, lodWanted(context));
 
-		// whether to enable light or not
-		lightIsEnabled = m_forceSunLightOn || MACRO_LightIsEnabled(context);
+	const glDrawParams&          glParams                    = flags.glParams;
+	const bool                   lodEnabled                  = flags.lodEnabled;
+	const unsigned               decimStep                   = flags.decimStep;
+	const bool                   showWired                   = flags.showWired;
+	const bool                   visibilityFiltering         = flags.visibilityFiltering;
+	const bool                   applyMaterials              = flags.applyMaterials;
+	const bool                   uniqueMaterial              = flags.uniqueMaterial;
+	const bool                   showTextures                = flags.showTextures;
+	const bool                   showTriNormals              = flags.showTriNormals;
+	const bool                   lightIsEnabled              = flags.lightIsEnabled;
+	const bool                   showOverridenColor          = flags.showOverridenColor;
+	const bool                   entityPickingMode           = flags.entityPickingMode;
+	const ccScalarField::Shared& currentDisplayedScalarField = flags.displayedSF;
+	const ccColorScale::Shared&  colorScale                  = flags.colorScale;
+	const bool                   fallBackDisplay             = flags.fallBackDisplay;
 
-		// if there's no light, no use showing normals, and vice versa
-		if (!lightIsEnabled)
-		{
-			glParams.showNorms = false;
-		}
-		else if (!glParams.showNorms)
-		{
-			lightIsEnabled = false;
-		}
-	}
+	// vertices visibility
+	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = vertices->getTheVisibilityArray();
 
 	glFunc->glPushAttrib(GL_LIGHTING_BIT | GL_TRANSFORM_BIT | GL_COLOR_BUFFER_BIT | GL_TEXTURE_BIT);
 
@@ -424,13 +480,11 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	// |   1    |     0     |    0     |  0  |   1   |       N/A       ||      ?       |     1    |    ?        |
 	// |   1    |     1     |    0     |  0  |   1   |       N/A       ||      ?       |     ?    |    ?        |
 	// |   1    |     1     |    1     |  0  |   1   |       N/A       ||      ?       |     ?    |    ?        |
-	else if (glParams.showColors)
+	else if (glParams.showColors || showOverridenColor) // an overridden color is a color ('showColors' is then false)
 	{
-		if (isColorOverridden())
+		if (showOverridenColor)
 		{
-			glParams.showColors = false;
-			showOverridenColor  = true;
-			defaultColor        = m_tempColor;
+			defaultColor = m_tempColor;
 		}
 		applyDefaultMaterial = (lightIsEnabled && !uniqueMaterial);
 	}
@@ -473,17 +527,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	}
 
 	// normal acceleration texture (for fast normals display)
-	static bool                    s_normalLUTTextureFailed = false;
 	QSharedPointer<QOpenGLTexture> lutTex;
-
-	static bool s_globalVBOCreationFailed = false;
-
-	bool fallBackDisplay = (visibilityFiltering
-	                        || ((applyMaterials || showTextures) && !uniqueMaterial)
-	                        || (glParams.showSF && sfMayHaveHiddenValues)
-	                        || (glParams.showNorms && s_normalLUTTextureFailed))
-	                       || s_globalVBOCreationFailed
-	                       || MACRO_NoShader(context);
 
 	QSharedPointer<QOpenGLShaderProgram> prog;
 	if (!fallBackDisplay)

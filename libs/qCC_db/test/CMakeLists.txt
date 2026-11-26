@@ -133,3 +133,20 @@ target_link_libraries( TestMeshDrawPaths
 )
 
 add_test( NAME TestMeshDrawPaths COMMAND TestMeshDrawPaths )
+
+# Display-flag evaluation of a mesh (no GL context; the harness library gives the display modes)
+add_executable( TestMeshDisplayFlags
+    TestMeshDisplayFlags.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshDisplayFlags PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshDisplayFlags
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshDisplayFlags COMMAND TestMeshDisplayFlags )

@@ -21,6 +21,7 @@
 #include "ccAdvancedTypes.h"
 #include "ccGenericGLDisplay.h"
 #include "ccMaterialSet.h"
+#include "ccScalarField.h"
 #include "ccShiftedObject.h"
 
 // CCCoreLib
@@ -351,6 +352,59 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	{
 		return m_lastDrawPath;
 	}
+
+	//! Display flags of one draw of a mesh (for internal use)
+	/** The result of ccGenericMesh::evaluateDisplayFlags.
+	 **/
+	struct DisplayFlags
+	{
+		//! What to show (SF, colors, normals), after all the rules below
+		glDrawParams glParams;
+		//! Whether the draw is decimated (the input of the evaluation)
+		bool lodEnabled;
+		//! Step between two drawn triangles (1 without LOD)
+		unsigned decimStep;
+		//! Wireframe (never with LOD)
+		bool showWired;
+		//! Whether the vertices have a visibility table
+		bool visibilityFiltering;
+		//! Whether materials are applied
+		bool applyMaterials;
+		//! Whether materials are applied and all triangles share one material
+		bool uniqueMaterial;
+		//! Whether textures are shown (never with LOD)
+		bool showTextures;
+		//! Whether the shown normals are the per-triangle ones
+		bool showTriNormals;
+		//! Whether the light is on
+		bool lightIsEnabled;
+		//! Whether the temporary color replaces the colors (glParams.showColors is then false)
+		bool showOverridenColor;
+		//! Color-based entity picking
+		bool entityPickingMode;
+		//! Whether the displayed SF may hide some values
+		bool sfMayHaveHiddenValues;
+		//! Displayed scalar field (null if no SF is found for glParams.showSF)
+		ccScalarField::Shared displayedSF;
+		//! Color scale of the displayed scalar field (null if 'displayedSF' is null)
+		ccColorScale::Shared colorScale;
+		//! Whether the draw must use the immediate mode (glBegin)
+		bool fallBackDisplay;
+	};
+
+	//! Evaluates the display flags of one draw (for internal use)
+	/** No GL call. No registerEntity call. No write to a static.
+	    \param context draw context
+	    \param vertices the vertices of this mesh
+	    \param lodEnabled whether the draw is decimated (see ccGenericMesh::lodWanted)
+	**/
+	DisplayFlags evaluateDisplayFlags(const CC_DRAW_CONTEXT& context, ccPointCloud& vertices, bool lodEnabled);
+
+	//! Returns whether the draw of this mesh is decimated in the given context (for internal use)
+	/** True for a mesh above CC_DRAW_CONTEXT::minLODTriangleCount, when the context decimates meshes
+	    on move and the LOD is activated.
+	**/
+	bool lodWanted(const CC_DRAW_CONTEXT& context) const;
 
   protected:
 	// inherited from ccHObject

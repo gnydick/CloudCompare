@@ -1,0 +1,440 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// qCC_db
+#include <ccGLDrawContext.h>
+#include <ccGenericMesh.h>
+#include <ccMaterial.h>
+#include <ccMaterialSet.h>
+#include <ccMesh.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
+
+// Local
+#include "GLTestHarness.h"
+#include "MeshFixtures.h"
+
+// Qt
+#include <QObject>
+#include <QTest>
+
+// System
+#include <cmath>
+
+namespace
+{
+	//! Size of the test mesh (above the LOD limit of the tests)
+	constexpr unsigned TriangleCount = 1000;
+	//! LOD limit of the tests
+	constexpr unsigned MinLODTriangleCount = 16;
+
+	//! Reasons for the glBegin path
+	enum class Reason
+	{
+		VisibilityTable,
+		TwoMaterials,
+		HiddenSFValues,
+		NoShader
+	};
+
+	//! Whether two evaluations are equal, member by member
+	bool SameFlags(const ccGenericMesh::DisplayFlags& a, const ccGenericMesh::DisplayFlags& b)
+	{
+		return a.glParams.showSF == b.glParams.showSF
+		       && a.glParams.showColors == b.glParams.showColors
+		       && a.glParams.showNorms == b.glParams.showNorms
+		       && a.lodEnabled == b.lodEnabled
+		       && a.decimStep == b.decimStep
+		       && a.showWired == b.showWired
+		       && a.visibilityFiltering == b.visibilityFiltering
+		       && a.applyMaterials == b.applyMaterials
+		       && a.uniqueMaterial == b.uniqueMaterial
+		       && a.showTextures == b.showTextures
+		       && a.showTriNormals == b.showTriNormals
+		       && a.lightIsEnabled == b.lightIsEnabled
+		       && a.showOverridenColor == b.showOverridenColor
+		       && a.entityPickingMode == b.entityPickingMode
+		       && a.sfMayHaveHiddenValues == b.sfMayHaveHiddenValues
+		       && a.displayedSF == b.displayedSF
+		       && a.colorScale == b.colorScale
+		       && a.fallBackDisplay == b.fallBackDisplay;
+	}
+} // namespace
+
+Q_DECLARE_METATYPE(Reason)
+
+//! The display-flag evaluation of a mesh (no GL context)
+class TestMeshDisplayFlags : public QObject
+{
+	Q_OBJECT
+
+  private slots:
+	void lodWantedFollowsTheContext();
+	void lodOffKeepsWireAndTexture();
+	void plainModesGiveNoFallback_data();
+	void plainModesGiveNoFallback();
+	void fallbackReasons_data();
+	void fallbackReasons();
+	void pickingTurnsOffColorsNormalsAndLight();
+	void pickingKeepsSFWithHiddenValues();
+	void lightAndNormalsGoTogether();
+	void colorOverrideClearsShowColors();
+	void evaluationIsRepeatable_data();
+	void evaluationIsRepeatable();
+};
+
+void TestMeshDisplayFlags::lodWantedFollowsTheContext()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(ctx.decimateMeshOnMove);
+
+	// still camera
+	QVERIFY(!grid.mesh->lodWanted(ctx));
+
+	// camera in motion
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+
+	// the option is off
+	ctx.decimateMeshOnMove = false;
+	QVERIFY(!grid.mesh->lodWanted(ctx));
+	ctx.decimateMeshOnMove = true;
+
+	// the mesh is not above the limit
+	ctx.minLODTriangleCount = TriangleCount;
+	QVERIFY(!grid.mesh->lodWanted(ctx));
+	ctx.minLODTriangleCount = TriangleCount - 1;
+	QVERIFY(grid.mesh->lodWanted(ctx));
+}
+
+void TestMeshDisplayFlags::lodOffKeepsWireAndTexture()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+
+	// textured, wired mesh, camera in motion
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::Texture));
+	grid.mesh->showWired(true);
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+	QVERIFY(grid.mesh->hasTextures());
+	QVERIFY(grid.mesh->lodWanted(ctx));
+
+	// the input decides, not the context
+	const auto a = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!a.lodEnabled);
+	QVERIFY(a.showWired);
+	QVERIFY(a.showTextures);
+	QVERIFY(a.applyMaterials);
+	QVERIFY(a.uniqueMaterial);
+	QCOMPARE(a.decimStep, 1u);
+	QVERIFY(!a.fallBackDisplay);
+
+	const auto b = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, true);
+	QVERIFY(b.lodEnabled);
+	QVERIFY(!b.showWired);
+	QVERIFY(!b.showTextures);
+	QVERIFY(b.applyMaterials);
+	QVERIFY(b.decimStep > 1u);
+	QCOMPARE(b.decimStep, static_cast<unsigned>(std::ceil(TriangleCount * 3.0 / MinLODTriangleCount)));
+}
+
+void TestMeshDisplayFlags::plainModesGiveNoFallback_data()
+{
+	addModeRows();
+}
+
+void TestMeshDisplayFlags::plainModesGiveNoFallback()
+{
+	QFETCH(Mode, mode);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, grid.mesh->lodWanted(ctx));
+
+	QVERIFY(!flags.fallBackDisplay);
+	QVERIFY(!flags.lodEnabled);
+	QCOMPARE(flags.decimStep, 1u);
+	QVERIFY(!flags.visibilityFiltering);
+	QCOMPARE(flags.showWired, mode == Mode::Wire);
+	QCOMPARE(flags.showTextures, mode == Mode::Texture);
+	QCOMPARE(flags.applyMaterials, mode == Mode::Texture);
+	QCOMPARE(flags.uniqueMaterial, mode == Mode::Texture);
+	QCOMPARE(flags.entityPickingMode, mode == Mode::Picking);
+	QCOMPARE(flags.showOverridenColor, mode == Mode::ColorOverride);
+	QCOMPARE(flags.glParams.showSF, mode == Mode::SF);
+	QCOMPARE(flags.displayedSF.get() != nullptr, mode == Mode::SF);
+	QCOMPARE(flags.colorScale.get() != nullptr, mode == Mode::SF);
+	QVERIFY(!flags.sfMayHaveHiddenValues);
+
+	const bool withNormals = (mode == Mode::VertexNormals || mode == Mode::TriNormals);
+	QCOMPARE(flags.glParams.showNorms, withNormals);
+	QCOMPARE(flags.lightIsEnabled, withNormals);
+	QCOMPARE(flags.showTriNormals, mode == Mode::TriNormals);
+
+	const bool withColors = (mode == Mode::RGB || mode == Mode::Wire || mode == Mode::Stipple || mode == Mode::ClipPlane || mode == Mode::GLTransform);
+	QCOMPARE(flags.glParams.showColors, withColors);
+}
+
+void TestMeshDisplayFlags::fallbackReasons_data()
+{
+	QTest::addColumn<Reason>("reason");
+	QTest::newRow("visibility table") << Reason::VisibilityTable;
+	QTest::newRow("two materials shown") << Reason::TwoMaterials;
+	QTest::newRow("SF with hidden values") << Reason::HiddenSFValues;
+	QTest::newRow("CC_NO_SHADER") << Reason::NoShader;
+}
+
+void TestMeshDisplayFlags::fallbackReasons()
+{
+	QFETCH(Reason, reason);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+
+	// the mode without the reason gives no fallback
+	const Mode mode = (reason == Reason::TwoMaterials ? Mode::Texture : reason == Reason::HiddenSFValues ? Mode::SF
+	                                                                                                      : Mode::RGB);
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	QVERIFY(!grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).fallBackDisplay);
+
+	switch (reason)
+	{
+	case Reason::VisibilityTable:
+		QVERIFY(grid.cloud->resetVisibilityArray());
+		QVERIFY(grid.cloud->getTheVisibilityArray().size() >= grid.cloud->size());
+		break;
+
+	case Reason::TwoMaterials:
+	{
+		ccMaterialSet::Shared materials = grid.mesh->getMaterialSet();
+		QVERIFY(materials);
+		QCOMPARE(materials->size(), size_t(1));
+		materials->addMaterial(ccMaterial::Shared(new ccMaterial("TestMeshDisplayFlags.second")));
+		QCOMPARE(materials->size(), size_t(2));
+		grid.mesh->setTriangleMtlIndex(TriangleCount / 2, 1);
+		grid.mesh->resetHasUniqueMaterial();
+		QVERIFY(!grid.mesh->hasUniqueMaterial());
+		break;
+	}
+
+	case Reason::HiddenSFValues:
+		QVERIFY(!grid.sf->mayHaveHiddenValues());
+		grid.sf->showNaNValuesInGrey(false);
+		QVERIFY(grid.sf->mayHaveHiddenValues());
+		break;
+
+	case Reason::NoShader:
+		ctx.drawingFlags |= CC_NO_SHADER;
+		break;
+	}
+
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+
+	QVERIFY(flags.fallBackDisplay);
+	QCOMPARE(flags.visibilityFiltering, reason == Reason::VisibilityTable);
+	QCOMPARE(flags.sfMayHaveHiddenValues, reason == Reason::HiddenSFValues);
+	if (reason == Reason::TwoMaterials)
+	{
+		QVERIFY(flags.applyMaterials);
+		QVERIFY(flags.showTextures);
+		QVERIFY(!flags.uniqueMaterial);
+	}
+}
+
+void TestMeshDisplayFlags::pickingTurnsOffColorsNormalsAndLight()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+
+	// a mesh with colors, normals, light, a texture and a forced sun light
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::Texture));
+	grid.mesh->showColors(true);
+	grid.mesh->showNormals(true);
+	grid.mesh->forceSunLightOn(true);
+	ctx.drawingFlags |= CC_LIGHT_ENABLED;
+
+	// precondition: all of them are on without picking
+	const auto shown = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!shown.entityPickingMode);
+	QVERIFY(shown.glParams.showColors);
+	QVERIFY(shown.glParams.showNorms);
+	QVERIFY(shown.showTriNormals);
+	QVERIFY(shown.lightIsEnabled);
+	QVERIFY(shown.applyMaterials);
+	QVERIFY(shown.uniqueMaterial);
+	QVERIFY(shown.showTextures);
+
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+	const auto picked = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+
+	QVERIFY(picked.entityPickingMode);
+	QVERIFY(!picked.glParams.showColors);
+	QVERIFY(!picked.glParams.showNorms);
+	QVERIFY(!picked.glParams.showSF);
+	QVERIFY(!picked.showTriNormals);
+	QVERIFY(!picked.lightIsEnabled);
+	QVERIFY(!picked.applyMaterials);
+	QVERIFY(!picked.uniqueMaterial);
+	QVERIFY(!picked.showTextures);
+	QVERIFY(!picked.showOverridenColor);
+	QVERIFY(!picked.fallBackDisplay);
+
+	// a color override changes nothing in picking mode
+	grid.mesh->setTempColor(ccColor::Rgba(255, 128, 0, 255), true);
+	QVERIFY(grid.mesh->isColorOverridden());
+	const auto pickedOverride = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!pickedOverride.glParams.showColors);
+	QVERIFY(!pickedOverride.showOverridenColor);
+
+	// the evaluation registers no entity
+	QCOMPARE(ctx.entityPicking.getLastID(), 0u);
+}
+
+void TestMeshDisplayFlags::pickingKeepsSFWithHiddenValues()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::SF));
+	ctx.drawingFlags |= CC_ENTITY_PICKING;
+
+	// no hidden value: the SF is off
+	QVERIFY(!grid.sf->mayHaveHiddenValues());
+	const auto plain = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(plain.entityPickingMode);
+	QVERIFY(!plain.glParams.showSF);
+	QVERIFY(!plain.fallBackDisplay);
+
+	// hidden values: the SF stays, so the hidden triangles are not picked
+	grid.sf->showNaNValuesInGrey(false);
+	QVERIFY(grid.sf->mayHaveHiddenValues());
+	const auto hidden = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(hidden.entityPickingMode);
+	QVERIFY(hidden.glParams.showSF);
+	QVERIFY(hidden.sfMayHaveHiddenValues);
+	QVERIFY(hidden.displayedSF);
+	QVERIFY(hidden.fallBackDisplay);
+}
+
+void TestMeshDisplayFlags::lightAndNormalsGoTogether()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+
+	// normals shown, no light: no normals
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::VertexNormals));
+	ctx.drawingFlags &= ~CC_LIGHT_ENABLED;
+	const auto noLight = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!noLight.lightIsEnabled);
+	QVERIFY(!noLight.glParams.showNorms);
+
+	// the forced sun light is a light
+	grid.mesh->forceSunLightOn(true);
+	const auto sun = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(sun.lightIsEnabled);
+	QVERIFY(sun.glParams.showNorms);
+	QVERIFY(!sun.showTriNormals);
+	grid.mesh->forceSunLightOn(false);
+
+	// light, no normals shown: no light
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	ctx.drawingFlags |= CC_LIGHT_ENABLED;
+	const auto noNormals = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!noNormals.glParams.showNorms);
+	QVERIFY(!noNormals.lightIsEnabled);
+}
+
+void TestMeshDisplayFlags::colorOverrideClearsShowColors()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+
+	// precondition: without the override, the colors are shown
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	const auto rgb = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(rgb.glParams.showColors);
+	QVERIFY(!rgb.showOverridenColor);
+
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::ColorOverride));
+	QVERIFY(grid.mesh->isColorOverridden());
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!flags.glParams.showColors);
+	QVERIFY(flags.showOverridenColor);
+	QVERIFY(!flags.glParams.showSF);
+	QVERIFY(!flags.fallBackDisplay);
+
+	// the override also hides a shown SF
+	grid.mesh->showSF(true);
+	const auto withSF = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!withSF.glParams.showSF);
+	QVERIFY(!withSF.glParams.showColors);
+	QVERIFY(withSF.showOverridenColor);
+}
+
+void TestMeshDisplayFlags::evaluationIsRepeatable_data()
+{
+	addModeRows();
+}
+
+void TestMeshDisplayFlags::evaluationIsRepeatable()
+{
+	QFETCH(Mode, mode);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+
+	for (bool lod : {false, true})
+	{
+		const auto first  = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, lod);
+		const auto second = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, lod);
+		QCOMPARE(first.lodEnabled, lod);
+		QVERIFY2(SameFlags(first, second), lod ? "LOD on" : "LOD off");
+	}
+
+	// the two inputs differ, so the comparison can see a difference
+	QVERIFY(!SameFlags(grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false),
+	                   grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, true)));
+
+	// evaluation A after evaluation B gives evaluation A again
+	const auto a1 = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, true);
+	const auto a2 = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(SameFlags(a1, a2));
+
+	// the evaluation registers no entity
+	QCOMPARE(ctx.entityPicking.getLastID(), 0u);
+}
+
+QTEST_MAIN(TestMeshDisplayFlags)
+#include "TestMeshDisplayFlags.moc"
