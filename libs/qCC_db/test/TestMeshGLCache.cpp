@@ -301,6 +301,8 @@ class TestMeshGLCache : public QObject
 	void shortSourceFailsTheCheck();
 	void indexOutOfRangeFailsTheCheck();
 	void shortSourceWarnsOncePerStampValue();
+	void twoShortSourcesWarnOnceEach();
+	void kindNotHeldFailsTheCheck();
 	void unmapFailureIsRetried();
 	void allocationFailureSetsTheMark();
 	void markClearsOnStampChangeAndOnRelease();
@@ -734,6 +736,86 @@ void TestMeshGLCache::shortSourceWarnsOncePerStampValue()
 	QVERIFY(warning.isEmpty());
 }
 
+void TestMeshGLCache::twoShortSourcesWarnOnceEach()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// two draws in turn (a mesh and a sub-mesh on one vertex cache), each with its own short source
+	Caches c;
+	QVERIFY(c.make());
+	c.grid.cloud->rgbaColors()->resize(c.grid.cloud->size() - 1);
+	QVERIFY(c.grid.sf->resizeSafe(c.grid.cloud->size() - 1));
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains("color"));
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxSFColor), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains("scalar field"));
+
+	// the next frames: no warning comes back
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		warning = "old text";
+		QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(warning.isEmpty());
+		warning = "old text";
+		QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxSFColor), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QVERIFY(warning.isEmpty());
+	}
+
+	// a change of one short source gives one new warning, for that source only
+	c.grid.cloud->colorsHaveChanged();
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxSFColor), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains("color"));
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+}
+
+void TestMeshGLCache::kindNotHeldFailsTheCheck()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	const unsigned allKinds = (1u << KindCount) - 1;
+	QString        warning;
+
+	// a ccMesh has no TrianglesExpanded buffer: the request is not 'Ready', and nothing is built
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), allKinds);
+	QVERIFY(!c.meshIndex->failed());
+	warning = "old text";
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.isEmpty());
+	// a sub-mesh has one
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::Ready);
+
+	// a kind of the other cache
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains(c.grid.sub->getName()));
+	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 0u);
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::WireIndexed), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 0), allKinds);
+	QVERIFY(!c.vertex->failed());
+	// the slot of such a kind is never built
+	QVERIFY(!c.vertex->slot(Kind::WireIndexed).bind());
+	QVERIFY(!c.subIndex->slot(Kind::IdxPosition).bind());
+
+	// the requests that the caches can build are served
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.prepareVertex(h.gl(), AllVertexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
+}
+
 void TestMeshGLCache::unmapFailureIsRetried()
 {
 	GLTestHarness h;
@@ -755,6 +837,23 @@ void TestMeshGLCache::unmapFailureIsRetried()
 	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::Ready);
 	QVERIFY(warning.isEmpty());
 	QCOMPARE(c.vertex->slot(Kind::ExpPosition).rebuildCount(), 1u);
+
+	// a second failure of the same cache object is silent
+	c.grid.cloud->pointsHaveChanged();
+	ccGLBufferTestHooks::failNextUnmap = true;
+	warning                            = "old text";
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(!ccGLBufferTestHooks::failNextUnmap);
+	QVERIFY(warning.isEmpty());
+	QVERIFY(!c.vertex->failed());
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.vertex->slot(Kind::ExpPosition).rebuildCount(), 2u);
+
+	// until the buffers are released (a display change): then it warns again
+	c.vertex->releaseAll();
+	ccGLBufferTestHooks::failNextUnmap = true;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::ExpPosition), warning), ccMeshCachePrepare::RebuildFailed);
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
 
 	// the same for an index cache
 	ccGLBufferTestHooks::failNextUnmap = true;

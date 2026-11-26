@@ -28,7 +28,11 @@
 
 // System
 #include <array>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <new>
+#include <vector>
 
 class QOpenGLFunctions_2_1;
 class ccGenericMesh;
@@ -38,6 +42,7 @@ class ccMesh;
 /** The Idx and Exp kinds are vertex attribute buffers (ccMeshVertexCache):
     Idx kinds have one entry per vertex of the cloud, Exp kinds have 3 entries per triangle of the ccMesh.
     The other kinds are index buffers (ccMeshIndexCache), all of GL_UNSIGNED_INT.
+    The kinds of one cache are next to each other: the vertex kinds first, then the index kinds.
 **/
 enum class ccMeshBufferKind
 {
@@ -59,21 +64,28 @@ enum class ccMeshBufferKind
 };
 
 //! Bit of a kind in the 'kindBits' mask of 'prepare'
-inline unsigned ccMeshBufferBit(ccMeshBufferKind k)
+constexpr unsigned ccMeshBufferBit(ccMeshBufferKind k)
 {
 	return 1u << static_cast<unsigned>(k);
 }
+
+//! Number of kinds of the vertex cache (IdxPosition to ExpTexCoord)
+constexpr std::size_t ccMeshVertexKindCount = static_cast<std::size_t>(ccMeshBufferKind::TrianglesIndexed);
+//! Number of kinds of the index cache (TrianglesIndexed to WireExpanded)
+constexpr std::size_t ccMeshIndexKindCount = static_cast<std::size_t>(ccMeshBufferKind::Count) - ccMeshVertexKindCount;
 
 //! Result of ccMeshVertexCache::prepare and ccMeshIndexCache::prepare
 enum class ccMeshCachePrepare
 {
 	Ready,             //!< every asked buffer is built and fresh
-	SourceCheckFailed, //!< a source is too short or an index is out of range: nothing was built; no mark
+	SourceCheckFailed, //!< the request cannot be served from the sources (see below): nothing was built; no mark
 	RebuildFailed,     //!< a build failed in this call (an allocation failure also sets the failed mark)
 	Marked             //!< the failed mark is set: nothing was tried
 };
+// SourceCheckFailed: a source is too short, an index is out of range, the vertices are not a ccPointCloud,
+// or the mask asks for a buffer that this cache object does not hold.
 
-//! Failed mark of one cache object, and the memory of its last warning
+//! Failed mark of one cache object, and the memory of its warnings
 /** Generic: it holds values only. The cache gives it the stamp values to keep.
  **/
 class ccMeshCacheFailureState
@@ -99,32 +111,111 @@ class ccMeshCacheFailureState
 		return m_marked;
 	}
 
-	//! Whether a warning is due for this failure: true once per (code, values)
+	//! Whether a warning is due for this failure: true once per value of 'values', for each code
+	/** One entry is kept per code: two causes that fail in turn do not hide each other.
+	 **/
 	inline bool warningIsDue(int code, const Values& values)
 	{
-		if (m_warned && m_warnCode == code && m_warnValues == values)
+		for (Warned& warned : m_warned)
 		{
-			return false;
+			if (warned.code == code)
+			{
+				if (warned.values == values)
+				{
+					return false;
+				}
+				warned.values = values;
+				return true;
+			}
 		}
-		m_warned     = true;
-		m_warnCode   = code;
-		m_warnValues = values;
+		try
+		{
+			m_warned.push_back(Warned{code, values});
+		}
+		catch (const std::bad_alloc&)
+		{
+			// not remembered: the warning comes again
+		}
 		return true;
 	}
 
-	//! Clears the mark and the memory of the last warning
+	//! Clears the mark and the memory of the warnings
 	inline void clear()
 	{
 		m_marked = false;
-		m_warned = false;
+		m_warned.clear();
 	}
 
   private:
+	struct Warned
+	{
+		int    code;
+		Values values;
+	};
+
 	bool   m_marked = false;
 	Values m_markValues{};
-	bool   m_warned   = false;
-	int    m_warnCode = 0;
-	Values m_warnValues{};
+	//! Empty until the first failure
+	std::vector<Warned> m_warned;
+};
+
+//! What one buffer is built from
+struct ccMeshBufferPlan
+{
+	ccGLBufferSlot::Stamps stamps{};
+	std::size_t            entryCount    = 0;
+	std::size_t            bytesPerEntry = 0;
+};
+
+//! Slots, failed mark and build loop of one cache object (the part that the two caches share)
+/** It holds SlotCount slots, for the kinds firstKind to firstKind + SlotCount - 1.
+    The member functions are defined in ccMeshGLCache.cpp, for the two sizes in use.
+**/
+template <std::size_t SlotCount>
+class ccMeshCacheCore
+{
+  public:
+	using Values = ccMeshCacheFailureState::Values;
+	//! Gives the plan of a kind
+	using PlanFn = std::function<ccMeshBufferPlan(ccMeshBufferKind)>;
+	//! Builds the slot of a kind from its plan
+	using BuildFn = std::function<ccGLBufferSlot::Result(ccGLBufferSlot&, ccMeshBufferKind, const ccMeshBufferPlan&)>;
+
+	explicit ccMeshCacheCore(ccMeshBufferKind firstKind);
+
+	//! Mask of the kinds that this object holds
+	unsigned heldKinds() const;
+
+	//! The slot of a kind
+	/** For a kind that this object does not hold: a spare slot that the build loop never builds.
+	 **/
+	ccGLBufferSlot& slot(ccMeshBufferKind kind);
+
+	//! See ccMeshCacheFailureState::isMarked
+	bool isMarked(const Values& current);
+	//! See ccMeshCacheFailureState::warningIsDue
+	bool warningIsDue(int code, const Values& values);
+
+	//! Builds each asked slot that is not fresh
+	/** An allocation failure releases every slot, sets the mark with markValues, and gives a warning.
+	    A failed unmap gives one warning until releaseAll(). Both return RebuildFailed.
+	    \param owner the mesh that the warning names
+	    \param kindBits the asked kinds (all held by this object)
+	**/
+	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
+
+	//! Releases every buffer. Also clears the failed mark and the memory of the warnings.
+	void releaseAll();
+
+  private:
+	//! Releases every buffer (the failed mark stays)
+	void releaseSlots();
+
+	unsigned                              m_firstKind;
+	std::array<ccGLBufferSlot, SlotCount> m_slots;
+	//! Never built: see slot()
+	ccGLBufferSlot          m_spare;
+	ccMeshCacheFailureState m_failure;
 };
 
 //! Vertex attribute buffers of one ccMesh (the mesh and its sub-meshes draw from them)
@@ -153,7 +244,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
 
 	//! Makes the asked buffers fresh. Leaves the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings at 0.
 	/** Order: the failed mark, the change stamps, the source checks, then the build of each stale buffer.
-	    A failed check builds no buffer at all.
+	    A failed check builds no buffer at all. A mask with a kind of the index cache is a failed check.
 	    An allocation failure sets the failed mark and releases every buffer of this cache object.
 	    The vertex number check uses parentMax for every kind: a draw of a sub-mesh is refused
 	    when a triangle of the parent that the sub-mesh does not use has a bad vertex number.
@@ -175,15 +266,10 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	//! Reads the sources and every change stamp (before any read of the source data)
 	Sources readSources() const;
 	//! Builds one buffer
-	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccMeshBufferKind kind, const Sources& sources, const ccGLBufferSlot::Stamps& stamps, std::size_t entryCount);
-	//! Releases every buffer (the failed mark stays)
-	void releaseSlots();
+	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
-	ccMesh&                                                                      m_owner;
-	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccMeshBufferKind::Count)> m_slots;
-	ccMeshCacheFailureState                                                      m_failure;
-	//! A failed unmap was reported (one warning until a build works again)
-	bool m_unmapWarned;
+	ccMesh&                                m_owner;
+	ccMeshCacheCore<ccMeshVertexKindCount> m_core;
 };
 
 //! Index buffers of one ccMesh or of one ccSubMesh
@@ -211,6 +297,8 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Makes the asked buffers fresh. Leaves the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings at 0.
 	/** The checks: each vertex number of the owner is below the cloud's size,
 	    and each global triangle number of a sub-mesh is below the parent's size.
+	    A failed check builds no buffer at all. A mask with a kind of the vertex cache,
+	    or with TrianglesExpanded for a ccMesh owner, is a failed check.
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccMeshBufferBit values of index kinds
 	    \param warning text to log (empty when there is nothing new to say): the mesh name and the reason
@@ -241,14 +329,10 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Computes the largest indexes again if a stamp differs from the stored ones
 	void updateMaxIndexes(const Sources& sources);
 	//! Builds one buffer
-	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccMeshBufferKind kind, const Sources& sources, const ccGLBufferSlot::Stamps& stamps, std::size_t entryCount);
-	//! Releases every buffer (the failed mark stays)
-	void releaseSlots();
+	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
-	ccGenericMesh&                                                               m_owner;
-	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccMeshBufferKind::Count)> m_slots;
-	ccMeshCacheFailureState                                                      m_failure;
-	bool                                                                         m_unmapWarned;
+	ccGenericMesh&                        m_owner;
+	ccMeshCacheCore<ccMeshIndexKindCount> m_core;
 
 	//! Largest indexes, and the stamp values they were computed for
 	struct MaxIndexes

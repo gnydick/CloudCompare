@@ -39,29 +39,29 @@ static_assert(sizeof(CCVector3) == 3 * sizeof(PointCoordinateType), "the point a
 static_assert(sizeof(ccColor::Rgba) == 4 * sizeof(ColorCompType) && sizeof(ColorCompType) == 1, "the color array is uploaded as it is: 4 bytes per color");
 static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned) && sizeof(unsigned) == sizeof(GLuint), "the triangle array is uploaded as it is: 3 GL_UNSIGNED_INT per triangle");
 
+// the kinds of each cache are next to each other (ccMeshCacheCore maps a kind to a slot by its offset)
+static_assert(static_cast<unsigned>(ccMeshBufferKind::IdxPosition) == 0 && ccMeshVertexKindCount == 10, "the vertex kinds are the first 10 kinds");
+static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpanded) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 4, "the index kinds are the last 4 kinds");
+
 namespace
 {
 	using Kind   = ccMeshBufferKind;
+	using Plan   = ccMeshBufferPlan;
 	using Stamps = ccGLBufferSlot::Stamps;
 	using Values = ccMeshCacheFailureState::Values;
 	using ccMeshBufferFill::Layout;
 	using ccMeshBufferFill::SourceCheck;
 
-	constexpr unsigned Bit(Kind kind)
-	{
-		return 1u << static_cast<unsigned>(kind);
-	}
-
-	constexpr unsigned IndexedVertexKinds  = Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA) | Bit(Kind::IdxSFColor) | Bit(Kind::IdxVertexNormal);
-	constexpr unsigned ExpandedVertexKinds = Bit(Kind::ExpPosition) | Bit(Kind::ExpRGBA) | Bit(Kind::ExpSFColor) | Bit(Kind::ExpVertexNormal) | Bit(Kind::ExpTriNormal) | Bit(Kind::ExpTexCoord);
-	constexpr unsigned VertexKinds         = IndexedVertexKinds | ExpandedVertexKinds;
-	constexpr unsigned IndexKinds          = Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded) | Bit(Kind::WireIndexed) | Bit(Kind::WireExpanded);
+	constexpr unsigned ExpandedVertexKinds = ccMeshBufferBit(Kind::ExpPosition) | ccMeshBufferBit(Kind::ExpRGBA) | ccMeshBufferBit(Kind::ExpSFColor)
+	                                         | ccMeshBufferBit(Kind::ExpVertexNormal) | ccMeshBufferBit(Kind::ExpTriNormal) | ccMeshBufferBit(Kind::ExpTexCoord);
 
 	constexpr unsigned KindCount = static_cast<unsigned>(Kind::Count);
 
-	// codes of the warnings that are not a SourceCheck value
-	constexpr int NoCloudCode = -1;
-	constexpr int NoMeshCode  = -2;
+	// codes of the warnings that are not a SourceCheck value (the memory of the warnings keeps one entry per code)
+	constexpr int NoCloudCode     = -1;
+	constexpr int NoMeshCode      = -2;
+	constexpr int KindNotHeldCode = -3;
+	constexpr int UnmapCode       = -4;
 
 	const char* KindName(Kind kind)
 	{
@@ -162,15 +162,111 @@ namespace
 
 		QOpenGLFunctions_2_1* m_gl;
 	};
-
-	//! What one buffer is built from
-	struct Plan
-	{
-		Stamps      stamps{};
-		std::size_t entryCount    = 0;
-		std::size_t bytesPerEntry = 0;
-	};
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Shared part of the two caches
+// ---------------------------------------------------------------------------
+
+template <std::size_t SlotCount>
+ccMeshCacheCore<SlotCount>::ccMeshCacheCore(ccMeshBufferKind firstKind)
+    : m_firstKind(static_cast<unsigned>(firstKind))
+{
+	assert(m_firstKind + SlotCount <= KindCount);
+}
+
+template <std::size_t SlotCount>
+unsigned ccMeshCacheCore<SlotCount>::heldKinds() const
+{
+	return ((1u << SlotCount) - 1u) << m_firstKind;
+}
+
+template <std::size_t SlotCount>
+ccGLBufferSlot& ccMeshCacheCore<SlotCount>::slot(ccMeshBufferKind kind)
+{
+	const unsigned k = static_cast<unsigned>(kind);
+	if (k < m_firstKind || k - m_firstKind >= SlotCount)
+	{
+		return m_spare;
+	}
+	return m_slots[k - m_firstKind];
+}
+
+template <std::size_t SlotCount>
+bool ccMeshCacheCore<SlotCount>::isMarked(const Values& current)
+{
+	return m_failure.isMarked(current);
+}
+
+template <std::size_t SlotCount>
+bool ccMeshCacheCore<SlotCount>::warningIsDue(int code, const Values& values)
+{
+	return m_failure.warningIsDue(code, values);
+}
+
+template <std::size_t SlotCount>
+void ccMeshCacheCore<SlotCount>::releaseSlots()
+{
+	for (ccGLBufferSlot& slot : m_slots)
+	{
+		slot.release();
+	}
+	m_spare.release();
+}
+
+template <std::size_t SlotCount>
+void ccMeshCacheCore<SlotCount>::releaseAll()
+{
+	releaseSlots();
+	m_failure.clear();
+}
+
+template <std::size_t SlotCount>
+ccMeshCachePrepare ccMeshCacheCore<SlotCount>::buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning)
+{
+	assert((kindBits & ~heldKinds()) == 0);
+
+	for (std::size_t i = 0; i < SlotCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(m_firstKind + static_cast<unsigned>(i));
+		if (!(kindBits & ccMeshBufferBit(kind)))
+		{
+			continue;
+		}
+
+		const Plan      kindPlan = plan(kind);
+		ccGLBufferSlot& target   = m_slots[i];
+		if (target.isFresh(kindPlan.stamps, kindPlan.entryCount))
+		{
+			continue;
+		}
+
+		const ccGLBufferSlot::Result result = build(target, kind, kindPlan);
+		if (result == ccGLBufferSlot::Result::AllocationFailed)
+		{
+			// no draw holds a buffer between two draws: the release cannot break another mesh
+			releaseSlots();
+			m_failure.setMark(markValues);
+			warning = Warning(owner, BuildFailureReason(result, kind, kindPlan.entryCount));
+			return ccMeshCachePrepare::RebuildFailed;
+		}
+		if (result == ccGLBufferSlot::Result::UnmapFailed)
+		{
+			// one warning for this cache object, until releaseAll()
+			if (m_failure.warningIsDue(UnmapCode, Values{}))
+			{
+				warning = Warning(owner, BuildFailureReason(result, kind, kindPlan.entryCount));
+			}
+			return ccMeshCachePrepare::RebuildFailed;
+		}
+	}
+
+	return ccMeshCachePrepare::Ready;
+}
+
+// the two sizes in use
+template class ccMeshCacheCore<ccMeshVertexKindCount>;
+template class ccMeshCacheCore<ccMeshIndexKindCount>;
 
 // ---------------------------------------------------------------------------
 // Vertex cache
@@ -255,7 +351,7 @@ struct ccMeshVertexCache::Sources
 
 ccMeshVertexCache::ccMeshVertexCache(ccMesh& owner)
     : m_owner(owner)
-    , m_unmapWarned(false)
+    , m_core(Kind::IdxPosition)
 {
 }
 
@@ -297,41 +393,31 @@ ccMeshVertexCache::Sources ccMeshVertexCache::readSources() const
 
 bool ccMeshVertexCache::failed()
 {
-	return m_failure.isMarked(readSources().markValues());
+	return m_core.isMarked(readSources().markValues());
 }
 
 ccGLBufferSlot& ccMeshVertexCache::slot(ccMeshBufferKind kind)
 {
-	assert(static_cast<unsigned>(kind) < KindCount);
-	return m_slots[static_cast<std::size_t>(kind)];
-}
-
-void ccMeshVertexCache::releaseSlots()
-{
-	for (ccGLBufferSlot& slot : m_slots)
-	{
-		slot.release();
-	}
+	return m_core.slot(kind);
 }
 
 void ccMeshVertexCache::releaseAll()
 {
-	releaseSlots();
-	m_failure.clear();
-	m_unmapWarned = false;
+	m_core.releaseAll();
 }
 
-ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccMeshBufferKind kind, const Sources& s, const ccGLBufferSlot::Stamps& stamps, std::size_t entryCount)
+ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& s, const ccMeshBufferPlan& plan)
 {
 	using ccParallel::Mode;
 
-	ccGLBufferSlot&           target    = slot(kind);
-	const std::size_t         byteCount = entryCount * s.plan(kind).bytesPerEntry;
-	const QOpenGLBuffer::Type type      = QOpenGLBuffer::VertexBuffer;
-	const GLenum              usage     = GL_DYNAMIC_DRAW;
-	const ccMesh*             mesh      = &m_owner;
-	const ccPointCloud*       cloud     = s.cloud;
-	const ccScalarField*      sf        = s.sf;
+	const Stamps&             stamps     = plan.stamps;
+	const std::size_t         entryCount = plan.entryCount;
+	const std::size_t         byteCount  = entryCount * plan.bytesPerEntry;
+	const QOpenGLBuffer::Type type       = QOpenGLBuffer::VertexBuffer;
+	const GLenum              usage      = GL_DYNAMIC_DRAW;
+	const ccMesh*             mesh       = &m_owner;
+	const ccPointCloud*       cloud      = s.cloud;
+	const ccScalarField*      sf         = s.sf;
 
 	switch (kind)
 	{
@@ -378,20 +464,26 @@ ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned
 	assert(gl);
 	const BindingReset bindingReset(gl);
 
-	// kinds of the index cache are not served here
-	assert((kindBits & ~VertexKinds) == 0);
-	kindBits &= VertexKinds;
-
 	const Sources s = readSources();
 
-	if (m_failure.isMarked(s.markValues()))
+	if (m_core.isMarked(s.markValues()))
 	{
 		return ccMeshCachePrepare::Marked;
 	}
 
+	// a request that this cache cannot build is never 'Ready'
+	if (kindBits & ~m_core.heldKinds())
+	{
+		if (m_core.warningIsDue(KindNotHeldCode, Values{kindBits, 0, 0, 0, 0, 0}))
+		{
+			warning = Warning(m_owner, "a buffer was asked that the vertex cache does not hold");
+		}
+		return ccMeshCachePrepare::SourceCheckFailed;
+	}
+
 	if (!s.cloud)
 	{
-		if (m_failure.warningIsDue(NoCloudCode, Values{}))
+		if (m_core.warningIsDue(NoCloudCode, Values{}))
 		{
 			warning = Warning(m_owner, "its vertices are not a point cloud");
 		}
@@ -400,23 +492,23 @@ ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned
 
 	// source sizes and index ranges, before any fill or upload
 	unsigned needs = 0;
-	if (kindBits & (Bit(Kind::IdxRGBA) | Bit(Kind::ExpRGBA)))
+	if (kindBits & (ccMeshBufferBit(Kind::IdxRGBA) | ccMeshBufferBit(Kind::ExpRGBA)))
 	{
 		needs |= ccMeshBufferFill::NeedRGBA;
 	}
-	if (kindBits & (Bit(Kind::IdxVertexNormal) | Bit(Kind::ExpVertexNormal)))
+	if (kindBits & (ccMeshBufferBit(Kind::IdxVertexNormal) | ccMeshBufferBit(Kind::ExpVertexNormal)))
 	{
 		needs |= ccMeshBufferFill::NeedVertexNormals;
 	}
-	if (kindBits & (Bit(Kind::IdxSFColor) | Bit(Kind::ExpSFColor)))
+	if (kindBits & (ccMeshBufferBit(Kind::IdxSFColor) | ccMeshBufferBit(Kind::ExpSFColor)))
 	{
 		needs |= ccMeshBufferFill::NeedSF;
 	}
-	if (kindBits & Bit(Kind::ExpTriNormal))
+	if (kindBits & ccMeshBufferBit(Kind::ExpTriNormal))
 	{
 		needs |= ccMeshBufferFill::NeedTriNormals;
 	}
-	if (kindBits & Bit(Kind::ExpTexCoord))
+	if (kindBits & ccMeshBufferBit(Kind::ExpTexCoord))
 	{
 		needs |= ccMeshBufferFill::NeedTexCoords;
 	}
@@ -429,48 +521,22 @@ ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned
 	const SourceCheck check    = ccMeshBufferFill::CheckSources(m_owner, *s.cloud, s.sf, needs, ownerMax, parentMax, 0);
 	if (check != SourceCheck::Ok)
 	{
-		if (m_failure.warningIsDue(static_cast<int>(check), s.warningValues(check)))
+		if (m_core.warningIsDue(static_cast<int>(check), s.warningValues(check)))
 		{
 			warning = Warning(m_owner, CheckReason(check));
 		}
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	for (unsigned k = 0; k < KindCount; ++k)
-	{
-		const Kind kind = static_cast<Kind>(k);
-		if (!(kindBits & Bit(kind)))
-		{
-			continue;
-		}
-
-		const Plan plan = s.plan(kind);
-		if (slot(kind).isFresh(plan.stamps, plan.entryCount))
-		{
-			continue;
-		}
-
-		const ccGLBufferSlot::Result result = build(gl, kind, s, plan.stamps, plan.entryCount);
-		if (result == ccGLBufferSlot::Result::AllocationFailed)
-		{
-			// no draw holds a buffer between two draws: the release cannot break another mesh
-			releaseSlots();
-			m_failure.setMark(s.markValues());
-			warning = Warning(m_owner, BuildFailureReason(result, kind, plan.entryCount));
-			return ccMeshCachePrepare::RebuildFailed;
-		}
-		if (result == ccGLBufferSlot::Result::UnmapFailed)
-		{
-			if (!m_unmapWarned)
-			{
-				m_unmapWarned = true;
-				warning       = Warning(m_owner, BuildFailureReason(result, kind, plan.entryCount));
-			}
-			return ccMeshCachePrepare::RebuildFailed;
-		}
-	}
-
-	return ccMeshCachePrepare::Ready;
+	return m_core.buildStale(
+	    m_owner,
+	    kindBits,
+	    s.markValues(),
+	    [&s](Kind kind)
+	    { return s.plan(kind); },
+	    [this, gl, &s](ccGLBufferSlot& target, Kind kind, const Plan& plan)
+	    { return build(gl, target, kind, s, plan); },
+	    warning);
 }
 
 // ---------------------------------------------------------------------------
@@ -512,7 +578,7 @@ struct ccMeshIndexCache::Sources
 
 ccMeshIndexCache::ccMeshIndexCache(ccGenericMesh& owner)
     : m_owner(owner)
-    , m_unmapWarned(false)
+    , m_core(Kind::TrianglesIndexed)
 {
 }
 
@@ -596,40 +662,30 @@ ccMeshBufferFill::ParentMaxVertex ccMeshIndexCache::parentMaxVertex()
 
 bool ccMeshIndexCache::failed()
 {
-	return m_failure.isMarked(readSources().markValues());
+	return m_core.isMarked(readSources().markValues());
 }
 
 ccGLBufferSlot& ccMeshIndexCache::slot(ccMeshBufferKind kind)
 {
-	assert(static_cast<unsigned>(kind) < KindCount);
-	return m_slots[static_cast<std::size_t>(kind)];
-}
-
-void ccMeshIndexCache::releaseSlots()
-{
-	for (ccGLBufferSlot& slot : m_slots)
-	{
-		slot.release();
-	}
+	return m_core.slot(kind);
 }
 
 void ccMeshIndexCache::releaseAll()
 {
-	releaseSlots();
-	m_failure.clear();
-	m_unmapWarned = false;
+	m_core.releaseAll();
 }
 
-ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccMeshBufferKind kind, const Sources& s, const ccGLBufferSlot::Stamps& stamps, std::size_t entryCount)
+ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& s, const ccMeshBufferPlan& plan)
 {
 	using ccParallel::Mode;
 
-	ccGLBufferSlot&           target    = slot(kind);
-	const std::size_t         byteCount = entryCount * sizeof(GLuint);
-	const QOpenGLBuffer::Type type      = QOpenGLBuffer::IndexBuffer;
-	const GLenum              usage     = GL_STATIC_DRAW;
-	const ccGenericMesh*      owner     = &m_owner;
-	const ccSubMesh*          sub       = s.sub;
+	const Stamps&             stamps     = plan.stamps;
+	const std::size_t         entryCount = plan.entryCount;
+	const std::size_t         byteCount  = entryCount * plan.bytesPerEntry;
+	const QOpenGLBuffer::Type type       = QOpenGLBuffer::IndexBuffer;
+	const GLenum              usage      = GL_STATIC_DRAW;
+	const ccGenericMesh*      owner      = &m_owner;
+	const ccSubMesh*          sub        = s.sub;
 
 	switch (kind)
 	{
@@ -644,6 +700,7 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccMeshB
 	case Kind::TrianglesExpanded:
 		if (!sub)
 		{
+			// 'prepare' refuses this request
 			break;
 		}
 		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
@@ -668,35 +725,36 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 	assert(gl);
 	const BindingReset bindingReset(gl);
 
-	// kinds of the vertex cache are not served here
-	assert((kindBits & ~IndexKinds) == 0);
-	kindBits &= IndexKinds;
-
 	const Sources s = readSources();
 
-	if (m_failure.isMarked(s.markValues()))
+	if (m_core.isMarked(s.markValues()))
 	{
 		return ccMeshCachePrepare::Marked;
 	}
 
 	if (!s.mesh && !s.sub)
 	{
-		if (m_failure.warningIsDue(NoMeshCode, Values{}))
+		if (m_core.warningIsDue(NoMeshCode, Values{}))
 		{
 			warning = Warning(m_owner, "this kind of mesh has no GPU cache");
 		}
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
-	if (s.mesh)
+
+	// a request that this cache cannot build is never 'Ready'.
+	// A ccMesh draws its expanded set with glDrawArrays: it has no TrianglesExpanded buffer.
+	if ((kindBits & ~m_core.heldKinds()) || (s.mesh && (kindBits & ccMeshBufferBit(Kind::TrianglesExpanded))))
 	{
-		// a ccMesh draws its expanded set with glDrawArrays: it has no such buffer
-		assert(!(kindBits & Bit(Kind::TrianglesExpanded)));
-		kindBits &= ~Bit(Kind::TrianglesExpanded);
+		if (m_core.warningIsDue(KindNotHeldCode, Values{kindBits, 0, 0, 0, 0, 0}))
+		{
+			warning = Warning(m_owner, "a buffer was asked that its index cache does not hold");
+		}
+		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
 	if (!s.cloud)
 	{
-		if (m_failure.warningIsDue(NoCloudCode, Values{}))
+		if (m_core.warningIsDue(NoCloudCode, Values{}))
 		{
 			warning = Warning(m_owner, "its vertices are not a point cloud");
 		}
@@ -714,45 +772,20 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 	                                                        m_max.hasTriangle ? m_max.triangle : 0);
 	if (check != SourceCheck::Ok)
 	{
-		if (m_failure.warningIsDue(static_cast<int>(check), Values{s.triangles, s.subMesh, s.cloudSize, 0, 0, 0}))
+		if (m_core.warningIsDue(static_cast<int>(check), Values{s.triangles, s.subMesh, s.cloudSize, 0, 0, 0}))
 		{
 			warning = Warning(m_owner, CheckReason(check));
 		}
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	for (unsigned k = 0; k < KindCount; ++k)
-	{
-		const Kind kind = static_cast<Kind>(k);
-		if (!(kindBits & Bit(kind)))
-		{
-			continue;
-		}
-
-		const Plan plan = s.plan(kind);
-		if (slot(kind).isFresh(plan.stamps, plan.entryCount))
-		{
-			continue;
-		}
-
-		const ccGLBufferSlot::Result result = build(gl, kind, s, plan.stamps, plan.entryCount);
-		if (result == ccGLBufferSlot::Result::AllocationFailed)
-		{
-			releaseSlots();
-			m_failure.setMark(s.markValues());
-			warning = Warning(m_owner, BuildFailureReason(result, kind, plan.entryCount));
-			return ccMeshCachePrepare::RebuildFailed;
-		}
-		if (result == ccGLBufferSlot::Result::UnmapFailed)
-		{
-			if (!m_unmapWarned)
-			{
-				m_unmapWarned = true;
-				warning       = Warning(m_owner, BuildFailureReason(result, kind, plan.entryCount));
-			}
-			return ccMeshCachePrepare::RebuildFailed;
-		}
-	}
-
-	return ccMeshCachePrepare::Ready;
+	return m_core.buildStale(
+	    m_owner,
+	    kindBits,
+	    s.markValues(),
+	    [&s](Kind kind)
+	    { return s.plan(kind); },
+	    [this, gl, &s](ccGLBufferSlot& target, Kind kind, const Plan& plan)
+	    { return build(gl, target, kind, s, plan); },
+	    warning);
 }
