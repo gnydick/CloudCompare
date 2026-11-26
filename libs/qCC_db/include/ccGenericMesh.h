@@ -337,6 +337,21 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Releases OpenGL ressources (textures, VBOs, etc.)
 	static void ReleaseOpenGLRessources();
 
+	//! Draw path of a mesh
+	enum class DrawPath
+	{
+		None,           //!< no draw call yet
+		Cached,         //!< cached GPU buffers
+		PerFrameShader, //!< shader program, buffers filled on each frame
+		Fallback        //!< immediate mode (glBegin)
+	};
+
+	//! Returns the path of the last drawMeOnly that reached a draw call
+	DrawPath lastDrawPath() const
+	{
+		return m_lastDrawPath;
+	}
+
   protected:
 	// inherited from ccHObject
 	bool  toFile_MeOnly(QFile& out, short dataVersion) const override;
@@ -390,4 +405,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
   private:
 	//! Whether the mesh has a unique material (i.e. all triangles share the same material)
 	std::optional<bool> m_hasUniqueMaterial;
+
+	//! Path of the last drawMeOnly that reached a draw call
+	DrawPath m_lastDrawPath = DrawPath::None;
 };

@@ -555,6 +555,9 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 	}
 
+	// the path of this draw (a record only: it changes no draw behaviour)
+	m_lastDrawPath = prog ? DrawPath::PerFrameShader : DrawPath::Fallback;
+
 	if (prog)
 	{
 		assert(!entityPickingMode || !glParams.showSF);

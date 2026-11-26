@@ -104,3 +104,32 @@ target_link_libraries( TestMeshBufferFill
 )
 
 add_test( NAME TestMeshBufferFill COMMAND TestMeshBufferFill )
+
+# Offscreen GL harness, shared by the tests that draw
+add_library( GLTestHarness STATIC
+    GLTestHarness.cpp
+    GLTestHarness.h
+)
+
+target_link_libraries( GLTestHarness
+    PUBLIC
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+# Draw paths of a mesh (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+add_executable( TestMeshDrawPaths
+    TestMeshDrawPaths.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshDrawPaths PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshDrawPaths
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshDrawPaths COMMAND TestMeshDrawPaths )
