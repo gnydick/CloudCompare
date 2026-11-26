@@ -394,6 +394,35 @@ ccMeshIndexCache& ccGenericMesh::indexCache()
 	return *m_indexCache;
 }
 
+void ccGenericMesh::releaseGLCache()
+{
+	if (m_indexCache)
+	{
+		m_indexCache->releaseAll();
+	}
+}
+
+void ccGenericMesh::setDisplay(ccGenericGLDisplay* win)
+{
+	if (m_currentDisplay && win != m_currentDisplay)
+	{
+		// the buffers belong to the GL context of the display that the mesh leaves
+		releaseGLCache();
+	}
+
+	ccShiftedObject::setDisplay(win);
+}
+
+void ccGenericMesh::removeFromDisplay(const ccGenericGLDisplay* win)
+{
+	if (win == m_currentDisplay)
+	{
+		releaseGLCache();
+	}
+
+	ccShiftedObject::removeFromDisplay(win);
+}
+
 ccMeshBufferFill::Layout ccGenericMesh::cacheLayout() const
 {
 	const bool expanded = (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown());

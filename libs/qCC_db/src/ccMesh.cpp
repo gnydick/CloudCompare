@@ -1539,6 +1539,16 @@ void ccMesh::notifyMeshDataChanged()
 	m_texCoordsStamp.touch();
 }
 
+void ccMesh::releaseGLCache()
+{
+	ccGenericMesh::releaseGLCache();
+
+	if (m_vertexCache)
+	{
+		m_vertexCache->releaseAll();
+	}
+}
+
 ccMeshVertexCache* ccMesh::vertexCacheForDraw()
 {
 	if (!m_vertexCache)

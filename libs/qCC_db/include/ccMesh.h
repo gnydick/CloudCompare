@@ -471,6 +471,11 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	 **/
 	ccMeshVertexCache* vertexCacheForDraw() override;
 
+	//! Releases the index buffers and the vertex buffers of this mesh
+	/** Its sub-meshes build the vertex buffers again on their next draw.
+	 **/
+	void releaseGLCache() override;
+
 	//! Returns the number of entries of the per-triangle normal indexes table (0 without a table)
 	/** Read by the mesh buffer fills: the table can be shorter than the mesh.
 	 **/

@@ -72,6 +72,15 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 
 	// inherited methods (ccDrawableObject)
 	void showNormals(bool state) override;
+	void setDisplay(ccGenericGLDisplay* win) override;            // releases the GPU caches
+	void removeFromDisplay(const ccGenericGLDisplay* win) override; // releases the GPU caches
+
+	//! Releases the GPU buffers that this mesh owns, and clears the failed marks of their caches
+	/** Here: the index buffers. The next draw that needs a buffer builds it again.
+	    It needs no current GL context, and makes none current.
+	    A mesh never releases buffers that another mesh owns: a sub-mesh keeps the vertex buffers of its parent.
+	**/
+	virtual void releaseGLCache();
 
 	// inherited methods (ccHObject)
 	bool isSerializable() const override

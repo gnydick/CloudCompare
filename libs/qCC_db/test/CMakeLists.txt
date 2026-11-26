@@ -201,3 +201,20 @@ target_link_libraries( TestSubMeshCachedDraw
 )
 
 add_test( NAME TestSubMeshCachedDraw COMMAND TestSubMeshCachedDraw )
+
+# Life of the GPU buffers of a mesh: display change, share group, deletion (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshBufferLife
+    TestMeshBufferLife.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshBufferLife PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshBufferLife
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshBufferLife COMMAND TestMeshBufferLife )
