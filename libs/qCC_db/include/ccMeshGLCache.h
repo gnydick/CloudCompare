@@ -30,7 +30,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <new>
 #include <vector>
 
@@ -168,20 +167,18 @@ struct ccMeshBufferPlan
 };
 
 //! Slots, failed mark and build loop of one cache object (the part that the two caches share)
-/** It holds SlotCount slots, for the kinds firstKind to firstKind + SlotCount - 1.
-    The member functions are defined in ccMeshGLCache.cpp, for the two sizes in use.
+/** It holds SlotCount slots, for the kinds First to First + SlotCount - 1.
+    The range is part of the type: a range that passes the end of the kinds does not compile.
+    The member functions are defined in ccMeshGLCache.cpp, for the two caches. No other file can call them.
 **/
-template <std::size_t SlotCount>
+template <ccMeshBufferKind First, std::size_t SlotCount>
 class ccMeshCacheCore
 {
+	static_assert(SlotCount != 0 && static_cast<std::size_t>(First) + SlotCount <= static_cast<std::size_t>(ccMeshBufferKind::Count),
+	              "the kinds First to First + SlotCount - 1 exist");
+
   public:
 	using Values = ccMeshCacheFailureState::Values;
-	//! Gives the plan of a kind
-	using PlanFn = std::function<ccMeshBufferPlan(ccMeshBufferKind)>;
-	//! Builds the slot of a kind from its plan
-	using BuildFn = std::function<ccGLBufferSlot::Result(ccGLBufferSlot&, ccMeshBufferKind, const ccMeshBufferPlan&)>;
-
-	explicit ccMeshCacheCore(ccMeshBufferKind firstKind);
 
 	//! Mask of the kinds that this object holds
 	unsigned heldKinds() const;
@@ -201,7 +198,11 @@ class ccMeshCacheCore
 	    A failed unmap gives one warning until releaseAll(). Both return RebuildFailed.
 	    \param owner the mesh that the warning names
 	    \param kindBits the asked kinds (all held by this object)
+	    \param plan gives the plan of a kind: ccMeshBufferPlan(ccMeshBufferKind)
+	    \param build builds the slot of a kind from its plan: ccGLBufferSlot::Result(ccGLBufferSlot&, ccMeshBufferKind, const ccMeshBufferPlan&)
+	    The two callables are template parameters: a call allocates nothing.
 	**/
+	template <class PlanFn, class BuildFn>
 	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
 
 	//! Releases every buffer. Also clears the failed mark and the memory of the warnings.
@@ -211,7 +212,6 @@ class ccMeshCacheCore
 	//! Releases every buffer (the failed mark stays)
 	void releaseSlots();
 
-	unsigned                              m_firstKind;
 	std::array<ccGLBufferSlot, SlotCount> m_slots;
 	//! Never built: see slot()
 	ccGLBufferSlot          m_spare;
@@ -269,7 +269,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
 	ccMesh&                                m_owner;
-	ccMeshCacheCore<ccMeshVertexKindCount> m_core;
+	ccMeshCacheCore<ccMeshBufferKind::IdxPosition, ccMeshVertexKindCount> m_core;
 };
 
 //! Index buffers of one ccMesh or of one ccSubMesh
@@ -332,7 +332,7 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
 	ccGenericMesh&                        m_owner;
-	ccMeshCacheCore<ccMeshIndexKindCount> m_core;
+	ccMeshCacheCore<ccMeshBufferKind::TrianglesIndexed, ccMeshIndexKindCount> m_core;
 
 	//! Largest indexes, and the stamp values they were computed for
 	struct MaxIndexes

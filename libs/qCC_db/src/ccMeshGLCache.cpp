@@ -55,8 +55,6 @@ namespace
 	constexpr unsigned ExpandedVertexKinds = ccMeshBufferBit(Kind::ExpPosition) | ccMeshBufferBit(Kind::ExpRGBA) | ccMeshBufferBit(Kind::ExpSFColor)
 	                                         | ccMeshBufferBit(Kind::ExpVertexNormal) | ccMeshBufferBit(Kind::ExpTriNormal) | ccMeshBufferBit(Kind::ExpTexCoord);
 
-	constexpr unsigned KindCount = static_cast<unsigned>(Kind::Count);
-
 	// codes of the warnings that are not a SourceCheck value (the memory of the warnings keeps one entry per code)
 	constexpr int NoCloudCode     = -1;
 	constexpr int NoMeshCode      = -2;
@@ -168,44 +166,38 @@ namespace
 // Shared part of the two caches
 // ---------------------------------------------------------------------------
 
-template <std::size_t SlotCount>
-ccMeshCacheCore<SlotCount>::ccMeshCacheCore(ccMeshBufferKind firstKind)
-    : m_firstKind(static_cast<unsigned>(firstKind))
+template <ccMeshBufferKind First, std::size_t SlotCount>
+unsigned ccMeshCacheCore<First, SlotCount>::heldKinds() const
 {
-	assert(m_firstKind + SlotCount <= KindCount);
+	return ((1u << SlotCount) - 1u) << static_cast<unsigned>(First);
 }
 
-template <std::size_t SlotCount>
-unsigned ccMeshCacheCore<SlotCount>::heldKinds() const
+template <ccMeshBufferKind First, std::size_t SlotCount>
+ccGLBufferSlot& ccMeshCacheCore<First, SlotCount>::slot(ccMeshBufferKind kind)
 {
-	return ((1u << SlotCount) - 1u) << m_firstKind;
-}
-
-template <std::size_t SlotCount>
-ccGLBufferSlot& ccMeshCacheCore<SlotCount>::slot(ccMeshBufferKind kind)
-{
-	const unsigned k = static_cast<unsigned>(kind);
-	if (k < m_firstKind || k - m_firstKind >= SlotCount)
+	const unsigned first = static_cast<unsigned>(First);
+	const unsigned k     = static_cast<unsigned>(kind);
+	if (k < first || k - first >= SlotCount)
 	{
 		return m_spare;
 	}
-	return m_slots[k - m_firstKind];
+	return m_slots[k - first];
 }
 
-template <std::size_t SlotCount>
-bool ccMeshCacheCore<SlotCount>::isMarked(const Values& current)
+template <ccMeshBufferKind First, std::size_t SlotCount>
+bool ccMeshCacheCore<First, SlotCount>::isMarked(const Values& current)
 {
 	return m_failure.isMarked(current);
 }
 
-template <std::size_t SlotCount>
-bool ccMeshCacheCore<SlotCount>::warningIsDue(int code, const Values& values)
+template <ccMeshBufferKind First, std::size_t SlotCount>
+bool ccMeshCacheCore<First, SlotCount>::warningIsDue(int code, const Values& values)
 {
 	return m_failure.warningIsDue(code, values);
 }
 
-template <std::size_t SlotCount>
-void ccMeshCacheCore<SlotCount>::releaseSlots()
+template <ccMeshBufferKind First, std::size_t SlotCount>
+void ccMeshCacheCore<First, SlotCount>::releaseSlots()
 {
 	for (ccGLBufferSlot& slot : m_slots)
 	{
@@ -214,21 +206,23 @@ void ccMeshCacheCore<SlotCount>::releaseSlots()
 	m_spare.release();
 }
 
-template <std::size_t SlotCount>
-void ccMeshCacheCore<SlotCount>::releaseAll()
+template <ccMeshBufferKind First, std::size_t SlotCount>
+void ccMeshCacheCore<First, SlotCount>::releaseAll()
 {
 	releaseSlots();
 	m_failure.clear();
 }
 
-template <std::size_t SlotCount>
-ccMeshCachePrepare ccMeshCacheCore<SlotCount>::buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning)
+// Defined here only: the two 'prepare' functions below are its callers.
+template <ccMeshBufferKind First, std::size_t SlotCount>
+template <class PlanFn, class BuildFn>
+ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning)
 {
 	assert((kindBits & ~heldKinds()) == 0);
 
 	for (std::size_t i = 0; i < SlotCount; ++i)
 	{
-		const Kind kind = static_cast<Kind>(m_firstKind + static_cast<unsigned>(i));
+		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
 		if (!(kindBits & ccMeshBufferBit(kind)))
 		{
 			continue;
@@ -264,9 +258,9 @@ ccMeshCachePrepare ccMeshCacheCore<SlotCount>::buildStale(const ccGenericMesh& o
 	return ccMeshCachePrepare::Ready;
 }
 
-// the two sizes in use
-template class ccMeshCacheCore<ccMeshVertexKindCount>;
-template class ccMeshCacheCore<ccMeshIndexKindCount>;
+// the cores of the two caches (buildStale is a member template: its two uses below instantiate it)
+template class ccMeshCacheCore<ccMeshBufferKind::IdxPosition, ccMeshVertexKindCount>;
+template class ccMeshCacheCore<ccMeshBufferKind::TrianglesIndexed, ccMeshIndexKindCount>;
 
 // ---------------------------------------------------------------------------
 // Vertex cache
@@ -351,7 +345,6 @@ struct ccMeshVertexCache::Sources
 
 ccMeshVertexCache::ccMeshVertexCache(ccMesh& owner)
     : m_owner(owner)
-    , m_core(Kind::IdxPosition)
 {
 }
 
@@ -578,7 +571,6 @@ struct ccMeshIndexCache::Sources
 
 ccMeshIndexCache::ccMeshIndexCache(ccGenericMesh& owner)
     : m_owner(owner)
-    , m_core(Kind::TrianglesIndexed)
 {
 }
 
