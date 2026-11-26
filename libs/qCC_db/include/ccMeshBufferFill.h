@@ -85,8 +85,27 @@ namespace ccMeshBufferFill
 	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.
 	    An index cache computes it once per change of the triangles, and gives it to CheckSources.
 	    For a ccSubMesh, a global triangle number past the parent's size is skipped (see MaxGlobalTriangleIndex).
+	    It is also false for a ccSubMesh with no parent, or with every global triangle number past the parent's size.
+	    maxIndex keeps its value when the result is false.
 	**/
 	QCC_DB_LIB_API bool MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode);
+
+	//! Largest cloud vertex number over all the triangles of a parent mesh
+	/** A fill of the expanded set reads every triangle of the parent, also for a draw of a sub-mesh.
+	    CheckSources takes this type for its expanded check, so the maximum of a sub-mesh cannot stand in for it.
+	**/
+	struct ParentMaxVertex
+	{
+		//! The largest vertex number (valid when 'any' is true)
+		unsigned value = 0;
+		//! False when the parent has no triangle (and for a default value)
+		bool any = false;
+	};
+
+	//! Largest cloud vertex number used by all the triangles of 'parent'
+	/** For a ccMesh, 'value' is also the result of MaxVertexIndex: one scan gives both.
+	 **/
+	QCC_DB_LIB_API ParentMaxVertex MaxParentVertexIndex(const ccMesh& parent, ccParallel::Mode mode);
 	//! Largest global triangle number of a sub-mesh. False when the sub-mesh is empty.
 	QCC_DB_LIB_API bool MaxGlobalTriangleIndex(const ccSubMesh& sub, unsigned& maxIndex, ccParallel::Mode mode);
 
@@ -115,12 +134,15 @@ namespace ccMeshBufferFill
 	};
 
 	//! Checks the size of the sources that the fills read, and the range of the indexes
-	/** O(1). maxVertexIndex and maxGlobalTriangle come from the two functions above.
+	/** O(1). maxVertexIndex, parentMax and maxGlobalTriangle come from the functions above.
+	    With NeedExpanded, the vertex range check uses parentMax: a parent with triangles and
+	    a parentMax that is not below the cloud's size (or has 'any' false) gives VertexOutOfRange.
 	    \param mesh a ccMesh or a ccSubMesh
 	    \param cloud the associated cloud
 	    \param sf the displayed scalar field (read with NeedSF only)
 	    \param needs a mask of Need values
-	    \param maxVertexIndex the largest vertex number that the fills and the draw use (not read for an empty mesh)
+	    \param maxVertexIndex the largest vertex number of the mesh or sub-mesh itself (not read for an empty mesh)
+	    \param parentMax the largest vertex number of the parent mesh (read with NeedExpanded only)
 	    \param maxGlobalTriangle the largest global triangle number (read for a sub-mesh with triangles only)
 	**/
 	QCC_DB_LIB_API SourceCheck CheckSources(const ccGenericMesh&  mesh,
@@ -128,5 +150,6 @@ namespace ccMeshBufferFill
 	                                        const ccScalarField* sf,
 	                                        unsigned              needs,
 	                                        unsigned              maxVertexIndex,
+	                                        const ParentMaxVertex& parentMax,
 	                                        unsigned              maxGlobalTriangle);
 } // namespace ccMeshBufferFill

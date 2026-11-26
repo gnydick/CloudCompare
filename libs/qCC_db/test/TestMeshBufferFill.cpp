@@ -196,6 +196,7 @@ namespace
 		VertexEqualsCloudSize,
 		SubMeshTriangleEqualsParentSize,
 		ParentShrinksUnderSubMesh,
+		ParentVertexOutsideSubMesh,
 	};
 
 	constexpr unsigned AllNeeds = ccMeshBufferFill::NeedRGBA
@@ -769,6 +770,9 @@ class TestMeshBufferFill : public QObject
 		QTest::newRow("parent shrinks under a sub-mesh") << Break::ParentShrinksUnderSubMesh << true << AllNeeds << SourceCheck::SubMeshTriangleOutOfRange;
 		QTest::newRow("complete fixture, mesh") << Break::Nothing << false << AllNeeds << SourceCheck::Ok;
 		QTest::newRow("complete fixture, sub-mesh") << Break::Nothing << true << AllNeeds << SourceCheck::Ok;
+		// the expanded set covers the parent: a bad triangle outside the sub-mesh fails the expanded check only
+		QTest::newRow("parent vertex out of range outside the sub-mesh, expanded") << Break::ParentVertexOutsideSubMesh << true << unsigned(NeedExpanded) << SourceCheck::VertexOutOfRange;
+		QTest::newRow("parent vertex out of range outside the sub-mesh, indexed") << Break::ParentVertexOutsideSubMesh << true << unsigned(NeedRGBA | NeedVertexNormals | NeedSF) << SourceCheck::Ok;
 		// a source that no buffer needs is not checked
 		QTest::newRow("short RGBA table, not needed") << Break::ShortRGBA << false << unsigned(NeedVertexNormals | NeedSF) << SourceCheck::Ok;
 	}
@@ -834,6 +838,11 @@ class TestMeshBufferFill : public QObject
 			QVERIFY(sub.getTriGlobalIndex(sub.size() - 1) >= mesh.size() - 5);
 			QVERIFY(mesh.resize(mesh.size() - 5));
 			break;
+		case Break::ParentVertexOutsideSubMesh:
+			// triangle 7 is not in the sub-mesh (every third triangle)
+			QVERIFY(7 % 3 != 0);
+			mesh.getTriangleVertIndexes(7)->i3 = cloud.size();
+			break;
 		}
 
 		const ccGenericMesh& subject = onSubMesh ? static_cast<const ccGenericMesh&>(sub) : mesh;
@@ -845,6 +854,19 @@ class TestMeshBufferFill : public QObject
 		{
 			QVERIFY(ccMeshBufferFill::MaxGlobalTriangleIndex(sub, maxGlobalTriangle, Mode::Parallel));
 		}
+		const ccMeshBufferFill::ParentMaxVertex parentMax = ccMeshBufferFill::MaxParentVertexIndex(mesh, Mode::Parallel);
+		QVERIFY(parentMax.any);
+		if (!onSubMesh)
+		{
+			// for a ccMesh, one scan gives both numbers
+			QCOMPARE(parentMax.value, maxVertexIndex);
+		}
+		if (what == Break::ParentVertexOutsideSubMesh)
+		{
+			// the sub-mesh's own largest number is in range: only the parent's is not
+			QVERIFY(maxVertexIndex < cloud.size());
+			QCOMPARE(parentMax.value, cloud.size());
+		}
 		if (what == Break::ParentShrinksUnderSubMesh)
 		{
 			// the scan of the vertex numbers skips the triangles that the parent lost
@@ -852,7 +874,14 @@ class TestMeshBufferFill : public QObject
 			QVERIFY(maxVertexIndex < cloud.size());
 		}
 
-		QCOMPARE(ccMeshBufferFill::CheckSources(subject, cloud, sf, needs, maxVertexIndex, maxGlobalTriangle), expected);
+		QCOMPARE(ccMeshBufferFill::CheckSources(subject, cloud, sf, needs, maxVertexIndex, parentMax, maxGlobalTriangle), expected);
+
+		// a default parent maximum never passes the expanded check of a mesh with triangles
+		if (expected == SourceCheck::Ok && (needs & ccMeshBufferFill::NeedExpanded))
+		{
+			QCOMPARE(ccMeshBufferFill::CheckSources(subject, cloud, sf, needs, maxVertexIndex, ccMeshBufferFill::ParentMaxVertex(), maxGlobalTriangle),
+			         SourceCheck::VertexOutOfRange);
+		}
 	}
 
 	void maxVertexIndexMatchesScan_data()
@@ -917,6 +946,7 @@ class TestMeshBufferFill : public QObject
 		QVERIFY(!ccMeshBufferFill::MaxVertexIndex(*empty.mesh, untouched, mode));
 		QVERIFY(!ccMeshBufferFill::MaxVertexIndex(*empty.sub, untouched, mode));
 		QVERIFY(!ccMeshBufferFill::MaxGlobalTriangleIndex(*empty.sub, untouched, mode));
+		QVERIFY(!ccMeshBufferFill::MaxParentVertexIndex(*empty.mesh, mode).any);
 		QCOMPARE(untouched, 123u);
 	}
 };

@@ -446,6 +446,13 @@ bool ccMeshBufferFill::MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIn
 		                     } });
 }
 
+ccMeshBufferFill::ParentMaxVertex ccMeshBufferFill::MaxParentVertexIndex(const ccMesh& parent, ccParallel::Mode mode)
+{
+	ParentMaxVertex result;
+	result.any = MaxVertexIndex(parent, result.value, mode);
+	return result;
+}
+
 bool ccMeshBufferFill::MaxGlobalTriangleIndex(const ccSubMesh& sub, unsigned& maxIndex, ccParallel::Mode mode)
 {
 	const ccSubMesh* subMesh = &sub;
@@ -458,6 +465,7 @@ ccMeshBufferFill::SourceCheck ccMeshBufferFill::CheckSources(const ccGenericMesh
                                                              const ccScalarField* sf,
                                                              unsigned              needs,
                                                              unsigned              maxVertexIndex,
+                                                             const ParentMaxVertex& parentMax,
                                                              unsigned              maxGlobalTriangle)
 {
 	const TriangleSource source    = Resolve(mesh);
@@ -471,6 +479,15 @@ ccMeshBufferFill::SourceCheck ccMeshBufferFill::CheckSources(const ccGenericMesh
 			return SourceCheck::SubMeshTriangleOutOfRange;
 		}
 		if (maxVertexIndex >= cloudSize)
+		{
+			return SourceCheck::VertexOutOfRange;
+		}
+	}
+
+	// the expanded set covers every triangle of the parent, also for a draw of a sub-mesh
+	if ((needs & NeedExpanded) && source.parentSize != 0)
+	{
+		if (!parentMax.any || parentMax.value >= cloudSize)
 		{
 			return SourceCheck::VertexOutOfRange;
 		}
