@@ -451,6 +451,8 @@ void TestMeshCacheFreshness::changeShowsOnNextFrame_data()
 
 	// cloud (Task 4). The indexed layout reads the cloud only: no index buffer is built again.
 	Row("cloud pointsHaveChanged (vertex move, indexed layout)", Change::CloudPointsHaveChanged, M, Mode::RGB, P);
+	// expanded layout (triangle normals): only the positions read the points; the triangle normals do not
+	Row("cloud pointsHaveChanged (vertex move, expanded layout)", Change::CloudPointsHaveChanged, M, Mode::TriNormals, EP);
 	Row("cloud colorsHaveChanged", Change::CloudColorsHaveChanged, M, Mode::RGB, C);
 	Row("cloud normalsHaveChanged", Change::CloudNormalsHaveChanged, M, Mode::VertexNormals, N);
 	Row("cloud notifyGeometryUpdate", Change::CloudNotifyGeometryUpdate, M, Mode::RGB, P);
