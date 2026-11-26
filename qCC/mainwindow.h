@@ -264,6 +264,8 @@ class MainWindow : public QMainWindow
 	void showDisplaySettings();
 	void showSelectedEntitiesHistogram();
 	void testFrameRate();
+	//! Releases the GPU caches of all meshes in the DB tree, then redraws all views (the next draw builds the buffers again)
+	void doActionRefreshGPUCache();
 	void toggleFullScreen(bool state);
 	void toggleVisualDebugTraces();
 	void toggleExclusiveFullScreen(bool state);

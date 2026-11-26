@@ -132,6 +132,7 @@
 #include <ccGBLSensor.h>
 #include <ccImage.h>
 #include <ccKdTree.h>
+#include <ccMeshGLCacheRelease.h>
 #include <ccPlane.h>
 #include <ccProgressDialog.h>
 #include <ccQuadric.h>
@@ -722,6 +723,7 @@ void MainWindow::connectActions()
 	connect(m_ui->actionFullScreen, &QAction::toggled, this, &MainWindow::toggleFullScreen);
 	connect(m_ui->actionExclusiveFullScreen, &QAction::toggled, this, &MainWindow::toggleExclusiveFullScreen);
 	connect(m_ui->actionRefresh, &QAction::triggered, this, &MainWindow::refreshAll);
+	connect(m_ui->actionRefreshGPUCache, &QAction::triggered, this, &MainWindow::doActionRefreshGPUCache);
 	connect(m_ui->actionTestFrameRate, &QAction::triggered, this, &MainWindow::testFrameRate);
 	connect(m_ui->actionToggleCenteredPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowCenteredPerspective);
 	connect(m_ui->actionToggleViewerBasedPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowViewerBasedPerspective);
@@ -7772,6 +7774,16 @@ void MainWindow::deactivateTranslateRotateMode(bool state)
 	freezeUI(false);
 
 	updateUI();
+}
+
+void MainWindow::doActionRefreshGPUCache()
+{
+	if (m_ccRoot)
+	{
+		// no GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
+		ccReleaseMeshGLCaches(m_ccRoot->getRootEntity());
+	}
+	redrawAll();
 }
 
 void MainWindow::testFrameRate()

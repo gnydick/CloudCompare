@@ -45,6 +45,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCacheRelease.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.cpp

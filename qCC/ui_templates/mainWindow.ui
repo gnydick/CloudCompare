@@ -98,6 +98,7 @@
     <addaction name="actionFullScreen"/>
     <addaction name="actionExclusiveFullScreen"/>
     <addaction name="actionRefresh"/>
+    <addaction name="actionRefreshGPUCache"/>
     <addaction name="actionToggleCenteredPerspective"/>
     <addaction name="actionToggleViewerBasedPerspective"/>
     <addaction name="actionLockRotationAxis"/>
@@ -1882,6 +1883,14 @@ QTreeView::branch:open:has-children:has-siblings  {
    </property>
    <property name="shortcutContext">
     <enum>Qt::ShortcutContext::ApplicationShortcut</enum>
+   </property>
+  </action>
+  <action name="actionRefreshGPUCache">
+   <property name="text">
+    <string>Refresh GPU cache</string>
+   </property>
+   <property name="statusTip">
+    <string>Rebuild the GPU buffers of all meshes. Use it if a mesh shows an out-of-date picture.</string>
    </property>
   </action>
   <action name="actionTestFrameRate">

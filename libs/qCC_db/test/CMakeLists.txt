@@ -243,6 +243,24 @@ target_link_libraries( TestMeshCacheFreshness
 
 add_test( NAME TestMeshCacheFreshness COMMAND TestMeshCacheFreshness )
 
+# Release of the GPU caches of every mesh under an entity: the "Refresh GPU cache" command (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshGLCacheRelease
+    TestMeshGLCacheRelease.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshGLCacheRelease PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshGLCacheRelease
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshGLCacheRelease COMMAND TestMeshGLCacheRelease )
+
 # Default of the mesh GPU cache switch (a process of its own, so no other test changes the switch first)
 add_executable( TestMeshCacheDefault
     TestMeshCacheDefault.cpp
