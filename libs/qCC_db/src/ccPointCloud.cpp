@@ -696,6 +696,14 @@ void ccPointCloud::notifyGeometryUpdate()
 
 	releaseVBOs();
 	clearLOD();
+	m_pointsStamp.touch();
+}
+
+void ccPointCloud::touchAllStamps()
+{
+	m_pointsStamp.touch();
+	m_colorsStamp.touch();
+	m_normalsStamp.touch();
 }
 
 void ccPointCloud::setDisplay(ccGenericGLDisplay* win)
@@ -1275,6 +1283,7 @@ const ccPointCloud& ccPointCloud::append(ccPointCloud* addedCloud, unsigned poin
 
 	// We should update the VBOs (just in case)
 	releaseVBOs();
+	touchAllStamps();
 
 	return *this;
 }
@@ -1287,6 +1296,7 @@ void ccPointCloud::unallocateNorms()
 
 		// We should update the VBOs to gain some free space in VRAM
 		releaseVBOs();
+		touchAllStamps();
 	}
 
 	showNormals(false);
@@ -1300,6 +1310,7 @@ void ccPointCloud::unallocateColors()
 
 		// We should update the VBOs to gain some free space in VRAM
 		releaseVBOs();
+		touchAllStamps();
 	}
 
 	// remove the grid colors as well!
@@ -2790,6 +2801,7 @@ void ccPointCloud::swapPoints(unsigned firstIndex, unsigned secondIndex)
 
 	// We must update the VBOs
 	releaseVBOs();
+	touchAllStamps();
 }
 
 void ccPointCloud::getDrawingParameters(glDrawParams& params) const
@@ -5734,6 +5746,7 @@ bool ccPointCloud::fromFile_MeOnly(QFile& in, LoadingContext& context)
 
 	// We should update the VBOs (just in case)
 	releaseVBOs();
+	touchAllStamps();
 
 	ccLog::PrintVerbose("Point cloud loaded");
 

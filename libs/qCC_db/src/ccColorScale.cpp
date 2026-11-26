@@ -91,6 +91,7 @@ void ccColorScale::insert(const ccColorScaleElement& step, bool autoUpdate /*=tr
 	m_steps.push_back(step);
 
 	m_updated = false;
+	m_changeStamp.touch();
 
 	if (autoUpdate && m_steps.size() >= static_cast<int>(MIN_STEPS))
 	{
@@ -109,6 +110,7 @@ void ccColorScale::clear()
 	m_steps.clear();
 
 	m_updated = false;
+	m_changeStamp.touch();
 }
 
 void ccColorScale::remove(int index, bool autoUpdate /*=true*/)
@@ -121,6 +123,7 @@ void ccColorScale::remove(int index, bool autoUpdate /*=true*/)
 
 	m_steps.removeAt(index);
 	m_updated = false;
+	m_changeStamp.touch();
 
 	if (autoUpdate)
 		update();
@@ -195,6 +198,8 @@ void ccColorScale::update()
 			invalidStep = ccColor::black;
 		}
 	}
+
+	m_changeStamp.touch();
 }
 
 bool ccColorScale::toFile(QFile& out, short dataVersion) const
@@ -381,6 +386,8 @@ void ccColorScale::setAbsolute(double minVal, double maxVal)
 
 	// as 'm_absoluteRange' is used for division, we make sure it is not left to 0!
 	m_absoluteRange = std::max(m_absoluteRange, 1e-12);
+
+	m_changeStamp.touch();
 }
 
 void ccColorScale::getAbsoluteBoundaries(double& minVal, double& maxVal) const

@@ -18,6 +18,7 @@
 // ##########################################################################
 
 // Local
+#include "ccChangeStamp.h"
 #include "ccColorScale.h"
 #include "ccNormalVectors.h"
 #include "ccScalarField.h"
@@ -167,17 +168,36 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	inline void colorsHaveChanged()
 	{
 		m_vboManager.updateFlags |= vboSet::UPDATE_COLORS;
+		m_colorsStamp.touch();
 	}
 	//! Notify a modification of normals display parameters or contents
 	inline void normalsHaveChanged()
 	{
 		m_vboManager.updateFlags |= vboSet::UPDATE_NORMALS;
 		decompressNormals();
+		m_normalsStamp.touch();
 	}
 	//! Notify a modification of points display parameters or contents
 	inline void pointsHaveChanged()
 	{
 		m_vboManager.updateFlags |= vboSet::UPDATE_POINTS;
+		m_pointsStamp.touch();
+	}
+
+	//! Change stamp of the point coordinates (read by GPU buffer caches)
+	inline ccChangeStamp& pointsStamp() const
+	{
+		return m_pointsStamp;
+	}
+	//! Change stamp of the colors (read by GPU buffer caches)
+	inline ccChangeStamp& colorsStamp() const
+	{
+		return m_colorsStamp;
+	}
+	//! Change stamp of the normals (read by GPU buffer caches)
+	inline ccChangeStamp& normalsStamp() const
+	{
+		return m_normalsStamp;
 	}
 
   public: // features allocation/resize
@@ -1050,6 +1070,14 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Set of VBOs attached to this cloud
 	vboSet m_vboManager;
+
+	//! Touches the points, colors and normals stamps
+	void touchAllStamps();
+
+	//! Change stamps (see pointsStamp, colorsStamp, normalsStamp)
+	mutable ccChangeStamp m_pointsStamp;
+	mutable ccChangeStamp m_colorsStamp;
+	mutable ccChangeStamp m_normalsStamp;
 
 	// per-block data transfer to the GPU (VBO or standard mode)
 	void glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t chunkIndex, unsigned decimStep, bool useVBOs, bool useProg = false);

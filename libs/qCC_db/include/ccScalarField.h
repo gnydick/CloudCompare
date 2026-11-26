@@ -18,6 +18,7 @@
 // ##########################################################################
 
 // Local
+#include "ccChangeStamp.h"
 #include "ccColorScale.h"
 
 // CCCoreLib
@@ -305,6 +306,15 @@ class QCC_DB_LIB_API ccScalarField : public CCCoreLib::ScalarField
 		return m_modified;
 	}
 
+	//! Change stamp of the display parameters and values (read by GPU buffer caches)
+	/** Touched by each statement that turns the modification flag on.
+	    A copy takes a new value.
+	**/
+	inline ccChangeStamp& changeStamp() const
+	{
+		return m_changeStamp;
+	}
+
 	//! Imports the parameters from another scalar field
 	void importParametersFrom(const ccScalarField& sf);
 
@@ -375,4 +385,11 @@ class QCC_DB_LIB_API ccScalarField : public CCCoreLib::ScalarField
 	    will turn this flag on.
 	**/
 	bool m_modified;
+
+  private:
+	//! Turns the modification flag on and touches the change stamp
+	void markModified();
+
+	//! Change stamp (see changeStamp)
+	mutable ccChangeStamp m_changeStamp;
 };

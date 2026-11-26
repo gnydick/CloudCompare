@@ -58,3 +58,18 @@ target_link_libraries( TestParallelBlocks
 )
 
 add_test( NAME TestParallelBlocks COMMAND TestParallelBlocks )
+
+# Change stamps on cloud, scalar field and color scale
+add_executable( TestSourceStamps
+    TestSourceStamps.cpp
+)
+
+set_target_properties( TestSourceStamps PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestSourceStamps
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestSourceStamps COMMAND TestSourceStamps )

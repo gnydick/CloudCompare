@@ -18,6 +18,7 @@
 // ##########################################################################
 
 // Local
+#include "ccChangeStamp.h"
 #include "ccColorTypes.h"
 #include "ccSerializableObject.h"
 
@@ -172,10 +173,17 @@ class QCC_DB_LIB_API ccColorScale : public ccSerializableObject
 	inline void setRelative()
 	{
 		m_relative = true;
+		m_changeStamp.touch();
 	}
 
 	//! Sets scale as absolute
 	void setAbsolute(double minVal, double maxVal);
+
+	//! Change stamp of the steps and the mode (read by GPU buffer caches)
+	inline ccChangeStamp& changeStamp() const
+	{
+		return m_changeStamp;
+	}
 
 	//! Get absolute scale boundaries
 	/** Warning: only valid with absolute scales!
@@ -415,4 +423,7 @@ class QCC_DB_LIB_API ccColorScale : public ccSerializableObject
 
 	//! OpenGL texture corresponding to this color scale
 	mutable QSharedPointer<QOpenGLTexture> m_texture;
+
+	//! Change stamp (see changeStamp)
+	mutable ccChangeStamp m_changeStamp;
 };

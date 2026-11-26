@@ -128,7 +128,7 @@ void ccScalarField::setColorScale(ccColorScale::Shared scale)
 		if (isAbsolute || wasAbsolute != isAbsolute)
 			updateSaturationBounds();
 
-		m_modified = true;
+		markModified();
 	}
 }
 
@@ -139,7 +139,7 @@ void ccScalarField::setSymmetricalScale(bool state)
 		m_symmetricalScale = state;
 		updateSaturationBounds();
 
-		m_modified = true;
+		markModified();
 	}
 }
 
@@ -153,7 +153,7 @@ void ccScalarField::setLogScale(bool state)
 			ccLog::Warning("[ccScalarField] Scalar field contains negative values! Log scale will only consider absolute values...");
 		}
 
-		m_modified = true;
+		markModified();
 	}
 }
 
@@ -214,7 +214,7 @@ void ccScalarField::computeMinAndMax()
 		}
 	}
 
-	m_modified = true;
+	markModified();
 
 	updateSaturationBounds();
 }
@@ -264,19 +264,19 @@ void ccScalarField::updateSaturationBounds()
 		}
 	}
 
-	m_modified = true;
+	markModified();
 }
 
 void ccScalarField::setMinDisplayed(ScalarType val)
 {
 	m_displayRange.setStart(val);
-	m_modified = true;
+	markModified();
 }
 
 void ccScalarField::setMaxDisplayed(ScalarType val)
 {
 	m_displayRange.setStop(val);
-	m_modified = true;
+	markModified();
 }
 
 void ccScalarField::setSaturationStart(ScalarType val)
@@ -289,7 +289,7 @@ void ccScalarField::setSaturationStart(ScalarType val)
 	{
 		m_saturationRange.setStart(val);
 	}
-	m_modified = true;
+	markModified();
 }
 
 void ccScalarField::setSaturationStop(ScalarType val)
@@ -302,7 +302,7 @@ void ccScalarField::setSaturationStop(ScalarType val)
 	{
 		m_saturationRange.setStop(val);
 	}
-	m_modified = true;
+	markModified();
 }
 
 void ccScalarField::setColorRampSteps(unsigned steps)
@@ -314,7 +314,7 @@ void ccScalarField::setColorRampSteps(unsigned steps)
 	else
 		m_colorRampSteps = steps;
 
-	m_modified = true;
+	markModified();
 }
 
 bool ccScalarField::toFile(QFile& out, short dataVersion) const
@@ -701,7 +701,7 @@ bool ccScalarField::fromFile(QFile& in, LoadingContext& context)
 	m_logSaturationRange.setStart(static_cast<ScalarType>(minLogSaturation));
 	m_logSaturationRange.setStop(static_cast<ScalarType>(maxLogSaturation));
 
-	m_modified = true;
+	markModified();
 
 	return true;
 }
@@ -740,13 +740,19 @@ bool ccScalarField::mayHaveHiddenValues() const
 void ccScalarField::showNaNValuesInGrey(bool state)
 {
 	m_showNaNValuesInGrey = state;
-	m_modified            = true;
+	markModified();
 }
 
 void ccScalarField::alwaysShowZero(bool state)
 {
 	m_alwaysShowZero = state;
-	m_modified       = true;
+	markModified();
+}
+
+void ccScalarField::markModified()
+{
+	m_modified = true;
+	m_changeStamp.touch();
 }
 
 void ccScalarField::importParametersFrom(const ccScalarField& sf)
