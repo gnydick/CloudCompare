@@ -83,6 +83,9 @@ class TestChangeStamp : public QObject
 		ccChangeStamp    stamp;
 		std::atomic<int> writersLeft(WriterCount);
 
+		// read before any writer starts: every touch of the run comes after this value
+		const std::uint64_t first = stamp.current();
+
 		std::vector<std::thread> writers;
 		writers.reserve(WriterCount);
 		for (int w = 0; w < WriterCount; ++w)
@@ -99,8 +102,7 @@ class TestChangeStamp : public QObject
 		// the main thread is the single reader while the writers run
 		bool          neverWentBack = true;
 		std::uint64_t readCount     = 0;
-		std::uint64_t previous      = stamp.current();
-		const auto    first         = previous;
+		std::uint64_t previous      = first;
 		while (writersLeft.load() > 0)
 		{
 			const std::uint64_t value = stamp.current();
