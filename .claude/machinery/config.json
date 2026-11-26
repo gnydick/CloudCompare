@@ -2,5 +2,6 @@
   "worktree": "always",
   "tiers": {
     "assignment": "propose-per-commit"
-  }
+  },
+  "reviewBeforeMain": "agent"
 }
