@@ -154,6 +154,9 @@ const ccGenericPrimitive& ccGenericPrimitive::operator+=(const ccGenericPrimitiv
 		ccLog::Error("[ccGenericPrimitive::operator +] Not enough memory!");
 	}
 
+	// the face normals go into the table through a local shared pointer
+	notifyMeshDataChanged();
+
 	return *this;
 }
 
@@ -225,6 +228,8 @@ bool ccGenericPrimitive::setDrawingPrecision(unsigned steps)
 bool ccGenericPrimitive::updateRepresentation()
 {
 	bool success = buildUp();
+	// one notice covers every table write of the buildUp bodies
+	notifyMeshDataChanged();
 	if (success)
 	{
 		applyTransformationToVertices();
@@ -288,6 +293,7 @@ bool ccGenericPrimitive::init(unsigned vertCount, bool vertNormals, unsigned fac
 	removePerTriangleNormalIndexes();
 	if (m_triNormals)
 		m_triNormals->clear();
+	notifyMeshDataChanged();
 	// DGM: if we do this we'll have issues with the DB tree depending on where when we call this method!
 	//{
 	//	removeChild(m_triNormals);
@@ -319,6 +325,7 @@ bool ccGenericPrimitive::init(unsigned vertCount, bool vertNormals, unsigned fac
 		{
 			verts->clear();
 			m_triVertIndexes->clear();
+			notifyMeshDataChanged();
 			return false;
 		}
 

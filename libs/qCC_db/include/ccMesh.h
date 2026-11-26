@@ -18,6 +18,7 @@
 // ##########################################################################
 
 // Local
+#include "ccChangeStamp.h"
 #include "ccGenericMesh.h"
 #include "ccPointCloud.h"
 
@@ -106,6 +107,8 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 		return m_associatedCloud;
 	}
 	void     refreshBB() override;
+	//! Touches the triangles, triangle-normals and texture-coordinates stamps
+	void     notifyMeshDataChanged() override;
 	bool     interpolateNormalsBC(unsigned triIndex, const CCVector3d& w, CCVector3& N) override;
 	bool     interpolateColors(unsigned triIndex, const CCVector3& P, ccColor::Rgb& C) override;
 	bool     interpolateColorsBC(unsigned triIndex, const CCVector3d& w, ccColor::Rgb& C) override;
@@ -447,6 +450,22 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	//! Transforms the mesh per-triangle normals
 	void transformTriNormals(const ccGLMatrix& trans);
 
+	//! Change stamp of the triangle vertex indexes (read by GPU buffer caches)
+	inline ccChangeStamp& trianglesStamp() const
+	{
+		return m_trianglesStamp;
+	}
+	//! Change stamp of the per-triangle normals and their indexes (read by GPU buffer caches)
+	inline ccChangeStamp& triNormalsStamp() const
+	{
+		return m_triNormalsStamp;
+	}
+	//! Change stamp of the texture coordinates and their indexes (read by GPU buffer caches)
+	inline ccChangeStamp& texCoordsStamp() const
+	{
+		return m_texCoordsStamp;
+	}
+
 	//! Default octree level for the 'mergeDuplicatedVertices' algorithm
 	static const unsigned char DefaultMergeDuplicateVerticesLevel = 10;
 
@@ -558,4 +577,10 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	using triangleNormalsIndexesSet = ccArray<Tuple3i, 3, int>;
 	//! Mesh normals indexes (per-triangle)
 	triangleNormalsIndexesSet::Shared m_triNormalIndexes;
+
+  private: // members
+	//! Change stamps (see trianglesStamp, triNormalsStamp, texCoordsStamp)
+	mutable ccChangeStamp m_trianglesStamp;
+	mutable ccChangeStamp m_triNormalsStamp;
+	mutable ccChangeStamp m_texCoordsStamp;
 };

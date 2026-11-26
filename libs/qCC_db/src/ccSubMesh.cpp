@@ -55,6 +55,13 @@ void ccSubMesh::setAssociatedMesh(ccMesh* mesh, bool unlinkPreviousOne /*=true*/
 
 	if (m_associatedMesh)
 		m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE);
+
+	m_subMeshStamp.touch();
+}
+
+void ccSubMesh::notifyMeshDataChanged()
+{
+	m_subMeshStamp.touch();
 }
 
 void ccSubMesh::onUpdateOf(ccHObject* obj)
@@ -277,6 +284,7 @@ ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool                    remo
 			{
 				globalIndex = newRemainingTriangleIndexes->at(globalIndex);
 			}
+			m_subMeshStamp.touch();
 		}
 		return nullptr;
 	}
@@ -317,6 +325,10 @@ ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool                    remo
 			resize(lastTriIndex); // can't fail, always smaller
 			m_bBox.setValidity(false);
 			notifyGeometryUpdate();
+		}
+		if (removeSelectedTriangles)
+		{
+			m_subMeshStamp.touch();
 		}
 	}
 
@@ -436,6 +448,7 @@ void ccSubMesh::clear(bool releaseMemory)
 	else
 		m_triIndexes.clear();
 	m_bBox.setValidity(false);
+	m_subMeshStamp.touch();
 }
 
 bool ccSubMesh::addTriangleIndex(unsigned globalIndex)
@@ -451,6 +464,7 @@ bool ccSubMesh::addTriangleIndex(unsigned globalIndex)
 	}
 
 	m_bBox.setValidity(false);
+	m_subMeshStamp.touch();
 
 	return true;
 }
@@ -481,6 +495,7 @@ bool ccSubMesh::addTriangleIndex(unsigned firstIndex, unsigned lastIndex)
 	}
 
 	m_bBox.setValidity(false);
+	m_subMeshStamp.touch();
 
 	return true;
 }
@@ -490,6 +505,7 @@ void ccSubMesh::setTriangleIndex(unsigned localIndex, unsigned globalIndex)
 	assert(localIndex < size());
 	m_triIndexes[localIndex] = globalIndex;
 	m_bBox.setValidity(false);
+	m_subMeshStamp.touch();
 }
 
 bool ccSubMesh::reserve(size_t n)
@@ -517,6 +533,7 @@ bool ccSubMesh::resize(size_t n)
 		// not enough memory
 		return false;
 	}
+	m_subMeshStamp.touch();
 	return true;
 }
 
@@ -611,6 +628,7 @@ bool ccSubMesh::fromFile_MeOnly(QFile& in, LoadingContext& context)
 	if (!ccSerializationHelper::GenericArrayFromFile<unsigned, 1, unsigned>(m_triIndexes, in, context.dataVersion, "triangle indexes"))
 		return ReadError();
 
+	m_subMeshStamp.touch();
 	return true;
 }
 

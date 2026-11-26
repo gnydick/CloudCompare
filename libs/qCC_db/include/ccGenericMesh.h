@@ -65,6 +65,15 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Forces bounding-box update
 	virtual void refreshBB() = 0;
 
+	//! Notifies that the triangle data of this mesh has changed
+	/** Call it after a write to the mesh tables through a pointer or a
+	    shared table (the change stamps of the mesh do not see such a write).
+	    The default does nothing.
+	**/
+	virtual void notifyMeshDataChanged()
+	{
+	}
+
 	//! Returns max capacity
 	virtual unsigned capacity() const = 0;
 

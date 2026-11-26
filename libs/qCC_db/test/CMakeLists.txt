@@ -73,3 +73,18 @@ target_link_libraries( TestSourceStamps
 )
 
 add_test( NAME TestSourceStamps COMMAND TestSourceStamps )
+
+# Change stamps on mesh and sub-mesh
+add_executable( TestMeshStamps
+    TestMeshStamps.cpp
+)
+
+set_target_properties( TestMeshStamps PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshStamps
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshStamps COMMAND TestMeshStamps )

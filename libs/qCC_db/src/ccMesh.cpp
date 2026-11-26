@@ -316,6 +316,8 @@ bool ccMesh::computePerTriangleNormals()
 	{
 		setTriangleNormalIndexes(i, static_cast<int>(i), static_cast<int>(i), static_cast<int>(i));
 	}
+	// the loop above also writes into an existing table
+	m_triNormalsStamp.touch();
 
 	// apply it also to sub-meshes!
 	showNormals_extended(true);
@@ -446,6 +448,8 @@ void ccMesh::setTriNormsTable(NormsIndexesTableType::Shared triNormsTable, bool 
 	{
 		removePerTriangleNormalIndexes(); // auto-remove per-triangle indexes (we don't need them anymore)
 	}
+
+	m_triNormalsStamp.touch();
 }
 
 void ccMesh::setMaterialSet(ccMaterialSet::Shared materialSet, bool autoRemoveOldMaterialSetFromChildren /*=true*/)
@@ -504,6 +508,7 @@ void ccMesh::transformTriNormals(const ccGLMatrix& trans)
 			trans.applyRotation(newNormal);
 			normIndex = ccNormalVectors::GetNormIndex(newNormal.u);
 		}
+		m_triNormalsStamp.touch();
 	}
 }
 
@@ -1429,6 +1434,8 @@ bool ccMesh::merge(const ccMesh* mesh, bool createSubMesh)
 		resize(triNumBefore);
 	}
 
+	notifyMeshDataChanged();
+
 	return success;
 }
 
@@ -1524,9 +1531,17 @@ const ccGLMatrix& ccMesh::getGLTransformationHistory() const
 }
 
 // specific methods
+void ccMesh::notifyMeshDataChanged()
+{
+	m_trianglesStamp.touch();
+	m_triNormalsStamp.touch();
+	m_texCoordsStamp.touch();
+}
+
 void ccMesh::addTriangle(unsigned i1, unsigned i2, unsigned i3)
 {
 	m_triVertIndexes->emplace_back(CCCoreLib::VerticesIndexes(i1, i2, i3));
+	m_trianglesStamp.touch();
 }
 
 bool ccMesh::reserve(size_t n)
@@ -1559,6 +1574,7 @@ bool ccMesh::resize(size_t n)
 		static const int s_defaultMtlIndex = -1;
 		if (!m_triMtlIndexes->resizeSafe(n, true, &s_defaultMtlIndex))
 		{
+			// no stamped table written yet
 			return false;
 		}
 		resetHasUniqueMaterial(); // we don't know if the resized mesh has a unique material anymore
@@ -1569,6 +1585,7 @@ bool ccMesh::resize(size_t n)
 		static const Tuple3i s_defaultTexCoords(-1, -1, -1);
 		if (!m_texCoordIndexes->resizeSafe(n, true, &s_defaultTexCoords))
 		{
+			notifyMeshDataChanged();
 			return false;
 		}
 	}
@@ -1578,11 +1595,14 @@ bool ccMesh::resize(size_t n)
 		static const Tuple3i s_defaultNormIndexes(-1, -1, -1);
 		if (!m_triNormalIndexes->resizeSafe(n, true, &s_defaultNormIndexes))
 		{
+			notifyMeshDataChanged();
 			return false;
 		}
 	}
 
-	return m_triVertIndexes->resizeSafe(n);
+	const bool success = m_triVertIndexes->resizeSafe(n);
+	notifyMeshDataChanged();
+	return success;
 }
 
 void ccMesh::swapTriangles(unsigned index1, unsigned index2)
@@ -1602,6 +1622,7 @@ void ccMesh::swapTriangles(unsigned index1, unsigned index2)
 	{
 		m_triNormalIndexes->swap(index1, index2);
 	}
+	notifyMeshDataChanged();
 }
 
 CCCoreLib::VerticesIndexes* ccMesh::getTriangleVertIndexes(unsigned triangleIndex)
@@ -2085,6 +2106,7 @@ ccMesh* ccMesh::createNewMeshFromSelection(bool              removeSelectedTrian
 			ccLog::Warning("[ccMesh::createNewMeshFromSelection] Failed to remove unused vertices");
 		}
 
+		notifyMeshDataChanged();
 		notifyGeometryUpdate();
 
 		// TODO: should we take care of the children here?
@@ -2107,6 +2129,7 @@ void ccMesh::shiftTriangleIndexes(unsigned shift)
 		ti.i2 += shift;
 		ti.i3 += shift;
 	}
+	m_trianglesStamp.touch();
 }
 
 void ccMesh::flipTriangles()
@@ -2115,6 +2138,7 @@ void ccMesh::flipTriangles()
 	{
 		std::swap(ti.i2, ti.i3);
 	}
+	m_trianglesStamp.touch();
 }
 
 /*********************************************************/
@@ -2129,6 +2153,7 @@ bool ccMesh::arePerTriangleNormalsEnabled() const
 void ccMesh::removePerTriangleNormalIndexes()
 {
 	m_triNormalIndexes.reset();
+	m_triNormalsStamp.touch();
 }
 
 bool ccMesh::reservePerTriangleNormalIndexes()
@@ -2140,6 +2165,9 @@ bool ccMesh::reservePerTriangleNormalIndexes()
 	}
 
 	assert(m_triVertIndexes && m_triVertIndexes->isAllocated());
+
+	// the table may be new
+	m_triNormalsStamp.touch();
 
 	return m_triNormalIndexes->reserveSafe(m_triVertIndexes->capacity());
 }
@@ -2168,6 +2196,7 @@ void ccMesh::invertPerTriangleNormals()
 		{
 			ccNormalCompressor::InvertNormal(n);
 		}
+		m_triNormalsStamp.touch();
 	}
 }
 
@@ -2175,12 +2204,14 @@ void ccMesh::addTriangleNormalIndexes(int i1, int i2, int i3)
 {
 	assert(m_triNormalIndexes && m_triNormalIndexes->isAllocated());
 	m_triNormalIndexes->emplace_back(Tuple3i(i1, i2, i3));
+	m_triNormalsStamp.touch();
 }
 
 void ccMesh::setTriangleNormalIndexes(unsigned triangleIndex, int i1, int i2, int i3)
 {
 	assert(m_triNormalIndexes && triangleIndex < m_triNormalIndexes->size());
 	m_triNormalIndexes->setValue(triangleIndex, Tuple3i(i1, i2, i3));
+	m_triNormalsStamp.touch();
 }
 
 void ccMesh::getTriangleNormalIndexes(unsigned triangleIndex, int& i1, int& i2, int& i3) const
@@ -2255,6 +2286,8 @@ void ccMesh::setTexCoordinatesTable(TextureCoordsContainer::Shared texCoordsTabl
 	{
 		removePerTriangleTexCoordIndexes(); // auto-remove per-triangle indexes (we don't need them anymore)
 	}
+
+	m_texCoordsStamp.touch();
 }
 
 void ccMesh::getTriangleTexCoordinates(unsigned triIndex, const TexCoords2D*& tx1, const TexCoords2D*& tx2, const TexCoords2D*& tx3) const
@@ -2277,24 +2310,30 @@ bool ccMesh::reservePerTriangleTexCoordIndexes()
 
 	assert(m_triVertIndexes && m_triVertIndexes->isAllocated());
 
+	// the table may be new
+	m_texCoordsStamp.touch();
+
 	return m_texCoordIndexes->reserveSafe(m_triVertIndexes->capacity());
 }
 
 void ccMesh::removePerTriangleTexCoordIndexes()
 {
 	m_texCoordIndexes.reset();
+	m_texCoordsStamp.touch();
 }
 
 void ccMesh::addTriangleTexCoordIndexes(int i1, int i2, int i3)
 {
 	assert(m_texCoordIndexes && m_texCoordIndexes->isAllocated());
 	m_texCoordIndexes->emplace_back(Tuple3i(i1, i2, i3));
+	m_texCoordsStamp.touch();
 }
 
 void ccMesh::setTriangleTexCoordIndexes(unsigned triangleIndex, int i1, int i2, int i3)
 {
 	assert(m_texCoordIndexes && m_texCoordIndexes->size() > triangleIndex);
 	m_texCoordIndexes->setValue(triangleIndex, Tuple3i(i1, i2, i3));
+	m_texCoordsStamp.touch();
 }
 
 void ccMesh::getTriangleTexCoordinatesIndexes(unsigned triangleIndex, int& i1, int& i2, int& i3) const
@@ -2666,6 +2705,7 @@ bool ccMesh::fromFile_MeOnly(QFile& in, LoadingContext& context)
 		enableStippling(stippling);
 	}
 
+	notifyMeshDataChanged();
 	notifyGeometryUpdate();
 
 	return true;
@@ -3699,6 +3739,8 @@ bool ccMesh::mergeDuplicatedVertices(unsigned char octreeLevel /*=10*/, QWidget*
 			{
 				resize(newFaceCount);
 			}
+			// the loop above rewrites the indexes in place in both branches
+			m_trianglesStamp.touch();
 		}
 
 		// update the mesh vertices

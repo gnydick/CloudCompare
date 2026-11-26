@@ -154,6 +154,7 @@ bool ccCoordinateSystem::buildUp()
 	{
 		m_triNormals->clear();
 	}
+	notifyMeshDataChanged();
 	// clear vertices
 	ccPointCloud* verts = vertices();
 	if (verts)

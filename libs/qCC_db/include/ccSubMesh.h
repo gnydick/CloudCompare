@@ -19,6 +19,7 @@
 
 // Local
 #include "ccBBox.h"
+#include "ccChangeStamp.h"
 #include "ccGenericMesh.h"
 
 class ccMesh;
@@ -70,6 +71,8 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	void                           getTriangleCompressedNormals(unsigned triangleIndex, CompressedNormType& Na, CompressedNormType& Nb, CompressedNormType& Nc) const override;
 	void                           getTriangleNormals(unsigned triangleIndex, const CCVector3*& Na, const CCVector3*& Nb, const CCVector3*& Nc) const override;
 	NormsIndexesTableType::Shared  getTriNormsTable() const override;
+	//! Touches the sub-mesh stamp
+	void                           notifyMeshDataChanged() override;
 	unsigned                       capacity() const override;
 	void                           setGlobalShift(const CCVector3d& shift) override
 	{ /* this method shouldn't be called on ccSubMesh instances */
@@ -104,6 +107,12 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	void                        getTriangleVertices(unsigned triangleIndex, CCVector3& A, CCVector3& B, CCVector3& C) const override;
 	void                        getBoundingBox(CCVector3& bbMin, CCVector3& bbMax) override;
 	bool                        interpolateNormals(unsigned triIndex, const CCVector3& P, CCVector3& N) override;
+
+	//! Change stamp of the triangle references and of the associated mesh link (read by GPU buffer caches)
+	inline ccChangeStamp& subMeshStamp() const
+	{
+		return m_subMeshStamp;
+	}
 
 	//! Returns global index (i.e. relative to the associated mesh) of a given element
 	/** \param localIndex local index (i.e. relative to the internal index container)
@@ -219,4 +228,8 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 
 	//! Bounding-box
 	ccBBox m_bBox;
+
+  private:
+	//! Change stamp of the triangle references (see subMeshStamp)
+	mutable ccChangeStamp m_subMeshStamp;
 };
