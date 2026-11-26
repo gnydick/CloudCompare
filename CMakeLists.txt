@@ -86,6 +86,17 @@ endif()
 include( CMakeInclude )
 include( Install )
 
+# Windows: folders of the third-party DLLs that the applications and their plugins load.
+# The install copies them next to each application (InstallRuntimeDlls). Empty: no copy.
+set( CC_RUNTIME_DLL_DIRS "" CACHE STRING "Folders (list) of the third-party DLLs to install next to the applications (Windows)" )
+
+if ( BUILD_TESTING )
+	add_test(
+		NAME RuntimeDllCopy
+		COMMAND ${CMAKE_COMMAND} -DTEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/RuntimeDllCopyTest -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/RuntimeDllCopyTest.cmake
+	)
+endif()
+
 # Add external libraries
 include( CMakeExternalLibs )
 

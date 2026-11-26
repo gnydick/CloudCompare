@@ -212,6 +212,9 @@ else()
 	)
 endif()
 
+# Copy the third-party DLLs that the application and its plugins load (Windows)
+InstallRuntimeDlls( DEST_FOLDER "${CLOUDCOMPARE_DEST_FOLDER}" )
+
 # Add a 'fake' custom target to force the recompilation of ccApplication.ccp in order to
 # always get an up-to-date version number (based on the current date)
 add_custom_target(CC_UPDATE_VERSION ALL COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${CMAKE_CURRENT_SOURCE_DIR}/ccApplication.cpp)

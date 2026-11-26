@@ -171,6 +171,196 @@ function( InstallPlugins )
 	endforeach()
 endfunction()
 
+# InstallRuntimeDlls should be called once for each application, after its plugins are installed.
+# At install time, it copies next to the executable the third-party DLLs that the executable
+# and the DLLs in its plugins folder load, found in the folders of CC_RUNTIME_DLL_DIRS.
+# Windows DLLs and Qt DLLs (copied by DeployQt) are not copied.
+#
+# If CC_RUNTIME_DLL_DIRS is empty, or the platform is not Windows, this function does nothing.
+#
+# Arguments:
+#	DEST_FOLDER The install folder of the executable ${PROJECT_NAME}; its plugins are in DEST_FOLDER/plugins.
+function( InstallRuntimeDlls )
+	if( NOT WIN32 OR NOT CC_RUNTIME_DLL_DIRS )
+		return()
+	endif()
+
+	cmake_parse_arguments(
+			INSTALL_RUNTIME_DLLS
+			""
+			"DEST_FOLDER"
+			""
+			${ARGN}
+	)
+
+	if( NOT INSTALL_RUNTIME_DLLS_DEST_FOLDER )
+		message( FATAL_ERROR "InstallRuntimeDlls: DEST_FOLDER not specified" )
+	endif()
+
+	# file(GET_RUNTIME_DEPENDENCIES) needs 3.16, CMAKE_CURRENT_FUNCTION_LIST_FILE needs 3.17
+	if( CMAKE_VERSION VERSION_LESS "3.17" )
+		message( FATAL_ERROR "InstallRuntimeDlls: CC_RUNTIME_DLL_DIRS needs CMake 3.17 or newer" )
+	endif()
+
+	# The install folder of a multi-configuration generator depends on the configuration
+	# (see _InstallSharedTarget); only the single-configuration layout is supported.
+	if( CMAKE_CONFIGURATION_TYPES )
+		message( WARNING "InstallRuntimeDlls: multi-configuration generators are not supported, runtime DLLs are not copied" )
+		return()
+	endif()
+
+	message( STATUS "Install runtime DLLs from: ${CC_RUNTIME_DLL_DIRS}" )
+
+	set( directories "" )
+	foreach( directory ${CC_RUNTIME_DLL_DIRS} )
+		string( APPEND directories " \"${directory}\"" )
+	endforeach()
+
+	# No generator expression: the project leaves CMP0087 unset, so install(CODE) does not expand them
+	get_target_property( executable_name ${PROJECT_NAME} NAME )
+
+	install( CODE "
+		include( \"${CMAKE_CURRENT_FUNCTION_LIST_FILE}\" )
+		_InstallRuntimeDllsNow(
+			DEST_FOLDER \"\${CMAKE_INSTALL_PREFIX}/${INSTALL_RUNTIME_DLLS_DEST_FOLDER}\"
+			EXECUTABLE \"${executable_name}${CMAKE_EXECUTABLE_SUFFIX}\"
+			DIRECTORIES ${directories}
+		)
+	" )
+endfunction()
+
+# _RuntimeDllSystemRegex returns the regex of the paths of the Windows DLLs, which are never copied.
+function( _RuntimeDllSystemRegex out_var )
+	set( ${out_var} "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]" PARENT_SCOPE )
+endfunction()
+
+# _InstallRuntimeDllsNow runs at install time only (see InstallRuntimeDlls).
+#
+# Arguments:
+#	DEST_FOLDER The absolute install folder of the executable.
+#	EXECUTABLE The file name of the executable in DEST_FOLDER.
+#	DIRECTORIES The folders that hold the third-party DLLs.
+function( _InstallRuntimeDllsNow )
+	cmake_parse_arguments(
+			RUNTIME_DLLS
+			""
+			"DEST_FOLDER;EXECUTABLE"
+			"DIRECTORIES"
+			${ARGN}
+	)
+
+	set( dest "${RUNTIME_DLLS_DEST_FOLDER}" )
+	_RuntimeDllSystemRegex( system_regex )
+	file( GLOB plugin_dlls "${dest}/plugins/*.dll" )
+
+	set( resolved "" )
+	set( missing "" )
+	# One call per file, so that each unresolved DLL names the file that needs it
+	foreach( file "${dest}/${RUNTIME_DLLS_EXECUTABLE}" ${plugin_dlls} )
+		if( file IN_LIST plugin_dlls )
+			set( kind MODULES )
+		else()
+			set( kind EXECUTABLES )
+		endif()
+
+		unset( conflicts_FILENAMES )
+		file( GET_RUNTIME_DEPENDENCIES
+			RESOLVED_DEPENDENCIES_VAR file_resolved
+			UNRESOLVED_DEPENDENCIES_VAR file_unresolved
+			CONFLICTING_DEPENDENCIES_PREFIX conflicts
+			${kind} "${file}"
+			DIRECTORIES ${RUNTIME_DLLS_DIRECTORIES} "${dest}" "${dest}/plugins"
+			PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-" "^Qt6"
+			POST_EXCLUDE_REGEXES "${system_regex}"
+		)
+
+		list( APPEND resolved ${file_resolved} )
+		foreach( name ${conflicts_FILENAMES} )
+			list( APPEND resolved ${conflicts_${name}} )
+		endforeach()
+		foreach( name ${file_unresolved} )
+			list( APPEND missing "${name}|${file}" )
+		endforeach()
+	endforeach()
+
+	_RuntimeDllPlan(
+		DEST_FOLDER "${dest}"
+		RESOLVED ${resolved}
+		MISSING ${missing}
+		COPY_VAR copy
+		REPORT_VAR report
+	)
+
+	foreach( line ${report} )
+		message( STATUS "${line}" )
+	endforeach()
+
+	if( copy )
+		file( COPY ${copy} DESTINATION "${dest}" )
+	endif()
+endfunction()
+
+# _RuntimeDllPlan is the filter and the report of _InstallRuntimeDllsNow.
+# It touches no file, so cmake/tests/RuntimeDllCopyTest.cmake calls it on fixed lists.
+#
+# Arguments:
+#	DEST_FOLDER The absolute install folder of the executable.
+#	RESOLVED The paths of the resolved DLLs, in any order, with repeats.
+#	MISSING One "<DLL name>|<path of the file that needs it>" entry per unresolved DLL.
+#	COPY_VAR Receives the paths to copy into DEST_FOLDER: one per DLL name, none under Windows,
+#		none whose name is already in DEST_FOLDER or DEST_FOLDER/plugins.
+#	REPORT_VAR Receives the report lines: one per missing entry, then the copied count.
+function( _RuntimeDllPlan )
+	cmake_parse_arguments(
+			PLAN
+			""
+			"DEST_FOLDER;COPY_VAR;REPORT_VAR"
+			"RESOLVED;MISSING"
+			${ARGN}
+	)
+
+	_RuntimeDllSystemRegex( system_regex )
+
+	set( copy "" )
+	set( seen "" )
+	foreach( path ${PLAN_RESOLVED} )
+		if( path MATCHES "${system_regex}" )
+			continue()
+		endif()
+
+		get_filename_component( name "${path}" NAME )
+		string( TOLOWER "${name}" key )
+		if( key IN_LIST seen )
+			continue()
+		endif()
+		list( APPEND seen "${key}" )
+
+		if( EXISTS "${PLAN_DEST_FOLDER}/${name}" OR EXISTS "${PLAN_DEST_FOLDER}/plugins/${name}" )
+			continue()
+		endif()
+		list( APPEND copy "${path}" )
+	endforeach()
+
+	set( report "" )
+	if( PLAN_MISSING )
+		list( REMOVE_DUPLICATES PLAN_MISSING )
+	endif()
+	foreach( entry ${PLAN_MISSING} )
+		if( NOT entry MATCHES "^([^|]+)\\|(.+)$" )
+			message( FATAL_ERROR "_RuntimeDllPlan: MISSING entry is not <name>|<file>: ${entry}" )
+		endif()
+		set( name "${CMAKE_MATCH_1}" )
+		get_filename_component( needed_by "${CMAKE_MATCH_2}" NAME )
+		list( APPEND report "missing runtime DLL: ${name} (needed by ${needed_by})" )
+	endforeach()
+
+	list( LENGTH copy copied )
+	list( APPEND report "runtime DLLs copied: ${copied}" )
+
+	set( ${PLAN_COPY_VAR} "${copy}" PARENT_SCOPE )
+	set( ${PLAN_REPORT_VAR} "${report}" PARENT_SCOPE )
+endfunction()
+
 # _InstallSharedTarget should only be called by one of the functions above.
 # It was factored out to provide cmake < 3.13 a way to install shared libs.
 #
