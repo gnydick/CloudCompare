@@ -104,7 +104,7 @@ namespace
 	};
 
 	//! Cloud with 4 points, colors and normals
-	/** eturn false if an allocation fails (the caller asserts it)
+	/** \return false if an allocation fails (the caller asserts it)
 	 **/
 	bool FillCloud(ccPointCloud& cloud)
 	{
@@ -122,7 +122,7 @@ namespace
 	}
 
 	//! Scalar field with 4 values
-	/** eturn false if the allocation fails (the caller asserts it)
+	/** \return false if the allocation fails (the caller asserts it)
 	 **/
 	bool FillSF(ccScalarField& sf)
 	{
