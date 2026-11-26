@@ -715,11 +715,14 @@
          </item>
          <item row="4" column="0">
           <widget class="QCheckBox" name="decimateMeshBox">
+           <property name="toolTip">
+            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
+           </property>
            <property name="statusTip">
-            <string>Automatically decimate big meshes when moved</string>
+            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
            </property>
            <property name="whatsThis">
-            <string>Automatically decimate big meshes when moved</string>
+            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
            </property>
            <property name="text">
             <string>When moved, decimate meshes over</string>

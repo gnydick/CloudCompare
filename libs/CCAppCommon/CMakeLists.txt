@@ -45,3 +45,12 @@ if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
 endif()
 
 InstallSharedLibrary( TARGET ${PROJECT_NAME} )
+
+if( BUILD_TESTING )
+	add_test(
+		NAME CheckDecimateTooltip
+		COMMAND ${CMAKE_COMMAND}
+			-DUI_FILE=${CMAKE_CURRENT_SOURCE_DIR}/ui/displaySettingsDlg.ui
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/test/CheckDecimateTooltip.cmake
+	)
+endif()
