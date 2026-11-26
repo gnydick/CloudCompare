@@ -64,6 +64,11 @@ void ccSubMesh::notifyMeshDataChanged()
 	m_subMeshStamp.touch();
 }
 
+ccMeshVertexCache* ccSubMesh::vertexCacheForDraw()
+{
+	return m_associatedMesh ? m_associatedMesh->vertexCacheForDraw() : nullptr;
+}
+
 void ccSubMesh::onUpdateOf(ccHObject* obj)
 {
 	if (obj == m_associatedMesh)

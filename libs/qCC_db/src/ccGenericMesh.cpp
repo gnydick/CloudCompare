@@ -24,9 +24,11 @@
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericPointCloud.h"
 #include "../include/ccHObjectCaster.h"
+#include "../include/ccMesh.h"
 #include "../include/ccMeshGLCache.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
+#include "../include/ccSubMesh.h"
 
 // CCCoreLib
 #include <GenericProgressCallback.h>
@@ -465,8 +467,18 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 	assert(!flags.lodEnabled && flags.decimStep == 1);
 
+	// a sub-mesh draws from the vertex cache of its parent, with its own index cache
+	ccSubMesh* const subMesh    = dynamic_cast<ccSubMesh*>(this);
+	ccMesh* const    parentMesh = subMesh ? subMesh->getAssociatedMesh() : nullptr;
+	if (subMesh && !parentMesh)
+	{
+		return false;
+	}
+
 	ccMeshVertexCache* vertexCache = nullptr;
 	ccMeshIndexCache*  indexes     = nullptr;
+	// the index cache of the mesh that owns the vertex cache: it knows the largest vertex number of all its triangles
+	ccMeshIndexCache* ownerIndexes = nullptr;
 	try
 	{
 		vertexCache = vertexCacheForDraw();
@@ -474,13 +486,15 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		{
 			return false;
 		}
-		indexes = &indexCache();
+		indexes      = &indexCache();
+		ownerIndexes = parentMesh ? &parentMesh->indexCache() : indexes;
 	}
 	catch (const std::bad_alloc&)
 	{
 		// no memory for a cache object: the mesh still draws on the per-frame path
 		return false;
 	}
+	// the mark of the parent's index cache is not read: it sends only the parent to the per-frame path
 	if (vertexCache->failed() || indexes->failed())
 	{
 		return false;
@@ -554,9 +568,10 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		vertexBits |= ccMeshBufferBit(wanted[i].kind);
 	}
 
-	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer
-	const bool     hasIndexKind = flags.showWired || !expanded;
-	const Kind     indexKind    = flags.showWired ? (expanded ? Kind::WireExpanded : Kind::WireIndexed) : Kind::TrianglesIndexed;
+	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer.
+	// A sub-mesh draws them with glDrawElements: its index buffer gives the entries of its triangles in the parent's expanded set.
+	const bool     hasIndexKind = flags.showWired || !expanded || subMesh;
+	const Kind     indexKind    = flags.showWired ? (expanded ? Kind::WireExpanded : Kind::WireIndexed) : (expanded ? Kind::TrianglesExpanded : Kind::TrianglesIndexed);
 	const unsigned indexBits    = hasIndexKind ? ccMeshBufferBit(indexKind) : 0;
 
 	// the index cache first: it checks the vertex numbers that the vertex cache relies on.
@@ -571,7 +586,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	{
 		return false;
 	}
-	const ccMeshCachePrepare vertexResult = vertexCache->prepare(glFunc, vertexBits, indexes->parentMaxVertex(), warning);
+	// the vertex number check of the vertex cache covers every triangle of its owner (for a sub-mesh: the parent)
+	const ccMeshCachePrepare vertexResult = vertexCache->prepare(glFunc, vertexBits, ownerIndexes->parentMaxVertex(), warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -592,7 +608,18 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	draw.attributeCount = wantedCount;
 
 	const std::size_t expandedCount = 3 * static_cast<std::size_t>(size());
-	if (expanded)
+	if (expanded && subMesh)
+	{
+		// the draw reads entries up to 3 * g + 2, where g is the largest global triangle number
+		unsigned maxTriangle = 0;
+		if (!indexes->maxGlobalTriangle(maxTriangle) || 3 * static_cast<std::size_t>(maxTriangle) + 2 >= entryLimit)
+		{
+			assert(false);
+			warnCachedDrawRefused(CachedDrawRefusal::ShortExpandedBuffer);
+			return false;
+		}
+	}
+	else if (expanded)
 	{
 		// the draw reads the entries 0 to 3 * size() - 1
 		if (expandedCount > entryLimit)

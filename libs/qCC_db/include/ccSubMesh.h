@@ -72,9 +72,13 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	void                           getTriangleNormals(unsigned triangleIndex, const CCVector3*& Na, const CCVector3*& Nb, const CCVector3*& Nc) const override;
 	NormsIndexesTableType::Shared  getTriNormsTable() const override;
 	//! Touches the sub-mesh stamp
-	void                           notifyMeshDataChanged() override;
-	unsigned                       capacity() const override;
-	void                           setGlobalShift(const CCVector3d& shift) override
+	void notifyMeshDataChanged() override;
+	//! Returns the vertex cache of the associated mesh (nullptr with no associated mesh)
+	/** A sub-mesh holds index buffers only: it draws from the vertex buffers of its parent.
+	 **/
+	ccMeshVertexCache* vertexCacheForDraw() override;
+	unsigned           capacity() const override;
+	void               setGlobalShift(const CCVector3d& shift) override
 	{ /* this method shouldn't be called on ccSubMesh instances */
 		assert(false);
 	}

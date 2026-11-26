@@ -184,3 +184,20 @@ target_link_libraries( TestMeshCachedDraw
 )
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
+
+# Cached draw of a sub-mesh from the buffers of its parent (needs an OpenGL 2.1 compatibility context)
+add_executable( TestSubMeshCachedDraw
+    TestSubMeshCachedDraw.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestSubMeshCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestSubMeshCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestSubMeshCachedDraw COMMAND TestSubMeshCachedDraw )
