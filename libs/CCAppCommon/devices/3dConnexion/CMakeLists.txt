@@ -17,7 +17,8 @@ endif()
 
 # 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper,
 # back-end interfaces, the supervisor, the driver probe, the view helpers of a motion,
-# and the Navlib session core with its own types, port and view interfaces).
+# the Navlib session core with its own types, port and view interfaces, the view object of a 3D view,
+# and the Navlib session back end over a port).
 # It builds in each 3D mouse build, and for the tests with no 3D mouse option.
 if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
 	add_library( CC3DMouseCore STATIC )
@@ -43,6 +44,10 @@ if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUS
 			${CMAKE_CURRENT_LIST_DIR}/ccNavPort.h
 			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionCore.h
 			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionCore.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseGLView.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseGLView.cpp
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionBackEnd.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionBackEnd.cpp
 	)
 
 	# cc3DMouseSupervisor and ccNavSessionCore are Q_OBJECTs
@@ -185,6 +190,8 @@ elseif( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
 				${CMAKE_CURRENT_LIST_DIR}/ccNavlibValue.cpp
 				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.h
 				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibBackEnd.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibBackEnd.cpp
 		)
 
 		# The SDK target 3DxWare::Navlib has no IMPORTED_LOCATION: link its variables, PRIVATE (no public header names the SDK)

@@ -24,6 +24,7 @@
 #include <QtGlobal>
 
 // System
+#include <functional>
 #include <memory>
 #include <type_traits>
 #include <utility>
@@ -72,6 +73,56 @@ class cc3DMouseBackEnd : public QObject
 
   private:
 	bool m_closed = false;
+};
+
+//! A back end whose input source ends each motion with its own release signal (HID, macOS driver client, old 3DxWare)
+/** By construction: a close during a motion runs the motion end first, one time.
+    - The only constructor takes the source with its move and release signals: no such back end exists without the tracking.
+    - doClose is final: a derived back end gives only closeSource, which runs after the motion end.
+    The tracking connections are direct. This constructor makes them, so they run before the handlers
+    that the derived constructor connects. The tracking only sets a flag.
+**/
+class cc3DMouseReleaseBackEnd : public cc3DMouseBackEnd
+{
+  protected:
+	//! motionEnd: the release steps of a motion (the handler of the source's release signal)
+	template <class Source, class MoveSignal, class ReleaseSignal>
+	cc3DMouseReleaseBackEnd(const Source* source, MoveSignal moveSignal, ReleaseSignal releaseSignal, std::function<void()> motionEnd)
+	    : m_motionEnd(std::move(motionEnd))
+	{
+		connect(
+		    source, moveSignal, this, [this]()
+		    { m_inMotion = true; },
+		    Qt::DirectConnection);
+		connect(
+		    source, releaseSignal, this, [this]()
+		    { m_inMotion = false; },
+		    Qt::DirectConnection);
+	}
+
+	//! The close of the input source. It runs after the motion end, one time.
+	virtual void closeSource() = 0;
+
+  private:
+	void doClose() final
+	{
+		if (m_inMotion)
+		{
+			m_inMotion = false;
+			try
+			{
+				m_motionEnd();
+			}
+			catch (...)
+			{
+				// the source close must run (e.g. the HID worker thread stops and joins there)
+			}
+		}
+		closeSource();
+	}
+
+	const std::function<void()> m_motionEnd;
+	bool                        m_inMotion = false;
 };
 
 //! The deleter of a back end: close() (the motion end, then the close; nothing for a closed one), then delete

@@ -230,7 +230,7 @@ bool HIDWorker::openDevice(const cc3DMouse::HIDPermit* permit)
 	// The rule asks the probe only without a permit.
 	const std::function<bool()> driverRuns = []()
 	{ return cc3DMouseDriverProbe().runs; };
-	if (!cc3DMouse::HIDOpenAllowed(cc3DMouse::Platform::Windows, driverRuns, permit))
+	if (!cc3DMouse::HIDOpenAllowedByProbe(cc3DMouse::Platform::Windows, driverRuns, permit))
 	{
 		cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QStringLiteral("HID open refused: the 3Dconnexion driver runs"));
 		return false;

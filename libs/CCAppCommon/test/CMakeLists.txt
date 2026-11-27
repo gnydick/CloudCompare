@@ -99,6 +99,30 @@ target_link_libraries( TestNavSessionMotion
 
 add_test( NAME TestNavSessionMotion COMMAND TestNavSessionMotion )
 
+# Navlib session back end and the view object of a real 3D view, with a fake port (no SDK, no driver)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( Test3DMouseGLView
+    Test3DMouseGLView.cpp
+    FakeNav.h
+)
+
+set_target_properties( Test3DMouseGLView PROPERTIES AUTOMOC ON )
+
+target_include_directories( Test3DMouseGLView
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( Test3DMouseGLView
+    PRIVATE
+        CC3DMouseCore
+        GLTestHarness
+        Qt6::Test
+)
+
+add_test( NAME Test3DMouseGLView COMMAND Test3DMouseGLView )
+
 # 3D mouse driver probe: the process test of "driver runs" finds the test's own process (no driver, no SDK, no GL)
 add_executable( Test3DMouseDriverProbe
     Test3DMouseDriverProbe.cpp
@@ -209,7 +233,13 @@ foreach( FIXTURE bracketThenLog bracketThenInclude clean )
             -P ${CMAKE_CURRENT_SOURCE_DIR}/Check3DMouseSources.cmake
     )
 endforeach()
-# WILL_FAIL passes on any failure: REQUIRED_FILES makes a missing fixture "Not Run" (a failure), not a pass
-set_tests_properties( Check3DMouseSources_bracketThenLog PROPERTIES WILL_FAIL TRUE REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenLog/cc3DMouseFixture.cpp )
-set_tests_properties( Check3DMouseSources_bracketThenInclude PROPERTIES WILL_FAIL TRUE REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenInclude/cc3DMouseFixture.h )
+# A fixture that must fail passes only on the message of its own rule (a failure of any other cause does not pass).
+# CMake wraps a long message: the regular expressions accept a line break after the colon.
+# REQUIRED_FILES makes a missing fixture "Not Run" (a failure), not a pass.
+set_tests_properties( Check3DMouseSources_bracketThenLog PROPERTIES
+    PASS_REGULAR_EXPRESSION "calls ccLog outside cc3DMouseLog[.]cpp:[\r\n\t ]+[^\r\n]*must be found after the bracket line"
+    REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenLog/cc3DMouseFixture.cpp )
+set_tests_properties( Check3DMouseSources_bracketThenInclude PROPERTIES
+    PASS_REGULAR_EXPRESSION "includes an SDK header outside the ccNavlib[*] files:[\r\n\t ]+#include <navlib/navlib[.]h>"
+    REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenInclude/cc3DMouseFixture.h )
 set_tests_properties( Check3DMouseSources_clean PROPERTIES REQUIRED_FILES ${CHECK_FIXTURES}/clean/cc3DMouseFixture.cpp )

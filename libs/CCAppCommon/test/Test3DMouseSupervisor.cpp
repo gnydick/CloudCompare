@@ -29,6 +29,7 @@
 #include <QMenu>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QTest>
 #include <QTimer>
 
@@ -120,6 +121,44 @@ namespace
 		const cc3DMouse::Selection selection = cc3DMouse::Select(platform, build, enabled, SavedThenRead(saved, platform, build), driverRuns);
 		return cc3DMouse::StatusText(selection, outcome, errorCode);
 	}
+
+	//! The input source of a release back end: a move signal and a release signal (as Mouse3DInput)
+	class FakeInputSource : public QObject
+	{
+		Q_OBJECT
+
+	  Q_SIGNALS:
+		void moved(std::vector<float>& motion);
+		void released();
+	};
+
+	//! A release back end on a fake source: the base of the HID, macOS client and old 3DxWare back end
+	class FakeReleaseBackEnd final : public cc3DMouseReleaseBackEnd
+	{
+	  public:
+		FakeReleaseBackEnd(const FakeInputSource& source, QStringList& events)
+		    : cc3DMouseReleaseBackEnd(&source, &FakeInputSource::moved, &FakeInputSource::released, [&events]()
+		                              { events << QStringLiteral("motionEnd"); })
+		    , m_events(events)
+		{
+		}
+
+		BackEndKind kind() const override
+		{
+			return BackEndKind::HID;
+		}
+
+		void supervise() override {}
+
+	  protected:
+		void closeSource() override
+		{
+			m_events << QStringLiteral("closeSource");
+		}
+
+	  private:
+		QStringList& m_events;
+	};
 } // namespace
 
 class Test3DMouseSupervisor : public QObject
@@ -1034,6 +1073,49 @@ class Test3DMouseSupervisor : public QObject
 		QCOMPARE(timers.size(), 1);
 		QCOMPARE(timers.front()->isActive(), active);
 		QCOMPARE(timers.front()->interval(), 2000);
+	}
+
+	//! A close during a motion of a release back end runs the motion end first, one time (Task 10 review, Minor 4)
+	void releaseBackEndCloseDuringMotionEndsMotionFirst_data()
+	{
+		QTest::addColumn<QStringList>("inputs");
+		QTest::addColumn<QStringList>("expected");
+		const QStringList endThenClose{QStringLiteral("motionEnd"), QStringLiteral("closeSource")};
+		const QStringList closeOnly{QStringLiteral("closeSource")};
+		QTest::newRow("no motion") << QStringList{} << closeOnly;
+		QTest::newRow("move") << QStringList{QStringLiteral("move")} << endThenClose;
+		QTest::newRow("two moves") << QStringList{QStringLiteral("move"), QStringLiteral("move")} << endThenClose;
+		QTest::newRow("move, release") << QStringList{QStringLiteral("move"), QStringLiteral("release")} << closeOnly;
+		QTest::newRow("move, release, move") << QStringList{QStringLiteral("move"), QStringLiteral("release"), QStringLiteral("move")} << endThenClose;
+	}
+
+	void releaseBackEndCloseDuringMotionEndsMotionFirst()
+	{
+		QFETCH(QStringList, inputs);
+		QFETCH(QStringList, expected);
+
+		FakeInputSource     source;
+		QStringList         events;
+		cc3DMouseBackEndPtr backEnd = cc3DMouseMakeBackEnd<FakeReleaseBackEnd>(source, events);
+		for (const QString& name : inputs)
+		{
+			if (name == QStringLiteral("move"))
+			{
+				std::vector<float> motion(6, 0.0f);
+				Q_EMIT source.moved(motion);
+			}
+			else
+			{
+				Q_EMIT source.released();
+			}
+		}
+		QVERIFY(events.isEmpty());
+
+		backEnd->close();
+		QCOMPARE(events, expected);
+		backEnd->close(); // a second close does nothing
+		backEnd.reset();  // the deleter's close does nothing
+		QCOMPARE(events, expected);
 	}
 };
 

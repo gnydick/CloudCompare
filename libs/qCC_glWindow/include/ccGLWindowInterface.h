@@ -928,6 +928,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	 **/
 	bool getViewVolume(ccViewVolume& volume);
 
+	//! Computes the scale part of the model view matrix (aspect ratio and display scale)
+	/** getViewVolume divides by its x and y scales. Public for the 3D mouse view (it reads the same scales).
+	**/
+	ccGLMatrixd computeModelViewScaleMatrix() const;
+
 	//! World point that the ray hits in the last painted frame
 	/** It uses only the painted camera and the depth buffer of that paint. It does not read the live camera.
 	    The ray must fit the painted camera (ccPaintedFrameHit::RayToPixel).
@@ -1198,9 +1203,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Computes the model view matrix
 	ccGLMatrixd computeModelViewMatrix() const;
-
-	//! Computes the scale part of the model view matrix (aspect ratio and display scale)
-	ccGLMatrixd computeModelViewScaleMatrix() const;
 
 	//! Optional output metrics (from computeProjectionMatrix)
 	struct ProjectionMetrics;

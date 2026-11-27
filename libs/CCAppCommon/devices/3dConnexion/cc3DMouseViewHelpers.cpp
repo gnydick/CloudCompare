@@ -20,6 +20,9 @@
 // qCC_glWindow
 #include <ccGLWindowInterface.h>
 
+// Qt
+#include <QGuiApplication>
+
 void cc3DMouseBeginMotion(ccGLWindowInterface* win)
 {
 	if (win == nullptr)
@@ -54,4 +57,43 @@ void cc3DMouseEndMotion(ccGLWindowInterface* win)
 	{
 		win->redraw(); // we must redraw in case of LoD in progress to finish the LoD iterations!
 	}
+}
+
+bool cc3DMouseApplicationActive()
+{
+	return QGuiApplication::applicationState() == Qt::ApplicationActive;
+}
+
+ccBBox cc3DMouseSelectionBox(const ccHObject::Container& selected, const ccGLWindowInterface* win)
+{
+	if (win == nullptr)
+	{
+		return {};
+	}
+
+	// The same group as MainWindow::zoomOnSelectedEntities (qCC/mainwindow.cpp:7942-7972): the entities of the view
+	// as children with no parent link (DP_NONE); the group's display box is the union of their boxes.
+	// The group deletes no child (DP_NONE), and it leaves each entity as it found it (detachAllChildren).
+	struct Group
+	{
+		ccHObject object{QStringLiteral("3DMouseSelection")};
+		~Group()
+		{
+			object.detachAllChildren();
+		}
+	} group;
+
+	for (ccHObject* entity : selected)
+	{
+		if (entity != nullptr && entity->getDisplay() == win)
+		{
+			group.object.addChild(entity, ccHObject::DP_NONE);
+		}
+	}
+
+	if (group.object.getChildrenNumber() == 0)
+	{
+		return {};
+	}
+	return group.object.getDisplayBB_recursive(false, win);
 }

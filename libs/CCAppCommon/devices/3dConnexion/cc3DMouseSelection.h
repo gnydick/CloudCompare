@@ -25,6 +25,7 @@
 // System
 #include <functional>
 #include <optional>
+#include <type_traits>
 
 //! The 3D mouse back-end selection, the HID permit, the warning form and the status texts (no SDK, no GL)
 /** All functions are pure: the platform, the build options and "driver runs" are inputs,
@@ -145,11 +146,17 @@ namespace cc3DMouse
 	//! Pure part of the HID open rule: false only on Windows with the driver running and no permit
 	bool HIDOpenAllowed(Platform platform, bool driverRuns, const HIDPermit* permit);
 
+	//! The bool form takes only a bool: a probe (a function pointer, a lambda) would convert to "true" here
+	/** A call with any other type does not compile. A probe goes to HIDOpenAllowedByProbe.
+	**/
+	template <class DriverRuns, class = std::enable_if_t<!std::is_same_v<std::decay_t<DriverRuns>, bool>>>
+	bool HIDOpenAllowed(Platform platform, DriverRuns&& driverRuns, const HIDPermit* permit) = delete;
+
 	//! The same rule, with the probe as input: it asks driverRuns only where the answer depends on it
 	/** Windows with no permit only (the HID open: a permit, or macOS and Linux, start no probe).
 	    The one home of the rule: the bool form calls this form.
 	**/
-	bool HIDOpenAllowed(Platform platform, const std::function<bool()>& driverRuns, const HIDPermit* permit);
+	bool HIDOpenAllowedByProbe(Platform platform, const std::function<bool()>& driverRuns, const HIDPermit* permit);
 
 	//! The result of the open of the selected back end
 	enum class OpenOutcome

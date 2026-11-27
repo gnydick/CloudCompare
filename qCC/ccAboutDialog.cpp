@@ -21,6 +21,7 @@
 #include <ui_aboutDlg.h>
 
 // CCAppCommon
+#include <cc3DMouseCredit.h>
 #include <ccApplicationBase.h>
 
 ccAboutDialog::ccAboutDialog(QWidget* parent)
@@ -42,6 +43,13 @@ ccAboutDialog::ccAboutDialog(QWidget* parent)
 
 	compilationInfo += QStringLiteral(" Qt %1").arg(QT_VERSION_STR);
 	compilationInfo += QStringLiteral("</i>");
+
+	// the SDK attribution of a build with the 3Dconnexion Navlib (empty text otherwise)
+	const QString sdkCredit = cc3DMouseSdkCredit();
+	if (!sdkCredit.isEmpty())
+	{
+		compilationInfo += QStringLiteral("<br>") + sdkCredit;
+	}
 
 	QString htmlText         = m_ui->labelText->text();
 	QString enrichedHtmlText = htmlText.arg(compilationInfo);

@@ -26,6 +26,9 @@
 #include "cc3DMouseSupervisor.h"
 #include "cc3DMouseViewHelpers.h"
 #include "ccNavSessionCore.h"
+#ifdef CC_3DMOUSE_NAVLIB
+#include "ccNavlibBackEnd.h"
+#endif
 
 // CCCoreLib
 #include <CCPlatform.h>
@@ -37,7 +40,6 @@
 #include <ccGLWindowInterface.h>
 
 // Qt
-#include <QGuiApplication>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMessageBox>
@@ -45,15 +47,6 @@
 
 // System
 #include <utility>
-
-//! Returns whether CloudCompare is the active application
-/** The hidapi backend reads the device directly, so it keeps receiving input
-    while another application is in front.
-**/
-static bool IsApplicationActive()
-{
-	return QGuiApplication::applicationState() == Qt::ApplicationActive;
-}
 
 //! The platform of this build
 static cc3DMouse::Platform ThisPlatform()
@@ -91,8 +84,9 @@ static cc3DMouse::BuildOptions ThisBuild()
 /** The worker's queued input ends at the Mouse3DInput (HIDWorker's constructor), and the unique_ptr deletes it
     at once with the back end (no deleteLater): the input that it queued moves no view.
     Its six signals go to the handlers of the manager in a direct call.
+    A close during a motion runs the motion end first (the base cc3DMouseReleaseBackEnd: its doClose is final).
 **/
-class cc3DMouseManager::InputBackEnd : public cc3DMouseBackEnd
+class cc3DMouseManager::InputBackEnd : public cc3DMouseReleaseBackEnd
 {
   public:
 	//! The only maker: a back end exists only for a wrapper that connected
@@ -111,7 +105,8 @@ class cc3DMouseManager::InputBackEnd : public cc3DMouseBackEnd
 
 	//! Use Open (the type is private to the manager: no other code can name it)
 	InputBackEnd(cc3DMouseManager& manager, std::unique_ptr<Mouse3DInput> input)
-	    : m_manager(manager)
+	    : cc3DMouseReleaseBackEnd(input.get(), &Mouse3DInput::sigMove3d, &Mouse3DInput::sigReleased, [&manager]()
+	                              { manager.on3DMouseReleased(); })
 	    , m_input(std::move(input))
 	    , m_kind(m_input->openKind())
 	{
@@ -122,16 +117,6 @@ class cc3DMouseManager::InputBackEnd : public cc3DMouseBackEnd
 		connect(source, &Mouse3DInput::sigOn3DMouseKeyUp, &manager, &cc3DMouseManager::on3DMouseKeyUp, Qt::DirectConnection);
 		connect(source, &Mouse3DInput::sigOn3DMouseCMDKeyDown, &manager, &cc3DMouseManager::on3DMouseCMDKeyDown, Qt::DirectConnection);
 		connect(source, &Mouse3DInput::sigOn3DMouseCMDKeyUp, &manager, &cc3DMouseManager::on3DMouseCMDKeyUp, Qt::DirectConnection);
-
-		// The motion state, for the motion end of a close (after the handlers)
-		connect(
-		    source, &Mouse3DInput::sigMove3d, this, [this](std::vector<float>&)
-		    { m_inMotion = true; },
-		    Qt::DirectConnection);
-		connect(
-		    source, &Mouse3DInput::sigReleased, this, [this]()
-		    { m_inMotion = false; },
-		    Qt::DirectConnection);
 	}
 
 	cc3DMouse::BackEndKind kind() const override
@@ -143,23 +128,15 @@ class cc3DMouseManager::InputBackEnd : public cc3DMouseBackEnd
 	void supervise() override {}
 
   protected:
-	void doClose() override
+	void closeSource() override
 	{
-		// A close during a motion runs the motion end first
-		if (m_inMotion)
-		{
-			m_inMotion = false;
-			m_manager.on3DMouseReleased();
-		}
 		// The worker thread stops and joins here, before the next open
 		m_input->disconnectDriver();
 	}
 
   private:
-	cc3DMouseManager&                   m_manager;
 	const std::unique_ptr<Mouse3DInput> m_input;
 	const cc3DMouse::BackEndKind        m_kind;
-	bool                                m_inMotion = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -182,11 +159,16 @@ class cc3DMouseManager::Factory : public cc3DMouseBackEndFactory
 			return {};
 		case cc3DMouse::BackEndKind::Navlib:
 		{
-			// Not yet a Navlib back end (#53 plan, Task 11 replaces this open): a failed open with the code of
-			// ccNavlibPort::LibraryMissing (that header includes the SDK, so this file does not include it)
-			cc3DMouseOpenResult result;
-			result.errorCode = -2;
-			return result;
+#ifdef CC_3DMOUSE_NAVLIB
+			ccNavlibBackEndConfig config;
+			config.app        = m_manager.m_config.app;
+			config.navlibName = m_manager.m_config.navlibName;
+			config.viewFinder = m_manager.m_config.viewFinder;
+			return ccNavlibOpenBackEnd(config, nullptr);
+#else
+			// Not reached: Select gives Navlib only in a build with the Navlib option (ThisBuild().navlib)
+			return {};
+#endif
 		}
 		case cc3DMouse::BackEndKind::HID:
 		case cc3DMouse::BackEndKind::MacDriverClient:
@@ -256,7 +238,7 @@ void cc3DMouseManager::on3DMouseCMDKeyUp(int)
 
 void cc3DMouseManager::on3DMouseKeyDown(int key)
 {
-	if (!IsApplicationActive())
+	if (!cc3DMouseApplicationActive())
 		return;
 
 	switch (key)
@@ -349,7 +331,7 @@ void cc3DMouseManager::on3DMouseKeyDown(int key)
 
 void cc3DMouseManager::on3DMouseCMDKeyDown(int cmd)
 {
-	if (!IsApplicationActive())
+	if (!cc3DMouseApplicationActive())
 		return;
 
 	switch (cmd)
@@ -459,7 +441,7 @@ void cc3DMouseManager::on3DMouseCMDKeyDown(int cmd)
 
 void cc3DMouseManager::on3DMouseMove(std::vector<float>& vec)
 {
-	if (!IsApplicationActive())
+	if (!cc3DMouseApplicationActive())
 		return;
 
 	ccGLWindowInterface* win = m_config.app->getActiveGLWindow();

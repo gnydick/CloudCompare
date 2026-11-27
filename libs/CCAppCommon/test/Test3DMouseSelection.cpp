@@ -24,7 +24,9 @@
 #include <QTest>
 
 // System
+#include <functional>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 // Test helpers
@@ -58,6 +60,32 @@ static_assert(!std::is_default_constructible_v<cc3DMouse::HIDPermit>, "only Sele
 static_assert(!std::is_aggregate_v<cc3DMouse::HIDPermit>, "HIDPermit{} must not compile outside Select");
 // A selection with a permit comes only from Select: no aggregate and no field to copy a permit into
 static_assert(!std::is_aggregate_v<cc3DMouse::Selection>, "Selection{...} must not compile outside Select");
+
+// The bool form of the HID open rule takes only a bool: a probe would convert to "true" there (a function
+// pointer, or a lambda through its function pointer). The probe has its own name, HIDOpenAllowedByProbe.
+namespace
+{
+	template <class DriverRuns, class = void>
+	struct BoolFormTakes : std::false_type
+	{
+	};
+	template <class DriverRuns>
+	struct BoolFormTakes<DriverRuns, std::void_t<decltype(cc3DMouse::HIDOpenAllowed(Platform::Windows, std::declval<DriverRuns>(), nullptr))>> : std::true_type
+	{
+	};
+
+	[[maybe_unused]] bool ProbeFunction()
+	{
+		return false;
+	}
+	[[maybe_unused]] const auto ProbeLambda = []()
+	{ return false; };
+} // namespace
+static_assert(BoolFormTakes<bool>::value, "the bool form takes a bool");
+static_assert(BoolFormTakes<bool&>::value, "the bool form takes a bool variable");
+static_assert(!BoolFormTakes<decltype(&ProbeFunction)>::value, "a function pointer does not convert to the bool form");
+static_assert(!BoolFormTakes<decltype(ProbeLambda)>::value, "a lambda does not convert to the bool form");
+static_assert(!BoolFormTakes<std::function<bool()>>::value, "a probe goes to HIDOpenAllowedByProbe");
 
 namespace
 {
@@ -391,7 +419,7 @@ class Test3DMouseSelection : public QObject
 			++probes;
 			return driverRuns;
 		};
-		QCOMPARE(cc3DMouse::HIDOpenAllowed(platform, std::function<bool()>(probe), permit), expected);
+		QCOMPARE(cc3DMouse::HIDOpenAllowedByProbe(platform, probe, permit), expected);
 		QCOMPARE(probes, (platform == Platform::Windows && permit == nullptr) ? 1 : 0);
 	}
 
