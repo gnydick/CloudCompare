@@ -55,6 +55,10 @@
         }
       ]
     },
+    "opencascade": {
+      "description": "qSTEP (PLUGIN_IO_QSTEP), OpenCascade 8 STEP reader and mesher",
+      "dependencies": [ "opencascade" ]
+    },
     "eigen": {
       "description": "Eigen for qG3Point, qHoughNormals, qTreeIso and qMeshBoolean (EIGEN_ROOT_DIR)",
       "dependencies": [ "eigen3" ]

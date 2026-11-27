@@ -32,22 +32,20 @@
 #include "BRepBuilderAPI_MakePolygon.hxx"
 #include "BRepBuilderAPI_MakeSolid.hxx"
 #include "BRepBuilderAPI_Sewing.hxx"
-#include "BRepMesh_FastDiscret.hxx"
 #include "BRepMesh_IncrementalMesh.hxx"
 #include "BRepTools.hxx"
 #include "BRep_Builder.hxx"
+#include "BRep_Tool.hxx"
 #include "IFSelect_PrintCount.hxx"
 #include "IFSelect_ReturnStatus.hxx"
 #include "Interface_Static.hxx"
 #include "NCollection_List.hxx"
 #include "Poly_Triangulation.hxx"
 #include "STEPControl_Reader.hxx"
-#include "TColgp_Array1OfPnt.hxx"
 #include "TopAbs_ShapeEnum.hxx"
 #include "TopExp.hxx"
 #include "TopExp_Explorer.hxx"
 #include "TopTools.hxx"
-#include "TopTools_ListOfShape.hxx"
 #include "TopoDS.hxx"
 #include "TopoDS_Compound.hxx"
 #include "TopoDS_Shell.hxx"
@@ -225,14 +223,13 @@ CC_FILE_ERROR STEPFilter::importStepFile(ccHObject&      container,
 			return CC_FERR_NOT_ENOUGH_MEMORY;
 		}
 
-		gp_Trsf                      nodeTransformation = location;
-		const Poly_Array1OfTriangle& triangles          = facing->Triangles();
-		TopAbs_Orientation           orientation        = face.Orientation();
+		gp_Trsf            nodeTransformation = location;
+		TopAbs_Orientation orientation        = face.Orientation();
 
 		for (int j = 1; j <= facing->NbTriangles(); j++)
 		{
 			Standard_Integer index[3]{0};
-			triangles.Value(j).Get(index[0], index[1], index[2]);
+			facing->Triangle(j).Get(index[0], index[1], index[2]);
 
 			unsigned vertIndexes[3]{0};
 			for (unsigned k = 0; k < 3; ++k)
