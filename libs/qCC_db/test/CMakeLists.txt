@@ -121,6 +121,21 @@ target_link_libraries( TestMeshBufferFill
 
 add_test( NAME TestMeshBufferFill COMMAND TestMeshBufferFill )
 
+# Camera pose conversion of the viewport parameters (no GL context)
+add_executable( TestCameraPose
+    TestCameraPose.cpp
+)
+
+set_target_properties( TestCameraPose PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCameraPose
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCameraPose COMMAND TestCameraPose )
+
 # Offscreen GL harness, shared by the tests that draw
 add_library( GLTestHarness STATIC
     GLTestHarness.cpp
