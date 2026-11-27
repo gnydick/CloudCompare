@@ -62,7 +62,9 @@ class cc3DMouseBackEnd : public QObject
 	}
 
 	//! One supervisor timer run (the motion test of a Navlib session)
-	virtual void supervise() {}
+	/** Pure: each back end states its timer work, so none inherits an empty body by accident.
+	**/
+	virtual void supervise() = 0;
 
   protected:
 	//! Runs the motion end, then closes. Only close() calls it, at most one time.

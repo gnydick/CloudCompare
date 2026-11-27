@@ -1413,6 +1413,9 @@ class ccNavSessionCore::Engine
 			return Result::Ok;
 		}
 
+		// a frame that passes the stamp test shows that the driver calls, even when its plan is refused
+		m_lastMotionFrame_ms = m_clock_ms();
+
 		std::optional<FramePlan> plan = FramePlan::Make(ViewState(view->reader()), frame);
 		if (!plan)
 		{
@@ -1430,7 +1433,6 @@ class ccNavSessionCore::Engine
 		}
 
 		m_writer.applyFrame(*view, *plan);
-		m_lastMotionFrame_ms = m_clock_ms();
 		return Result::Ok;
 	}
 
@@ -1463,7 +1465,7 @@ class ccNavSessionCore::Engine
 	bool                      m_motion       = false; // the last motion value of the driver (false after a forced end)
 	std::optional<KeptPivot>  m_keptPivot;            // the driver pivot (spec, "Pivot")
 	bool                      m_pivotVisible = false; // the kept pivot.visible flag
-	qint64                    m_lastMotionFrame_ms = 0; // the motion start or the last applied frame
+	qint64                    m_lastMotionFrame_ms = 0; // the motion start or the last frame that passed the stamp test
 	quint64                   m_epoch        = 0;
 	std::optional<int>        m_targetID;
 	std::optional<Stamp>      m_readStamp;

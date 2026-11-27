@@ -710,13 +710,16 @@ class TestNavSessionMotion : public QObject
 	void heldMotionEndsAfterOneTimerPeriod_data()
 	{
 		QTest::addColumn<bool>("driverMotion");
-		QTest::newRow("motion = true, then frames") << true;
-		QTest::newRow("frames with no motion = true") << false;
+		QTest::addColumn<bool>("refusedFrame");
+		QTest::newRow("motion = true, then frames") << true << false;
+		QTest::newRow("frames with no motion = true") << false << false;
+		QTest::newRow("a refused frame still shows the driver calls") << true << true;
 	}
 
 	void heldMotionEndsAfterOneTimerPeriod()
 	{
 		QFETCH(bool, driverMotion);
+		QFETCH(bool, refusedFrame);
 		QCOMPARE(cc3DMouse::SupervisorPeriod_ms, 2000);
 		Rig rig;
 		QCOMPARE(rig.session->open(), 0L);
@@ -731,7 +734,17 @@ class TestNavSessionMotion : public QObject
 		rig.views.now_ms = 1999;
 		rig.session->checkTarget();
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 0);
-		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // a frame at 1999
+		if (refusedFrame)
+		{
+			// a frame at 1999 that passes the stamp test and that the plan refuses (fov_deg below the float epsilon)
+			rig.view->heightOverWidth = 1.0e12;
+			QCOMPARE(rig.set(Property::ViewFov, 0.5), Result::NoDataAvailable);
+			rig.view->heightOverWidth = 0.75;
+		}
+		else
+		{
+			rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // a frame at 1999
+		}
 
 		rig.views.now_ms = 3998;
 		rig.session->checkTarget();

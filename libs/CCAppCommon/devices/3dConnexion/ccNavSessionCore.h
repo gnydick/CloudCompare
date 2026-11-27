@@ -68,6 +68,9 @@ class ccNavSessionCore : public QObject
 		std::function<ccBBox(int viewID)>     selectionBox;      // invalid box: no selection; empty function: no selection
 		std::function<qint64()>               clock_ms;          // monotonic milliseconds; empty function: a QElapsedTimer
 		//! A held motion with no driver frame for this time ends at the next checkTarget (spec gap, controller ruling)
+		/** With checkTarget at each supervisor tick (2000 ms), a held motion ends 2000 to 3999 ms after its last frame:
+		    the idle limit plus the phase of the tick.
+		**/
 		int motionIdleLimit_ms = cc3DMouse::SupervisorPeriod_ms;
 	};
 
