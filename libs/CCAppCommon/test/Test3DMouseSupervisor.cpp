@@ -136,6 +136,7 @@ class Test3DMouseSupervisor : public QObject
 		for (const LogCapture::Line& line : m_log->lines)
 		{
 			QVERIFY2(line.first == Level::Print || line.first == Level::Warning, qPrintable(line.second));
+			QVERIFY2(line.second.startsWith(cc3DMouseLog::Prefix()), qPrintable(line.second));
 		}
 		m_log.reset();
 	}
@@ -789,6 +790,126 @@ class Test3DMouseSupervisor : public QObject
 		QCOMPARE(rig.record.motionEnds, 1);
 		QCOMPARE(rig.record.count(QStringLiteral("close:HID")), 1);
 		QVERIFY(rig.record.events.indexOf(QStringLiteral("motionEnd:HID")) < rig.record.events.indexOf(QStringLiteral("close:HID")));
+	}
+
+	//! The base class runs doClose one time: the fake has no once-flag of its own
+	void closeRunsOnceThroughTheBase()
+	{
+		FakeRecord record;
+		{
+			cc3DMouseTest::FakeBackEnd backEnd(record, BackEndKind::HID);
+			backEnd.beginMotion();
+			backEnd.close();
+			backEnd.close();
+			QCOMPARE(record.closes, 1);
+			QCOMPARE(record.motionEnds, 1);
+		}
+		// The destructor goes through close() too
+		QCOMPARE(record.closes, 1);
+	}
+
+	//! A close that runs events during the supervisor's destruction opens nothing and touches no dead member
+	void destructorRunsNoReconcile()
+	{
+		Rig                  rig;
+		auto                 supervisor = rig.make(Platform::Windows, WindowsNavlib, Setting::Auto);
+		cc3DMouseSupervisor* raw        = supervisor.get();
+		rig.factory.duringClose         = [&rig, raw]()
+		{
+			rig.probe.state.runs = true; // the next run would want Navlib
+			raw->tick();
+			raw->settingAction(Setting::Driver)->trigger();
+			QCoreApplication::processEvents();
+		};
+		supervisor->start();
+		QCOMPARE(supervisor->openKind(), BackEndKind::HID);
+
+		// A queued run waits when the destruction starts
+		rig.depth = 1;
+		supervisor->tick();
+		rig.depth = 0;
+
+		const size_t opens = rig.factory.opens.size();
+		supervisor.reset();
+		QCOMPARE(rig.factory.opens.size(), opens);
+		QCOMPARE(rig.record.live, 0);
+		QCOMPARE(rig.record.closes, 1);
+		QCOMPARE(rig.presenter.texts.size(), 0);
+	}
+
+	void queuedDialogWaitsForCallbackDepthZero()
+	{
+		Rig rig;
+		rig.probe.state.runs = true;
+		auto supervisor      = rig.make(Platform::Windows, WindowsNavlib, Setting::DirectHID);
+		supervisor->mainWindowReady();
+		supervisor->start();
+
+		rig.depth = 1;
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.presenter.texts.size(), 0);
+
+		rig.depth = 0;
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.presenter.texts.size(), 1);
+	}
+
+	void waitingDialogDropsWhenDriverStops()
+	{
+		Rig rig;
+		rig.probe.state.runs = true;
+		auto supervisor      = rig.make(Platform::Windows, WindowsNavlib, Setting::DirectHID);
+		supervisor->start();
+		QCOMPARE(supervisor->openKind(), BackEndKind::HID);
+
+		rig.probe.state.runs = false;
+		supervisor->tick();
+		supervisor->mainWindowReady();
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.presenter.texts.size(), 0);
+	}
+
+	void queuedDialogDropsWhenBackEndChanges()
+	{
+		Rig rig;
+		rig.probe.state.runs = true;
+		auto supervisor      = rig.make(Platform::Windows, WindowsNavlib, Setting::DirectHID);
+		supervisor->mainWindowReady();
+		supervisor->start();
+		supervisor->settingAction(Setting::Auto)->trigger(); // Navlib, before the queued request runs
+		QCoreApplication::processEvents();
+		QCOMPARE(supervisor->openKind(), BackEndKind::Navlib);
+		QCOMPARE(rig.presenter.texts.size(), 0);
+	}
+
+	void enableOnAsksPresenterOnce()
+	{
+		Rig rig;
+		rig.probe.state.runs = true;
+		auto supervisor      = rig.make(Platform::Windows, WindowsNavlib, Setting::DirectHID);
+		supervisor->mainWindowReady();
+		supervisor->enableAction()->setChecked(false);
+		supervisor->start();
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.presenter.texts.size(), 0);
+
+		supervisor->enableAction()->trigger();
+		QCOMPARE(rig.presenter.texts.size(), 0);
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.presenter.texts.size(), 1);
+	}
+
+	void superviseWaitsForCallbackDepthZero()
+	{
+		Rig  rig;
+		auto supervisor = rig.make(Platform::Windows, WindowsNavlib, Setting::Auto);
+		supervisor->start();
+		rig.depth = 1;
+		supervisor->tick();
+		QCOMPARE(rig.record.supervises, 0);
+		rig.depth = 0;
+		supervisor->tick();
+		QCOMPARE(rig.record.supervises, 1);
 	}
 
 	void queuedSignalOfClosedBackEndMovesNothing()

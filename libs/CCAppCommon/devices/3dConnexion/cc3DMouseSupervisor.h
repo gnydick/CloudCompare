@@ -38,11 +38,13 @@ class QTimer;
 
 //! The 3D mouse supervisor: one back-end slot, the reconcile function, the timer, the menu and the dialog request
 /** One back end at a time (spec, "Invariants"):
-    - the slot is a private type that holds one back end or nothing;
-    - its only mutator, replace, closes and deletes the held back end before it calls the factory;
+    - the slot is a private type that holds one back end or nothing, and gives no pointer out;
+    - its only opening mutator, replace, is private, with runOnce as its only friend;
+    - replace closes and deletes the held back end before it calls the factory;
     - the slot is the only caller of the factory, and the only owner of what the factory gives;
-    - one private reconcile function is the only caller of replace.
-    The reconcile function shows no dialog and writes no error-level line: it posts a queued dialog request.
+    - the destructor raises the run flag and empties the slot before any member dies.
+    The reconcile code does not hold the presenter: a private dialog-request type owns it
+    and shows the dialog only from a queued call, with no run and no navlib callback on the stack.
 **/
 class cc3DMouseSupervisor : public QObject
 {
@@ -65,7 +67,7 @@ class cc3DMouseSupervisor : public QObject
 
 	//! Reads the store one time (the effective setting)
 	cc3DMouseSupervisor(const Config& config, QObject* parent);
-	//! Closes the open back end
+	//! Stops all runs, then closes the open back end
 	~cc3DMouseSupervisor() override;
 
 	QMenu*                 menu() const;
@@ -80,58 +82,37 @@ class cc3DMouseSupervisor : public QObject
 	void mainWindowReady(); // lets a waiting dialog request go
 
   private:
-	//! The one back-end slot: one open back end, or nothing
-	/** No member gives the held pointer: no code outside the slot can close, delete or keep the back end.
-	**/
-	class Slot
-	{
-	  public:
-		explicit Slot(cc3DMouseBackEndFactory* factory);
-		//! Closes and deletes the held back end
-		~Slot();
+	//! The one back-end slot (defined in the .cpp): replace is private, and runOnce is its only friend
+	class Slot;
+	//! The Direct HID dialog request (defined in the .cpp): the only holder of the presenter
+	class DialogRequest;
 
-		Slot(const Slot&)            = delete;
-		Slot& operator=(const Slot&) = delete;
+	//! The config without the presenter (the dialog request holds it)
+	static Config WithoutPresenter(const Config& config);
 
-		//! Closes and deletes the held back end, then opens the back end of the selection
-		/** The slot is empty while the old back end closes and while the factory runs.
-		    None opens nothing. Returns the error code of the open (0 for None and for a success).
-		**/
-		long replace(const cc3DMouse::Selection& selection);
-
-		//! The kind of the open back end, or None
-		cc3DMouse::BackEndKind kind() const;
-
-		//! One timer run of the open back end
-		void supervise();
-
-	  private:
-		//! Takes the back end out of the slot, then closes and deletes it
-		void clear();
-
-		cc3DMouseBackEndFactory* const    m_factory;
-		std::unique_ptr<cc3DMouseBackEnd> m_backEnd;
-	};
-
-	//! The only caller of Slot::replace (callers: start, "Enable", the radio items, the timer, its queued call)
+	//! Entry of start, "Enable", the radio items, the timer: merges the call, then drive
 	void reconcile(cc3DMouse::WarningCause cause);
 	//! Runs the waiting calls; at callback depth > 0 it posts one queued call of itself
 	void drive();
 	//! One run: selection, compare with the last result, replace, status and log line, dialog request
+	/** The only caller of Slot::replace.
+	**/
 	void runOnce(cc3DMouse::WarningCause cause);
 	//! The handler of a radio item: store, read the effective setting, reconcile
 	void pick(cc3DMouse::Setting setting);
 	void setStatus(const cc3DMouse::Selection& selection, cc3DMouse::OpenOutcome outcome, long errorCode);
-	void requestDialog();
-	void postDialog();
 	void setupMenu();
+	int  callbackDepth() const;
+	//! No run and no navlib callback on the stack
+	bool idle() const;
 
 	const Config m_config;
 	//! The timer runs of a Navlib retry: one, doubled after each failure, up to maxRetryDelay_ms
 	const int m_maxRetryRuns;
 
-	cc3DMouse::EffectiveSetting m_setting;
-	Slot                        m_slot;
+	cc3DMouse::EffectiveSetting    m_setting;
+	std::unique_ptr<Slot>          m_slot;
+	std::unique_ptr<DialogRequest> m_dialog;
 
 	//! The last result
 	cc3DMouse::Selection   m_last;
@@ -141,25 +122,20 @@ class cc3DMouseSupervisor : public QObject
 	QString                m_statusText;
 
 	//! Navlib retry (m_retryRuns 0: no failure)
-	quint64 m_tickCount    = 0;
+	quint64 m_tickCount     = 0;
 	quint64 m_nextNavlibTry = 0;
-	int     m_retryRuns    = 0;
+	int     m_retryRuns     = 0;
 
 	//! Re-entry: a call during a run, or at callback depth > 0, waits as one pending call
 	bool                    m_started      = false;
-	bool                    m_running      = false;
+	bool                    m_running      = false; // also true for the whole destructor
 	bool                    m_pending      = false;
 	bool                    m_queued       = false;
 	cc3DMouse::WarningCause m_pendingCause = cc3DMouse::WarningCause::Timer;
 
-	//! Dialog request
-	bool m_mainWindowReady = false;
-	bool m_dialogWaiting   = false;
-	bool m_dialogQueued    = false;
-
-	std::unique_ptr<QMenu>                          m_menu;
-	QAction*                                        m_enableAction = nullptr;
+	std::unique_ptr<QMenu>                               m_menu;
+	QAction*                                             m_enableAction = nullptr;
 	std::vector<std::pair<cc3DMouse::Setting, QAction*>> m_settingActions;
-	QAction*                                        m_statusAction = nullptr;
-	QTimer*                                         m_timer        = nullptr;
+	QAction*                                             m_statusAction = nullptr;
+	QTimer*                                              m_timer        = nullptr;
 };

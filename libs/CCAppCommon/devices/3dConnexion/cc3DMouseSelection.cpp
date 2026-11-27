@@ -140,8 +140,6 @@ namespace cc3DMouse
 			}
 			return {};
 		}
-
-		const QString LinePrefix = QStringLiteral("[3D Mouse] ");
 	} // namespace
 
 	Selection Select(Platform platform, const BuildOptions& build, bool enabled, const EffectiveSetting& setting, bool driverRuns)
@@ -248,24 +246,6 @@ namespace cc3DMouse
 
 		// Not reached: each switch above has a case for each value (MSVC warns on a missing return)
 		return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: disabled"));
-	}
-
-	QString DoubleInputLine(Platform platform)
-	{
-		switch (platform)
-		{
-		case Platform::Windows:
-		{
-			const QStringList sentences = DialogSentences(platform);
-			return LinePrefix + sentences.mid(0, 2).join(' ');
-		}
-		case Platform::MacOS:
-			// Today's line of the HID worker (Mouse3DInput_hid.cpp)
-			return LinePrefix + Tr(QT_TRANSLATE_NOOP("cc3DMouse", "3DConnexionHelper application is running and may intercept the device. If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
-		case Platform::Linux:
-			return {};
-		}
-		return {};
 	}
 
 	QString DoubleInputDialogText(Platform platform)

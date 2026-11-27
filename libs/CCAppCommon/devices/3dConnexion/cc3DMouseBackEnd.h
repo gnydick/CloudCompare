@@ -39,15 +39,34 @@ namespace cc3DMouse
 
 //! One open back end. Its destructor closes it.
 /** The supervisor's slot is its only owner: the slot removes a QObject parent that the factory gave.
+    Close runs one time by construction: close() is not virtual, and it calls doClose at most one time.
+    A derived destructor calls close() (a base destructor cannot call a virtual function of the derived part).
 **/
 class cc3DMouseBackEnd : public QObject
 {
   public:
 	virtual cc3DMouse::BackEndKind kind() const = 0;
-	//! Runs the motion end, then closes. A second call does nothing.
-	virtual void close() = 0;
+
+	//! Runs the motion end, then closes (doClose). A second call does nothing.
+	void close()
+	{
+		if (m_closed)
+		{
+			return;
+		}
+		m_closed = true;
+		doClose();
+	}
+
 	//! One supervisor timer run (the motion test of a Navlib session)
 	virtual void supervise() {}
+
+  protected:
+	//! Runs the motion end, then closes. Only close() calls it, at most one time.
+	virtual void doClose() = 0;
+
+  private:
+	bool m_closed = false;
 };
 
 //! The result of an open: an empty backEnd is a failed open (errorCode: the NlCreate result for Navlib)

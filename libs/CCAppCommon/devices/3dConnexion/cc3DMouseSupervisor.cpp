@@ -30,6 +30,8 @@
 
 // System
 #include <algorithm>
+#include <functional>
+#include <utility>
 
 using cc3DMouse::BackEndKind;
 using cc3DMouse::OpenOutcome;
@@ -40,8 +42,6 @@ using cc3DMouse::WarningCause;
 
 namespace
 {
-	const QString LinePrefix = QStringLiteral("[3D Mouse] ");
-
 	//! The outcome of a replace, from the selection and the kind that the slot holds after it
 	OpenOutcome OutcomeOf(const Selection& selection, BackEndKind opened)
 	{
@@ -118,70 +118,194 @@ namespace
 // ---------------------------------------------------------------------------
 // Slot
 
-cc3DMouseSupervisor::Slot::Slot(cc3DMouseBackEndFactory* factory)
-    : m_factory(factory)
+//! One open back end, or nothing
+/** No member gives the held pointer: no code outside the slot can close, delete or keep the back end.
+    Only runOnce can open a back end (replace is private). empty() closes and opens nothing.
+**/
+class cc3DMouseSupervisor::Slot
 {
-}
-
-cc3DMouseSupervisor::Slot::~Slot()
-{
-	clear();
-}
-
-void cc3DMouseSupervisor::Slot::clear()
-{
-	// Out of the slot first: a nested timer run during the close sees an empty slot
-	std::unique_ptr<cc3DMouseBackEnd> old = std::move(m_backEnd);
-	if (old)
+  public:
+	explicit Slot(cc3DMouseBackEndFactory* factory)
+	    : m_factory(factory)
 	{
-		old->close();
-		// Deleted now, not later: the input that it queued is dropped with it
-		old.reset();
-	}
-}
-
-long cc3DMouseSupervisor::Slot::replace(const Selection& selection)
-{
-	clear();
-	if (selection.kind() == BackEndKind::None || m_factory == nullptr)
-	{
-		return 0;
 	}
 
-	cc3DMouseOpenResult result = m_factory->open(selection);
-	if (result.backEnd)
+	//! Closes and deletes the held back end
+	~Slot()
 	{
-		// The slot is the only owner: a parent would delete the back end a second time
-		result.backEnd->setParent(nullptr);
+		empty();
 	}
-	m_backEnd = std::move(result.backEnd);
-	return m_backEnd ? 0 : result.errorCode;
-}
 
-BackEndKind cc3DMouseSupervisor::Slot::kind() const
-{
-	return m_backEnd ? m_backEnd->kind() : BackEndKind::None;
-}
+	Slot(const Slot&)            = delete;
+	Slot& operator=(const Slot&) = delete;
 
-void cc3DMouseSupervisor::Slot::supervise()
-{
-	if (m_backEnd)
+	//! The kind of the open back end, or None
+	BackEndKind kind() const
 	{
-		m_backEnd->supervise();
+		return m_backEnd ? m_backEnd->kind() : BackEndKind::None;
 	}
-}
+
+	//! One timer run of the open back end
+	void supervise()
+	{
+		if (m_backEnd)
+		{
+			m_backEnd->supervise();
+		}
+	}
+
+	//! Takes the back end out of the slot, then closes and deletes it. Opens nothing.
+	void empty()
+	{
+		// Out of the slot first: a nested call during the close sees an empty slot
+		std::unique_ptr<cc3DMouseBackEnd> old = std::move(m_backEnd);
+		if (old)
+		{
+			old->close();
+			// Deleted now, not later: the input that it queued is dropped with it
+			old.reset();
+		}
+	}
+
+  private:
+	friend void cc3DMouseSupervisor::runOnce(WarningCause cause);
+
+	//! Closes and deletes the held back end, then opens the back end of the selection
+	/** The slot is empty while the old back end closes and while the factory runs.
+	    None opens nothing. Returns the error code of the open (0 for None and for a success).
+	**/
+	long replace(const Selection& selection)
+	{
+		empty();
+		if (selection.kind() == BackEndKind::None || m_factory == nullptr)
+		{
+			return 0;
+		}
+
+		cc3DMouseOpenResult result = m_factory->open(selection);
+		if (result.backEnd)
+		{
+			// The slot is the only owner: a parent would delete the back end a second time
+			result.backEnd->setParent(nullptr);
+		}
+		m_backEnd = std::move(result.backEnd);
+		return m_backEnd ? 0 : result.errorCode;
+	}
+
+	cc3DMouseBackEndFactory* const    m_factory;
+	std::unique_ptr<cc3DMouseBackEnd> m_backEnd;
+};
+
+// ---------------------------------------------------------------------------
+// Dialog request
+
+//! The Direct HID dialog request: the only holder of the presenter
+/** The presenter runs only from a queued call, after windowReady, with no run and no navlib callback
+    on the stack (else the call posts itself again), and only while the warning still holds.
+**/
+class cc3DMouseSupervisor::DialogRequest
+{
+  public:
+	DialogRequest(QObject* context, std::function<void(const QString&)> presenter, QString text, std::function<bool()> idle, std::function<bool()> stillWanted)
+	    : m_context(context)
+	    , m_presenter(std::move(presenter))
+	    , m_text(std::move(text))
+	    , m_idle(std::move(idle))
+	    , m_stillWanted(std::move(stillWanted))
+	{
+	}
+
+	DialogRequest(const DialogRequest&)            = delete;
+	DialogRequest& operator=(const DialogRequest&) = delete;
+
+	//! One request; it waits for windowReady
+	void request()
+	{
+		if (!m_ready)
+		{
+			m_waiting = true;
+			return;
+		}
+		post();
+	}
+
+	//! The main window is ready: a waiting request goes
+	void windowReady()
+	{
+		m_ready = true;
+		if (m_waiting)
+		{
+			m_waiting = false;
+			post();
+		}
+	}
+
+  private:
+	void post()
+	{
+		if (m_queued)
+		{
+			return; // one request at a time
+		}
+		m_queued = true;
+		// Context: the supervisor. Its destruction drops the queued call.
+		QMetaObject::invokeMethod(
+		    m_context, [this]()
+		    { deliver(); },
+		    Qt::QueuedConnection);
+	}
+
+	void deliver()
+	{
+		m_queued = false;
+		if (!m_idle())
+		{
+			post(); // a run or a navlib callback is on the stack: later
+			return;
+		}
+		if (m_stillWanted() && m_presenter)
+		{
+			m_presenter(m_text);
+		}
+	}
+
+	QObject* const                            m_context;
+	const std::function<void(const QString&)> m_presenter;
+	const QString                             m_text;
+	const std::function<bool()>               m_idle;
+	const std::function<bool()>               m_stillWanted;
+	bool                                      m_ready   = false;
+	bool                                      m_waiting = false;
+	bool                                      m_queued  = false;
+};
 
 // ---------------------------------------------------------------------------
 // Supervisor
 
+cc3DMouseSupervisor::Config cc3DMouseSupervisor::WithoutPresenter(const Config& config)
+{
+	Config copy    = config;
+	copy.presenter = {};
+	return copy;
+}
+
 cc3DMouseSupervisor::cc3DMouseSupervisor(const Config& config, QObject* parent)
     : QObject(parent)
-    , m_config(config)
+    , m_config(WithoutPresenter(config))
     , m_maxRetryRuns(std::max(1, config.timerPeriod_ms > 0 ? config.maxRetryDelay_ms / config.timerPeriod_ms : 1))
     , m_setting(cc3DMouse::ReadEffectiveSetting(*config.store, config.platform, config.build))
-    , m_slot(config.factory)
+    , m_slot(std::make_unique<Slot>(config.factory))
     , m_statusText(cc3DMouse::StatusText(Selection(), OpenOutcome::Open, 0))
 {
+	m_dialog = std::make_unique<DialogRequest>(
+	    this,
+	    config.presenter,
+	    cc3DMouse::DoubleInputDialogText(config.platform),
+	    [this]()
+	    { return idle(); },
+	    [this]()
+	    { return m_last.warning() && m_slot->kind() != BackEndKind::None; });
+
 	m_timer = new QTimer(this);
 	m_timer->setInterval(m_config.timerPeriod_ms);
 	connect(m_timer, &QTimer::timeout, this, &cc3DMouseSupervisor::tick);
@@ -191,8 +315,11 @@ cc3DMouseSupervisor::cc3DMouseSupervisor(const Config& config, QObject* parent)
 
 cc3DMouseSupervisor::~cc3DMouseSupervisor()
 {
+	// From here no run starts: a call during the close below merges and returns, and the dialog waits.
+	// The slot is emptied before any member dies.
+	m_running = true;
 	m_timer->stop();
-	// m_slot closes the open back end
+	m_slot->empty();
 }
 
 void cc3DMouseSupervisor::setupMenu()
@@ -276,7 +403,17 @@ QAction* cc3DMouseSupervisor::statusAction() const
 
 BackEndKind cc3DMouseSupervisor::openKind() const
 {
-	return m_slot.kind();
+	return m_slot->kind();
+}
+
+int cc3DMouseSupervisor::callbackDepth() const
+{
+	return m_config.callbackDepth ? m_config.callbackDepth() : 0;
+}
+
+bool cc3DMouseSupervisor::idle() const
+{
+	return !m_running && callbackDepth() == 0;
 }
 
 void cc3DMouseSupervisor::start()
@@ -297,17 +434,22 @@ void cc3DMouseSupervisor::tick()
 {
 	++m_tickCount;
 	reconcile(WarningCause::Timer);
-	m_slot.supervise();
+
+	// The motion test of the open back end: under the run flag, and only at callback depth 0
+	if (!idle())
+	{
+		return;
+	}
+	{
+		RunFlag running(m_running);
+		m_slot->supervise();
+	}
+	drive(); // calls that came during supervise
 }
 
 void cc3DMouseSupervisor::mainWindowReady()
 {
-	m_mainWindowReady = true;
-	if (m_dialogWaiting)
-	{
-		m_dialogWaiting = false;
-		postDialog();
-	}
+	m_dialog->windowReady();
 }
 
 void cc3DMouseSupervisor::pick(Setting setting)
@@ -337,14 +479,14 @@ void cc3DMouseSupervisor::drive()
 	if (!m_started || m_running)
 	{
 		// Before start: start runs it. During a run: the outer run runs one more time.
+		// In the destructor: nothing runs.
 		return;
 	}
 
 	RunFlag running(m_running);
 	while (m_pending)
 	{
-		const int depth = m_config.callbackDepth ? m_config.callbackDepth() : 0;
-		if (depth > 0)
+		if (callbackDepth() > 0)
 		{
 			// No back-end change while a navlib callback is on the stack: one queued call of itself
 			if (!m_queued)
@@ -368,12 +510,14 @@ void cc3DMouseSupervisor::drive()
 
 void cc3DMouseSupervisor::runOnce(WarningCause cause)
 {
-	const cc3DMouse::DriverState driver  = m_config.driverProbe ? m_config.driverProbe() : cc3DMouse::DriverState{};
-	const bool                   enabled = m_enableAction->isChecked();
-	const Selection              wanted  = cc3DMouse::Select(m_config.platform, m_config.build, enabled, m_setting, driver.runs);
+	// Each input is read one time, here: the rest of the run uses these values
+	const cc3DMouse::EffectiveSetting setting = m_setting;
+	const cc3DMouse::DriverState      driver  = m_config.driverProbe ? m_config.driverProbe() : cc3DMouse::DriverState{};
+	const bool                        enabled = m_enableAction->isChecked();
+	const Selection                   wanted  = cc3DMouse::Select(m_config.platform, m_config.build, enabled, setting, driver.runs);
 
 	const BackEndKind kind             = wanted.kind();
-	const bool        held             = (m_slot.kind() != BackEndKind::None);
+	const bool        held             = (m_slot->kind() != BackEndKind::None);
 	const bool        newDriverProcess = (kind == BackEndKind::Navlib && driver.processId != m_lastProcessId);
 
 	bool replace = false;
@@ -404,12 +548,13 @@ void cc3DMouseSupervisor::runOnce(WarningCause cause)
 		errorCode = 0;
 	}
 
+	bool askDialog = false;
 	if (replace)
 	{
-		errorCode = m_slot.replace(wanted);
-		outcome   = OutcomeOf(wanted, m_slot.kind());
+		errorCode = m_slot->replace(wanted);
+		outcome   = OutcomeOf(wanted, m_slot->kind());
 
-		const bool opened = (m_slot.kind() != BackEndKind::None);
+		const bool opened = (m_slot->kind() != BackEndKind::None);
 		if (kind == BackEndKind::Navlib && !opened)
 		{
 			if (newDriverProcess)
@@ -428,18 +573,20 @@ void cc3DMouseSupervisor::runOnce(WarningCause cause)
 			m_lastProcessId = driver.processId;
 		}
 
-		// The dialog only after the open, and never from inside this function
-		if (opened && wanted.warning()
-		    && cc3DMouse::WarningFormFor(m_config.platform, m_config.build, m_setting, cause) == cc3DMouse::WarningForm::DialogAndLine)
-		{
-			requestDialog();
-		}
+		askDialog = opened && wanted.warning()
+		            && cc3DMouse::WarningFormFor(m_config.platform, m_config.build, setting, cause) == cc3DMouse::WarningForm::DialogAndLine;
 	}
 
 	m_last        = wanted;
 	m_lastOutcome = outcome;
 	m_lastError   = errorCode;
 	setStatus(wanted, outcome, errorCode);
+
+	// The dialog only after the open, and never from inside this function: a queued request
+	if (askDialog)
+	{
+		m_dialog->request();
+	}
 }
 
 void cc3DMouseSupervisor::setStatus(const Selection& selection, OpenOutcome outcome, long errorCode)
@@ -453,7 +600,7 @@ void cc3DMouseSupervisor::setStatus(const Selection& selection, OpenOutcome outc
 	m_statusText = text;
 	m_statusAction->setText(text);
 
-	const QString line = LinePrefix + text;
+	const QString line = cc3DMouseLog::Prefix() + text;
 	switch (LevelOf(selection, outcome))
 	{
 	case cc3DMouseLog::Level::Print:
@@ -463,32 +610,4 @@ void cc3DMouseSupervisor::setStatus(const Selection& selection, OpenOutcome outc
 		cc3DMouseLog::Warning(line);
 		return;
 	}
-}
-
-void cc3DMouseSupervisor::requestDialog()
-{
-	if (!m_mainWindowReady)
-	{
-		m_dialogWaiting = true; // mainWindowReady lets it go
-		return;
-	}
-	postDialog();
-}
-
-void cc3DMouseSupervisor::postDialog()
-{
-	if (m_dialogQueued)
-	{
-		return; // one request at a time
-	}
-	m_dialogQueued = true;
-	QMetaObject::invokeMethod(
-	    this, [this]()
-	    {
-		    m_dialogQueued = false;
-		    if (m_config.presenter)
-		    {
-			    m_config.presenter(cc3DMouse::DoubleInputDialogText(m_config.platform));
-		    } },
-	    Qt::QueuedConnection);
 }

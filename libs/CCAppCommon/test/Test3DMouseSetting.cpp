@@ -229,6 +229,11 @@ class Test3DMouseSetting : public QObject
 		QVERIFY(lines[1].first == cc3DMouseLog::Level::Warning);
 		QCOMPARE(lines[1].second, QStringLiteral("warning line"));
 	}
+
+	void logPrefixIsOneConstant()
+	{
+		QCOMPARE(cc3DMouseLog::Prefix(), QStringLiteral("[3D Mouse] "));
+	}
 };
 
 QTEST_GUILESS_MAIN(Test3DMouseSetting)

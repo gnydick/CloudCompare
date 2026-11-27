@@ -68,6 +68,11 @@ namespace
 
 namespace cc3DMouseLog
 {
+	QString Prefix()
+	{
+		return QStringLiteral("[3D Mouse] ");
+	}
+
 	void Print(const QString& line)
 	{
 		Write(Level::Print, line);

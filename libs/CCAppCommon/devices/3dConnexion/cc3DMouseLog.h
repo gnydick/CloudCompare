@@ -35,6 +35,9 @@ namespace cc3DMouseLog
 		Warning
 	};
 
+	//! The prefix of each 3D mouse line: "[3D Mouse] " (the one place of this text)
+	QString Prefix();
+
 	//! Writes a print-level line
 	void Print(const QString& line);
 

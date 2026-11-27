@@ -159,11 +159,6 @@ namespace cc3DMouse
 	**/
 	QString StatusText(const Selection& selection, OpenOutcome outcome, long errorCode);
 
-	//! The double input warning line: "[3D Mouse]" and the first two sentences of the dialog text
-	/** macOS keeps the line of the HID worker. Linux: empty (the design knows no driver there).
-	**/
-	QString DoubleInputLine(Platform platform);
-
 	//! The text of the Direct HID dialog. Linux: empty (no dialog)
 	QString DoubleInputDialogText(Platform platform);
 } // namespace cc3DMouse

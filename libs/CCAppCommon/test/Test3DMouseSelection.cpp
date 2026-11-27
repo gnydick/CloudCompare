@@ -473,22 +473,16 @@ class Test3DMouseSelection : public QObject
 
 	void doubleInputTexts()
 	{
-		// Windows: the dialog has three sentences; the line is "[3D Mouse]" and the first two
+		// Windows: the dialog has three sentences
 		QCOMPARE(cc3DMouse::DoubleInputDialogText(Platform::Windows), QStringList({WindowsFirst, WindowsSecond, WindowsThird}).join(' '));
-		QCOMPARE(cc3DMouse::DoubleInputLine(Platform::Windows), QStringLiteral("[3D Mouse] ") + WindowsFirst + ' ' + WindowsSecond);
 
-		// macOS: the dialog names the helper; the line is today's line of the HID worker
+		// macOS: the dialog names the helper
 		QCOMPARE(cc3DMouse::DoubleInputDialogText(Platform::MacOS),
 		         QStringLiteral("The 3Dconnexion driver helper can hold the device. The cap can then move nothing. "
 		                        "Quit 3DConnexionHelper, or pick \"Auto\" in the 3D mouse menu."));
-		QCOMPARE(cc3DMouse::DoubleInputLine(Platform::MacOS),
-		         QStringLiteral("[3D Mouse] 3DConnexionHelper application is running and may "
-		                        "intercept the device. If so, quit it (System Settings -> "
-		                        "General -> Login Items / Background) to use the HID path."));
 
 		// Linux: the design knows no driver there (the warning form is always "nothing")
 		QVERIFY(cc3DMouse::DoubleInputDialogText(Platform::Linux).isEmpty());
-		QVERIFY(cc3DMouse::DoubleInputLine(Platform::Linux).isEmpty());
 	}
 };
 

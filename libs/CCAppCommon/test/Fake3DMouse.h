@@ -87,15 +87,18 @@ namespace cc3DMouseTest
 		}
 	};
 
-	//! A back end that opens nothing. Its close runs the motion end first, then closes, one time.
+	//! A back end that opens nothing. Its doClose runs the motion end first, then closes.
+	/** doClose has no once-flag of its own: a count of one close proves the rule of the base class.
+	**/
 	class FakeBackEnd : public cc3DMouseBackEnd
 	{
 		Q_OBJECT
 
 	  public:
-		FakeBackEnd(FakeRecord& record, BackEndKind kind)
+		FakeBackEnd(FakeRecord& record, BackEndKind kind, std::function<void()> duringClose = {})
 		    : m_record(record)
 		    , m_kind(kind)
+		    , m_duringClose(std::move(duringClose))
 		{
 			++m_record.live;
 			m_record.maxLive = std::max(m_record.maxLive, m_record.live);
@@ -112,23 +115,6 @@ namespace cc3DMouseTest
 		BackEndKind kind() const override
 		{
 			return m_kind;
-		}
-
-		void close() override
-		{
-			if (m_closed)
-			{
-				return;
-			}
-			m_closed = true;
-			if (m_inMotion)
-			{
-				m_inMotion = false;
-				++m_record.motionEnds;
-				m_record.events << QStringLiteral("motionEnd:") + KindName(m_kind);
-			}
-			++m_record.closes;
-			m_record.events << QStringLiteral("close:") + KindName(m_kind);
 		}
 
 		void supervise() override
@@ -148,6 +134,23 @@ namespace cc3DMouseTest
 			Q_EMIT rawMotion();
 		}
 
+	  protected:
+		void doClose() override
+		{
+			if (m_duringClose)
+			{
+				m_duringClose();
+			}
+			if (m_inMotion)
+			{
+				m_inMotion = false;
+				++m_record.motionEnds;
+				m_record.events << QStringLiteral("motionEnd:") + KindName(m_kind);
+			}
+			++m_record.closes;
+			m_record.events << QStringLiteral("close:") + KindName(m_kind);
+		}
+
 	  Q_SIGNALS:
 		void rawMotion();
 		void motion();
@@ -159,10 +162,10 @@ namespace cc3DMouseTest
 		}
 
 	  private:
-		FakeRecord&       m_record;
-		const BackEndKind m_kind;
-		bool              m_closed   = false;
-		bool              m_inMotion = false;
+		FakeRecord&                 m_record;
+		const BackEndKind           m_kind;
+		const std::function<void()> m_duringClose;
+		bool                        m_inMotion = false;
 	};
 
 	//! A factory with a script of results
@@ -180,6 +183,8 @@ namespace cc3DMouseTest
 		std::optional<long> otherwise;
 		//! Runs inside each open, before the result (re-entry tests)
 		std::function<void()> duringOpen;
+		//! Runs inside the close of each fake back end that opens after it is set
+		std::function<void()> duringClose;
 		//! A parent that the next fake back ends get (ownership test)
 		QObject* parentForNext = nullptr;
 
@@ -223,7 +228,7 @@ namespace cc3DMouseTest
 				return result;
 			}
 
-			auto backEnd = std::make_unique<FakeBackEnd>(m_record, kind);
+			auto backEnd = std::make_unique<FakeBackEnd>(m_record, kind, duringClose);
 			if (parentForNext)
 			{
 				backEnd->setParent(parentForNext);
