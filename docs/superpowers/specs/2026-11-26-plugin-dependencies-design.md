@@ -46,7 +46,9 @@
 - One vcpkg feature per plugin group, so a release can turn a plugin off without building its libraries. (designer's call)
   - Feature names follow the plugin: `draco`, `e57` (xerces-c), `las` (laszip), `pcl` (pcl), `opencv` (opencv4[world]: q3DMASC), `cork` (cork overlay port, gmp), `mesh-boolean` (libigl[cgal]), `eigen` (eigen3 for plugins that need it).
   - The exact port list per plugin is read from each plugin's `CMakeLists.txt` by the builder and listed in the plan.
-- A tracked preset `win-release-vcpkg` in a new tracked `CMakePresets.json` (none exists today; the developer presets stay in the untracked `CMakeUserPresets.json`): `CMAKE_TOOLCHAIN_FILE` from `$env{VCPKG_ROOT}`, `VCPKG_MANIFEST_FEATURES` for the plugins it turns on, `VCPKG_OVERLAY_PORTS` from `$env{CC_VCPKG_OVERLAY_PORTS}`. (designer's call)
+- A tracked preset `win-release-vcpkg` in a new tracked `CMakePresets.json` (none exists today; the developer presets stay in the untracked `CMakeUserPresets.json`): `CMAKE_TOOLCHAIN_FILE` from `$env{CC_VCPKG_ROOT}`, `VCPKG_MANIFEST_FEATURES` for the plugins it turns on, `VCPKG_OVERLAY_PORTS` from `$env{CC_VCPKG_OVERLAY_PORTS}`, Qt from `$env{CC_QT_DIR}`. (designer's call)
+  - `CC_VCPKG_ROOT`, not `VCPKG_ROOT`: `vcvars64.bat` sets `VCPKG_ROOT` to Visual Studio's own vcpkg (measured 2026-11-26).
+  - `LIBIGL_RELEASE_LIBRARY_FILE` is `gmp.lib`: libigl is header-only, and qMeshBoolean's build file requires a library file (placeholder, as in development).
 - Release install copies DLLs with the same install copy step as development; vcpkg's applocal install is OFF.
   - Owner decision 2026-11-26 ("Our copy only"): applocal put 8 plugins' DLLs into `plugins/`, and Qt's `LoadLibrary` of a plugin does not search `plugins/` for its dependencies (measured: 8 plugins failed to load the Qt way).
 - Variables that plugins need and the vcpkg config does not give (`DRACO_LIBRARIES`, `LASZIP_*`, `CORK_*`, `LIBIGL_*`, `OpenCV_WORLD_DLL`, `EIGEN_ROOT_DIR`): the release preset derives them from `${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}`.
