@@ -282,6 +282,20 @@ you will have to create a `shaders` folder in the build directory and copy the s
 For convenience, we provide a 100% self contained build system based on `pixi`. Simply install `pixi` from the [official website](https://pixi.sh) and in the root directory of CC code repository simply launch `pixi run build` and then `pixi run CloudCompare`.
 You can also create a portable (relocatable) `.app` by using `pixi run bundle`. You could find the bundle in `.build/install/CloudCompare` directory.
 
+## Windows release preset (vcpkg)
+
+- `CMakePresets.json` holds one preset, `win-release-vcpkg`: a release build with the plugin libraries from vcpkg.
+- The preset shows only on a Windows host.
+- The manifest is `cmake/vcpkg/vcpkg.json`, not a root `vcpkg.json`: other builds that use the vcpkg toolchain stay in classic mode.
+- Set these environment variables after `vcvars64.bat`:
+  - `CC_VCPKG_ROOT`: the vcpkg root folder.
+  - `CC_VCPKG_OVERLAY_PORTS`: the folder of the overlay ports (the `cork` port).
+  - `CC_QT_DIR`: the Qt `msvc2022_64` folder.
+- The preset reads `CC_VCPKG_ROOT`, not `VCPKG_ROOT`: `vcvars64.bat` overwrites `VCPKG_ROOT` with the Visual Studio copy of vcpkg.
+- Run `cmake --preset win-release-vcpkg`, then `cmake --build --preset win-release-vcpkg`, then `cmake --install build/release-vcpkg`.
+- VS Code CMake Tools switches to presets mode when a `CMakePresets.json` file exists. Put your own presets in an untracked `CMakeUserPresets.json`.
+- `CC_RUNTIME_DLL_DIRS` (the folders of the third-party DLLs that the install copies next to the executable) works only with single-configuration generators (Ninja, NMake). A multi-configuration generator (Visual Studio) gives a warning and no copy.
+
 ## Working with Visual Studio on Windows
 
 As all the files (executables, plugins and other DLLs) must be copied in the `CMAKE_INSTALL_PREFIX` directory prior to execution,

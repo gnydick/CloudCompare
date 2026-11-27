@@ -90,7 +90,8 @@ include( Install )
 # The install copies them next to each application (InstallRuntimeDlls). Empty: no copy.
 set( CC_RUNTIME_DLL_DIRS "" CACHE STRING "Folders (list) of the third-party DLLs to install next to the applications (Windows)" )
 
-if ( BUILD_TESTING )
+# Windows only: the runtime DLL copy step runs on Windows, and the test needs CMake 3.21 (file(COPY_FILE))
+if ( BUILD_TESTING AND WIN32 AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.21 )
 	add_test(
 		NAME RuntimeDllCopy
 		COMMAND ${CMAKE_COMMAND} -DTEST_WORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/RuntimeDllCopyTest -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/tests/RuntimeDllCopyTest.cmake

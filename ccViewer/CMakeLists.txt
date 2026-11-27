@@ -137,6 +137,7 @@ else()
 endif()
 
 # Copy the third-party DLLs that the application and its plugins load (Windows)
+# Keep this call after InstallPlugins and DeployQt: at install time it scans the files they installed
 InstallRuntimeDlls( DEST_FOLDER "${CCVIEWER_DEST_FOLDER}" )
 
 # Add a 'fake' custom target to force the recompilation of ccApplication.ccp in order to

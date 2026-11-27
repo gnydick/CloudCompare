@@ -42,7 +42,9 @@
 
 ## Decisions
 ### Release manifest
-- Tracked `vcpkg.json` at the repo root, `builtin-baseline` `e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a`. (designer's call)
+- Tracked `cmake/vcpkg/vcpkg.json`, `builtin-baseline` `e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a`. (designer's call)
+  - Not at the repo root (review ruling 2026-11-26): the vcpkg toolchain switches to manifest mode when `vcpkg.json` is in the source root. Every build that passes the vcpkg toolchain would then install from this manifest.
+  - The release preset sets `VCPKG_MANIFEST_DIR` to `${sourceDir}/cmake/vcpkg`. `VCPKG_INSTALLED_DIR` stays `build/release-vcpkg/vcpkg_installed`, set by the preset.
 - One vcpkg feature per plugin group, so a release can turn a plugin off without building its libraries. (designer's call)
   - Feature names follow the plugin: `draco`, `e57` (xerces-c), `las` (laszip), `pcl` (pcl), `opencv` (opencv4[world]: q3DMASC), `cork` (cork overlay port, gmp), `mesh-boolean` (libigl[cgal]), `eigen` (eigen3 for plugins that need it).
   - The exact port list per plugin is read from each plugin's `CMakeLists.txt` by the builder and listed in the plan.

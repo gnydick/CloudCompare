@@ -20,7 +20,9 @@ function( expect_equal what actual expected )
 	endif()
 endfunction()
 
-# Fixed system root, so that the result does not depend on the machine
+# Fixed system root, so that the result does not depend on the machine; restored at the end
+set( saved_systemroot "$ENV{SystemRoot}" )
+set( saved_windir "$ENV{windir}" )
 set( ENV{SystemRoot} "C:\\Windows" )
 
 # Install layout: <dest>/plugins/b.dll, and a.dll in a dependency folder.
@@ -143,12 +145,43 @@ expect_equal( "twin order and plugins twin: copy list"
 	"${copy}"
 	"${deps2}/e3.dll|${dest}/e3.dll;${deps}/p.dll|${dest}/p.dll" )
 
+# 15. A DLL resolved outside CC_RUNTIME_DLL_DIRS (for example from PATH): copied and reported with its source.
+# 16. A DLL from a CC_RUNTIME_DLL_DIRS folder written in other case, with a trailing separator: not reported.
+set( elsewhere "${TEST_WORK_DIR}/elsewhere" )
+file( WRITE "${elsewhere}/o.dll" "o" )
+file( WRITE "${deps}/i.dll" "i" )
+string( TOUPPER "${deps}/" deps_spelled )
+_RuntimeDllPlan(
+	DEST_FOLDER "${dest}"
+	DIRECTORIES "${deps_spelled}"
+	RESOLVED "${deps}/i.dll|${x}" "${elsewhere}/o.dll|${x}"
+	COPY_VAR copy
+	REPORT_VAR report
+)
+expect_equal( "outside DLL: copy list" "${copy}" "${deps}/i.dll|${dest}/i.dll;${elsewhere}/o.dll|${dest}/o.dll" )
+expect_equal( "outside DLL: report"
+	"${report}"
+	"runtime DLL from outside CC_RUNTIME_DLL_DIRS: o.dll (${elsewhere}/o.dll);runtime DLLs copied: 2" )
+
+# 17. Windows paths on any host: the regex and the folder keys do not depend on file(TO_CMAKE_PATH),
+#	which splits on ':' outside Windows.
+string( REPLACE "/" "\\" dest_native "${dest}" )
+_RuntimeDllPlan(
+	DEST_FOLDER "${dest_native}\\"
+	DIRECTORIES "${deps}"
+	RESOLVED "${dest}/own.dll|${x}" "C:\\Windows\\System32\\h.dll|${x}"
+	COPY_VAR copy
+	REPORT_VAR report
+)
+expect_equal( "native separators: copy list" "${copy}" "" )
+expect_equal( "native separators: report" "${report}" "runtime DLLs copied: 0" )
+
 # 9. Neither SystemRoot nor windir: the path-segment regex is the fallback.
-set( saved_windir "$ENV{windir}" )
 unset( ENV{SystemRoot} )
 unset( ENV{windir} )
 _RuntimeDllSystemRegex( fallback_regex )
 expect_equal( "fallback regex" "${fallback_regex}" "[/\\\\][Ww][Ii][Nn][Dd][Oo][Ww][Ss][/\\\\]" )
+set( ENV{SystemRoot} "${saved_systemroot}" )
 set( ENV{windir} "${saved_windir}" )
 
 file( REMOVE_RECURSE "${TEST_WORK_DIR}" )

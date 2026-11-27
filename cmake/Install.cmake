@@ -254,8 +254,7 @@ function( _RuntimeDllSystemRegex out_var )
 		return()
 	endif()
 
-	file( TO_CMAKE_PATH "${root}" root )
-	string( REGEX REPLACE "/+$" "" root "${root}" )
+	_RuntimeDllPathKey( root "${root}" )
 
 	set( regex "^" )
 	string( LENGTH "${root}" length )
@@ -377,7 +376,8 @@ endfunction()
 #		- nothing for a path under the system folder, or inside DEST_FOLDER without a twin.
 #		A path inside DEST_FOLDER/plugins without a twin is not found by the Windows loader: it is
 #		reported missing, like a MISSING entry.
-#	REPORT_VAR Receives the report lines: one per missing entry, then the copied count.
+#	REPORT_VAR Receives the report lines: one per missing entry, one per copied DLL whose source folder
+#		is not in DIRECTORIES (it still is copied), then the copied count.
 function( _RuntimeDllPlan )
 	cmake_parse_arguments(
 			PLAN
@@ -389,12 +389,16 @@ function( _RuntimeDllPlan )
 
 	_RuntimeDllSystemRegex( system_regex )
 
-	file( TO_CMAKE_PATH "${PLAN_DEST_FOLDER}" dest_key )
-	string( REGEX REPLACE "/+$" "" dest_key "${dest_key}" )
-	string( TOLOWER "${dest_key}" dest_key )
+	_RuntimeDllPathKey( dest_key "${PLAN_DEST_FOLDER}" )
+	set( directory_keys "" )
+	foreach( directory ${PLAN_DIRECTORIES} )
+		_RuntimeDllPathKey( directory_key "${directory}" )
+		list( APPEND directory_keys "${directory_key}" )
+	endforeach()
 
 	set( copy "" )
 	set( seen "" )
+	set( outside "" )
 	set( missing ${PLAN_MISSING} )
 	foreach( entry ${PLAN_RESOLVED} )
 		if( NOT entry MATCHES "^(.+)\\|([^|]+)$" )
@@ -408,8 +412,7 @@ function( _RuntimeDllPlan )
 
 		get_filename_component( name "${path}" NAME )
 		get_filename_component( folder "${path}" DIRECTORY )
-		file( TO_CMAKE_PATH "${folder}" folder )
-		string( TOLOWER "${folder}" folder )
+		_RuntimeDllPathKey( folder "${folder}" )
 
 		if( folder STREQUAL dest_key OR folder STREQUAL "${dest_key}/plugins" )
 			# Resolved inside the install: its twin is the first same-named file in DIRECTORIES.
@@ -441,8 +444,7 @@ function( _RuntimeDllPlan )
 			set( target "${PLAN_DEST_FOLDER}/${name}" )
 		endif()
 
-		file( TO_CMAKE_PATH "${target}" key )
-		string( TOLOWER "${key}" key )
+		_RuntimeDllPathKey( key "${target}" )
 		if( key IN_LIST seen )
 			continue()
 		endif()
@@ -461,6 +463,13 @@ function( _RuntimeDllPlan )
 			endif()
 		endif()
 		list( APPEND copy "${source}|${target}" )
+
+		# Not from CC_RUNTIME_DLL_DIRS: the build machine's PATH (or another search folder) gave it
+		get_filename_component( source_folder "${source}" DIRECTORY )
+		_RuntimeDllPathKey( source_folder "${source_folder}" )
+		if( NOT source_folder IN_LIST directory_keys )
+			list( APPEND outside "runtime DLL from outside CC_RUNTIME_DLL_DIRS: ${name} (${source})" )
+		endif()
 	endforeach()
 
 	set( report "" )
@@ -475,12 +484,23 @@ function( _RuntimeDllPlan )
 		get_filename_component( needed_by "${CMAKE_MATCH_2}" NAME )
 		list( APPEND report "missing runtime DLL: ${name} (needed by ${needed_by})" )
 	endforeach()
+	list( APPEND report ${outside} )
 
 	list( LENGTH copy copied )
 	list( APPEND report "runtime DLLs copied: ${copied}" )
 
 	set( ${PLAN_COPY_VAR} "${copy}" PARENT_SCOPE )
 	set( ${PLAN_REPORT_VAR} "${report}" PARENT_SCOPE )
+endfunction()
+
+# _RuntimeDllPathKey returns the comparison key of a Windows path: '/' separators, no trailing
+# separator, lower case. Text only, so that the result does not depend on the host
+# (file(TO_CMAKE_PATH) splits on ':' outside Windows).
+function( _RuntimeDllPathKey out_var path )
+	string( REPLACE "\\" "/" key "${path}" )
+	string( REGEX REPLACE "/+$" "" key "${key}" )
+	string( TOLOWER "${key}" key )
+	set( ${out_var} "${key}" PARENT_SCOPE )
 endfunction()
 
 # _InstallSharedTarget should only be called by one of the functions above.

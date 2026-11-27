@@ -10,6 +10,11 @@
       "name": "win-release-vcpkg",
       "displayName": "Windows release, libraries from vcpkg (manifest mode)",
       "description": "Needs CC_VCPKG_ROOT (not VCPKG_ROOT, which vcvars64.bat overwrites), CC_VCPKG_OVERLAY_PORTS (folder with the cork port) and CC_QT_DIR (Qt msvc2022_64 folder) in the environment.",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/release-vcpkg",
       "environment": {
@@ -20,6 +25,7 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_TOOLCHAIN_FILE": "$env{CC_VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "VCPKG_MANIFEST_DIR": "${sourceDir}/cmake/vcpkg",
         "VCPKG_OVERLAY_PORTS": "$env{CC_VCPKG_OVERLAY_PORTS}",
         "VCPKG_INSTALLED_DIR": "$env{CC_VCPKG_INSTALLED_DIR}",
         "VCPKG_TARGET_TRIPLET": "$env{CC_VCPKG_TRIPLET}",
@@ -92,7 +98,12 @@
   "buildPresets": [
     {
       "name": "win-release-vcpkg",
-      "configurePreset": "win-release-vcpkg"
+      "configurePreset": "win-release-vcpkg",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      }
     }
   ]
 }
