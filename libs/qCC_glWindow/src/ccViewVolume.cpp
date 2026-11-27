@@ -15,6 +15,9 @@
 
 #include "ccViewVolume.h"
 
+// qCC_db
+#include <ccFiniteValues.h>
+
 // CCCoreLib
 #include <CCMath.h>
 
@@ -34,14 +37,12 @@ bool ccViewVolume::FromProjection(const ccGLMatrixd& projection, bool perspectiv
 		return false;
 	}
 
-	const double* m = projection.data();
-	for (int i = 0; i < 16; ++i)
+	if (!ccFinite::IsFinite(projection))
 	{
-		if (!std::isfinite(m[i]))
-		{
-			return false;
-		}
+		return false;
 	}
+
+	const double* m = projection.data();
 
 	// column-major: m[0] = (0,0), m[5] = (1,1), m[8] = (0,2), m[9] = (1,2), m[10] = (2,2), m[12] = (0,3), m[13] = (1,3), m[14] = (2,3)
 	ccViewVolume v;

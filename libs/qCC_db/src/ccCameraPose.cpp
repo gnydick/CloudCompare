@@ -18,6 +18,7 @@
 
 // Local
 #include "ccBBox.h"
+#include "ccFiniteValues.h"
 #include "ccViewportParameters.h"
 
 // System
@@ -71,13 +72,12 @@ namespace
 		return C;
 	}
 
-	//! The box of the scene, or the box from -0.5 to 0.5 for an empty scene
-	/** The only home of the empty-scene rule (same fallback box as ccGLWindowInterface::computeProjectionMatrix).
-	    An invalid box and a valid box of size 0 (e.g. a one-point cloud) are both an empty scene (owner ruling, 2026-11-26).
+	//! The box of the scene, or the box from -0.5 to 0.5 for an empty scene (see IsEmptyScene)
+	/** Same fallback box as ccGLWindowInterface::computeProjectionMatrix.
 	**/
 	ccBBox SceneBoxOrFallback(const ccBBox& visibleBox)
 	{
-		if (visibleBox.isValid() && visibleBox.getDiagNormd() > 0.0)
+		if (!ccCameraPose::IsEmptyScene(visibleBox))
 		{
 			return visibleBox;
 		}
@@ -102,6 +102,11 @@ ccGLMatrixd ccCameraPose::CameraToWorld(const ccViewportParameters& params)
 	ccGLMatrixd cameraToWorld = TransposedRotation(params.computeViewMatrix());
 	cameraToWorld.setTranslation(Eye(params));
 	return cameraToWorld;
+}
+
+bool ccCameraPose::IsEmptyScene(const ccBBox& visibleBox)
+{
+	return !visibleBox.isValid() || !(visibleBox.getDiagNormd() > 0.0);
 }
 
 ccCameraPose::OrthoEye ccCameraPose::ReportedOrthoEye(const ccViewportParameters& params, const ccBBox& visibleBox)
@@ -131,15 +136,12 @@ ccCameraPose::OrthoEye ccCameraPose::ReportedOrthoEye(const ccViewportParameters
 
 bool ccCameraPose::IsRigid(const ccGLMatrixd& mat, double tolerance /*=1.0e-6*/)
 {
-	const double* m = mat.data();
-	for (unsigned i = 0; i < 16; ++i)
+	if (!ccFinite::IsFinite(mat))
 	{
-		if (!std::isfinite(m[i]))
-		{
-			return false;
-		}
+		return false;
 	}
 
+	const double* m = mat.data();
 	if (std::abs(m[3]) > tolerance || std::abs(m[7]) > tolerance || std::abs(m[11]) > tolerance || std::abs(m[15] - 1.0) > tolerance)
 	{
 		return false;

@@ -39,6 +39,11 @@ namespace ccCameraPose
 	//! Inverse of params.computeViewMatrix(); translation = Eye(params)
 	QCC_DB_LIB_API ccGLMatrixd CameraToWorld(const ccViewportParameters& params);
 
+	//! True for an empty scene: an invalid box, or a valid box of size 0 (one point)
+	/** The only home of the empty-scene rule (owner ruling, 2026-11-26).
+	**/
+	[[nodiscard]] QCC_DB_LIB_API bool IsEmptyScene(const ccBBox& visibleBox);
+
 	//! Eye that an orthographic view reports, and the depth of the farthest box corner from it
 	struct OrthoEye
 	{
@@ -47,8 +52,7 @@ namespace ccCameraPose
 	};
 
 	//! Eye moved back along the camera +Z axis until each box corner has a depth >= 0.1 * box diagonal
-	/** An empty scene uses the box from -0.5 to 0.5, as computeProjectionMatrix does.
-	    An invalid box and a valid box of size 0 (one point) are both an empty scene (owner ruling, 2026-11-26).
+	/** An empty scene (see IsEmptyScene) uses the box from -0.5 to 0.5, as computeProjectionMatrix does.
 	    The eye does not move when every corner is already deep enough.
 	**/
 	QCC_DB_LIB_API OrthoEye ReportedOrthoEye(const ccViewportParameters& params, const ccBBox& visibleBox);

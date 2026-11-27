@@ -83,6 +83,22 @@ target_link_libraries( TestNavSessionFrame
 
 add_test( NAME TestNavSessionFrame COMMAND TestNavSessionFrame )
 
+# Navlib session core 2: motion state, pivot, model, selection, hit and pointer, with a fake port and fake views (no SDK, no GL)
+add_executable( TestNavSessionMotion
+    TestNavSessionMotion.cpp
+    FakeNav.h
+)
+
+set_target_properties( TestNavSessionMotion PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestNavSessionMotion
+    PRIVATE
+        CC3DMouseCore
+        Qt6::Test
+)
+
+add_test( NAME TestNavSessionMotion COMMAND TestNavSessionMotion )
+
 # 3D mouse sources: no SDK include outside the ccNavlib* files, and no ccLog::Error line
 add_test(
     NAME Check3DMouseSources

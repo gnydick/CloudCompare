@@ -17,6 +17,7 @@
 // qCC_db
 #include <ccBBox.h>
 #include <ccCameraPose.h>
+#include <ccFiniteValues.h>
 #include <ccGLMatrix.h>
 #include <ccViewportParameters.h>
 
@@ -350,6 +351,34 @@ class TestCameraPose : public QObject
 			QCOMPARE(out.viewMat.data()[i], 0.0);
 		}
 		QCOMPARE(out.cameraCenter.x, -1.0);
+	}
+
+	void finiteValuesOfVectorAndMatrix()
+	{
+		const double nan = std::numeric_limits<double>::quiet_NaN();
+		const double inf = std::numeric_limits<double>::infinity();
+		QVERIFY(ccFinite::IsFinite(CCVector3d(1, -2, 3))); // control
+		QVERIFY(!ccFinite::IsFinite(CCVector3d(nan, 0, 0)));
+		QVERIFY(!ccFinite::IsFinite(CCVector3d(0, inf, 0)));
+		QVERIFY(!ccFinite::IsFinite(CCVector3d(0, 0, -inf)));
+
+		ccGLMatrixd m;
+		m.toIdentity();
+		QVERIFY(ccFinite::IsFinite(m)); // control
+		for (unsigned i = 0; i < 16; ++i)
+		{
+			ccGLMatrixd bad = m;
+			bad.data()[i]   = (i % 2 ? nan : inf);
+			QVERIFY2(!ccFinite::IsFinite(bad), qPrintable(QString("index %1").arg(i)));
+		}
+	}
+
+	void emptySceneRule()
+	{
+		const CCVector3 P(1, 2, 3);
+		QVERIFY(ccCameraPose::IsEmptyScene(ccBBox()));
+		QVERIFY(ccCameraPose::IsEmptyScene(ccBBox(P, P, true))); // owner ruling 2026-11-26: size 0 is empty
+		QVERIFY(!ccCameraPose::IsEmptyScene(ccBBox(CCVector3(0, 0, 0), CCVector3(1, 0, 0), true))); // control
 	}
 };
 

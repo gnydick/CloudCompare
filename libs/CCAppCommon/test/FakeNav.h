@@ -28,10 +28,13 @@
 #include <ccGLUtils.h>
 
 // Qt
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
+#include <QtGlobal>
 
 // System
+#include <cmath>
 #include <functional>
 #include <map>
 #include <memory>
@@ -39,6 +42,28 @@
 #include <stdexcept>
 #include <utility>
 #include <vector>
+
+namespace ccNav
+{
+	//! QTest prints a Result by name
+	inline char* toString(const Result& result)
+	{
+		switch (result)
+		{
+		case Result::Ok:
+			return qstrdup("Ok");
+		case Result::InvalidOperation:
+			return qstrdup("InvalidOperation");
+		case Result::NoDataAvailable:
+			return qstrdup("NoDataAvailable");
+		case Result::InvalidArgument:
+			return qstrdup("InvalidArgument");
+		case Result::Failed:
+			return qstrdup("Failed");
+		}
+		return qstrdup("?");
+	}
+} // namespace ccNav
 
 namespace ccNavTest
 {
@@ -118,6 +143,20 @@ namespace ccNavTest
 		CCVector3d           axis            = CCVector3d(0, 0, 1);
 		ccBBox               visibleBox;
 		bool                 throwOnRead = false;
+		std::function<void()> onRead; // runs inside each viewportParameters read (e.g. an event loop)
+
+		//! The hit test and the cursor answers; nullopt: no data
+		std::optional<CCVector3d> hitPoint;
+		std::optional<CCVector3d> cursorPoint;
+		//! The last hit test arguments
+		CCVector3d            lastHitOrigin;
+		CCVector3d            lastHitDirection;
+		double                lastHitAperture = 0.0;
+		std::optional<ccBBox> lastHitSelectionBox;
+
+		//! The auto-pick of the release helper (ccGLWindowInterface.cpp:4934-4951): with a candidate, it sets the pivot
+		bool                      autoPick = false;
+		std::optional<CCVector3d> autoPickCandidate;
 
 		//! The camera signals of the view (a direct connection to the session, when a test sets it)
 		std::function<void(int viewID)> cameraSignal;
@@ -163,6 +202,10 @@ namespace ccNavTest
 		const ccViewportParameters& viewportParameters() const override
 		{
 			m_state->reads << QStringLiteral("viewportParameters");
+			if (m_state->onRead)
+			{
+				m_state->onRead();
+			}
 			if (m_state->throwOnRead)
 			{
 				throw std::runtime_error("fake view: read failed");
@@ -208,15 +251,29 @@ namespace ccNavTest
 			m_state->reads << QStringLiteral("visibleObjectsBox");
 			return m_state->visibleBox;
 		}
-		bool hitTest(const CCVector3d&, const CCVector3d&, double, const ccBBox*, CCVector3d&) override
+		bool hitTest(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit) override
 		{
 			m_state->reads << QStringLiteral("hitTest");
-			return false;
+			m_state->lastHitOrigin       = origin;
+			m_state->lastHitDirection    = direction;
+			m_state->lastHitAperture     = aperture;
+			m_state->lastHitSelectionBox = selectionBox ? std::optional<ccBBox>(*selectionBox) : std::nullopt;
+			if (!m_state->hitPoint)
+			{
+				return false;
+			}
+			hit = *m_state->hitPoint;
+			return true;
 		}
-		bool cursorOnNearPlane(CCVector3d&) override
+		bool cursorOnNearPlane(CCVector3d& P) override
 		{
 			m_state->reads << QStringLiteral("cursorOnNearPlane");
-			return false;
+			if (!m_state->cursorPoint)
+			{
+				return false;
+			}
+			P = *m_state->cursorPoint;
+			return true;
 		}
 
 		// ccGLWindowInterface::setPivotPoint(P, false, false)
@@ -291,6 +348,10 @@ namespace ccNavTest
 		void endMotion() override
 		{
 			m_state->writes << QStringLiteral("endMotion");
+			if (m_state->autoPick && m_state->autoPickCandidate)
+			{
+				m_state->params.setPivotPoint(*m_state->autoPickCandidate, true);
+			}
 		}
 		void showPivotSymbol(bool state) override
 		{
@@ -333,8 +394,11 @@ namespace ccNavTest
 			{ return applicationActive; };
 			config.modalWidgetActive = [this]()
 			{ return modalWidgetActive; };
-			config.selectionBox = [](int)
-			{ return ccBBox(); };
+			config.selectionBox = [this](int viewID)
+			{
+				auto it = selectionBoxes.find(viewID);
+				return it == selectionBoxes.end() ? ccBBox() : it->second;
+			};
 			return config;
 		}
 
@@ -357,11 +421,164 @@ namespace ccNavTest
 			}
 		}
 
-		std::optional<int> activeID;
-		bool               applicationActive = true;
-		bool               modalWidgetActive = false;
+		std::optional<int>    activeID;
+		bool                  applicationActive = true;
+		bool                  modalWidgetActive = false;
+		std::map<int, ccBBox> selectionBoxes; // the selection box of each view (none: invalid box)
 
 	  private:
 		std::map<int, std::shared_ptr<FakeViewState>> m_views;
+	};
+	constexpr double Tolerance = 1.0e-9;
+
+	inline const CCVector3d ZAxis(0, 0, 1);
+
+	//! A camera-to-world matrix: the inverse rotation of GenerateViewMat(axis, vert, ortho), at the eye
+	inline ccGLMatrixd Pose(const CCVector3d& axis, double vertAngle_rad, double orthoAngle_rad, const CCVector3d& eye)
+	{
+		ccGLMatrixd pose = ccGLUtils::GenerateViewMat(axis, vertAngle_rad, orthoAngle_rad).transposed();
+		pose.setTranslation(eye);
+		return pose;
+	}
+
+	inline bool Near(const ccGLMatrixd& a, const ccGLMatrixd& b, double tolerance = Tolerance)
+	{
+		for (unsigned i = 0; i < 16; ++i)
+		{
+			if (std::abs(a.data()[i] - b.data()[i]) > tolerance)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	inline bool Near(const CCVector3d& a, const CCVector3d& b, double tolerance = Tolerance)
+	{
+		return (a - b).normd() <= tolerance;
+	}
+
+	inline ccGLMatrixd RotationOf(const ccGLMatrixd& mat)
+	{
+		ccGLMatrixd rotation = mat;
+		rotation.clearTranslation();
+		return rotation;
+	}
+
+	//! Perspective, object-centered, a turned camera; a perspective volume
+	inline void SetPerspective(FakeViewState& view)
+	{
+		view.params.perspectiveView    = true;
+		view.params.objectCenteredView = true;
+		view.params.viewMat            = ccGLUtils::GenerateViewMat(ZAxis, 0.4, 0.3);
+		view.params.setPivotPoint(CCVector3d(1, 2, 3), false);
+		view.params.setCameraCenter(CCVector3d(0.5, -0.2, 15), true);
+		view.params.fov_deg = 30.0f;
+
+		view.volume.left        = -0.4;
+		view.volume.right       = 0.4;
+		view.volume.bottom      = -0.3;
+		view.volume.top         = 0.3;
+		view.volume.zNear       = 1.0;
+		view.volume.zFar        = 100.0;
+		view.volume.perspective = true;
+		view.heightOverWidth    = 0.75;
+
+		view.visibleBox = ccBBox(CCVector3(-1, -1, -1), CCVector3(1, 1, 1), true);
+	}
+
+	//! Orthographic, focal distance 10, fov 30 degrees; an orthographic volume with a far value of 1000
+	inline void SetOrtho(FakeViewState& view, bool objectCentered)
+	{
+		SetPerspective(view);
+		view.params.perspectiveView    = false;
+		view.params.objectCenteredView = objectCentered;
+		view.params.setPivotPoint(CCVector3d(1, 2, 3), false);
+		view.params.setCameraCenter(CCVector3d(0.5, -0.2, 13), false);
+		view.params.setFocalDistance(10.0);
+
+		view.volume.left        = -4.0;
+		view.volume.right       = 4.0;
+		view.volume.bottom      = -3.0;
+		view.volume.top         = 3.0;
+		view.volume.zNear       = -1000.0;
+		view.volume.zFar        = 1000.0;
+		view.volume.perspective = false;
+	}
+
+	//! The port calls of each rig that the test function ended (the test class checks them in cleanup)
+	inline std::vector<PortCall>& FinishedPortCalls()
+	{
+		static std::vector<PortCall> s_calls;
+		return s_calls;
+	}
+
+	//! One session with a fake port and one fake view (ID 1, active); the session dies first
+	struct Rig
+	{
+		FakePort                          port;
+		FakeViews                         views;
+		std::shared_ptr<FakeViewState>    view;
+		std::unique_ptr<ccNavSessionCore> session;
+
+		Rig()
+		{
+			view = views.add(1);
+			SetPerspective(*view);
+			session = std::make_unique<ccNavSessionCore>(views.config(&port), nullptr);
+		}
+
+		~Rig()
+		{
+			session.reset();
+			FinishedPortCalls().insert(FinishedPortCalls().end(), port.calls.begin(), port.calls.end());
+		}
+
+		Rig(const Rig&)            = delete;
+		Rig& operator=(const Rig&) = delete;
+
+		ccNav::Result get(ccNav::Property property, ccNav::Value& value) const
+		{
+			return ccNavSessionCore::Get(session->cookie(), property, value);
+		}
+
+		ccNav::Result set(ccNav::Property property, const ccNav::Value& value) const
+		{
+			return ccNavSessionCore::Set(session->cookie(), property, value);
+		}
+
+		//! A view.affine read (it sets the read stamp)
+		ccGLMatrixd readAffine() const
+		{
+			ccNav::Value        value;
+			const ccNav::Result result = get(ccNav::Property::ViewAffine, value);
+			if (result != ccNav::Result::Ok || !std::holds_alternative<ccGLMatrixd>(value))
+			{
+				qFatal("view.affine read failed");
+			}
+			return std::get<ccGLMatrixd>(value);
+		}
+
+		//! One frame: transaction 1, the writes, transaction 0
+		void frame(const ccGLMatrixd& affine) const
+		{
+			set(ccNav::Property::Transaction, 1L);
+			set(ccNav::Property::ViewAffine, affine);
+			set(ccNav::Property::Transaction, 0L);
+		}
+
+		//! The motion = false writes that the port received
+		int motionFalseWrites() const
+		{
+			int count = 0;
+			for (const PortCall& call : port.writes())
+			{
+				if (call.property == ccNav::Property::Motion && std::holds_alternative<bool>(call.value) && !std::get<bool>(call.value))
+				{
+					++count;
+				}
+			}
+			return count;
+		}
 	};
 } // namespace ccNavTest

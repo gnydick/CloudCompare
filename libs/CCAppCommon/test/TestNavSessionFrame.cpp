@@ -48,168 +48,17 @@ using ccNav::Value;
 using ccNavTest::FakePort;
 using ccNavTest::FakeViews;
 using ccNavTest::FakeViewState;
-
-namespace ccNav
-{
-	//! QTest prints a Result by name
-	char* toString(const Result& result)
-	{
-		switch (result)
-		{
-		case Result::Ok:
-			return qstrdup("Ok");
-		case Result::InvalidOperation:
-			return qstrdup("InvalidOperation");
-		case Result::NoDataAvailable:
-			return qstrdup("NoDataAvailable");
-		case Result::InvalidArgument:
-			return qstrdup("InvalidArgument");
-		case Result::Failed:
-			return qstrdup("Failed");
-		}
-		return qstrdup("?");
-	}
-} // namespace ccNav
+using ccNavTest::Near;
+using ccNavTest::Pose;
+using ccNavTest::Rig;
+using ccNavTest::RotationOf;
+using ccNavTest::SetOrtho;
+using ccNavTest::SetPerspective;
+using ccNavTest::Tolerance;
+using ccNavTest::ZAxis;
 
 namespace
 {
-	constexpr double Tolerance = 1.0e-9;
-
-	const CCVector3d ZAxis(0, 0, 1);
-
-	//! A camera-to-world matrix: the inverse rotation of GenerateViewMat(axis, vert, ortho), at the eye
-	ccGLMatrixd Pose(const CCVector3d& axis, double vertAngle_rad, double orthoAngle_rad, const CCVector3d& eye)
-	{
-		ccGLMatrixd pose = ccGLUtils::GenerateViewMat(axis, vertAngle_rad, orthoAngle_rad).transposed();
-		pose.setTranslation(eye);
-		return pose;
-	}
-
-	bool Near(const ccGLMatrixd& a, const ccGLMatrixd& b, double tolerance = Tolerance)
-	{
-		for (unsigned i = 0; i < 16; ++i)
-		{
-			if (std::abs(a.data()[i] - b.data()[i]) > tolerance)
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
-	bool Near(const CCVector3d& a, const CCVector3d& b, double tolerance = Tolerance)
-	{
-		return (a - b).normd() <= tolerance;
-	}
-
-	ccGLMatrixd RotationOf(const ccGLMatrixd& mat)
-	{
-		ccGLMatrixd rotation = mat;
-		rotation.clearTranslation();
-		return rotation;
-	}
-
-	//! Perspective, object-centered, a turned camera; a perspective volume
-	void SetPerspective(FakeViewState& view)
-	{
-		view.params.perspectiveView    = true;
-		view.params.objectCenteredView = true;
-		view.params.viewMat            = ccGLUtils::GenerateViewMat(ZAxis, 0.4, 0.3);
-		view.params.setPivotPoint(CCVector3d(1, 2, 3), false);
-		view.params.setCameraCenter(CCVector3d(0.5, -0.2, 15), true);
-		view.params.fov_deg = 30.0f;
-
-		view.volume.left        = -0.4;
-		view.volume.right       = 0.4;
-		view.volume.bottom      = -0.3;
-		view.volume.top         = 0.3;
-		view.volume.zNear       = 1.0;
-		view.volume.zFar        = 100.0;
-		view.volume.perspective = true;
-		view.heightOverWidth    = 0.75;
-
-		view.visibleBox = ccBBox(CCVector3(-1, -1, -1), CCVector3(1, 1, 1), true);
-	}
-
-	//! Orthographic, focal distance 10, fov 30 degrees; an orthographic volume with a far value of 1000
-	void SetOrtho(FakeViewState& view, bool objectCentered)
-	{
-		SetPerspective(view);
-		view.params.perspectiveView    = false;
-		view.params.objectCenteredView = objectCentered;
-		view.params.setPivotPoint(CCVector3d(1, 2, 3), false);
-		view.params.setCameraCenter(CCVector3d(0.5, -0.2, 13), false);
-		view.params.setFocalDistance(10.0);
-
-		view.volume.left        = -4.0;
-		view.volume.right       = 4.0;
-		view.volume.bottom      = -3.0;
-		view.volume.top         = 3.0;
-		view.volume.zNear       = -1000.0;
-		view.volume.zFar        = 1000.0;
-		view.volume.perspective = false;
-	}
-
-	//! One session with a fake port and one fake view (ID 1, active); the session dies first
-	struct Rig
-	{
-		FakePort                          port;
-		FakeViews                         views;
-		std::shared_ptr<FakeViewState>    view;
-		std::unique_ptr<ccNavSessionCore> session;
-
-		Rig()
-		{
-			view = views.add(1);
-			SetPerspective(*view);
-			session = std::make_unique<ccNavSessionCore>(views.config(&port), nullptr);
-		}
-
-		Result get(Property property, Value& value) const
-		{
-			return ccNavSessionCore::Get(session->cookie(), property, value);
-		}
-
-		Result set(Property property, const Value& value) const
-		{
-			return ccNavSessionCore::Set(session->cookie(), property, value);
-		}
-
-		//! A view.affine read (it sets the read stamp)
-		ccGLMatrixd readAffine() const
-		{
-			Value value;
-			const Result result = get(Property::ViewAffine, value);
-			if (result != Result::Ok || !std::holds_alternative<ccGLMatrixd>(value))
-			{
-				qFatal("view.affine read failed");
-			}
-			return std::get<ccGLMatrixd>(value);
-		}
-
-		//! One frame: transaction 1, the writes, transaction 0
-		void frame(const ccGLMatrixd& affine) const
-		{
-			set(Property::Transaction, 1L);
-			set(Property::ViewAffine, affine);
-			set(Property::Transaction, 0L);
-		}
-
-		//! The motion = false writes that the port received
-		int motionFalseWrites() const
-		{
-			int count = 0;
-			for (const ccNavTest::PortCall& call : port.writes())
-			{
-				if (call.property == Property::Motion && std::holds_alternative<bool>(call.value) && !std::get<bool>(call.value))
-				{
-					++count;
-				}
-			}
-			return count;
-		}
-	};
-
 	//! The rows of the target tests
 	enum class TargetCase
 	{
@@ -617,6 +466,7 @@ class TestNavSessionFrame : public QObject
 		SetOrtho(*rig.view, true);
 		QCOMPARE(rig.view->params.getFocalDistance(), 10.0);
 		QCOMPARE(rig.session->open(), 0L);
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok); // the driver pivot goes to the view only in a motion
 		rig.readAffine();
 
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(4, 5, 6)}), Result::Ok);
@@ -785,6 +635,8 @@ class TestNavSessionFrame : public QObject
 		Rig rig;
 		SetOrtho(*rig.view, true);
 		QCOMPARE(rig.session->open(), 0L);
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok); // in a motion: the commit writes the pivot
+		rig.view->writes.clear();
 		rig.readAffine();
 
 		// the driver order inside the transaction differs from the commit order
@@ -833,6 +685,8 @@ class TestNavSessionFrame : public QObject
 		rig.view->bubble              = true;
 		const CCVector3d cameraBefore = rig.view->params.getCameraCenter();
 		QCOMPARE(rig.session->open(), 0L);
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok); // the motion start is not part of the frame
+		rig.view->writes.clear();
 		rig.readAffine();
 
 		const ccGLMatrixd pose = Pose(ZAxis, 0.9, -0.2, CCVector3d(300, -400, 2000));
