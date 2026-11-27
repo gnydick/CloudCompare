@@ -56,6 +56,8 @@ Q_DECLARE_METATYPE(cc3DMouse::OpenOutcome)
 // constructor an aggregate, and "HIDPermit{}" then compiles from any code: the type must not be one.
 static_assert(!std::is_default_constructible_v<cc3DMouse::HIDPermit>, "only Select makes a HID permit");
 static_assert(!std::is_aggregate_v<cc3DMouse::HIDPermit>, "HIDPermit{} must not compile outside Select");
+// A selection with a permit comes only from Select: no aggregate and no field to copy a permit into
+static_assert(!std::is_aggregate_v<cc3DMouse::Selection>, "Selection{...} must not compile outside Select");
 
 namespace
 {
@@ -167,10 +169,10 @@ namespace
 		QFETCH(bool, warning);
 
 		const Selection selection = cc3DMouse::Select(platform, build, true, SavedThenRead(saved, platform, build), driverRuns);
-		QVERIFY(selection.kind == kind);
-		QVERIFY(selection.reason == reason);
-		QCOMPARE(selection.permit.has_value(), permit);
-		QCOMPARE(selection.warning, warning);
+		QVERIFY(selection.kind() == kind);
+		QVERIFY(selection.reason() == reason);
+		QCOMPARE((selection.permit() != nullptr), permit);
+		QCOMPARE(selection.warning(), warning);
 	}
 
 	//! The three Windows dialog sentences (the owner check before the build: "the view moves")
@@ -200,10 +202,10 @@ class Test3DMouseSelection : public QObject
 		for (const SelectionRow& row : AllRows())
 		{
 			const Selection selection = SelectRow(row, /*enabled*/ false);
-			QVERIFY2(selection.kind == BackEndKind::None, row.name);
-			QVERIFY2(selection.reason == NoneReason::Disabled, row.name);
-			QVERIFY2(!selection.permit.has_value(), row.name);
-			QVERIFY2(!selection.warning, row.name);
+			QVERIFY2(selection.kind() == BackEndKind::None, row.name);
+			QVERIFY2(selection.reason() == NoneReason::Disabled, row.name);
+			QVERIFY2(!(selection.permit() != nullptr), row.name);
+			QVERIFY2(!selection.warning(), row.name);
 		}
 	}
 
@@ -215,7 +217,7 @@ class Test3DMouseSelection : public QObject
 			const bool expectPermit = effective.value() == Setting::DirectHID
 			                          || (effective.value() == Setting::Auto && !row.build.navlib);
 			const Selection selection = cc3DMouse::Select(row.platform, row.build, true, effective, row.driverRuns);
-			QVERIFY2(selection.permit.has_value() == expectPermit, row.name);
+			QVERIFY2((selection.permit() != nullptr) == expectPermit, row.name);
 		}
 	}
 
@@ -224,9 +226,9 @@ class Test3DMouseSelection : public QObject
 		for (const SelectionRow& row : AllRows())
 		{
 			const Selection selection = SelectRow(row, /*enabled*/ true);
-			if (selection.warning)
+			if (selection.warning())
 			{
-				QVERIFY2(selection.kind == BackEndKind::HID, row.name);
+				QVERIFY2(selection.kind() == BackEndKind::HID, row.name);
 				QVERIFY2(row.driverRuns, row.name);
 			}
 		}
@@ -235,9 +237,9 @@ class Test3DMouseSelection : public QObject
 	void autoWithNavlibAndNoDriverHasNoPermit()
 	{
 		const Selection selection = cc3DMouse::Select(Platform::Windows, WindowsNavlib, true, SavedThenRead(Setting::Auto, Platform::Windows, WindowsNavlib), false);
-		QVERIFY(selection.kind == BackEndKind::HID);
-		QVERIFY(!selection.permit.has_value());
-		QVERIFY(!selection.warning);
+		QVERIFY(selection.kind() == BackEndKind::HID);
+		QVERIFY(!(selection.permit() != nullptr));
+		QVERIFY(!selection.warning());
 	}
 
 	void noneWithEnableOnHoldsReason()
@@ -245,14 +247,14 @@ class Test3DMouseSelection : public QObject
 		for (const SelectionRow& row : AllRows())
 		{
 			const Selection selection = SelectRow(row, /*enabled*/ true);
-			if (selection.kind == BackEndKind::None)
+			if (selection.kind() == BackEndKind::None)
 			{
-				QVERIFY2(selection.reason != NoneReason::NotNone, row.name);
-				QVERIFY2(selection.reason != NoneReason::Disabled, row.name);
+				QVERIFY2(selection.reason() != NoneReason::NotNone, row.name);
+				QVERIFY2(selection.reason() != NoneReason::Disabled, row.name);
 			}
 			else
 			{
-				QVERIFY2(selection.reason == NoneReason::NotNone, row.name);
+				QVERIFY2(selection.reason() == NoneReason::NotNone, row.name);
 			}
 		}
 	}
@@ -273,8 +275,8 @@ class Test3DMouseSelection : public QObject
 		for (bool driverRuns : {true, false})
 		{
 			const Selection selection = cc3DMouse::Select(Platform::Linux, HidBuild, true, SavedThenRead(Setting::DirectHID, Platform::Linux, HidBuild), driverRuns);
-			QVERIFY(selection.kind == BackEndKind::HID);
-			QVERIFY(!selection.warning);
+			QVERIFY(selection.kind() == BackEndKind::HID);
+			QVERIFY(!selection.warning());
 		}
 	}
 
@@ -283,9 +285,9 @@ class Test3DMouseSelection : public QObject
 		for (bool driverRuns : {true, false})
 		{
 			const Selection selection = cc3DMouse::Select(Platform::Windows, WindowsOld3DxWare, true, SavedThenRead(Setting::Driver, Platform::Windows, WindowsOld3DxWare), driverRuns);
-			QVERIFY(selection.kind == BackEndKind::Old3DxWare);
-			QVERIFY(!selection.permit.has_value());
-			QVERIFY(!selection.warning);
+			QVERIFY(selection.kind() == BackEndKind::Old3DxWare);
+			QVERIFY(!(selection.permit() != nullptr));
+			QVERIFY(!selection.warning());
 		}
 	}
 
@@ -342,7 +344,7 @@ class Test3DMouseSelection : public QObject
 		for (const SelectionRow& row : AllRows())
 		{
 			const cc3DMouse::EffectiveSetting effective = SavedThenRead(row.saved, row.platform, row.build);
-			const bool warns = cc3DMouse::Select(row.platform, row.build, true, effective, /*driverRuns*/ true).warning;
+			const bool warns = cc3DMouse::Select(row.platform, row.build, true, effective, /*driverRuns*/ true).warning();
 			for (WarningCause cause : {WarningCause::Open, WarningCause::Timer})
 			{
 				const bool hasForm = cc3DMouse::WarningFormFor(row.platform, row.build, effective, cause) != WarningForm::Nothing;
@@ -377,8 +379,8 @@ class Test3DMouseSelection : public QObject
 
 		// The only source of a permit: a selection for Direct HID
 		const Selection withHid = cc3DMouse::Select(Platform::Windows, WindowsNavlib, true, SavedThenRead(Setting::DirectHID, Platform::Windows, WindowsNavlib), true);
-		QVERIFY(withHid.permit.has_value());
-		const cc3DMouse::HIDPermit* permit = withPermit ? &*withHid.permit : nullptr;
+		QVERIFY(withHid.permit() != nullptr);
+		const cc3DMouse::HIDPermit* permit = withPermit ? withHid.permit() : nullptr;
 
 		QCOMPARE(cc3DMouse::HIDOpenAllowed(platform, driverRuns, permit), expected);
 	}
@@ -398,11 +400,23 @@ class Test3DMouseSelection : public QObject
 		QTest::newRow("HID open") << Platform::Windows << WindowsNavlib << true << Setting::Auto << false << OpenOutcome::Open
 		                          << QStringLiteral("Active: Direct HID");
 		QTest::newRow("HID open, warning") << Platform::Windows << WindowsNavlib << true << Setting::DirectHID << true << OpenOutcome::Open
-		                                   << QStringLiteral("Active: Direct HID. The 3Dconnexion driver also runs: each move can arrive twice");
+		                                   << QStringLiteral("Active: Direct HID. The 3Dconnexion driver also runs: it sends scroll-wheel steps, so the zoom is doubled");
 		QTest::newRow("HID open, warning, Auto without Navlib") << Platform::Windows << WindowsHidOnly << true << Setting::Auto << true << OpenOutcome::Open
-		                                                        << QStringLiteral("Active: Direct HID. The 3Dconnexion driver also runs: each move can arrive twice");
+		                                                        << QStringLiteral("Active: Direct HID. The 3Dconnexion driver also runs: it sends scroll-wheel steps, so the zoom is doubled");
+		QTest::newRow("macOS HID open, warning") << Platform::MacOS << HidBuild << true << Setting::DirectHID << true << OpenOutcome::Open
+		                                         << QStringLiteral("Active: Direct HID. The 3Dconnexion driver helper runs: it can hold the device");
+		QTest::newRow("macOS HID open") << Platform::MacOS << HidBuild << true << Setting::DirectHID << false << OpenOutcome::Open
+		                                << QStringLiteral("Active: Direct HID");
 		QTest::newRow("macOS driver client") << Platform::MacOS << HidBuild << true << Setting::Driver << false << OpenOutcome::Open
 		                                     << QStringLiteral("Active: 3Dconnexion driver");
+		QTest::newRow("macOS driver client failed") << Platform::MacOS << HidBuild << true << Setting::Driver << false << OpenOutcome::DriverClientFailed
+		                                            << QStringLiteral("Inactive: no connection to the 3Dconnexion driver");
+		QTest::newRow("macOS Auto, driver client") << Platform::MacOS << HidBuild << true << Setting::Auto << false << OpenOutcome::Open
+		                                           << QStringLiteral("Active: 3Dconnexion driver");
+		QTest::newRow("macOS Auto, HID after the client failed") << Platform::MacOS << HidBuild << true << Setting::Auto << false << OpenOutcome::HIDOpenedAfterClientFailed
+		                                                         << QStringLiteral("Active: Direct HID");
+		QTest::newRow("macOS Auto, client and HID failed") << Platform::MacOS << HidBuild << true << Setting::Auto << false << OpenOutcome::HIDOpenFailed
+		                                                   << QStringLiteral("Inactive: no 3D mouse found (HID)");
 		QTest::newRow("old 3DxWare") << Platform::Windows << WindowsOld3DxWare << true << Setting::Driver << true << OpenOutcome::Open
 		                             << QStringLiteral("Active: 3Dconnexion driver (3DxWare)");
 		QTest::newRow("disabled") << Platform::Windows << WindowsNavlib << false << Setting::Auto << true << OpenOutcome::Open
@@ -429,14 +443,32 @@ class Test3DMouseSelection : public QObject
 		const QString   text      = cc3DMouse::StatusText(selection, outcome, 42);
 		QCOMPARE(text, expected);
 
-		if (selection.kind == BackEndKind::Navlib && outcome == OpenOutcome::Open)
+		if (selection.kind() == BackEndKind::Navlib && outcome == OpenOutcome::Open)
 		{
 			QVERIFY(text.contains(QStringLiteral("Navlib")));
 		}
-		if (selection.kind == BackEndKind::HID)
+		if (selection.kind() == BackEndKind::HID || outcome == OpenOutcome::HIDOpenedAfterClientFailed)
 		{
 			QVERIFY(text.contains(QStringLiteral("HID")));
 		}
+	}
+
+	void selectionHoldsPlatform()
+	{
+		for (const SelectionRow& row : AllRows())
+		{
+			QVERIFY2(SelectRow(row, true).platform() == row.platform, row.name);
+			QVERIFY2(SelectRow(row, false).platform() == row.platform, row.name);
+		}
+	}
+
+	void defaultSelectionIsNoneWithNoPermit()
+	{
+		const Selection selection;
+		QVERIFY(selection.kind() == BackEndKind::None);
+		QVERIFY(selection.reason() == NoneReason::Disabled);
+		QVERIFY(selection.permit() == nullptr);
+		QVERIFY(!selection.warning());
 	}
 
 	void doubleInputTexts()

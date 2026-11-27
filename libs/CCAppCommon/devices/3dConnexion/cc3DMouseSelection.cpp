@@ -28,6 +28,7 @@ namespace cc3DMouse
 {
 	static_assert(!std::is_default_constructible_v<HIDPermit>, "only Select makes a HID permit");
 	static_assert(!std::is_aggregate_v<HIDPermit>, "HIDPermit{} must not compile outside Select");
+	static_assert(!std::is_aggregate_v<Selection>, "Selection{...} must not compile outside Select");
 
 	namespace
 	{
@@ -113,6 +114,7 @@ namespace cc3DMouse
 			return wanted;
 		}
 
+		//! The translation of a source text that QT_TRANSLATE_NOOP("cc3DMouse", ...) marks for lupdate
 		QString Tr(const char* text)
 		{
 			return QCoreApplication::translate("cc3DMouse", text);
@@ -126,13 +128,13 @@ namespace cc3DMouse
 			case Platform::Windows:
 				// The owner check before the build: with the 3D mouse off, the driver moves the view
 				// with coarse scroll-wheel steps; with HID open, only the zoom is doubled (#53).
-				return {Tr("The 3Dconnexion driver also sends input."),
-				        Tr("It sends scroll-wheel steps, so the zoom is doubled."),
-				        Tr("Stop the 3Dconnexion service, or pick \"Auto\" in the 3D mouse menu.")};
+				return {Tr(QT_TRANSLATE_NOOP("cc3DMouse", "The 3Dconnexion driver also sends input.")),
+				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "It sends scroll-wheel steps, so the zoom is doubled.")),
+				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Stop the 3Dconnexion service, or pick \"Auto\" in the 3D mouse menu."))};
 			case Platform::MacOS:
-				return {Tr("The 3Dconnexion driver helper can hold the device."),
-				        Tr("The cap can then move nothing."),
-				        Tr("Quit 3DConnexionHelper, or pick \"Auto\" in the 3D mouse menu.")};
+				return {Tr(QT_TRANSLATE_NOOP("cc3DMouse", "The 3Dconnexion driver helper can hold the device.")),
+				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "The cap can then move nothing.")),
+				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Quit 3DConnexionHelper, or pick \"Auto\" in the 3D mouse menu."))};
 			case Platform::Linux:
 				return {};
 			}
@@ -145,20 +147,21 @@ namespace cc3DMouse
 	Selection Select(Platform platform, const BuildOptions& build, bool enabled, const EffectiveSetting& setting, bool driverRuns)
 	{
 		Selection selection;
+		selection.m_platform = platform;
 		if (!enabled)
 		{
-			selection.kind   = BackEndKind::None;
-			selection.reason = NoneReason::Disabled;
+			selection.m_kind   = BackEndKind::None;
+			selection.m_reason = NoneReason::Disabled;
 			return selection;
 		}
 
 		const Wanted wanted = WantedFor(platform, build, setting.value(), driverRuns);
-		selection.kind      = wanted.kind;
-		selection.reason    = wanted.reason;
-		selection.warning   = wanted.warning;
+		selection.m_kind    = wanted.kind;
+		selection.m_reason  = wanted.reason;
+		selection.m_warning = wanted.warning;
 		if (wanted.permit)
 		{
-			selection.permit = HIDPermit();
+			selection.m_permit = HIDPermit();
 		}
 		return selection;
 	}
@@ -195,42 +198,56 @@ namespace cc3DMouse
 		switch (outcome)
 		{
 		case OpenOutcome::HIDOpenFailed:
-			return Tr("Inactive: no 3D mouse found (HID)");
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: no 3D mouse found (HID)"));
 		case OpenOutcome::NavlibOpenFailed:
-			return Tr("Inactive: no Navlib connection (error %1)").arg(errorCode);
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: no Navlib connection (error %1)")).arg(errorCode);
+		case OpenOutcome::DriverClientFailed:
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: no connection to the 3Dconnexion driver"));
+		case OpenOutcome::HIDOpenedAfterClientFailed:
+			// macOS Auto: HID is the open back end (Auto sets no warning flag)
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: Direct HID"));
 		case OpenOutcome::Open:
 			break;
 		}
 
-		switch (selection.kind)
+		switch (selection.kind())
 		{
 		case BackEndKind::None:
-			switch (selection.reason)
+			switch (selection.reason())
 			{
 			case NoneReason::DriverNotRunning:
-				return Tr("Inactive: the 3Dconnexion driver does not run");
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: the 3Dconnexion driver does not run"));
 			case NoneReason::Disabled:
 			case NoneReason::NotNone: // Select never gives None with NotNone
-				return Tr("Inactive: disabled");
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: disabled"));
 			}
 			break;
 		case BackEndKind::Navlib:
-			return Tr("Active: 3Dconnexion driver (Navlib)");
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: 3Dconnexion driver (Navlib)"));
 		case BackEndKind::HID:
-			return selection.warning ? Tr("Active: Direct HID. The 3Dconnexion driver also runs: each move can arrive twice")
-			                         : Tr("Active: Direct HID");
+			if (!selection.warning())
+			{
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: Direct HID"));
+			}
+			switch (selection.platform())
+			{
+			case Platform::Windows:
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: Direct HID. The 3Dconnexion driver also runs: it sends scroll-wheel steps, so the zoom is doubled"));
+			case Platform::MacOS:
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: Direct HID. The 3Dconnexion driver helper runs: it can hold the device"));
+			case Platform::Linux: // Select never sets the warning flag on Linux
+				return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: Direct HID"));
+			}
+			break;
 		case BackEndKind::MacDriverClient:
-			return Tr("Active: 3Dconnexion driver");
-		case BackEndKind::MacDriverClientThenHID:
-			// Open question (#53, Task 5 report): the result does not say which of the two opened.
-			// This text names the driver client, the first one that the open tries.
-			return Tr("Active: 3Dconnexion driver");
+		case BackEndKind::MacDriverClientThenHID: // "Open": the driver client opened
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: 3Dconnexion driver"));
 		case BackEndKind::Old3DxWare:
-			return Tr("Active: 3Dconnexion driver (3DxWare)");
+			return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Active: 3Dconnexion driver (3DxWare)"));
 		}
 
 		// Not reached: each switch above has a case for each value (MSVC warns on a missing return)
-		return Tr("Inactive: disabled");
+		return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Inactive: disabled"));
 	}
 
 	QString DoubleInputLine(Platform platform)
@@ -244,9 +261,7 @@ namespace cc3DMouse
 		}
 		case Platform::MacOS:
 			// Today's line of the HID worker (Mouse3DInput_hid.cpp)
-			return LinePrefix + Tr("3DConnexionHelper application is running and may "
-			                       "intercept the device. If so, quit it (System Settings -> "
-			                       "General -> Login Items / Background) to use the HID path.");
+			return LinePrefix + Tr(QT_TRANSLATE_NOOP("cc3DMouse", "3DConnexionHelper application is running and may intercept the device. If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
 		case Platform::Linux:
 			return {};
 		}

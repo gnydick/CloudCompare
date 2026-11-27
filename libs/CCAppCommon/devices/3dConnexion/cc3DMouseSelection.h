@@ -52,7 +52,7 @@ namespace cc3DMouse
 		DriverNotRunning
 	};
 
-	struct Selection;
+	class Selection;
 
 	//! The only maker of a HIDPermit
 	/** Gives the wanted back end for the inputs (spec, "Back-end selection").
@@ -73,12 +73,50 @@ namespace cc3DMouse
 	};
 
 	//! The result of Select
-	struct Selection
+	/** Private fields: only Select makes a result with a back end, a permit or a warning,
+	    so a permit cannot be copied into a result that Select did not give.
+	    The default value is "none, disabled", with no permit (the state before the first selection).
+	**/
+	class Selection
 	{
-		BackEndKind              kind    = BackEndKind::None;
-		NoneReason               reason  = NoneReason::Disabled;
-		std::optional<HIDPermit> permit;
-		bool                     warning = false;
+	  public:
+		Selection() {}
+
+		//! The platform of the selection (the status text and the warning texts depend on it)
+		Platform platform() const
+		{
+			return m_platform;
+		}
+
+		BackEndKind kind() const
+		{
+			return m_kind;
+		}
+
+		NoneReason reason() const
+		{
+			return m_reason;
+		}
+
+		//! The HID permit, or nullptr (the input of HIDOpenAllowed and of the HID open)
+		const HIDPermit* permit() const
+		{
+			return m_permit ? &*m_permit : nullptr;
+		}
+
+		bool warning() const
+		{
+			return m_warning;
+		}
+
+	  private:
+		friend Selection Select(Platform, const BuildOptions&, bool, const EffectiveSetting&, bool);
+
+		Platform                 m_platform = Platform::Windows;
+		BackEndKind              m_kind     = BackEndKind::None;
+		NoneReason               m_reason   = NoneReason::Disabled;
+		std::optional<HIDPermit> m_permit;
+		bool                     m_warning = false;
 	};
 
 	//! The form of the double input warning
@@ -109,13 +147,15 @@ namespace cc3DMouse
 	//! The result of the open of the selected back end
 	enum class OpenOutcome
 	{
-		Open,
-		HIDOpenFailed,
-		NavlibOpenFailed
+		Open,                       //!< the selected back end opened (macOS Auto: the driver client)
+		HIDOpenFailed,              //!< no HID device opened (macOS Auto: the client failed, then HID failed)
+		NavlibOpenFailed,           //!< no Navlib session (the error code is the NlCreate result)
+		HIDOpenedAfterClientFailed, //!< macOS Auto: the driver client failed, then HID opened
+		DriverClientFailed          //!< macOS "3Dconnexion driver": the driver client registration failed
 	};
 
 	//! The text of the status item: the open back end, or the reason for none (translated, context "cc3DMouse")
-	/** errorCode is used only for NavlibOpenFailed.
+	/** The warning wording depends on selection.platform(). errorCode is used only for NavlibOpenFailed.
 	**/
 	QString StatusText(const Selection& selection, OpenOutcome outcome, long errorCode);
 
