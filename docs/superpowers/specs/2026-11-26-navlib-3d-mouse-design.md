@@ -1131,13 +1131,10 @@
    - CloudCompare is under the GNU GPL, version 2 or later. A receiver of a GPL binary must be able to pass it on under the GPL.
    - Clause, §1: "a personal limited non-exclusive, non-transferable, non-sublicensable, world-wide, royalty-free, revocable license".
    - The design cannot settle this. The owner and the CloudCompare maintainers decide.
-2. ccViewer profile name. Is "ccViewer3DAccel" right?
-   - The owner gave "CloudCompare3DAccel" for CloudCompare only. The ccViewer name is a designer's call.
-3. Auto in a build without Navlib, driver running. Is "warning line and status item, no dialog" right?
-   - The owner ruled "HID by default". The ruling does not name a dialog. See "Auto rule" for the reasons.
-4. Status item. Is one more item in the 3D mouse menu right?
-   - It is new user interface. ccViewer has no other place for the reason and the warning.
 - Answered, review 1: SDK text in public files. See "SDK license and the public contribution".
+- Answered (owner, 2026-11-26): ccViewer profile name "ccViewer3DAccel".
+- Answered (owner, 2026-11-26): Auto in a build without Navlib, driver running: "Line + status, no dialog".
+- Answered (owner, 2026-11-26): status item in the 3D mouse menu: "Yes, add status line".
 
 ## Left to the builder
 - The class, function and file names.
