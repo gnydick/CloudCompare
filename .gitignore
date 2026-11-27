@@ -151,3 +151,4 @@ CMakeUserPresets.json
 
 # vcpkg manifest mode, when run outside a preset build folder
 vcpkg_installed/
+.claude/machinery/observations.json
