@@ -78,13 +78,14 @@ std::vector<navlib::accessor_t> ccNavlibPort::AccessorTable(quint64 cookie)
 
 long ccNavlibPort::create(const QString& applicationName, quint64 cookie)
 {
-	// Review Focus 1: no navlib function runs when TDxNavLib.dll does not load
+	// each path below starts with no instance: an open one closes first
+	close();
+
+	// Review Focus 1: no navlib create runs when TDxNavLib.dll does not load
 	if (!m_functions.libraryPresent())
 	{
 		return LibraryMissing;
 	}
-
-	close();
 
 	m_fovType           = RealType(m_functions, Property::ViewFov);
 	m_focusDistanceType = RealType(m_functions, Property::ViewFocusDistance);

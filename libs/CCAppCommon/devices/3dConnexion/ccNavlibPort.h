@@ -32,7 +32,8 @@
 
 //! The product port: the navlib functions behind ccNavPort (spec, "Session life")
 /** By construction:
-    - create calls no navlib function when libraryPresent() is false (Review Focus 1): it returns LibraryMissing;
+    - create calls no navlib function but close when libraryPresent() is false (Review Focus 1): it closes an open
+      instance, then returns LibraryMissing;
     - create passes bMultiThreaded = false and options = none;
     - each accessor table entry points to the one adapter entry pair, and the entries call only
       ccNavSessionCore::Get and Set (the guard); a property that the SDK table gives no navlib write has no fnSet;
@@ -43,8 +44,10 @@
 class ccNavlibPort final : public ccNavPort
 {
   public:
-	//! The result of create when TDxNavLib.dll does not load (no navlib create call)
-	static constexpr long LibraryMissing = -1;
+	//! The result of create when TDxNavLib.dll does not load (no navlib create call; an open instance is closed)
+	/** It differs from ccNavSessionCore::OpenRefused (-1), so the caller can tell the two reasons apart.
+	**/
+	static constexpr long LibraryMissing = -2;
 
 	explicit ccNavlibPort(const ccNavlibFunctions& functions);
 	//! Closes the navlib instance

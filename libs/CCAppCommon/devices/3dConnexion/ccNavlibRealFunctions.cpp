@@ -34,10 +34,14 @@ namespace
 	**/
 	bool LibraryPresent()
 	{
-		// no error dialog box for a library that does not load
-		const UINT previousMode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
+		// no error dialog box for a library that does not load; the mode of this thread only, restored after the load
+		DWORD      previousMode = 0;
+		const BOOL modeSet      = SetThreadErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX, &previousMode);
 		const HMODULE library   = LoadLibraryW(L"TDxNavLib.dll");
-		SetErrorMode(previousMode);
+		if (modeSet)
+		{
+			SetThreadErrorMode(previousMode, nullptr);
+		}
 		if (!library)
 		{
 			return false;

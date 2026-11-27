@@ -377,6 +377,31 @@ class TestNavlibAdapter : public QObject
 		}
 	}
 
+	//! A known pose: the eye of a ccGLMatrixd (data()[12..14], the translation column) is m30, m31, m32 of the navlib matrix
+	void matrixEyeIsRowThree()
+	{
+		ccGLMatrixd pose; // identity rotation
+		pose.data()[12] = 7.0;
+		pose.data()[13] = -8.0;
+		pose.data()[14] = 9.5;
+
+		navlib::value_t wire;
+		ccNavlibFromCore(Value(pose), navlib::matrix_type, wire);
+		QCOMPARE(wire.matrix.m30, 7.0);
+		QCOMPARE(wire.matrix.m31, -8.0);
+		QCOMPARE(wire.matrix.m32, 9.5);
+		QCOMPARE(wire.matrix.m33, 1.0);
+		QCOMPARE(wire.matrix.m03, 0.0); // not the row-major place of the eye
+		QCOMPARE(wire.matrix.m00, 1.0);
+
+		Value back;
+		QVERIFY(ccNavlibToCore(wire, Property::ViewAffine, back));
+		const CCVector3d eye = std::get<ccGLMatrixd>(back).getTranslationAsVec3D();
+		QCOMPARE(eye.x, 7.0);
+		QCOMPARE(eye.y, -8.0);
+		QCOMPARE(eye.z, 9.5);
+	}
+
 	void twoTypePropertiesFollowGetType_data()
 	{
 		QTest::addColumn<Property>("property");
@@ -515,6 +540,30 @@ class TestNavlibAdapter : public QObject
 		s_fake.present = true;
 		QCOMPARE(port.create(QStringLiteral("CloudCompare3DAccel"), 3), 0L);
 		QCOMPARE(s_fake.createCalls, 1);
+	}
+
+	//! The two "no create" results differ, so a caller can tell a missing library from a refused open
+	void libraryMissingIsNotOpenRefused()
+	{
+		QCOMPARE(ccNavlibPort::LibraryMissing, -2L);
+		QVERIFY(ccNavlibPort::LibraryMissing != ccNavSessionCore::OpenRefused);
+		QVERIFY(ccNavlibPort::LibraryMissing != 0);
+	}
+
+	//! A create with no library closes the open instance first (no instance stays open after LibraryMissing)
+	void libraryMissingClosesTheOpenInstance()
+	{
+		ccNavlibPort port(FakeFunctions);
+		QCOMPARE(port.create(QStringLiteral("CloudCompare3DAccel"), 3), 0L);
+		QVERIFY(s_fake.closed.empty());
+
+		s_fake.present = false;
+		QCOMPARE(port.create(QStringLiteral("CloudCompare3DAccel"), 4), ccNavlibPort::LibraryMissing);
+		QCOMPARE(static_cast<int>(s_fake.closed.size()), 1);
+		QCOMPARE(s_fake.closed.front(), s_fake.handle);
+		QCOMPARE(s_fake.createCalls, 1);
+		QVERIFY(port.write(Property::Motion, Value(false)) != 0); // no instance
+		QVERIFY(s_fake.writes.empty());
 	}
 
 	void resultCodes()
