@@ -106,9 +106,9 @@ namespace cc3DMouseTest
 			connect(this, &FakeBackEnd::rawMotion, this, &FakeBackEnd::onRawMotion, Qt::QueuedConnection);
 		}
 
+		//! No close here: the deleter of cc3DMouseBackEndPtr closes (a derived destructor has no close duty)
 		~FakeBackEnd() override
 		{
-			close();
 			--m_record.live;
 		}
 
@@ -228,12 +228,12 @@ namespace cc3DMouseTest
 				return result;
 			}
 
-			auto backEnd = std::make_unique<FakeBackEnd>(m_record, kind, duringClose);
+			cc3DMouseBackEndPtr backEnd = cc3DMouseMakeBackEnd<FakeBackEnd>(m_record, kind, duringClose);
 			if (parentForNext)
 			{
 				backEnd->setParent(parentForNext);
 			}
-			lastOpened     = backEnd.get();
+			lastOpened     = static_cast<FakeBackEnd*>(backEnd.get());
 			result.backEnd = std::move(backEnd);
 			return result;
 		}

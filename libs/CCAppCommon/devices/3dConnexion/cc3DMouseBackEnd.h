@@ -25,6 +25,8 @@
 
 // System
 #include <memory>
+#include <type_traits>
+#include <utility>
 
 //! The interfaces of a 3D mouse back end and of its factory (no SDK, no GL)
 namespace cc3DMouse
@@ -37,10 +39,11 @@ namespace cc3DMouse
 	};
 } // namespace cc3DMouse
 
-//! One open back end. Its destructor closes it.
-/** The supervisor's slot is its only owner: the slot removes a QObject parent that the factory gave.
+//! One open back end
+/** It lives only in a cc3DMouseBackEndPtr, whose deleter closes it before the delete.
+    So a derived destructor has no close duty, and a back end that a factory builds and drops is closed too.
     Close runs one time by construction: close() is not virtual, and it calls doClose at most one time.
-    A derived destructor calls close() (a base destructor cannot call a virtual function of the derived part).
+    The supervisor's slot is its only owner: the slot removes a QObject parent that the factory gave.
 **/
 class cc3DMouseBackEnd : public QObject
 {
@@ -69,11 +72,35 @@ class cc3DMouseBackEnd : public QObject
 	bool m_closed = false;
 };
 
+//! The deleter of a back end: close() (the motion end, then the close; nothing for a closed one), then delete
+struct cc3DMouseBackEndCloser
+{
+	void operator()(cc3DMouseBackEnd* backEnd) const
+	{
+		if (backEnd)
+		{
+			backEnd->close();
+			delete backEnd;
+		}
+	}
+};
+
+//! The owner of a back end: its delete runs the close first
+using cc3DMouseBackEndPtr = std::unique_ptr<cc3DMouseBackEnd, cc3DMouseBackEndCloser>;
+
+//! Makes a back end of type T in a cc3DMouseBackEndPtr (the factory's way to build one)
+template <class T, class... Args>
+cc3DMouseBackEndPtr cc3DMouseMakeBackEnd(Args&&... args)
+{
+	static_assert(std::is_base_of_v<cc3DMouseBackEnd, T>, "T is a back end");
+	return cc3DMouseBackEndPtr(new T(std::forward<Args>(args)...));
+}
+
 //! The result of an open: an empty backEnd is a failed open (errorCode: the NlCreate result for Navlib)
 struct cc3DMouseOpenResult
 {
-	std::unique_ptr<cc3DMouseBackEnd> backEnd;
-	long                              errorCode = 0;
+	cc3DMouseBackEndPtr backEnd;
+	long                errorCode = 0;
 };
 
 //! Opens the back end that a selection names

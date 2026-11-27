@@ -41,8 +41,10 @@ class QTimer;
     - the slot is a private type that holds one back end or nothing, and gives no pointer out;
     - its only opening mutator, replace, is private, with runOnce as its only friend;
     - replace closes and deletes the held back end before it calls the factory;
-    - the slot is the only caller of the factory, and the only owner of what the factory gives;
-    - the destructor raises the run flag and empties the slot before any member dies.
+    - the slot is the only holder and caller of the factory (the stored config has none),
+      and the only owner of what the factory gives;
+    - no supervisor code can close the back end: the slot closes it in replace and in its own destructor;
+    - the destructor raises the run flag and deletes the slot before any other member dies.
     The reconcile code does not hold the presenter: a private dialog-request type owns it
     and shows the dialog only from a queued call, with no run and no navlib callback on the stack.
 **/
@@ -87,8 +89,10 @@ class cc3DMouseSupervisor : public QObject
 	//! The Direct HID dialog request (defined in the .cpp): the only holder of the presenter
 	class DialogRequest;
 
-	//! The config without the presenter (the dialog request holds it)
-	static Config WithoutPresenter(const Config& config);
+	//! The config without the presenter (the dialog request holds it) and without the factory (the slot holds it)
+	static Config Stored(const Config& config);
+	//! The kind of the open back end; None while the slot dies
+	cc3DMouse::BackEndKind slotKind() const;
 
 	//! Entry of start, "Enable", the radio items, the timer: merges the call, then drive
 	void reconcile(cc3DMouse::WarningCause cause);

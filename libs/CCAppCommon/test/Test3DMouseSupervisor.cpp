@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 // Test helpers
@@ -62,6 +63,10 @@ using cc3DMouseTest::WindowsNavlib;
 using cc3DMouseTest::WindowsOld3DxWare;
 
 Q_DECLARE_METATYPE(cc3DMouse::BackEndKind)
+
+// An open result closes what it deletes: a back end that the factory builds and then drops is never deleted unclosed
+static_assert(std::is_same_v<decltype(cc3DMouseOpenResult::backEnd), cc3DMouseBackEndPtr>, "the open result holds a closing pointer");
+static_assert(std::is_same_v<cc3DMouseBackEndPtr::deleter_type, cc3DMouseBackEndCloser>, "the closing pointer closes, then deletes");
 
 namespace
 {
@@ -804,8 +809,29 @@ class Test3DMouseSupervisor : public QObject
 			QCOMPARE(record.closes, 1);
 			QCOMPARE(record.motionEnds, 1);
 		}
-		// The destructor goes through close() too
 		QCOMPARE(record.closes, 1);
+	}
+
+	//! A back end that the factory builds and then drops is closed one time by the pointer's deleter
+	void discardedOpenResultClosesOnce()
+	{
+		FakeRecord record;
+		{
+			cc3DMouseOpenResult result;
+			result.backEnd = cc3DMouseMakeBackEnd<cc3DMouseTest::FakeBackEnd>(record, BackEndKind::Navlib);
+			static_cast<cc3DMouseTest::FakeBackEnd*>(result.backEnd.get())->beginMotion();
+			QCOMPARE(record.live, 1);
+		}
+		QCOMPARE(record.live, 0);
+		QCOMPARE(record.closes, 1);
+		QCOMPARE(record.motionEnds, 1);
+
+		// A closed back end is not closed again by the deleter
+		{
+			cc3DMouseBackEndPtr backEnd = cc3DMouseMakeBackEnd<cc3DMouseTest::FakeBackEnd>(record, BackEndKind::HID);
+			backEnd->close();
+		}
+		QCOMPARE(record.closes, 2);
 	}
 
 	//! A close that runs events during the supervisor's destruction opens nothing and touches no dead member
@@ -817,6 +843,7 @@ class Test3DMouseSupervisor : public QObject
 		rig.factory.duringClose         = [&rig, raw]()
 		{
 			rig.probe.state.runs = true; // the next run would want Navlib
+			QCOMPARE(raw->openKind(), BackEndKind::None);
 			raw->tick();
 			raw->settingAction(Setting::Driver)->trigger();
 			QCoreApplication::processEvents();

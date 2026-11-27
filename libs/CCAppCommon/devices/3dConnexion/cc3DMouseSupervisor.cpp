@@ -120,7 +120,7 @@ namespace
 
 //! One open back end, or nothing
 /** No member gives the held pointer: no code outside the slot can close, delete or keep the back end.
-    Only runOnce can open a back end (replace is private). empty() closes and opens nothing.
+    Only runOnce can open or close a back end (replace is private); the destructor of the slot closes the last one.
 **/
 class cc3DMouseSupervisor::Slot
 {
@@ -154,21 +154,17 @@ class cc3DMouseSupervisor::Slot
 		}
 	}
 
-	//! Takes the back end out of the slot, then closes and deletes it. Opens nothing.
-	void empty()
-	{
-		// Out of the slot first: a nested call during the close sees an empty slot
-		std::unique_ptr<cc3DMouseBackEnd> old = std::move(m_backEnd);
-		if (old)
-		{
-			old->close();
-			// Deleted now, not later: the input that it queued is dropped with it
-			old.reset();
-		}
-	}
-
   private:
 	friend void cc3DMouseSupervisor::runOnce(WarningCause cause);
+
+	//! Takes the back end out of the slot, then closes and deletes it (the deleter). Opens nothing.
+	void empty()
+	{
+		// Out of the slot first: a nested call during the close sees an empty slot.
+		// Deleted now, not later: the input that it queued is dropped with it.
+		cc3DMouseBackEndPtr old = std::move(m_backEnd);
+		old.reset();
+	}
 
 	//! Closes and deletes the held back end, then opens the back end of the selection
 	/** The slot is empty while the old back end closes and while the factory runs.
@@ -192,8 +188,8 @@ class cc3DMouseSupervisor::Slot
 		return m_backEnd ? 0 : result.errorCode;
 	}
 
-	cc3DMouseBackEndFactory* const    m_factory;
-	std::unique_ptr<cc3DMouseBackEnd> m_backEnd;
+	cc3DMouseBackEndFactory* const m_factory;
+	cc3DMouseBackEndPtr            m_backEnd;
 };
 
 // ---------------------------------------------------------------------------
@@ -282,16 +278,22 @@ class cc3DMouseSupervisor::DialogRequest
 // ---------------------------------------------------------------------------
 // Supervisor
 
-cc3DMouseSupervisor::Config cc3DMouseSupervisor::WithoutPresenter(const Config& config)
+cc3DMouseSupervisor::Config cc3DMouseSupervisor::Stored(const Config& config)
 {
 	Config copy    = config;
 	copy.presenter = {};
+	copy.factory   = nullptr;
 	return copy;
+}
+
+BackEndKind cc3DMouseSupervisor::slotKind() const
+{
+	return m_slot ? m_slot->kind() : BackEndKind::None;
 }
 
 cc3DMouseSupervisor::cc3DMouseSupervisor(const Config& config, QObject* parent)
     : QObject(parent)
-    , m_config(WithoutPresenter(config))
+    , m_config(Stored(config))
     , m_maxRetryRuns(std::max(1, config.timerPeriod_ms > 0 ? config.maxRetryDelay_ms / config.timerPeriod_ms : 1))
     , m_setting(cc3DMouse::ReadEffectiveSetting(*config.store, config.platform, config.build))
     , m_slot(std::make_unique<Slot>(config.factory))
@@ -304,7 +306,7 @@ cc3DMouseSupervisor::cc3DMouseSupervisor(const Config& config, QObject* parent)
 	    [this]()
 	    { return idle(); },
 	    [this]()
-	    { return m_last.warning() && m_slot->kind() != BackEndKind::None; });
+	    { return m_last.warning() && slotKind() != BackEndKind::None; });
 
 	m_timer = new QTimer(this);
 	m_timer->setInterval(m_config.timerPeriod_ms);
@@ -316,10 +318,10 @@ cc3DMouseSupervisor::cc3DMouseSupervisor(const Config& config, QObject* parent)
 cc3DMouseSupervisor::~cc3DMouseSupervisor()
 {
 	// From here no run starts: a call during the close below merges and returns, and the dialog waits.
-	// The slot is emptied before any member dies.
+	// The slot dies (and closes the back end) before any other member. During the close, m_slot is null.
 	m_running = true;
 	m_timer->stop();
-	m_slot->empty();
+	m_slot.reset();
 }
 
 void cc3DMouseSupervisor::setupMenu()
@@ -403,7 +405,7 @@ QAction* cc3DMouseSupervisor::statusAction() const
 
 BackEndKind cc3DMouseSupervisor::openKind() const
 {
-	return m_slot->kind();
+	return slotKind();
 }
 
 int cc3DMouseSupervisor::callbackDepth() const
