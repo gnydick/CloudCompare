@@ -484,6 +484,44 @@ class Test3DMouseSelection : public QObject
 		// Linux: the design knows no driver there (the warning form is always "nothing")
 		QVERIFY(cc3DMouse::DoubleInputDialogText(Platform::Linux).isEmpty());
 	}
+
+	//! macOS Auto: the client failed, HID opened, the helper runs. Select sets no warning flag there,
+	//! so the open writes today's helper line (spec, "macOS and Linux have no refusal, as before. Their warning stays")
+	void helperLineAfterFallback_data()
+	{
+		QTest::addColumn<Platform>("platform");
+		QTest::addColumn<BackEndKind>("wanted");
+		QTest::addColumn<BackEndKind>("opened");
+		QTest::addColumn<bool>("driverRuns");
+		QTest::addColumn<bool>("line");
+
+		QTest::newRow("mac fallback, helper runs") << Platform::MacOS << BackEndKind::MacDriverClientThenHID << BackEndKind::HID << true << true;
+		QTest::newRow("mac fallback, no helper") << Platform::MacOS << BackEndKind::MacDriverClientThenHID << BackEndKind::HID << false << false;
+		QTest::newRow("mac client opened") << Platform::MacOS << BackEndKind::MacDriverClientThenHID << BackEndKind::MacDriverClient << true << false;
+		QTest::newRow("mac nothing opened") << Platform::MacOS << BackEndKind::MacDriverClientThenHID << BackEndKind::None << true << false;
+		// Direct HID: the warning flag of Select gives the status line; no second line
+		QTest::newRow("mac direct HID") << Platform::MacOS << BackEndKind::HID << BackEndKind::HID << true << false;
+		QTest::newRow("windows HID") << Platform::Windows << BackEndKind::HID << BackEndKind::HID << true << false;
+		QTest::newRow("linux HID") << Platform::Linux << BackEndKind::HID << BackEndKind::HID << true << false;
+	}
+
+	void helperLineAfterFallback()
+	{
+		QFETCH(Platform, platform);
+		QFETCH(BackEndKind, wanted);
+		QFETCH(BackEndKind, opened);
+		QFETCH(bool, driverRuns);
+		QFETCH(bool, line);
+		QCOMPARE(cc3DMouse::HelperLineAfterFallback(platform, wanted, opened, driverRuns), line);
+	}
+
+	void helperLineText()
+	{
+		// today's line (Mouse3DInput_hid.cpp before #53 Task 10)
+		QCOMPARE(cc3DMouse::HelperRunsText(),
+		         QStringLiteral("3DConnexionHelper application is running and may intercept the device. "
+		                        "If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
+	}
 };
 
 QTEST_GUILESS_MAIN(Test3DMouseSelection)

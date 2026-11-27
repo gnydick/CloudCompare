@@ -26,26 +26,46 @@
 #include <QString>
 #include <QTest>
 
+// System
+#include <algorithm>
+#include <vector>
+
 class Test3DMouseDriverProbe : public QObject
 {
 	Q_OBJECT
 
+#ifdef Q_OS_WIN
+  private:
+	static quint64 OwnId()
+	{
+		return static_cast<quint64>(QCoreApplication::applicationPid());
+	}
+
+	static bool Contains(const std::vector<quint64>& ids, quint64 id)
+	{
+		return std::find(ids.begin(), ids.end(), id) != ids.end();
+	}
+#endif
+
   private Q_SLOTS:
 #ifdef Q_OS_WIN
+	//! A second running copy of the test can come first: the own process ID is among the matches
 	void findsOwnProcess()
 	{
 		const QString name = QFileInfo(QCoreApplication::applicationFilePath()).fileName();
+		const std::vector<quint64> ids = cc3DMouseFindProcesses(name);
+		QVERIFY2(Contains(ids, OwnId()), qPrintable(name));
+		// The probe form gives the first match
 		const cc3DMouse::DriverState state = cc3DMouseFindProcess(name);
-		QVERIFY2(state.runs, qPrintable(name));
-		QCOMPARE(state.processId, static_cast<quint64>(QCoreApplication::applicationPid()));
+		QVERIFY(state.runs);
+		QCOMPARE(state.processId, ids.front());
 	}
 
 	void findsOwnProcessInOtherLetterCase()
 	{
 		const QString name = QFileInfo(QCoreApplication::applicationFilePath()).fileName().toUpper();
-		const cc3DMouse::DriverState state = cc3DMouseFindProcess(name);
-		QVERIFY2(state.runs, qPrintable(name));
-		QCOMPARE(state.processId, static_cast<quint64>(QCoreApplication::applicationPid()));
+		QVERIFY2(Contains(cc3DMouseFindProcesses(name), OwnId()), qPrintable(name));
+		QVERIFY(cc3DMouseFindProcess(name).runs);
 	}
 
 	void unknownNameDoesNotRun()
@@ -53,6 +73,11 @@ class Test3DMouseDriverProbe : public QObject
 		const cc3DMouse::DriverState state = cc3DMouseFindProcess(QStringLiteral("cc-no-such-process-53.exe"));
 		QVERIFY(!state.runs);
 		QCOMPARE(state.processId, quint64(0));
+	}
+
+	void unknownNameHasNoMatch()
+	{
+		QVERIFY(cc3DMouseFindProcesses(QStringLiteral("cc-no-such-process-53.exe")).empty());
 	}
 #endif
 };

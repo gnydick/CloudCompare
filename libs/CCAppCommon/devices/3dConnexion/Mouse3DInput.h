@@ -319,11 +319,6 @@ class CCAPPCOMMON_LIB_API Mouse3DInput : public QObject
 	 **/
 	virtual void on3DMouseCMDKeyUp(int virtualCMDCode);
 
-	//! The opens of connect (each one returns false in a build that lacks its back end)
-	bool openHID(const cc3DMouse::HIDPermit* permit);
-	bool openMacDriverClient(const QString& appName);
-	bool openOld3DxWare(QWidget* mainWidget, const QString& appName);
-
 	//! 3DxWare handle
 	void* m_siHandle;
 
@@ -333,4 +328,12 @@ class CCAPPCOMMON_LIB_API Mouse3DInput : public QObject
 	//! Client of the 3Dconnexion driver (macOS only, used instead of hidapi when the driver runs)
 	MacDriverClient* m_macDriverClient = nullptr;
 #endif
+
+  private:
+	//! The opens of connect (each one returns false in a build that lacks its back end)
+	/** Private: only connect calls them, after it has closed the open back end.
+	**/
+	bool openHID(const cc3DMouse::HIDPermit* permit);
+	bool openMacDriverClient(const QString& appName);
+	bool openOld3DxWare(QWidget* mainWidget, const QString& appName);
 };

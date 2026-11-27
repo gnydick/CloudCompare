@@ -161,4 +161,14 @@ namespace cc3DMouse
 
 	//! The text of the Direct HID dialog. Linux: empty (no dialog)
 	QString DoubleInputDialogText(Platform platform);
+
+	//! True only for the macOS Auto fallback: the client failed, HID opened, and the helper runs
+	/** Select sets no warning flag for MacDriverClientThenHID, so the status line does not warn there:
+	    the open writes HelperRunsText as its one warning line (spec, "Their warning stays").
+	    Each other case: the status line is the only warning, or there is none.
+	**/
+	bool HelperLineAfterFallback(Platform platform, BackEndKind wanted, BackEndKind opened, bool driverRuns);
+
+	//! The macOS helper line (today's text)
+	QString HelperRunsText();
 } // namespace cc3DMouse

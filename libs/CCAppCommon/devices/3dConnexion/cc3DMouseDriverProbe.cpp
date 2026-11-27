@@ -59,12 +59,13 @@ namespace
 	};
 } // namespace
 
-cc3DMouse::DriverState cc3DMouseFindProcess(const QString& executableName)
+std::vector<quint64> cc3DMouseFindProcesses(const QString& executableName)
 {
-	SnapshotHandle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
+	std::vector<quint64> ids;
+	SnapshotHandle       snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0));
 	if (snapshot.get() == INVALID_HANDLE_VALUE)
 	{
-		return {};
+		return ids;
 	}
 
 	PROCESSENTRY32W entry{};
@@ -73,13 +74,23 @@ cc3DMouse::DriverState cc3DMouseFindProcess(const QString& executableName)
 	{
 		if (QString::fromWCharArray(entry.szExeFile).compare(executableName, Qt::CaseInsensitive) == 0)
 		{
-			cc3DMouse::DriverState state;
-			state.runs      = true;
-			state.processId = static_cast<quint64>(entry.th32ProcessID);
-			return state;
+			ids.push_back(static_cast<quint64>(entry.th32ProcessID));
 		}
 	}
-	return {};
+	return ids;
+}
+
+cc3DMouse::DriverState cc3DMouseFindProcess(const QString& executableName)
+{
+	const std::vector<quint64> ids = cc3DMouseFindProcesses(executableName);
+	if (ids.empty())
+	{
+		return {};
+	}
+	cc3DMouse::DriverState state;
+	state.runs      = true;
+	state.processId = ids.front();
+	return state;
 }
 #endif
 

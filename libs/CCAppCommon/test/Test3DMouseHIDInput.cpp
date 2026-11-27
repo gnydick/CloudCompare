@@ -37,7 +37,7 @@ class Test3DMouseHIDInput : public QObject
 	Q_OBJECT
 
   private:
-	//! The six counts of the wrapper's signals
+	//! The counts of the four signals that the worker sends on (the two CMD signals come only from old 3DxWare)
 	struct Counts
 	{
 		int moves    = 0;

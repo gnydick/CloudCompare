@@ -252,4 +252,15 @@ namespace cc3DMouse
 	{
 		return DialogSentences(platform).join(' ');
 	}
+
+	bool HelperLineAfterFallback(Platform platform, BackEndKind wanted, BackEndKind opened, bool driverRuns)
+	{
+		return platform == Platform::MacOS && wanted == BackEndKind::MacDriverClientThenHID && opened == BackEndKind::HID && driverRuns;
+	}
+
+	QString HelperRunsText()
+	{
+		return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "3DConnexionHelper application is running and may intercept the device. "
+		                                         "If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
+	}
 } // namespace cc3DMouse

@@ -22,9 +22,7 @@
 // Local
 #include "Mouse3DInput.h"
 #include "Mouse3DInput_hid.h"
-
-// qCC_db
-#include <ccLog.h>
+#include "cc3DMouseLog.h"
 
 // System
 #include <algorithm>
@@ -187,7 +185,7 @@ bool MacDriverClient::registerWithDriver(const QString& appName)
 		s_client = this;
 	}
 
-	ccLog::Print("[3D Mouse] Using the 3Dconnexion driver");
+	cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QStringLiteral("Using the 3Dconnexion driver"));
 	return true;
 }
 

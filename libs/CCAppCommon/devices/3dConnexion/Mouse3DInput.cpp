@@ -22,6 +22,7 @@
 #include "Mouse3DInput.h"
 
 // Local
+#include "cc3DMouseDriverProbe.h"
 #include "cc3DMouseLog.h"
 #include "cc3DMouseViewHelpers.h"
 #ifdef CC_3DMOUSE_HID
@@ -140,7 +141,22 @@ bool Mouse3DInput::connect(QWidget* mainWidget, const QString& appName, const cc
 		return openMacDriverClient(appName);
 	case cc3DMouse::BackEndKind::MacDriverClientThenHID:
 		// The client is deleted when its registration fails, before HID opens: one back end stays open
-		return openMacDriverClient(appName) || openHID(selection.permit());
+		if (openMacDriverClient(appName))
+		{
+			return true;
+		}
+		if (!openHID(selection.permit()))
+		{
+			return false;
+		}
+#ifdef CC_MAC_OS
+		// Select sets no warning flag here, so the status line does not warn: today's helper line is the one line
+		if (cc3DMouse::HelperLineAfterFallback(cc3DMouse::Platform::MacOS, selection.kind(), openKind(), cc3DMouseDriverProbe().runs))
+		{
+			cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + cc3DMouse::HelperRunsText());
+		}
+#endif
+		return true;
 	case cc3DMouse::BackEndKind::Old3DxWare:
 		return openOld3DxWare(mainWidget, appName);
 	}

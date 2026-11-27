@@ -225,8 +225,9 @@ HIDWorker::~HIDWorker()
 bool HIDWorker::openDevice(const cc3DMouse::HIDPermit* permit)
 {
 #ifdef CC_WINDOWS
-	// The HID open rule: with the 3Dconnexion driver running, only a permit of the selection opens the device
-	if (!cc3DMouse::HIDOpenAllowed(cc3DMouse::Platform::Windows, cc3DMouseDriverProbe().runs, permit))
+	// The HID open rule: with the 3Dconnexion driver running, only a permit of the selection opens the device.
+	// A permit opens whatever the driver state: the probe runs only without one.
+	if (permit == nullptr && !cc3DMouse::HIDOpenAllowed(cc3DMouse::Platform::Windows, cc3DMouseDriverProbe().runs, permit))
 	{
 		cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QStringLiteral("HID open refused: the 3Dconnexion driver runs"));
 		return false;

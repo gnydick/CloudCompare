@@ -1,8 +1,9 @@
-# Fails when a 3D mouse source breaks one of two rules (ticket #53):
+# Fails when a 3D mouse source breaks one of three rules (ticket #53):
 # - a core file (cc3DMouse* or ccNav*, not ccNavlib*) has an #include line that names
 #   navlib, siapp, si.h or SpaceMouse: only the ccNavlib* adapter files include SDK headers;
 # - a file of the folder has the text ccLog::Error: 3D mouse code logs through cc3DMouseLog
-#   (print and warning levels only).
+#   (print and warning levels only);
+# - a file other than cc3DMouseLog.cpp calls ccLog outside a comment line: the log helper is the only route.
 # Run: cmake -DSOURCE_DIR=<path to devices/3dConnexion> -P Check3DMouseSources.cmake
 
 if( NOT DEFINED SOURCE_DIR )
@@ -25,6 +26,16 @@ foreach( SOURCE_FILE ${SOURCE_FILES} )
 		foreach( LINE IN LISTS FILE_LINES )
 			if( LINE MATCHES "^[ \t]*#[ \t]*include" AND LINE MATCHES "(navlib|siapp|[</\"]si\\.h|SpaceMouse)" )
 				message( SEND_ERROR "${FILE_NAME} includes an SDK header outside the ccNavlib* files: ${LINE}" )
+				set( FAILED TRUE )
+			endif()
+		endforeach()
+	endif()
+
+	# Rule 3: no ccLog call outside the log helper (a line that starts with // is a comment)
+	if( NOT FILE_NAME STREQUAL "cc3DMouseLog.cpp" )
+		foreach( LINE IN LISTS FILE_LINES )
+			if( LINE MATCHES "ccLog::" AND NOT LINE MATCHES "^[ \t]*//" )
+				message( SEND_ERROR "${FILE_NAME} calls ccLog outside cc3DMouseLog.cpp: ${LINE}" )
 				set( FAILED TRUE )
 			endif()
 		endforeach()
