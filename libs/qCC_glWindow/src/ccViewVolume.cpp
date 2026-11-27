@@ -81,18 +81,28 @@ bool ccViewVolume::FromProjection(const ccGLMatrixd& projection, bool perspectiv
 		}
 	}
 
+	// a depth range that no view gives: ccGL::Ortho returns the identity for a width or height of 0 (zFar < zNear)
+	if (!(v.zFar > v.zNear) || (perspective && !(v.zNear > 0.0)))
+	{
+		return false;
+	}
+
 	out = v;
 	return true;
 }
 
 double ccViewVolume::verticalFov_rad() const
 {
+	if (!perspective)
+	{
+		return NaN;
+	}
 	return 2.0 * std::atan((top - bottom) / (2.0 * zNear));
 }
 
 double ccViewVolume::FovDegFromVertical(double verticalFov_rad, double heightOverWidth, double scaleY)
 {
-	if (!std::isfinite(verticalFov_rad) || !std::isfinite(heightOverWidth) || !std::isfinite(scaleY) || heightOverWidth == 0.0)
+	if (!std::isfinite(verticalFov_rad) || !std::isfinite(heightOverWidth) || !std::isfinite(scaleY) || heightOverWidth == 0.0 || scaleY == 0.0)
 	{
 		return NaN;
 	}
@@ -104,7 +114,7 @@ double ccViewVolume::FovDegFromVertical(double verticalFov_rad, double heightOve
 double ccViewVolume::FocalFromOrthoHalfWidth(double halfWidth, double fov_deg, double scaleX)
 {
 	const double tanHalfFov = std::tan(CCCoreLib::DegreesToRadians(fov_deg / 2.0));
-	if (!std::isfinite(halfWidth) || !std::isfinite(scaleX) || !std::isfinite(tanHalfFov) || tanHalfFov == 0.0)
+	if (!std::isfinite(halfWidth) || !std::isfinite(scaleX) || !std::isfinite(tanHalfFov) || tanHalfFov == 0.0 || scaleX == 0.0)
 	{
 		return NaN;
 	}

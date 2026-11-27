@@ -180,8 +180,67 @@ class TestViewVolume : public QObject
 		QVERIFY(std::isnan(ccViewVolume::FocalFromOrthoHalfWidth(1.0, 0.0, 1.0)));
 		QVERIFY(std::isnan(ccViewVolume::OrthoHalfWidthFromFocal(1.0, 30.0, 0.0)));
 		QVERIFY(std::isnan(ccViewVolume::FovDegFromVertical(0.5, 0.0, 1.0)));
+		// a scale of 0 is refused by each conversion
+		QVERIFY(std::isnan(ccViewVolume::FocalFromOrthoHalfWidth(1.0, 30.0, 0.0)));
+		QVERIFY(std::isnan(ccViewVolume::FovDegFromVertical(0.5, 0.75, 0.0)));
 		// positive control
 		QVERIFY(std::isfinite(ccViewVolume::FocalFromOrthoHalfWidth(1.0, 30.0, 1.0)));
+		QVERIFY(std::isfinite(ccViewVolume::FovDegFromVertical(0.5, 0.75, 1.0)));
+	}
+
+	void perspectiveNearNotPositiveIsRefused()
+	{
+		ccViewVolume v;
+
+		// m[14] = 0 gives zNear = zFar = 0: every other value is finite
+		ccGLMatrixd nearZero = ccGL::Frustum(-2, 2, -1, 1, 0.5, 100);
+		nearZero.data()[14]  = 0.0;
+		QVERIFY(!ccViewVolume::FromProjection(nearZero, true, 1.0, 1.0, v));
+
+		// zFar <= zNear
+		QVERIFY(!ccViewVolume::FromProjection(ccGL::Frustum(-2, 2, -1, 1, 100, 0.5), true, 1.0, 1.0, v));
+	}
+
+	void zeroHeightViewIsRefused()
+	{
+		// the paint path with glHeight() = 0: ar = 0, so yMax = 0 (ccGLWindowInterface::computeProjectionMatrix)
+		const double zNear = 0.5;
+		const double zFar  = 100;
+		const double xMax  = zNear * std::tan(DegToRad(15));
+		const double yMax  = xMax * 0.0;
+
+		// the values of ccGL::Frustum(-xMax, xMax, -yMax, yMax, zNear, zFar), written out: ccGL::Frustum asserts bottom != top
+		const double dY = 2 * yMax;
+		ccGLMatrixd  persp;
+		persp.toZero();
+		double* m = persp.data();
+		m[0]      = (2 * zNear) / (2 * xMax);
+		m[5]      = (2 * zNear) / dY; // infinite
+		m[9]      = 0.0 / dY;         // NaN
+		m[10]     = -(zFar + zNear) / (zFar - zNear);
+		m[11]     = -1.0;
+		m[14]     = (-2 * zFar * zNear) / (zFar - zNear);
+		QVERIFY(std::isinf(m[5]));
+
+		ccViewVolume v;
+		QVERIFY(!ccViewVolume::FromProjection(persp, true, 1.0, 1.0, v));
+
+		// orthographic: ccGL::Ortho gives the identity for a height of 0
+		const double focal = 12.5;
+		const double oxMax = focal * std::tan(DegToRad(15));
+		QVERIFY(!ccViewVolume::FromProjection(ccGL::Ortho(-oxMax, oxMax, -oxMax * 0.0, oxMax * 0.0, 1, 50), false, 1.0, 1.0, v));
+	}
+
+	void orthoVolumeHasNoVerticalFov()
+	{
+		ccViewVolume v;
+		QVERIFY(ccViewVolume::FromProjection(ccGL::Ortho(-3, 3, -2, 2, 1, 50), false, 1.0, 1.0, v));
+		QVERIFY(std::isnan(v.verticalFov_rad()));
+
+		// positive control: a perspective volume has one
+		ccViewVolume p;
+		QVERIFY(ccViewVolume::FromProjection(ccGL::Frustum(-2, 2, -1, 1, 0.5, 100), true, 1.0, 1.0, p));
+		QVERIFY(std::isfinite(p.verticalFov_rad()));
 	}
 };
 
