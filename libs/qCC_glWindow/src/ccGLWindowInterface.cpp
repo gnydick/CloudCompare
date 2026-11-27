@@ -879,6 +879,9 @@ bool ccGLWindowInterface::initialize()
 
 void ccGLWindowInterface::uninitializeGL()
 {
+	// no depth buffer can be read after this call
+	invalidatePaintedCamera();
+
 	if (!m_initialized)
 	{
 		return;
@@ -1834,6 +1837,11 @@ void ccGLWindowInterface::getGLCameraParameters(ccGLCameraParameters& params)
 	// get/compute the projection matrix
 	params.projectionMat = getProjectionMatrix();
 
+	getGLCameraScalars(params);
+}
+
+void ccGLWindowInterface::getGLCameraScalars(ccGLCameraParameters& params) const
+{
 	// viewport
 	params.viewport[0] = m_glViewport.x();
 	params.viewport[1] = m_glViewport.y();
@@ -2338,6 +2346,7 @@ void ccGLWindowInterface::startOpenGLPicking(const PickingParameters& params)
 	// we have to clear the display to be sure there's no color
 	glFunc->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 	glFunc->glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+	onDepthCleared();
 
 	// get context
 	CC_DRAW_CONTEXT CONTEXT;
@@ -4545,25 +4554,39 @@ GLfloat ccGLWindowInterface::getNearestGLDepth(int x, int y, int halfSize, const
 
 void ccGLWindowInterface::recordPaintedCamera(const ccGLMatrixd& modelViewMat, const ccGLMatrixd& projectionMat)
 {
-	// hitTestPaintedFrame reads the main FBO, or the default buffer when there is no main FBO (DepthSourceBinding).
-	// A pass that draws to another buffer (screen capture) changes no depth of that buffer: its record stays.
-	if (m_activeFbo != m_fbo)
+	// hitTestPaintedFrame reads the main FBO only. With no main FBO there is no record:
+	// the default buffer loses its depths in the same paint (the trihedron clears them).
+	// A pass that draws to another buffer (screen capture to its own FBO) changes no depth of the main FBO: its record stays.
+	if (!drawsToHitBuffer())
 	{
 		return;
 	}
 
-	// cost per 3D pass: a fixed number of values (two 4x4 matrices and some scalars); nothing per entity
-	getGLCameraParameters(m_paintedCamera.camera);
-	// the matrices that this pass gave to OpenGL (in stereo mode, the projection is the one of one eye)
+	// cost per 3D pass: a fixed number of values (two 4x4 matrices and some scalars); no GL call, nothing per entity
+	// the matrices are the ones that this pass gave to OpenGL (in stereo mode, the projection is the one of one eye)
 	m_paintedCamera.camera.modelViewMat  = modelViewMat;
 	m_paintedCamera.camera.projectionMat = projectionMat;
-	m_paintedCamera.stereo               = m_stereoModeEnabled;
-	m_paintedCamera.valid                = true;
+	getGLCameraScalars(m_paintedCamera.camera);
+	m_paintedCamera.stereo = m_stereoModeEnabled;
+	m_paintedCamera.valid  = true;
+}
+
+bool ccGLWindowInterface::drawsToHitBuffer() const
+{
+	return m_fbo && m_activeFbo == m_fbo;
 }
 
 void ccGLWindowInterface::invalidatePaintedCamera()
 {
 	m_paintedCamera = PaintedCamera();
+}
+
+void ccGLWindowInterface::onDepthCleared()
+{
+	if (drawsToHitBuffer())
+	{
+		invalidatePaintedCamera();
+	}
 }
 
 bool ccGLWindowInterface::getViewVolume(ccViewVolume& volume)
@@ -4581,13 +4604,20 @@ bool ccGLWindowInterface::getViewVolume(ccViewVolume& volume)
 
 bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit)
 {
-	if (!m_paintedCamera.valid || m_paintedCamera.stereo)
+	// GL work and the members of the view stay on the thread of the view: this test comes first
+	if (QThread::currentThread() != asQObject()->thread())
 	{
 		return false;
 	}
 
-	// GL work stays on the thread of the view
-	if (QThread::currentThread() != asQObject()->thread())
+	// stereo: the view now, and the painted frame (the two can differ before the next paint)
+	if (m_stereoModeEnabled || !m_paintedCamera.valid || m_paintedCamera.stereo)
+	{
+		return false;
+	}
+
+	// the depths of the record are in the main FBO
+	if (!m_fbo)
 	{
 		return false;
 	}
@@ -4600,10 +4630,20 @@ bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CC
 
 	const ccGLCameraParameters& camera = m_paintedCamera.camera;
 
-	CCVector2i pixel;
-	if (!ccPaintedFrameHit::RayToPixel(camera, origin, direction, pixel))
+	// RayToPixel gives a pixel relative to the viewport origin: it gets a camera with the origin (0, 0),
+	// and the origin of the painted viewport is added for the read and the unprojection (which are absolute)
+	const QRect viewport(camera.viewport[0], camera.viewport[1], camera.viewport[2], camera.viewport[3]);
+	CCVector2i  pixel;
 	{
-		return false;
+		ccGLCameraParameters atOrigin = camera;
+		atOrigin.viewport[0]          = 0;
+		atOrigin.viewport[1]          = 0;
+		if (!ccPaintedFrameHit::RayToPixel(atOrigin, origin, direction, pixel))
+		{
+			return false;
+		}
+		pixel.x += viewport.x();
+		pixel.y += viewport.y();
 	}
 
 	// view volume of the painted camera (not of the live one)
@@ -4617,8 +4657,7 @@ bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CC
 		return false;
 	}
 
-	const int   halfSize = ccPaintedFrameHit::WindowHalfSize(aperture, volume.right - volume.left, camera.viewport[2]);
-	const QRect viewport(camera.viewport[0], camera.viewport[1], camera.viewport[2], camera.viewport[3]);
+	const int halfSize = ccPaintedFrameHit::WindowHalfSize(aperture, volume.right - volume.left, viewport.width());
 
 	const GLfloat depth = getNearestGLDepth(pixel.x, pixel.y, halfSize, viewport);
 	if (!(depth < INVALID_DEPTH))
@@ -4667,13 +4706,17 @@ bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CC
 
 bool ccGLWindowInterface::getCursorPosOnNearPlane(CCVector3d& P)
 {
+	return getNearPlanePos(doMapFromGlobal(QCursor::pos()), P);
+}
+
+bool ccGLWindowInterface::getNearPlanePos(const QPoint& localPos, CCVector3d& P)
+{
 	if (glWidth() <= 0 || glHeight() <= 0)
 	{
 		return false;
 	}
 
-	const QPoint     localPos = doMapFromGlobal(QCursor::pos());
-	const CCVector2i pixel    = ccPaintedFrameHit::CursorToGLPixel(localPos, getDevicePixelRatio(), glHeight());
+	const CCVector2i pixel = ccPaintedFrameHit::CursorToGLPixel(localPos, getDevicePixelRatio(), glHeight());
 	if (pixel.x < 0 || pixel.y < 0 || pixel.x >= glWidth() || pixel.y >= glHeight())
 	{
 		return false;
@@ -4728,6 +4771,8 @@ void ccGLWindowInterface::drawCross()
 	// force line width
 	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the cross is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 	if (getDisplayParameters().displayCrossOnTop)
 	{
 		// display the cross on top of the entities
@@ -4768,6 +4813,9 @@ void ccGLWindowInterface::drawTrihedron()
 
 	float trihedronCenterX = halfW - trihedronLength - 10.0f * m_captureMode.zoomFactor;
 	float trihedronCenterY = halfH - trihedronLength - 5.0f * m_captureMode.zoomFactor;
+
+	// the GL list of the trihedron clears the depths of the bound buffer
+	onDepthCleared();
 
 	glFunc->glMatrixMode(GL_MODELVIEW);
 	glFunc->glPushMatrix();
@@ -6315,6 +6363,10 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 		if (clearMask != GL_NONE)
 		{
 			glFunc->glClear(clearMask);
+			if (clearMask & GL_DEPTH_BUFFER_BIT)
+			{
+				onDepthCleared();
+			}
 		}
 	}
 
@@ -6850,6 +6902,11 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 	if (m_fbo != fbo)
 	{
 		delete fbo;
+	}
+	else
+	{
+		// the capture drew to the main FBO: its depths are not the ones of a paint of the view any more
+		invalidatePaintedCamera();
 	}
 	fbo = nullptr;
 
@@ -7886,7 +7943,11 @@ void ccGLWindowInterface::drawPivot()
 	const double scale = symbolRadius * computeActualPixelSize();
 	glFunc->glScaled(scale, scale, scale);
 
+	// the pivot symbol is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glPushAttrib(GL_DEPTH_BUFFER_BIT);
+	glFunc->glDepthMask(GL_FALSE);
 	glFunc->glCallList(m_pivotGLList);
+	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT
 
 	glFunc->glPopMatrix();
 }

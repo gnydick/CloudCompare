@@ -14,6 +14,7 @@
 // ##########################################################################
 
 // qCC_glWindow
+#include <ccGLWindow.h>
 #include <ccGLWindowInterface.h>
 #include <ccGLWindowSignalEmitter.h>
 #include <ccPaintedFrameHit.h>
@@ -32,8 +33,10 @@
 #include <QOpenGLFunctions>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QThread>
 #include <QWidget>
 
 // System
@@ -60,18 +63,74 @@ namespace
 		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
 	}
 
+	//! The view of the tests: a ccGLWindow, plus access to protected states that no public function gives
+	/** It is built as ccGLWindow::Create builds its window (same surface format).
+	**/
+	class TestWindow : public ccGLWindow
+	{
+	  public:
+		explicit TestWindow(QSurfaceFormat* format)
+		    : ccGLWindow(format, nullptr, true)
+		{
+		}
+
+		static TestWindow* Create()
+		{
+			QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+			format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+			format.setStereo(false);
+			return new TestWindow(&format);
+		}
+
+		bool hasMainFBO() const
+		{
+			return m_fbo != nullptr;
+		}
+
+		//! The view then paints to the default buffer
+		void removeMainFBO()
+		{
+			m_alwaysUseFBO = false;
+			removeFBO();
+		}
+
+		bool restoreMainFBO()
+		{
+			m_alwaysUseFBO = true;
+			return initFBO(QOpenGLWidget::width(), QOpenGLWidget::height());
+		}
+
+		//! What the resize of the widget calls (with no paint after it)
+		void resizeGLOnly(int w, int h)
+		{
+			onResizeGL(w, h);
+		}
+
+		//! A GL viewport of any size (0 too), with no change of the widget
+		void setViewportOnly(int w, int h)
+		{
+			setGLViewport(0, 0, w, h);
+		}
+
+		void releaseGL()
+		{
+			uninitializeGL();
+		}
+	};
+
 	//! One 3D view that paints a plane of size 10 at z = 0, with the camera on +Z
 	/** The widget has the attribute Qt::WA_DontShowOnScreen: no window comes on the screen.
 	**/
 	class View
 	{
 	  public:
-		ccGLWindowInterface* win    = nullptr;
-		QWidget*             widget = nullptr;
+		TestWindow* win    = nullptr;
+		QWidget*    widget = nullptr;
 
 		View()
 		{
-			ccGLWindowInterface::Create(win, widget, false, true);
+			win    = TestWindow::Create();
+			widget = win;
 			widget->setAttribute(Qt::WA_DontShowOnScreen, true);
 			widget->resize(320, 240);
 
@@ -106,13 +165,13 @@ namespace
 		//! Sets the camera on +Z at a lateral position. It paints nothing.
 		/** setViewportParameters writes no setting (setPerspectiveState does).
 		**/
-		void setCamera(bool perspective, double x = 0.0)
+		void setCamera(bool perspective, double x = 0.0, double pivotZ = 0.0)
 		{
 			ccViewportParameters params = win->getViewportParameters();
 			params.perspectiveView      = perspective;
 			params.objectCenteredView   = true;
 			params.viewMat.toIdentity();
-			params.setPivotPoint(CCVector3d(x, 0, 0), false);
+			params.setPivotPoint(CCVector3d(x, 0, pivotZ), false);
 			params.setCameraCenter(CCVector3d(x, 0, CameraDistance), true);
 			win->setViewportParameters(params);
 		}
@@ -125,6 +184,10 @@ namespace
 			if (win->stereoModeIsEnabled())
 			{
 				win->disableStereoMode();
+			}
+			if (widget->isVisible() && !win->hasMainFBO() && !win->restoreMainFBO())
+			{
+				return false;
 			}
 			widget->resize(320, 240);
 			widget->move(0, 0);
@@ -151,6 +214,38 @@ namespace
 			return QTest::qWaitFor([this, count]()
 			                       { return m_spy->count() > count; },
 			                       10000);
+		}
+
+		//! Takes the plane out of the scene (the scene is then empty), or puts it back
+		void setPlaneInScene(bool state)
+		{
+			if (state)
+			{
+				win->addToOwnDB(m_plane.get());
+			}
+			else
+			{
+				win->removeFromOwnDB(m_plane.get());
+			}
+		}
+
+		//! Moves the plane to a scene tree, as the application has one (the view draws the pivot symbol only then), or back
+		/** setSceneDB changes the camera: set the camera after this call.
+		**/
+		void setPlaneInSceneTree(bool state)
+		{
+			if (state)
+			{
+				win->removeFromOwnDB(m_plane.get());
+				m_sceneRoot.addChild(m_plane.get(), ccHObject::DP_NONE);
+				win->setSceneDB(&m_sceneRoot);
+			}
+			else
+			{
+				win->setSceneDB(nullptr);
+				m_sceneRoot.removeChild(m_plane.get());
+				win->addToOwnDB(m_plane.get());
+			}
 		}
 
 		//! Ray of the live camera to a world point
@@ -191,6 +286,7 @@ namespace
 		}
 
 	  private:
+		ccHObject                   m_sceneRoot;
 		std::unique_ptr<ccPlane>    m_plane;
 		std::unique_ptr<QSignalSpy> m_spy;
 	};
@@ -408,6 +504,192 @@ class TestWindowHit : public QObject
 		QVERIFY(!view.hitTo(CCVector3d(8, 0, 0), hit));
 	}
 
+	//! The center cross of the orthographic view is not a hit
+	void noDataBesideThePlaneAtViewCenter_data()
+	{
+		AddProjectionRows();
+	}
+
+	void noDataBesideThePlaneAtViewCenter()
+	{
+		QFETCH(bool, perspective);
+		SHOW_VIEW(view, perspective);
+
+		// the view center is beside the plane
+		view.setCamera(perspective, 8.0);
+		QVERIFY(view.paint());
+
+		CCVector3d hit(1, 2, 3);
+		QVERIFY(!view.hitTo(CCVector3d(8, 0, 0), hit));
+		QCOMPARE(hit.x, 1.0);
+		// positive control: this frame has data on the plane
+		QVERIFY(view.hitTo(CCVector3d(4, 0, 0), hit));
+		QVERIFY(std::abs(hit.z) < 1e-3);
+	}
+
+	void noDataInEmptyScene_data()
+	{
+		AddProjectionRows();
+	}
+
+	void noDataInEmptyScene()
+	{
+		QFETCH(bool, perspective);
+		SHOW_VIEW(view, perspective);
+
+		view.setPlaneInScene(false);
+		const bool painted = view.paint();
+		CCVector3d hit(1, 2, 3);
+		const bool data = view.hitTo(CCVector3d(0, 0, 0), hit);
+		view.setPlaneInScene(true);
+
+		QVERIFY(painted);
+		QVERIFY(!data);
+		QCOMPARE(hit.x, 1.0);
+
+		// positive control: with the plane again, the same ray has data
+		QVERIFY(view.paint());
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+	}
+
+	//! A ray through the pivot symbol hits the scene behind the symbol
+	void pivotSymbolIsNotAHit_data()
+	{
+		AddProjectionRows();
+	}
+
+	void pivotSymbolIsNotAHit()
+	{
+		QFETCH(bool, perspective);
+		SHOW_VIEW(view, perspective);
+
+		const ccGLWindowInterface::PivotVisibility visibility = view.win->getPivotVisibility();
+		view.setPlaneInSceneTree(true);
+		view.win->setPivotVisibility(ccGLWindowInterface::PIVOT_ALWAYS_SHOW);
+		// the pivot is 5 units in front of the plane, on the ray
+		view.setCamera(perspective, 0.0, 5.0);
+		const bool painted = view.paint();
+		CCVector3d hit(1, 2, 3);
+		const bool data = view.hitTo(CCVector3d(0, 0, 0), hit);
+		view.win->setPivotVisibility(visibility);
+		view.setPlaneInSceneTree(false);
+
+		QVERIFY(painted);
+		QVERIFY(data);
+		QVERIFY2(std::abs(hit.z) < 1e-3, qPrintable(QString("z = %1").arg(hit.z, 0, 'g', 10)));
+	}
+
+	void noDataAfterCaptureAtZoom1()
+	{
+		SHOW_VIEW(view, true);
+		QVERIFY(view.win->hasMainFBO());
+		CCVector3d hit;
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+
+		// a capture at zoom 1 draws to the main FBO of the view, with the overlay items
+		const QImage image = view.win->renderToImage(1.0f, false, true, true);
+		QVERIFY(!image.isNull());
+		QVERIFY(!view.win->paintedCamera().valid);
+		QVERIFY(!view.hitTo(CCVector3d(0, 0, 0), hit));
+
+		QVERIFY(view.paint());
+		QVERIFY(view.win->paintedCamera().valid);
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+	}
+
+	//! No main FBO: no record and no data. A change of the main FBO clears the record.
+	void noDataWithoutMainFBO()
+	{
+		SHOW_VIEW(view, true);
+		QVERIFY(view.win->hasMainFBO());
+		QVERIFY(view.win->paintedCamera().valid);
+
+		view.win->removeMainFBO();
+		QVERIFY(!view.win->hasMainFBO());
+		QVERIFY(!view.win->paintedCamera().valid);
+
+		// a paint with no main FBO writes no record
+		const bool painted = view.paint();
+		const bool valid   = view.win->paintedCamera().valid;
+		CCVector3d hit(1, 2, 3);
+		const bool data = view.hitTo(CCVector3d(0, 0, 0), hit);
+
+		// a new main FBO: no record before the next paint
+		const bool restored      = view.win->restoreMainFBO();
+		const bool validRestored = view.win->paintedCamera().valid;
+
+		QVERIFY(painted);
+		QVERIFY(!valid);
+		QVERIFY(!data);
+		QVERIFY(restored);
+		QVERIFY(view.win->hasMainFBO());
+		QVERIFY(!validRestored);
+
+		QVERIFY(view.paint());
+		QVERIFY(view.win->paintedCamera().valid);
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+		QVERIFY(std::abs(hit.z) < 1e-3);
+	}
+
+	//! The resize function clears the record (the resize event of the widget paints at once, so the test calls the function)
+	void recordClearedByResize()
+	{
+		SHOW_VIEW(view, true);
+		QVERIFY(view.win->paintedCamera().valid);
+
+		view.win->resizeGLOnly(view.widget->width(), view.widget->height());
+		QVERIFY(!view.win->paintedCamera().valid);
+		CCVector3d hit(1, 2, 3);
+		QVERIFY(!view.hitTo(CCVector3d(0, 0, 0), hit));
+		QCOMPARE(hit.x, 1.0);
+
+		QVERIFY(view.paint());
+		QVERIFY(view.win->paintedCamera().valid);
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+	}
+
+	void noDataOnAnotherThread()
+	{
+		SHOW_VIEW(view, true);
+		CCVector3d hit(1, 2, 3);
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+
+		hit                           = CCVector3d(1, 2, 3);
+		bool                     data = true;
+		std::unique_ptr<QThread> thread(QThread::create([&view, &hit, &data]()
+		                                                { data = view.hitTo(CCVector3d(0, 0, 0), hit); }));
+		thread->start();
+		QVERIFY(thread->wait(10000));
+		QVERIFY(!data);
+		QCOMPARE(hit.x, 1.0);
+	}
+
+	//! Review Focus 3: a view of width 0 or height 0 gives "no data"
+	void noDataForAViewOfSizeZero()
+	{
+		SHOW_VIEW(view, true);
+		ccViewVolume volume;
+		CCVector3d   P(1, 2, 3);
+		QVERIFY(view.win->getViewVolume(volume));
+		QVERIFY(view.win->getNearPlanePos(QPoint(0, 0), P));
+
+		P = CCVector3d(1, 2, 3);
+		view.win->setViewportOnly(0, view.widget->height());
+		const bool volumeW = view.win->getViewVolume(volume);
+		const bool pointW  = view.win->getNearPlanePos(QPoint(0, 0), P);
+		view.win->setViewportOnly(view.widget->width(), 0);
+		const bool volumeH = view.win->getViewVolume(volume);
+		const bool pointH  = view.win->getNearPlanePos(QPoint(0, 0), P);
+		view.win->setViewportOnly(view.widget->width(), view.widget->height());
+
+		QVERIFY(!volumeW);
+		QVERIFY(!pointW);
+		QVERIFY(!volumeH);
+		QVERIFY(!pointH);
+		QCOMPARE(P.x, 1.0);
+		QVERIFY(view.win->getViewVolume(volume));
+	}
+
 	void noDataInStereoMode()
 	{
 		SHOW_VIEW(view, true);
@@ -415,6 +697,13 @@ class TestWindowHit : public QObject
 		ccGLWindowInterface::StereoParams params;
 		params.glassType = ccGLWindowInterface::StereoParams::RED_CYAN;
 		QVERIFY(view.win->enableStereoMode(params));
+
+		// before the first stereo paint: the record is the one of a mono frame, the view is in stereo mode
+		CCVector3d early;
+		QVERIFY(view.win->paintedCamera().valid);
+		QVERIFY(!view.win->paintedCamera().stereo);
+		QVERIFY(!view.hitTo(CCVector3d(0, 0, 0), early));
+
 		QVERIFY(view.paint());
 		QVERIFY(view.win->paintedCamera().valid);
 		QVERIFY(view.win->paintedCamera().stereo);
@@ -488,77 +777,66 @@ class TestWindowHit : public QObject
 		QVERIFY2(std::abs(halfWidth - expectedHalfWidth) < 1e-6 * expectedHalfWidth, qPrintable(QString("%1 / %2").arg(halfWidth).arg(expectedHalfWidth)));
 	}
 
+	//! A position outside the view gives "no data". The test gives the position: it does not depend on the mouse.
 	void cursorOutsideViewGivesNoData()
 	{
 		SHOW_VIEW(view, true);
+		const int w = view.widget->width();
+		const int h = view.widget->height();
 
-		// The test does not move the mouse cursor, and a widget that is not on the screen does not move.
-		// The test changes the size of the widget, so that the cursor is inside it, then outside it.
-		const QPoint cursor         = QCursor::pos();
-		const QPoint local          = view.win->doMapFromGlobal(cursor);
-		auto         userMovedMouse = [&cursor]()
-		{
-			return QCursor::pos() != cursor;
-		};
+		// positive control: a position inside the view
+		const QPoint local(w / 3, h / 4);
+		CCVector3d   P;
+		QVERIFY(view.win->getNearPlanePos(local, P));
+		// the point is on the near plane (window depth 0), at the GL pixel of the position (Review Focus 4)
+		ccGLCameraParameters camera;
+		view.win->getGLCameraParameters(camera);
+		CCVector3d window;
+		QVERIFY(camera.project(P, window));
+		const CCVector2i pixel = ccPaintedFrameHit::CursorToGLPixel(local, view.win->getDevicePixelRatio(), view.win->glHeight());
+		QVERIFY2(std::abs(window.x - pixel.x) < 1e-3, qPrintable(QString("x: %1 / %2").arg(window.x).arg(pixel.x)));
+		QVERIFY2(std::abs(window.y - pixel.y) < 1e-3, qPrintable(QString("y: %1 / %2").arg(window.y).arg(pixel.y)));
+		QVERIFY2(std::abs(window.z) < 1e-6, qPrintable(QString("z: %1").arg(window.z)));
 
-		// positive control: a view that holds the cursor (possible when the cursor is right of and below the widget origin)
-		if (local.x() >= 0 && local.y() >= 0 && local.x() < 3000 && local.y() < 3000)
-		{
-			view.widget->resize(std::max(320, local.x() + 50), std::max(240, local.y() + 50));
-			QVERIFY(view.paint());
-			QVERIFY(view.widget->rect().contains(local));
+		// the corners of the view are inside
+		QVERIFY(view.win->getNearPlanePos(QPoint(0, 0), P));
+		QVERIFY(view.win->getNearPlanePos(QPoint(w - 1, h - 1), P));
 
-			CCVector3d P;
-			const bool inside = view.win->getCursorPosOnNearPlane(P);
-			if (userMovedMouse())
-			{
-				QSKIP("The mouse cursor moved during the test");
-			}
-			QVERIFY(inside);
-			// the point is on the near plane (window depth 0), at the pixel of the cursor
-			ccGLCameraParameters camera;
-			view.win->getGLCameraParameters(camera);
-			CCVector3d window;
-			QVERIFY(camera.project(P, window));
-			const CCVector2i pixel = ccPaintedFrameHit::CursorToGLPixel(local, view.win->getDevicePixelRatio(), view.win->glHeight());
-			QVERIFY2(std::abs(window.x - pixel.x) < 1e-3, qPrintable(QString("x: %1 / %2").arg(window.x).arg(pixel.x)));
-			QVERIFY2(std::abs(window.y - pixel.y) < 1e-3, qPrintable(QString("y: %1 / %2").arg(window.y).arg(pixel.y)));
-			QVERIFY2(std::abs(window.z) < 1e-6, qPrintable(QString("z: %1").arg(window.z)));
-		}
-		else
+		// outside, on each side
+		const QPoint outside[] = {QPoint(-1, h / 2), QPoint(w, h / 2), QPoint(w / 2, -1), QPoint(w / 2, h), QPoint(-4000, -4000), QPoint(4000, 4000)};
+		for (const QPoint& position : outside)
 		{
-			qInfo("cursorOutsideViewGivesNoData: no positive control, the cursor is at %d, %d of the widget", local.x(), local.y());
+			P = CCVector3d(1, 2, 3);
+			QVERIFY2(!view.win->getNearPlanePos(position, P), qPrintable(QString("%1, %2").arg(position.x()).arg(position.y())));
+			QCOMPARE(P.x, 1.0);
 		}
 
-		// a view that does not hold the cursor
-		QSize size(320, 240);
-		if (QRect(QPoint(0, 0), size).contains(local))
+		// the cursor function is the same function at the position of the cursor
+		const QPoint cursor = QCursor::pos();
+		CCVector3d   fromCursor(1, 2, 3);
+		CCVector3d   fromPosition(1, 2, 3);
+		const bool   cursorResult   = view.win->getCursorPosOnNearPlane(fromCursor);
+		const bool   positionResult = view.win->getNearPlanePos(view.win->doMapFromGlobal(cursor), fromPosition);
+		if (QCursor::pos() == cursor) // the user did not move the mouse between the two calls
 		{
-			if (local.x() >= 16)
-			{
-				size.setWidth(local.x());
-			}
-			else if (local.y() >= 16)
-			{
-				size.setHeight(local.y());
-			}
-			else
-			{
-				QSKIP("The mouse cursor is on the corner of the widget: no view size puts it outside");
-			}
+			QCOMPARE(cursorResult, positionResult);
+			QCOMPARE(fromCursor.x, fromPosition.x);
+			QCOMPARE(fromCursor.y, fromPosition.y);
+			QCOMPARE(fromCursor.z, fromPosition.z);
 		}
-		view.widget->resize(size);
-		QVERIFY(view.paint());
-		QVERIFY(!view.widget->rect().contains(local));
+	}
 
-		CCVector3d P(1, 2, 3);
-		const bool inside = view.win->getCursorPosOnNearPlane(P);
-		if (userMovedMouse())
-		{
-			QSKIP("The mouse cursor moved during the test");
-		}
-		QVERIFY(!inside);
-		QCOMPARE(P.x, 1.0);
+	//! Last test: the view has no GL state after it
+	void zzReleaseOfTheGLStateClearsTheRecord()
+	{
+		SHOW_VIEW(view, true);
+		QVERIFY(view.win->paintedCamera().valid);
+
+		view.win->releaseGL();
+		QVERIFY(!view.win->paintedCamera().valid);
+		CCVector3d hit(1, 2, 3);
+		QVERIFY(!view.hitTo(CCVector3d(0, 0, 0), hit));
+		QCOMPARE(hit.x, 1.0);
 	}
 };
 

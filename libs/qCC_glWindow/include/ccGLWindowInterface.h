@@ -904,8 +904,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
   public: // painted frame, view volume and cursor
 	//! Camera of the last 3D paint. Only the paint path writes it.
-	/** It is the camera of the depths that hitTestPaintedFrame reads.
-	    'valid' is false before the first 3D paint, and from a change of the depth buffer (resize, FBO change) to the next 3D paint.
+	/** It is the camera of the depths that hitTestPaintedFrame reads: the depths of the main FBO.
+	    'valid' is false:
+	    - before the first 3D paint, and while the view has no main FBO;
+	    - from a change of that depth buffer to the next 3D paint
+	      (resize, FBO change, depth clear, screen capture to the main FBO, release of the GL state).
 	**/
 	struct PaintedCamera
 	{
@@ -936,15 +939,24 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	    \param aperture ray diameter, in the units of the view volume
 	    \param selectionBox if not null, the hit must be inside this box
 	    \param hit the hit point (not written when the result is false)
-	    \return false = "no data": stereo mode, no valid painted camera, a ray that does not fit, no depth in the window,
-	            a hit behind the origin or outside the selection box, or a call from another thread
+	    \return false = "no data": a call from another thread, stereo mode (of the view or of the painted frame),
+	            no valid painted camera, a ray that does not fit, no depth in the window,
+	            a hit behind the origin or outside the selection box
 	**/
 	bool hitTestPaintedFrame(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit);
 
 	//! Mouse cursor on the near plane, in world coordinates
-	/** \return false when the cursor is outside the view, or the view has size 0; P is then not written
+	/** It is getNearPlanePos at the position of the cursor (QCursor::pos, doMapFromGlobal).
+	    \return false when the cursor is outside the view, or the view has size 0; P is then not written
 	 **/
 	bool getCursorPosOnNearPlane(CCVector3d& P);
+
+	//! Position of the widget on the near plane, in world coordinates
+	/** \param localPos position in the widget (Qt coordinates, as doMapFromGlobal gives it)
+	    \param P the point at window depth 0 (not written when the result is false)
+	    \return false when the position is outside the view, or the view has size 0
+	**/
+	bool getNearPlanePos(const QPoint& localPos, CCVector3d& P);
 
   protected: // rendering
 	// Default OpenGL functions set
@@ -1348,6 +1360,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
 	void holdAutoPickPollForTest(bool state);
+
+	//! Fills the fields of the camera parameters that are not matrices (viewport, pixel size, projection mode...)
+	/** It reads members only: it starts no computation on the scene.
+	**/
+	void getGLCameraScalars(ccGLCameraParameters& params) const;
+
 
 	//! Returns the nearest (relative) depth in a window of pixels of the 3D layer
 	/** The window is (2 * halfSize + 1) pixels per side around (x, y), clipped to 'bounds'.
@@ -1799,13 +1817,19 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	QTimer m_autoPickPollTimer;
 
   private: // painted camera
-	//! Stores the camera of a 3D pass, if the pass draws to the buffer that hitTestPaintedFrame reads
+	//! Whether the buffer that OpenGL draws to is the one that hitTestPaintedFrame reads (the main FBO)
+	bool drawsToHitBuffer() const;
+
+	//! Stores the camera of a 3D pass, if the pass draws to the main FBO
 	/** draw3D is its only caller.
 	**/
 	void recordPaintedCamera(const ccGLMatrixd& modelViewMat, const ccGLMatrixd& projectionMat);
 
-	//! The depth buffer of the painted camera does not exist any more
+	//! The depths of the painted camera are not in the main FBO any more
 	void invalidatePaintedCamera();
+
+	//! Call it with each clear of the depths of the bound buffer: it clears the record if that buffer is the main FBO
+	void onDepthCleared();
 
 	//! Camera of the last 3D paint (see paintedCamera)
 	/** Private: a derived class cannot write it. Only the two functions above write it.
