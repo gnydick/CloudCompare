@@ -1,0 +1,63 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "cloudcompare",
+  "description": "CloudCompare release build libraries. The core build needs none: Qt comes from the Qt installer and the core libraries are bundled. One feature per plugin group.",
+  "builtin-baseline": "e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a",
+  "dependencies": [],
+  "features": {
+    "draco": {
+      "description": "qDracoIO (PLUGIN_IO_QDRACO)",
+      "dependencies": [ "draco" ]
+    },
+    "e57": {
+      "description": "qE57IO (PLUGIN_IO_QE57), bundled libE57Format needs Xerces-C",
+      "dependencies": [ "xerces-c" ]
+    },
+    "las": {
+      "description": "qLASIO (PLUGIN_IO_QLAS)",
+      "dependencies": [ "laszip" ]
+    },
+    "pcl": {
+      "description": "qPCL (PLUGIN_STANDARD_QPCL), with liblz4 and pkg-config for its pkg_check_modules",
+      "dependencies": [
+        "pcl",
+        "lz4",
+        {
+          "name": "pkgconf",
+          "host": true
+        }
+      ]
+    },
+    "opencv": {
+      "description": "q3DMASC (PLUGIN_STANDARD_3DMASC), OpenCV world DLL",
+      "dependencies": [
+        {
+          "name": "opencv4",
+          "features": [ "world" ]
+        }
+      ]
+    },
+    "cork": {
+      "description": "qCork (PLUGIN_STANDARD_QCORK), Cork overlay port built with GMP",
+      "dependencies": [ "cork", "gmp" ]
+    },
+    "mesh-boolean": {
+      "description": "qMeshBoolean (PLUGIN_STANDARD_QMESH_BOOLEAN), libigl with CGAL",
+      "dependencies": [
+        {
+          "name": "libigl",
+          "features": [ "cgal" ]
+        },
+        "cgal",
+        {
+          "name": "cloudcompare",
+          "features": [ "eigen" ]
+        }
+      ]
+    },
+    "eigen": {
+      "description": "Eigen for qG3Point, qHoughNormals, qTreeIso and qMeshBoolean (EIGEN_ROOT_DIR)",
+      "dependencies": [ "eigen3" ]
+    }
+  }
+}

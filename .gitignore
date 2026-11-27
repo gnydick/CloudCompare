@@ -148,3 +148,6 @@ macos_bundle_warnings.json
 
 
 CMakeUserPresets.json
+
+# vcpkg manifest mode, when run outside a preset build folder
+vcpkg_installed/
