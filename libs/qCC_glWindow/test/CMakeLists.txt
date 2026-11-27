@@ -185,3 +185,26 @@ target_link_libraries( TestPaintedFrameHit
 )
 
 add_test( NAME TestPaintedFrameHit COMMAND TestPaintedFrameHit )
+
+# Hit test of the last painted frame, view volume and cursor position of a 3D view
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowHit
+    TestWindowHit.cpp
+)
+
+set_target_properties( TestWindowHit PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowHit
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowHit
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowHit COMMAND TestWindowHit )
