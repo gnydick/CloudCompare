@@ -468,9 +468,37 @@ void MainWindow::decreasePointSize()
 void MainWindow::setupInputDevices()
 {
 #ifdef CC_3DMOUSE_SUPPORT
-	m_3DMouseManager = new cc3DMouseManager(this, this);
+	cc3DMouseAppConfig config;
+	config.app        = this;
+	config.hidName    = QStringLiteral("CloudCompare");
+	config.navlibName = QStringLiteral("CloudCompare3DAccel");
+	config.viewFinder = [](int viewID) -> ccGLWindowInterface*
+	{
+		std::vector<ccGLWindowInterface*> glWindows;
+		GetGLWindows(glWindows);
+		for (ccGLWindowInterface* win : glWindows)
+		{
+			if (win->getUniqueID() == viewID)
+			{
+				return win;
+			}
+		}
+		return nullptr;
+	};
+
+	m_3DMouseManager = new cc3DMouseManager(config, this);
 	m_ui->menuFile->insertMenu(m_ui->actionCloseAll, m_3DMouseManager->menu());
 	m_ui->menuFile->insertSeparator(m_ui->actionCloseAll);
+#endif
+}
+
+void MainWindow::on3DMouseMainWindowReady()
+{
+#ifdef CC_3DMOUSE_SUPPORT
+	if (m_3DMouseManager)
+	{
+		m_3DMouseManager->mainWindowReady();
+	}
 #endif
 }
 

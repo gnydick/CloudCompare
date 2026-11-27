@@ -24,6 +24,7 @@
 
 // Local
 #include "Mouse3DInput.h"
+#include "cc3DMouseSelection.h"
 
 // Qt
 #include <QMetaType>
@@ -50,14 +51,20 @@ class HIDWorker : public QThread
 	Q_OBJECT
 
   public:
-	//! Constructor
+	//! Constructor: the only route of the worker's input to the GUI side
+	/** Each signal of the worker goes, queued, to the same signal of parent (a child of parent: no other receiver).
+	    So the delete of parent drops the input that the worker queued.
+	**/
 	explicit HIDWorker(Mouse3DInput* parent);
 
 	//! Destructor
 	~HIDWorker() override;
 
 	//! Opens the first available 3DConnexion HID device.
-	bool openDevice();
+	/** Windows: refuses (one print line, before the device enumeration) when the 3Dconnexion driver runs
+	    and permit is null (spec, "HID open rule"). Only cc3DMouse::Select makes a permit.
+	**/
+	bool openDevice(const cc3DMouse::HIDPermit* permit);
 
 	//! Closes the HID device (idempotent).
 	void closeDevice();

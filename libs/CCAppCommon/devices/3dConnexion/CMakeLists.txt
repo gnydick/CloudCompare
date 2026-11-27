@@ -16,7 +16,8 @@ if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB )
 endif()
 
 # 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper,
-# back-end interfaces, the supervisor, and the Navlib session core with its own types, port and view interfaces).
+# back-end interfaces, the supervisor, the driver probe, the view helpers of a motion,
+# and the Navlib session core with its own types, port and view interfaces).
 # It builds in each 3D mouse build, and for the tests with no 3D mouse option.
 if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
 	add_library( CC3DMouseCore STATIC )
@@ -33,6 +34,10 @@ if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUS
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.h
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseTiming.h
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseDriverProbe.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseDriverProbe.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseViewHelpers.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseViewHelpers.cpp
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseView.h
 			${CMAKE_CURRENT_LIST_DIR}/ccNavTypes.h
 			${CMAKE_CURRENT_LIST_DIR}/ccNavPort.h

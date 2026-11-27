@@ -12,10 +12,6 @@ if( NOT IS_DIRECTORY "${SOURCE_DIR}" )
 	message( FATAL_ERROR "SOURCE_DIR is not a folder: ${SOURCE_DIR}" )
 endif()
 
-# Files that the ccLog::Error rule skips. Each entry is debt: Task 10 of the #53 plan removes
-# the error line of cc3DMouseManager.cpp and this entry.
-set( ERROR_RULE_SKIPPED cc3DMouseManager.cpp )
-
 # The files of the folder itself (extern/ holds the hidapi submodule, not 3D mouse code)
 file( GLOB SOURCE_FILES LIST_DIRECTORIES false "${SOURCE_DIR}/*" )
 
@@ -34,14 +30,12 @@ foreach( SOURCE_FILE ${SOURCE_FILES} )
 		endforeach()
 	endif()
 
-	# Rule 2: no error-level log line
-	if( NOT FILE_NAME IN_LIST ERROR_RULE_SKIPPED )
-		file( READ "${SOURCE_FILE}" FILE_CONTENT )
-		string( FIND "${FILE_CONTENT}" "ccLog::Error" ERROR_FOUND )
-		if( NOT ERROR_FOUND EQUAL -1 )
-			message( SEND_ERROR "${FILE_NAME} has ccLog::Error: 3D mouse code logs through cc3DMouseLog (print and warning only)" )
-			set( FAILED TRUE )
-		endif()
+	# Rule 2: no error-level log line (no file is skipped)
+	file( READ "${SOURCE_FILE}" FILE_CONTENT )
+	string( FIND "${FILE_CONTENT}" "ccLog::Error" ERROR_FOUND )
+	if( NOT ERROR_FOUND EQUAL -1 )
+		message( SEND_ERROR "${FILE_NAME} has ccLog::Error: 3D mouse code logs through cc3DMouseLog (print and warning only)" )
+		set( FAILED TRUE )
 	endif()
 endforeach()
 

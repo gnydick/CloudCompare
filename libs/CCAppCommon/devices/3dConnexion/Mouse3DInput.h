@@ -18,6 +18,7 @@
 
 // Local
 #include "CCAppCommon.h"
+#include "cc3DMouseSelection.h"
 
 // CCCoreLib
 #include <CCConst.h>
@@ -27,6 +28,7 @@
 
 // Qt
 #include <QObject>
+#include <QString>
 
 // System
 #include <vector>
@@ -51,10 +53,17 @@ class CCAPPCOMMON_LIB_API Mouse3DInput : public QObject
 	//! Destructor
 	~Mouse3DInput() override;
 
-	//! Attempts to connect with the 3DxWare driver
-	bool connect(QWidget* mainWidget, QString appName);
-	//! Disconnects from the 3DxWare driver
+	//! Opens the back end that selection.kind() names: HID, the macOS driver client, both in turn, or old 3DxWare
+	/** It closes the open back end first. None, Navlib and a back end that the build lacks open nothing (false).
+	    HID opens with selection.permit() (the HID open rule). macOS "driver client, then HID":
+	    the client is deleted before HID opens, so one back end stays open.
+	    The selection comes only from cc3DMouse::Select (the manager's supervisor).
+	**/
+	bool connect(QWidget* mainWidget, const QString& appName, const cc3DMouse::Selection& selection);
+	//! Closes the open back end (idempotent)
 	void disconnectDriver();
+	//! The back end that is open now: HID, MacDriverClient, Old3DxWare, or None
+	cc3DMouse::BackEndKind openKind() const;
 
 	//! Default key codes
 	enum VirtualKey
@@ -309,6 +318,11 @@ class CCAPPCOMMON_LIB_API Mouse3DInput : public QObject
 	/** The default implementation emits a sigOn3DMouseCMDKeyUp signal with the key code.
 	 **/
 	virtual void on3DMouseCMDKeyUp(int virtualCMDCode);
+
+	//! The opens of connect (each one returns false in a build that lacks its back end)
+	bool openHID(const cc3DMouse::HIDPermit* permit);
+	bool openMacDriverClient(const QString& appName);
+	bool openOld3DxWare(QWidget* mainWidget, const QString& appName);
 
 	//! 3DxWare handle
 	void* m_siHandle;

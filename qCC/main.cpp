@@ -282,6 +282,9 @@ int main(int argc, char** argv)
 			splash->close();
 		}
 
+		// the 3D mouse "main window ready" event: a waiting Direct HID dialog can show now
+		mainWindow->on3DMouseMainWindowReady();
+
 		if (argc > lastArgumentIndex)
 		{
 			// any additional argument is assumed to be a filename --> we try to load it/them

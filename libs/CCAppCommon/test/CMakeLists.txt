@@ -99,6 +99,45 @@ target_link_libraries( TestNavSessionMotion
 
 add_test( NAME TestNavSessionMotion COMMAND TestNavSessionMotion )
 
+# 3D mouse driver probe: the process test of "driver runs" finds the test's own process (no driver, no SDK, no GL)
+add_executable( Test3DMouseDriverProbe
+    Test3DMouseDriverProbe.cpp
+)
+
+set_target_properties( Test3DMouseDriverProbe PROPERTIES AUTOMOC ON )
+
+target_link_libraries( Test3DMouseDriverProbe
+    PRIVATE
+        CC3DMouseCore
+        Qt6::Test
+)
+
+add_test( NAME Test3DMouseDriverProbe COMMAND Test3DMouseDriverProbe )
+
+# HID wrapper: the worker's input reaches the GUI side only through the queue of its Mouse3DInput,
+# so the delete of the wrapper drops queued input (no device opens). It builds only with the HID back end.
+if( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI AND NOT OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
+    set( HID_WRAPPER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../devices/3dConnexion )
+
+    # The worker is internal to CCAppCommon (not exported): the test builds its own copy of it
+    add_executable( Test3DMouseHIDInput
+        Test3DMouseHIDInput.cpp
+        ${HID_WRAPPER_DIR}/Mouse3DInput_hid.h
+        ${HID_WRAPPER_DIR}/Mouse3DInput_hid.cpp
+    )
+
+    set_target_properties( Test3DMouseHIDInput PROPERTIES AUTOMOC ON )
+
+    target_link_libraries( Test3DMouseHIDInput
+        PRIVATE
+            CCAppCommon
+            CC3DMouseCore
+            Qt6::Test
+    )
+
+    add_test( NAME Test3DMouseHIDInput COMMAND Test3DMouseHIDInput )
+endif()
+
 # 3D mouse SDK credit of the About boxes: the license text with OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB, else an empty text
 add_executable( Test3DMouseCredit
     Test3DMouseCredit.cpp
