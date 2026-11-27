@@ -47,7 +47,8 @@
   - Feature names follow the plugin: `draco`, `e57` (xerces-c), `las` (laszip), `pcl` (pcl), `opencv` (opencv4[world]: q3DMASC), `cork` (cork overlay port, gmp), `mesh-boolean` (libigl[cgal]), `eigen` (eigen3 for plugins that need it).
   - The exact port list per plugin is read from each plugin's `CMakeLists.txt` by the builder and listed in the plan.
 - A tracked preset `win-release-vcpkg` in a new tracked `CMakePresets.json` (none exists today; the developer presets stay in the untracked `CMakeUserPresets.json`): `CMAKE_TOOLCHAIN_FILE` from `$env{VCPKG_ROOT}`, `VCPKG_MANIFEST_FEATURES` for the plugins it turns on, `VCPKG_OVERLAY_PORTS` from `$env{CC_VCPKG_OVERLAY_PORTS}`. (designer's call)
-- Release install copies DLLs with vcpkg's applocal install (`X_VCPKG_APPLOCAL_DEPS_INSTALL=ON`), plus the same install copy as development as a check. (designer's call)
+- Release install copies DLLs with the same install copy step as development; vcpkg's applocal install is OFF.
+  - Owner decision 2026-11-26 ("Our copy only"): applocal put 8 plugins' DLLs into `plugins/`, and Qt's `LoadLibrary` of a plugin does not search `plugins/` for its dependencies (measured: 8 plugins failed to load the Qt way).
 - Variables that plugins need and the vcpkg config does not give (`DRACO_LIBRARIES`, `LASZIP_*`, `CORK_*`, `LIBIGL_*`, `OpenCV_WORLD_DLL`, `EIGEN_ROOT_DIR`): the release preset derives them from `${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}`.
 
 ### Development install copy
@@ -55,7 +56,9 @@
 - New function in `cmake/Install.cmake`, called once for the CloudCompare install folder (and ccViewer when built).
 - It runs `file(GET_RUNTIME_DEPENDENCIES)` at install time on `CloudCompare.exe` and every installed plugin DLL, with `DIRECTORIES ${CC_RUNTIME_DLL_DIRS}`.
 - It excludes Windows system DLLs (`api-ms-*`, `ext-ms-*`, files under `%SystemRoot%`) and Qt DLLs (copied by `DeployQt.cmake`).
-- It copies each resolved DLL next to the exe. It prints one line per unresolved DLL: `missing runtime DLL: <name> (needed by <file>)`.
+- It copies each resolved DLL next to the exe.
+- A dependency DLL found only in `plugins/` does not count as found: the loader searches the exe folder, not the plugin's folder (owner decision 2026-11-26). `plugins/` is scanned for plugin DLLs, not searched for their dependencies.
+- The load check loads each plugin DLL the way Qt does (plain `LoadLibrary` of the full path, exe folder as the application folder), not with Python's default search. It prints one line per unresolved DLL: `missing runtime DLL: <name> (needed by <file>)`.
 - Windows only; other platforms keep today's install.
 - The development preset sets `CC_RUNTIME_DLL_DIRS` to the `bin` folder of the single vcpkg root.
 
