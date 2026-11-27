@@ -103,6 +103,7 @@ The following options are **Windows-only**:
 |-------------------------------------|---------------|-------------
 | OPTION_MP_BUILD                     | OFF           | Visual Studio only *(multi-process build --> much faster but uses a lot of CPU power)*
 | OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE | OFF           | 3D mouse support through the 3DxWare SDK (set 3DXWARE_INCLUDE_DIR and 3DXWARE_LIB_DIR). Takes precedence over OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI.
+| OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB | OFF | 3D mouse support through the 3Dconnexion Navlib (set TDxWare_SDK_DIR to your own 3DxWare SDK 4 folder). Needs OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI. Excludes OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE.
 | OPTION_USE_VISUAL_LEAK_DETECTOR     | OFF           | To use the Visual Leak Detector library for MSVC (http://vld.codeplex.com/)
 
 The available plugins are

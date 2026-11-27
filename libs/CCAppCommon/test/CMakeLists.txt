@@ -99,6 +99,59 @@ target_link_libraries( TestNavSessionMotion
 
 add_test( NAME TestNavSessionMotion COMMAND TestNavSessionMotion )
 
+# 3D mouse SDK credit of the About boxes: the license text with OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB, else an empty text
+add_executable( Test3DMouseCredit
+    Test3DMouseCredit.cpp
+)
+
+set_target_properties( Test3DMouseCredit PROPERTIES AUTOMOC ON )
+
+target_link_libraries( Test3DMouseCredit
+    PRIVATE
+        CCAppCommon
+        Qt6::Test
+)
+
+if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB )
+    target_compile_definitions( Test3DMouseCredit PRIVATE CC_TEST_3DMOUSE_NAVLIB )
+endif()
+
+add_test( NAME Test3DMouseCredit COMMAND Test3DMouseCredit )
+
+# Navlib adapter: accessor table, value conversion, result codes and product port, with fake navlib functions
+# (SDK headers, no TDxNavLib.lib link, no driver). It builds only with the option: it needs the builder's own SDK.
+if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB )
+    # the same cache variable TDxWare_SDK_DIR as the CCAppCommon branch (devices/3dConnexion/CMakeLists.txt)
+    find_package( TDxWare_SDK 4.0 CONFIG REQUIRED )
+
+    set( NAVLIB_ADAPTER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../devices/3dConnexion )
+
+    add_executable( TestNavlibAdapter
+        TestNavlibAdapter.cpp
+        ${NAVLIB_ADAPTER_DIR}/ccNavlibFunctions.h
+        ${NAVLIB_ADAPTER_DIR}/ccNavlibValue.h
+        ${NAVLIB_ADAPTER_DIR}/ccNavlibValue.cpp
+        ${NAVLIB_ADAPTER_DIR}/ccNavlibPort.h
+        ${NAVLIB_ADAPTER_DIR}/ccNavlibPort.cpp
+    )
+
+    set_target_properties( TestNavlibAdapter PROPERTIES AUTOMOC ON )
+
+    target_include_directories( TestNavlibAdapter
+        PRIVATE
+            ${NAVLIB_ADAPTER_DIR}
+            ${TDxWare_INCLUDE_DIRS}
+    )
+
+    target_link_libraries( TestNavlibAdapter
+        PRIVATE
+            CC3DMouseCore
+            Qt6::Test
+    )
+
+    add_test( NAME TestNavlibAdapter COMMAND TestNavlibAdapter )
+endif()
+
 # 3D mouse sources: no SDK include outside the ccNavlib* files, and no ccLog::Error line
 add_test(
     NAME Check3DMouseSources

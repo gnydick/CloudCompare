@@ -1,7 +1,19 @@
 if(WIN32)
 	option( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE "Build with 3DxWare (3D mouse support)" OFF )
+	option( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB "Build with the 3Dconnexion Navlib (3D mouse support)" OFF )
 endif()
 option( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI "Build with hidapi (3D mouse support)" OFF )
+
+# Navlib (3DxWare SDK 4): HID is the back end of Auto without the driver and of the Direct HID setting,
+# and the former 3DxWare SDK is a different back end of the same device
+if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB )
+	if( NOT OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
+		message( FATAL_ERROR "OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB needs OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI" )
+	endif()
+	if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
+		message( FATAL_ERROR "OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB excludes OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE" )
+	endif()
+endif()
 
 # 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper,
 # back-end interfaces, the supervisor, and the Navlib session core with its own types, port and view interfaces).
@@ -151,4 +163,30 @@ elseif( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
 	endif()
 
 	target_link_libraries( ${PROJECT_NAME} PUBLIC hidapi::hidapi )
+
+	if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB ) # 3Dconnexion Navlib (3DxWare SDK 4, Windows only)
+		# The SDK is not in the repository: TDxWare_SDK_DIR names the builder's own SDK folder (its TDxWare_SDKConfig.cmake)
+		find_package( TDxWare_SDK 4.0 CONFIG )
+		if( NOT TDxWare_SDK_FOUND )
+			message( FATAL_ERROR "3DxWare SDK 4 not found: set TDxWare_SDK_DIR to your own 3DxWare SDK folder (the one with TDxWare_SDKConfig.cmake)" )
+		endif()
+
+		# The adapter: the only sources that include SDK headers
+		target_sources( ${PROJECT_NAME}
+			PRIVATE
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibFunctions.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibRealFunctions.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibValue.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibValue.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.cpp
+		)
+
+		# The SDK target 3DxWare::Navlib has no IMPORTED_LOCATION: link its variables, PRIVATE (no public header names the SDK)
+		target_include_directories( ${PROJECT_NAME} PRIVATE ${TDxWare_INCLUDE_DIRS} )
+		target_link_libraries( ${PROJECT_NAME} PRIVATE ${TDxWare_LIBRARIES} )
+
+		# No run-time library is installed: the driver installs TDxNavLib.dll
+		target_compile_definitions( ${PROJECT_NAME} PRIVATE CC_3DMOUSE_NAVLIB )
+	endif()
 endif()
