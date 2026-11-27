@@ -3103,8 +3103,10 @@ void ccGLWindowInterface::drawCustomLight()
 	GLfloat d = static_cast<GLfloat>(CC_DISPLAYED_CUSTOM_LIGHT_LENGTH * computeActualPixelSize());
 
 	// force line width
-	glFunc->glPushAttrib(GL_LINE_BIT);
+	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the star is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 
 	glFunc->glBegin(GL_LINES);
 	glFunc->glVertex3f(m_customLightPos[0] - d, m_customLightPos[1], m_customLightPos[2]);
@@ -3115,7 +3117,7 @@ void ccGLWindowInterface::drawCustomLight()
 	glFunc->glVertex3f(m_customLightPos[0], m_customLightPos[1], m_customLightPos[2] + d);
 	glFunc->glEnd();
 
-	glFunc->glPopAttrib(); // GL_LINE_BIT
+	glFunc->glPopAttrib(); // GL_LINE_BIT | GL_DEPTH_BUFFER_BIT
 }
 
 void ccGLWindowInterface::setPivotVisibility(PivotVisibility vis)
@@ -5844,14 +5846,7 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 		glSetCustomLightParameters(glFunc);
 		glEnableCustomLight(glFunc);
-
-		if (!m_captureMode.enabled
-		    && m_currentLODState.level == 0
-		    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
-		{
-			// we display it as a litle 3D star
-			drawCustomLight();
-		}
+		// (the star of the light is drawn after the entities: see below)
 	}
 
 	// we draw 3D entities
@@ -5903,6 +5898,17 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	// do this before drawing the pivot!
 	autoPickAfterScene(CONTEXT, renderingParams);
+
+	// The star of the custom light writes no depth, so it comes after the entities
+	// (an entity drawn after it would cover it, also when the star is in front).
+	if (m_customLightEnabled
+	    && !m_captureMode.enabled
+	    && m_currentLODState.level == 0
+	    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
+	{
+		// we display it as a litle 3D star
+		drawCustomLight();
+	}
 
 	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
 	{

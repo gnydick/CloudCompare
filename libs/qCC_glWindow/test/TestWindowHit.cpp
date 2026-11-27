@@ -579,6 +579,36 @@ class TestWindowHit : public QObject
 		QVERIFY2(std::abs(hit.z) < 1e-3, qPrintable(QString("z = %1").arg(hit.z, 0, 'g', 10)));
 	}
 
+	//! A ray through the star of the custom light hits the scene behind the star
+	void customLightSymbolIsNotAHit_data()
+	{
+		AddProjectionRows();
+	}
+
+	void customLightSymbolIsNotAHit()
+	{
+		QFETCH(bool, perspective);
+		SHOW_VIEW(view, perspective);
+
+		const CCVector3f position = view.win->getCustomLightPosition();
+		// the light is 5 units in front of the plane, on the ray
+		view.win->setCustomLightPosition(CCVector3f(0, 0, 5));
+		view.win->setCustomLight(true);
+		const bool painted = view.paint();
+		CCVector3d hit(1, 2, 3);
+		const bool data = view.hitTo(CCVector3d(0, 0, 0), hit);
+		view.win->setCustomLight(false);
+		view.win->setCustomLightPosition(position);
+
+		QVERIFY(painted);
+		QVERIFY(data);
+		QVERIFY2(std::abs(hit.z) < 1e-3, qPrintable(QString("z = %1").arg(hit.z, 0, 'g', 10)));
+
+		// the star is in the picture again after the change: the view still paints, and the scene still gives data
+		QVERIFY(view.paint());
+		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
+	}
+
 	void noDataAfterCaptureAtZoom1()
 	{
 		SHOW_VIEW(view, true);
