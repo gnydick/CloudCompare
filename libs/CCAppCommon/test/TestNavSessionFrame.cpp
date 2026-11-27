@@ -598,7 +598,8 @@ class TestNavSessionFrame : public QObject
 		rig.view->emitCamera();
 		rig.view->writes.clear();
 		rig.frame(first);
-		QVERIFY(rig.view->writes.isEmpty());
+		QVERIFY(!rig.view->writes.contains(QStringLiteral("mark"))); // dropped
+		QCOMPARE(rig.view->writes.last(), QStringLiteral("endMotion")); // the drop also ends the held motion
 	}
 
 	void twoFramesInSequenceBothApply()

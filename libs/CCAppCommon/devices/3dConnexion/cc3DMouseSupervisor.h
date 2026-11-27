@@ -20,6 +20,7 @@
 #include "cc3DMouseBackEnd.h"
 #include "cc3DMouseBackEndSetting.h"
 #include "cc3DMouseSelection.h"
+#include "cc3DMouseTiming.h"
 
 // Qt
 #include <QObject>
@@ -62,7 +63,7 @@ class cc3DMouseSupervisor : public QObject
 		std::function<cc3DMouse::DriverState()>  driverProbe;       // empty: the driver does not run
 		std::function<void(const QString& text)> presenter;         // shows the Direct HID dialog; empty: no dialog
 		std::function<int()>                     callbackDepth;     // navlib callback depth; empty: 0
-		int                                      timerPeriod_ms   = 2000;
+		int                                      timerPeriod_ms   = cc3DMouse::SupervisorPeriod_ms;
 		int                                      maxRetryDelay_ms = 32000;
 		bool                                     runTimer         = true; // tests pass false and call tick()
 	};

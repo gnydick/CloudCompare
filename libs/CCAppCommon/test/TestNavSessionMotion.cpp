@@ -656,6 +656,152 @@ class TestNavSessionMotion : public QObject
 		QCOMPARE(rig.set(Property::PointerPosition, ccNav::Point{CCVector3d(0, 0, 0)}), Result::InvalidOperation);
 	}
 
+	// ----- Task 8 review, fix round 1 -----
+
+	//! Important 1: a throw inside the end still runs the release helper, posts motion = false, and clears the kept pivot
+	void exceptionInsideMotionEndStillReleases()
+	{
+		Rig rig;
+		StartMotionWithFrame(rig);
+		auto other = rig.views.add(2); // a different view: a forced end and a cleared kept pivot
+		SetPerspective(*other);
+		other->params.setPivotPoint(CCVector3d(9, 9, 9), false);
+		rig.view->reads.clear();
+		rig.view->throwOnRead = true; // the saved-pivot write reads the view state: it throws
+
+		Value value;
+		QCOMPARE(rig.get(Property::ViewAffine, value), Result::Ok); // view 2 answers
+		rig.view->throwOnRead = false;
+		QVERIFY(rig.view->reads.contains(QStringLiteral("viewportParameters"))); // the saved-pivot write was tried
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		QCOMPARE(ccNavSessionCore::CallbackDepth(), 0);
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.motionFalseWrites(), 1);
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, CCVector3d(9, 9, 9), 0.0));
+
+		// the record is empty: the driver's end does nothing more
+		QCOMPARE(rig.set(Property::Motion, false), Result::Ok);
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+	}
+
+	//! Important 2, case A: the motion = false write of a dropped frame also ends the motion, one time
+	void droppedFrameInMotionEndsIt()
+	{
+		Rig rig;
+		StartMotionWithFrame(rig);
+		rig.session->onExternalCameraChange(1);
+		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // dropped
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		CheckSavedPivotBack(*rig.view);
+		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // dropped again: no record, no second end
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.motionFalseWrites(), 1);
+
+		// the next frame after a new read starts the motion again
+		rig.view->writes.clear();
+		rig.readAffine();
+		rig.frame(SomePose());
+		QCOMPARE(rig.view->writes.first(), QStringLiteral("beginMotion"));
+	}
+
+	//! Important 2, case B (and any held motion): no driver frame for one supervisor period ends the motion
+	void heldMotionEndsAfterOneTimerPeriod_data()
+	{
+		QTest::addColumn<bool>("driverMotion");
+		QTest::newRow("motion = true, then frames") << true;
+		QTest::newRow("frames with no motion = true") << false;
+	}
+
+	void heldMotionEndsAfterOneTimerPeriod()
+	{
+		QFETCH(bool, driverMotion);
+		QCOMPARE(cc3DMouse::SupervisorPeriod_ms, 2000);
+		Rig rig;
+		QCOMPARE(rig.session->open(), 0L);
+		if (driverMotion)
+		{
+			QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
+		}
+		rig.readAffine();
+		rig.frame(SomePose());
+		QVERIFY(rig.view->writes.contains(QStringLiteral("beginMotion")));
+
+		rig.views.now_ms = 1999;
+		rig.session->checkTarget();
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 0);
+		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // a frame at 1999
+
+		rig.views.now_ms = 3998;
+		rig.session->checkTarget();
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 0); // 1999 ms after the last frame
+
+		rig.views.now_ms = 3999;
+		rig.session->checkTarget();
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
+		rig.session->checkTarget();
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		QCoreApplication::processEvents();
+		QCOMPARE(rig.motionFalseWrites(), 1);
+	}
+
+	//! Minor 3: close off the GUI thread runs on the GUI thread (queued), with its motion end
+	void offThreadCloseRunsOnGuiThread()
+	{
+		Rig rig;
+		StartMotionWithFrame(rig);
+		ccNavSessionCore* session = rig.session.get();
+		QThread*          thread  = QThread::create([session]()
+                                          { session->close(); });
+		thread->start();
+		QVERIFY(thread->wait(10000));
+		delete thread;
+		QVERIFY(rig.session->isOpen());
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 0);
+
+		QCoreApplication::processEvents();
+		QVERIFY(!rig.session->isOpen());
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		CheckSavedPivotBack(*rig.view);
+		int closes = 0;
+		for (const ccNavTest::PortCall& call : rig.port.calls)
+		{
+			closes += (call.what == QStringLiteral("close")) ? 1 : 0;
+		}
+		QCOMPARE(closes, 1);
+		QCOMPARE(rig.motionFalseWrites(), 0);
+	}
+
+	//! Minor 5: a "no valid target" interlude keeps the kept driver pivot; another view clears it
+	void keptPivotSurvivesNoTargetInterlude()
+	{
+		Rig rig;
+		QCOMPARE(rig.session->open(), 0L);
+		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
+		Value value;
+
+		rig.views.modalWidgetActive = true;
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::InvalidOperation);
+		rig.views.modalWidgetActive = false;
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, DriverPivot, 0.0));
+
+		rig.views.applicationActive = false;
+		rig.session->checkTarget();
+		rig.views.applicationActive = true;
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
+		QVERIFY(Near(rig.view->params.getPivotPoint(), DriverPivot, 0.0)); // the start still writes it
+
+		auto other = rig.views.add(2);
+		SetPerspective(*other);
+		rig.session->checkTarget();
+		rig.views.activeID = 1;
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0)); // cleared by view 2
+	}
+
 	// ----- Task 7 review: branches with no test -----
 
 	void sendWritesAtCallbackDepthWaits()
@@ -733,7 +879,7 @@ class TestNavSessionMotion : public QObject
 		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21)));
 		QVERIFY(!rig.view->writes.contains(QStringLiteral("mark")));
 		QCoreApplication::processEvents();
-		QCOMPARE(rig.motionFalseWrites(), 2); // one for the forced end, one for the dropped frame
+		QCOMPARE(rig.motionFalseWrites(), 1); // the forced end and the dropped frame: one waiting motion = false write
 	}
 
 	void checkTargetSeesTargetChange()

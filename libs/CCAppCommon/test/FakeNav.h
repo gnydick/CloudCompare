@@ -399,6 +399,8 @@ namespace ccNavTest
 				auto it = selectionBoxes.find(viewID);
 				return it == selectionBoxes.end() ? ccBBox() : it->second;
 			};
+			config.clock_ms = [this]()
+			{ return now_ms; };
 			return config;
 		}
 
@@ -425,6 +427,7 @@ namespace ccNavTest
 		bool                  applicationActive = true;
 		bool                  modalWidgetActive = false;
 		std::map<int, ccBBox> selectionBoxes; // the selection box of each view (none: invalid box)
+		qint64                now_ms = 0;     // the session's clock
 
 	  private:
 		std::map<int, std::shared_ptr<FakeViewState>> m_views;

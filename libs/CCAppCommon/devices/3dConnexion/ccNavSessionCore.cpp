@@ -30,6 +30,7 @@
 
 // Qt
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QMetaObject>
 #include <QThread>
 
@@ -710,35 +711,39 @@ namespace
 	}
 } // namespace
 
-//! The waiting writes. The engine can only push; the session takes and clears.
-class ccNavSessionCore::WriteQueue
+//! The one write that the session sends to the navlib: motion = false. The engine can only post it; the session takes and clears.
+/** It holds a flag, not a value: no other property and no other value can wait (owner ruling "Driver picks":
+    the session never writes pivot.position or pivot.user). Two posts before a send give one write.
+**/
+class ccNavSessionCore::MotionFalsePost
 {
   public:
-	explicit WriteQueue(std::function<void()> onPush)
-	    : m_onPush(std::move(onPush))
+	explicit MotionFalsePost(std::function<void()> onPost)
+	    : m_onPost(std::move(onPost))
 	{
 	}
 
-	void push(Property property, const Value& value)
+	void post()
 	{
-		m_items.emplace_back(property, value);
-		m_onPush();
+		m_waiting = true;
+		m_onPost();
 	}
 
   private:
 	friend class ccNavSessionCore;
 
-	std::vector<std::pair<Property, Value>> take()
+	//! \return true when a motion = false write waits (and no more after it)
+	bool take()
 	{
-		return std::exchange(m_items, {});
+		return std::exchange(m_waiting, false);
 	}
 	void clear()
 	{
-		m_items.clear();
+		m_waiting = false;
 	}
 
-	const std::function<void()>             m_onPush;
-	std::vector<std::pair<Property, Value>> m_items;
+	const std::function<void()> m_onPost;
+	bool                        m_waiting = false;
 };
 
 //! The accessor code. It holds no port and no view pointer.
@@ -750,12 +755,14 @@ class ccNavSessionCore::WriteQueue
 class ccNavSessionCore::Engine
 {
   public:
-	Engine(const Config& config, WriteQueue& writes)
+	Engine(const Config& config, MotionFalsePost& motionFalse)
 	    : m_views(config.activeView, config.viewFinder)
 	    , m_applicationActive(config.applicationActive)
 	    , m_modalWidgetActive(config.modalWidgetActive)
 	    , m_selectionBox(config.selectionBox)
-	    , m_writes(writes)
+	    , m_clock_ms(config.clock_ms ? config.clock_ms : MonotonicClock_ms)
+	    , m_motionIdleLimit_ms(config.motionIdleLimit_ms)
+	    , m_motionFalse(motionFalse)
 	{
 	}
 
@@ -804,7 +811,8 @@ class ccNavSessionCore::Engine
 			// the kept driver pivot (a pending one included), or the view's pivot when none is kept
 			return withTarget([&](const TargetView& view)
 			                  {
-				                  value = ccNav::Point{m_keptPivot ? *m_keptPivot : view.reader().viewportParameters().getPivotPoint()};
+				                  const std::optional<CCVector3d> kept = keptPivotOf(view.id());
+				                  value                                = ccNav::Point{kept ? *kept : view.reader().viewportParameters().getPivotPoint()};
 				                  return Result::Ok; });
 		case Property::PivotVisible: // the kept flag: no view
 			value = m_pivotVisible;
@@ -957,9 +965,14 @@ class ccNavSessionCore::Engine
 		}
 	}
 
+	//! One resolver run; then a held motion with no driver frame for the idle limit ends (controller ruling, Task 8 review)
 	void checkTarget()
 	{
 		resolve();
+		if (m_motionRecord.viewID() && m_clock_ms() - m_lastMotionFrame_ms >= m_motionIdleLimit_ms)
+		{
+			endMotion(EndCause::Forced);
+		}
 	}
 
 	//! A session close or a failed create: a motion end that the driver did not ask for
@@ -1035,8 +1048,16 @@ class ccNavSessionCore::Engine
 			}
 			if (std::optional<TargetView> view = views.find(entry->viewID))
 			{
-				writer.writePivot(*view, entry->savedPivot);
-				writer.endMotion(*view);
+				// the release helper runs on every path out of this block, a throw of the pivot write included
+				const ReleaseScope release(*view, writer);
+				try
+				{
+					writer.writePivot(*view, entry->savedPivot);
+				}
+				catch (...)
+				{
+					// the end goes on: the release helper, then the caller's motion = false write
+				}
 			}
 			return true;
 		}
@@ -1048,7 +1069,41 @@ class ccNavSessionCore::Engine
 			CCVector3d savedPivot;
 		};
 
+		//! Runs the release helper at scope exit; a throw of the helper itself is caught (a destructor throws nothing)
+		class ReleaseScope
+		{
+		  public:
+			ReleaseScope(TargetView& view, CameraWriter& writer)
+			    : m_view(view)
+			    , m_writer(writer)
+			{
+			}
+			~ReleaseScope()
+			{
+				try
+				{
+					m_writer.endMotion(m_view);
+				}
+				catch (...)
+				{
+				}
+			}
+			ReleaseScope(const ReleaseScope&)            = delete;
+			ReleaseScope& operator=(const ReleaseScope&) = delete;
+
+		  private:
+			TargetView&   m_view;
+			CameraWriter& m_writer;
+		};
+
 		std::optional<Entry> m_entry;
+	};
+
+	//! The kept driver pivot and the view it was set for (spec, "Pivot")
+	struct KeptPivot
+	{
+		int        viewID;
+		CCVector3d point;
 	};
 
 	//! The target when it is valid: active application, no modal widget, a view, and the view usable
@@ -1082,7 +1137,8 @@ class ccNavSessionCore::Engine
 		return view;
 	}
 
-	//! A target change: a camera epoch change, a motion end for the old view, then no kept driver pivot
+	//! A target change: a camera epoch change, a motion end for the old view,
+	//! then no kept driver pivot when the target is a different view ("no valid target" keeps it: a dialog, an application switch)
 	void changeTarget(std::optional<int> targetID)
 	{
 		m_targetID = targetID;
@@ -1091,13 +1147,23 @@ class ccNavSessionCore::Engine
 		{
 			endMotion(EndCause::Forced);
 		}
-		m_keptPivot.reset();
+		if (targetID && m_keptPivot && m_keptPivot->viewID != *targetID)
+		{
+			m_keptPivot.reset();
+		}
+	}
+
+	//! The kept driver pivot of a view, or nothing
+	std::optional<CCVector3d> keptPivotOf(int viewID) const
+	{
+		return (m_keptPivot && m_keptPivot->viewID == viewID) ? std::optional<CCVector3d>(m_keptPivot->point) : std::nullopt;
 	}
 
 	//! The only caller of MotionRecord::start
 	void startMotion(TargetView& view)
 	{
-		m_motionRecord.start(view, m_writer, m_keptPivot, m_pivotVisible);
+		m_lastMotionFrame_ms = m_clock_ms();
+		m_motionRecord.start(view, m_writer, keptPivotOf(view.id()), m_pivotVisible);
 	}
 
 	//! The only caller of MotionRecord::end. An end that the driver did not ask for posts one motion = false write.
@@ -1106,7 +1172,7 @@ class ccNavSessionCore::Engine
 		if (m_motionRecord.end(m_views, m_writer) && cause == EndCause::Forced)
 		{
 			m_motion = false;
-			m_writes.push(Property::Motion, false);
+			m_motionFalse.post();
 		}
 	}
 
@@ -1133,7 +1199,7 @@ class ccNavSessionCore::Engine
 		{
 			return Result::InvalidArgument;
 		}
-		m_keptPivot = pivot;
+		m_keptPivot = KeptPivot{view.id(), pivot};
 		if (m_motionRecord.viewID() != view.id())
 		{
 			return Result::Ok; // outside a motion: the session only keeps the value
@@ -1339,8 +1405,11 @@ class ccNavSessionCore::Engine
 		std::optional<TargetView> view = resolve();
 		if (!view || !m_readStamp || m_readStamp->epoch != m_epoch || m_readStamp->targetID != view->id())
 		{
+			// the motion = false write of a dropped frame also ends a held motion (controller ruling, Task 8 review);
+			// the end posts the same one write, so the driver gets one motion = false
+			endMotion(EndCause::Forced);
 			m_motion = false;
-			m_writes.push(Property::Motion, false);
+			m_motionFalse.post();
 			return Result::Ok;
 		}
 
@@ -1361,14 +1430,28 @@ class ccNavSessionCore::Engine
 		}
 
 		m_writer.applyFrame(*view, *plan);
+		m_lastMotionFrame_ms = m_clock_ms();
 		return Result::Ok;
+	}
+
+	static qint64 MonotonicClock_ms()
+	{
+		static const QElapsedTimer s_timer = []()
+		{
+			QElapsedTimer timer;
+			timer.start();
+			return timer;
+		}();
+		return s_timer.elapsed();
 	}
 
 	const ViewSource                 m_views;
 	const std::function<bool()>      m_applicationActive;
 	const std::function<bool()>      m_modalWidgetActive;
 	const std::function<ccBBox(int)> m_selectionBox;
-	WriteQueue&                      m_writes;
+	const std::function<qint64()>    m_clock_ms;
+	const qint64                     m_motionIdleLimit_ms;
+	MotionFalsePost&                 m_motionFalse;
 
 	bool         m_ownWrite = false;
 	CameraWriter m_writer{m_ownWrite};
@@ -1378,8 +1461,9 @@ class ccNavSessionCore::Engine
 	HitQuery                  m_hit;
 	long                      m_transaction  = 0;
 	bool                      m_motion       = false; // the last motion value of the driver (false after a forced end)
-	std::optional<CCVector3d> m_keptPivot;            // the driver pivot (spec, "Pivot")
+	std::optional<KeptPivot>  m_keptPivot;            // the driver pivot (spec, "Pivot")
 	bool                      m_pivotVisible = false; // the kept pivot.visible flag
+	qint64                    m_lastMotionFrame_ms = 0; // the motion start or the last applied frame
 	quint64                   m_epoch        = 0;
 	std::optional<int>        m_targetID;
 	std::optional<Stamp>      m_readStamp;
@@ -1389,15 +1473,16 @@ ccNavSessionCore::ccNavSessionCore(const Config& config, QObject* parent)
     : QObject(parent)
     , m_port(config.port)
     , m_applicationName(config.applicationName)
-    , m_writes(std::make_unique<WriteQueue>([this]()
-                                            { postSendWrites(); }))
-    , m_engine(std::make_unique<Engine>(config, *m_writes))
+    , m_motionFalse(std::make_unique<MotionFalsePost>([this]()
+                                                      { postSendWrites(); }))
+    , m_engine(std::make_unique<Engine>(config, *m_motionFalse))
 {
 }
 
 ccNavSessionCore::~ccNavSessionCore()
 {
-	close();
+	// a QObject is destroyed on its own thread (the GUI thread): the close runs here, with its motion end
+	closeNow();
 }
 
 long ccNavSessionCore::open()
@@ -1424,6 +1509,18 @@ long ccNavSessionCore::open()
 
 void ccNavSessionCore::close()
 {
+	if (!OnGuiThread())
+	{
+		// the close touches GUI-thread state (registry, views): it runs there, queued (it cannot refuse)
+		QMetaObject::invokeMethod(this, [this]()
+		                          { closeNow(); }, Qt::QueuedConnection);
+		return;
+	}
+	closeNow();
+}
+
+void ccNavSessionCore::closeNow()
+{
 	const bool wasOpen = isOpen();
 	endLife();
 	if (wasOpen)
@@ -1434,11 +1531,11 @@ void ccNavSessionCore::close()
 
 void ccNavSessionCore::endLife()
 {
-	// the motion end runs first, one time (spec, "Redraw and LOD"); off the GUI thread it does not run
+	// the motion end runs first, one time (spec, "Redraw and LOD")
 	RunShielded([this]()
 	            { m_engine->endMotionForClose(); });
 	Unregister(m_cookie);
-	m_writes->clear(); // the writes of a dead session are dropped (the motion end's write included)
+	m_motionFalse->clear(); // the write of a dead session is dropped (the motion end's write included)
 	m_engine->reset();
 }
 
@@ -1539,13 +1636,13 @@ void ccNavSessionCore::sendWrites()
 	}
 	if (!isOpen())
 	{
-		// not reached today: endLife clears the queue at each end of a live state (a mutation run confirms no test reaches it);
-		// kept as a second drop in case a later path pushes while the session is not live
-		m_writes->clear(); // the writes of a dead session are dropped
+		// reached by a send that was posted before a close (test closeDropsQueuedWrites, row "close"):
+		// endLife already cleared the post, so this clear drops nothing today; it is a second drop for a post while not live
+		m_motionFalse->clear();
 		return;
 	}
-	for (const auto& [property, value] : m_writes->take())
+	if (m_motionFalse->take())
 	{
-		m_port->write(property, value);
+		m_port->write(Property::Motion, false); // the only port write of the session core
 	}
 }

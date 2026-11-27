@@ -17,6 +17,7 @@
 // #                                                                        #
 // ##########################################################################
 
+#include "cc3DMouseTiming.h"
 #include "cc3DMouseView.h"
 #include "ccNavPort.h"
 #include "ccNavTypes.h"
@@ -65,6 +66,9 @@ class ccNavSessionCore : public QObject
 		std::function<bool()>                 applicationActive; // empty function: active
 		std::function<bool()>                 modalWidgetActive; // empty function: no modal widget
 		std::function<ccBBox(int viewID)>     selectionBox;      // invalid box: no selection; empty function: no selection
+		std::function<qint64()>               clock_ms;          // monotonic milliseconds; empty function: a QElapsedTimer
+		//! A held motion with no driver frame for this time ends at the next checkTarget (spec gap, controller ruling)
+		int motionIdleLimit_ms = cc3DMouse::SupervisorPeriod_ms;
 	};
 
 	ccNavSessionCore(const Config& config, QObject* parent);
@@ -76,7 +80,9 @@ class ccNavSessionCore : public QObject
 	    \return the result of port->create, or OpenRefused off the GUI thread, at callback depth > 0, or without a port
 	**/
 	long open();
-	//! Ends a motion (on the GUI thread), ends the live state, drops the waiting writes and the frame record, then calls port->close
+	//! Ends a motion, ends the live state, drops the waiting write and the frame record, then calls port->close
+	/** Off the GUI thread it queues itself to the GUI thread and returns (it cannot refuse).
+	**/
 	void close();
 	bool isOpen() const;
 	//! The callback parameter of the last open (a new value for each open; 0 before the first open)
@@ -103,8 +109,8 @@ class ccNavSessionCore : public QObject
   private:
 	//! The accessor code (defined in the .cpp): it holds no port and no view pointer
 	class Engine;
-	//! The waiting writes (defined in the .cpp): the engine can only push to it
-	class WriteQueue;
+	//! The one waiting write, motion = false (defined in the .cpp): the engine can only post it
+	class MotionFalsePost;
 
 	//! The one guard function of Get and Set
 	template <class Call>
@@ -112,17 +118,19 @@ class ccNavSessionCore : public QObject
 	//! The live session of a cookie, or nullptr (GUI thread only)
 	static ccNavSessionCore* Live(quint64 cookie);
 
+	//! The close on the GUI thread (close queues itself here from another thread)
+	void closeNow();
 	//! The end of a live state (close and failed create): the motion end, then no cookie, no waiting write, a new engine state
 	void endLife();
 
-	//! The queued slot: sends the waiting writes at callback depth 0, while the session is live
+	//! The queued slot: sends the waiting motion = false write at callback depth 0, while the session is live
 	void sendWrites();
 	void postSendWrites();
 
-	ccNavPort* const            m_port;
-	const QString               m_applicationName;
-	std::unique_ptr<WriteQueue> m_writes;
-	std::unique_ptr<Engine>     m_engine;
-	quint64                     m_cookie     = 0;
-	bool                        m_sendPosted = false;
+	ccNavPort* const                 m_port;
+	const QString                    m_applicationName;
+	std::unique_ptr<MotionFalsePost> m_motionFalse;
+	std::unique_ptr<Engine>          m_engine;
+	quint64                          m_cookie     = 0;
+	bool                             m_sendPosted = false;
 };
