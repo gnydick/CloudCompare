@@ -20,6 +20,9 @@
 #include <QOpenGLTexture>
 #include <QOpenGLVersionFunctionsFactory>
 
+// System
+#include <cmath>
+
 //*********** OPENGL TEXTURES ***********//
 
 void ccGLUtils::DisplayTexture2DPosition(QImage image, int x, int y, int w, int h, unsigned char alpha /*=255*/, TextureArea area /*=Full*/)
@@ -174,4 +177,44 @@ ccGLMatrixd ccGLUtils::GenerateViewMat(const CCVector3d& vertDir,
 	ccGLMatrixd viewMat = horizRot * ccGLMatrixd::FromViewDirAndUpDir(orthoDir, vertDir) * vertRot;
 
 	return viewMat;
+}
+
+void ccGLUtils::ViewMatToLockedAngles(const ccGLMatrixd& viewMat,
+                                      const CCVector3d&  vertDir,
+                                      double&            vertAngle_rad,
+                                      double&            orthoAngle_rad)
+{
+	// GenerateViewMat gives R = Rx(ortho) * B * Rv(vert), with B = FromViewDirAndUpDir(orthoDir, vertDir).
+	// B maps vertDir to +Y, so B * Rv(vert) = Ry(vert) * B and U = R * B^T = Rx(ortho) * Ry(vert):
+	//   row 0: ( cos(v),          0,       sin(v)         )
+	//   row 1: ( sin(o) sin(v),   cos(o), -sin(o) cos(v)  )
+	//   row 2: (-cos(o) sin(v),   sin(o),  cos(o) cos(v)  )
+	// A roll Rz * U keeps row 2 (the view direction), so the angles come from row 2.
+	const CCVector3d  orthoDir = vertDir.orthogonal();
+	const ccGLMatrixd B        = ccGLMatrixd::FromViewDirAndUpDir(orthoDir, vertDir);
+
+	ccGLMatrixd rot = viewMat;
+	rot.clearTranslation();
+	const ccGLMatrixd U = rot * B.transposed();
+
+	// column-major: element (row r, column c) is data()[c * 4 + r]
+	const double* u   = U.data();
+	const double  u00 = u[0];
+	const double  u02 = u[8];
+	const double  u20 = u[2];
+	const double  u21 = u[6];
+	const double  u22 = u[10];
+
+	const double cosOrtho = std::sqrt(u20 * u20 + u22 * u22); // >= 0: ortho is in [-pi/2, pi/2]
+	orthoAngle_rad        = std::atan2(u21, cosOrtho);
+
+	if (cosOrtho > 1.0e-12)
+	{
+		vertAngle_rad = std::atan2(-u20, u22);
+	}
+	else
+	{
+		// the view direction is the vertical direction: row 2 has no vertical angle, row 0 has it
+		vertAngle_rad = std::atan2(u02, u00);
+	}
 }

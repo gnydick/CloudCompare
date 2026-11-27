@@ -140,3 +140,48 @@ target_link_libraries( TestWindowGPUResidency
 add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
+
+# View volume from the projection matrix, and the fov and focal conversions (no GL context)
+add_executable( TestViewVolume
+    TestViewVolume.cpp
+)
+
+set_target_properties( TestViewVolume PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestViewVolume
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestViewVolume COMMAND TestViewVolume )
+
+# Locked rotation angles from a view matrix: the inverse of ccGLUtils::GenerateViewMat (no GL context)
+add_executable( TestLockedAngles
+    TestLockedAngles.cpp
+)
+
+set_target_properties( TestLockedAngles PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLockedAngles
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLockedAngles COMMAND TestLockedAngles )
+
+# Ray fit, pixel, depth window, hit acceptance and cursor pixel of the painted frame (no GL context)
+add_executable( TestPaintedFrameHit
+    TestPaintedFrameHit.cpp
+)
+
+set_target_properties( TestPaintedFrameHit PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestPaintedFrameHit
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestPaintedFrameHit COMMAND TestPaintedFrameHit )

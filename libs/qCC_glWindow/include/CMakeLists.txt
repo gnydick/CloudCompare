@@ -8,7 +8,9 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLWindowStereo.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGuiParameters.h
 		${CMAKE_CURRENT_LIST_DIR}/ccLODFrameRateTest.h
+		${CMAKE_CURRENT_LIST_DIR}/ccPaintedFrameHit.h
 		${CMAKE_CURRENT_LIST_DIR}/ccRenderingTools.h
+		${CMAKE_CURRENT_LIST_DIR}/ccViewVolume.h
 		${CMAKE_CURRENT_LIST_DIR}/qCC_glWindow.h
 )
 
