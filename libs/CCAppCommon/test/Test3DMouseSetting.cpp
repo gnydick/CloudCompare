@@ -23,29 +23,27 @@
 // Qt
 #include <QObject>
 #include <QSettings>
-#include <QTemporaryDir>
 #include <QTest>
 
 // System
 #include <memory>
 #include <vector>
 
+// Test helpers
+#include "Test3DMouseCommon.h"
+
 using cc3DMouse::BuildOptions;
 using cc3DMouse::Platform;
 using cc3DMouse::Setting;
-
-Q_DECLARE_METATYPE(cc3DMouse::Platform)
-Q_DECLARE_METATYPE(cc3DMouse::BuildOptions)
-Q_DECLARE_METATYPE(cc3DMouse::Setting)
-Q_DECLARE_METATYPE(std::vector<cc3DMouse::Setting>)
+using cc3DMouseTest::HidBuild;
+using cc3DMouseTest::Name;
+using cc3DMouseTest::TestStore;
+using cc3DMouseTest::WindowsHidOnly;
+using cc3DMouseTest::WindowsNavlib;
+using cc3DMouseTest::WindowsOld3DxWare;
 
 namespace
 {
-	const BuildOptions WindowsNavlib{/*hid*/ true, /*navlib*/ true, /*old3DxWare*/ false};
-	const BuildOptions WindowsHidOnly{/*hid*/ true, /*navlib*/ false, /*old3DxWare*/ false};
-	const BuildOptions WindowsOld3DxWare{/*hid*/ false, /*navlib*/ false, /*old3DxWare*/ true};
-	const BuildOptions HidBuild{/*hid*/ true, /*navlib*/ false, /*old3DxWare*/ false};
-
 	//! One row of "Back-end setting and menu": platform, build options and the expected list
 	struct OfferedRow
 	{
@@ -66,44 +64,6 @@ namespace
 		};
 		return rows;
 	}
-
-	const char* Name(Setting setting)
-	{
-		switch (setting)
-		{
-		case Setting::Auto:
-			return "auto";
-		case Setting::Driver:
-			return "driver";
-		case Setting::DirectHID:
-			return "hid";
-		}
-		return "?";
-	}
-
-	//! A test store: an INI file in a temporary folder (never the user's store)
-	class TestStore
-	{
-	  public:
-		TestStore()
-		    : m_store(m_dir.filePath(QStringLiteral("test.ini")), QSettings::IniFormat)
-		{
-		}
-
-		QSettings& store()
-		{
-			return m_store;
-		}
-
-		bool valid() const
-		{
-			return m_dir.isValid();
-		}
-
-	  private:
-		QTemporaryDir m_dir;
-		QSettings     m_store;
-	};
 } // namespace
 
 class Test3DMouseSetting : public QObject
