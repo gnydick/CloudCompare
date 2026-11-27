@@ -47,7 +47,8 @@ namespace ccCameraPose
 	};
 
 	//! Eye moved back along the camera +Z axis until each box corner has a depth >= 0.1 * box diagonal
-	/** An invalid box is replaced by the box from -0.5 to 0.5, as computeProjectionMatrix does.
+	/** An empty scene uses the box from -0.5 to 0.5, as computeProjectionMatrix does.
+	    An invalid box and a valid box of size 0 (one point) are both an empty scene (owner ruling, 2026-11-26).
 	    The eye does not move when every corner is already deep enough.
 	**/
 	QCC_DB_LIB_API OrthoEye ReportedOrthoEye(const ccViewportParameters& params, const ccBBox& visibleBox);

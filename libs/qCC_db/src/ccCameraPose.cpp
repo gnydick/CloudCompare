@@ -70,6 +70,21 @@ namespace
 		}
 		return C;
 	}
+
+	//! The box of the scene, or the box from -0.5 to 0.5 for an empty scene
+	/** The only home of the empty-scene rule (same fallback box as ccGLWindowInterface::computeProjectionMatrix).
+	    An invalid box and a valid box of size 0 (e.g. a one-point cloud) are both an empty scene (owner ruling, 2026-11-26).
+	**/
+	ccBBox SceneBoxOrFallback(const ccBBox& visibleBox)
+	{
+		if (visibleBox.isValid() && visibleBox.getDiagNormd() > 0.0)
+		{
+			return visibleBox;
+		}
+		const CCVector3 minusHalf(-CCCoreLib::PC_ONE / 2, -CCCoreLib::PC_ONE / 2, -CCCoreLib::PC_ONE / 2);
+		const CCVector3 plusHalf(CCCoreLib::PC_ONE / 2, CCCoreLib::PC_ONE / 2, CCCoreLib::PC_ONE / 2);
+		return ccBBox(minusHalf, plusHalf, true);
+	}
 } // namespace
 
 CCVector3d ccCameraPose::Eye(const ccViewportParameters& params)
@@ -91,10 +106,7 @@ ccGLMatrixd ccCameraPose::CameraToWorld(const ccViewportParameters& params)
 
 ccCameraPose::OrthoEye ccCameraPose::ReportedOrthoEye(const ccViewportParameters& params, const ccBBox& visibleBox)
 {
-	// same fallback box as ccGLWindowInterface::computeProjectionMatrix
-	static const CCVector3 MinusHalf(-CCCoreLib::PC_ONE / 2, -CCCoreLib::PC_ONE / 2, -CCCoreLib::PC_ONE / 2);
-	static const CCVector3 PlusHalf(CCCoreLib::PC_ONE / 2, CCCoreLib::PC_ONE / 2, CCCoreLib::PC_ONE / 2);
-	const ccBBox           box = visibleBox.isValid() ? visibleBox : ccBBox(MinusHalf, PlusHalf, true);
+	const ccBBox box = SceneBoxOrFallback(visibleBox);
 
 	const ccGLMatrixd V        = params.computeViewMatrix();
 	const CCVector3&  bbMin    = box.minCorner();

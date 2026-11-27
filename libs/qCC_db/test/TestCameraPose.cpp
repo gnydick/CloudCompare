@@ -164,6 +164,7 @@ class TestCameraPose : public QObject
 	void getThenSetGivesSameCamera_data()
 	{
 		addThreeModeRows();
+		QTest::newRow("viewer-centered orthographic") << Mode::ViewerOrtho;
 	}
 
 	void getThenSetGivesSameCamera()
@@ -223,12 +224,44 @@ class TestCameraPose : public QObject
 
 	void orthoEyeOfInvalidBoxIsFinite()
 	{
-		const ccViewportParameters   p        = MakeParams(Mode::ObjectOrtho);
+		// the eye sits inside the 1-unit fallback box: only that box moves it back
+		ccViewportParameters p = MakeParams(Mode::ObjectOrtho);
+		p.setPivotPoint(CCVector3d(0, 0, 0), false);
+		p.setCameraCenter(CCVector3d(0, 0, 0.05), true);
+
 		const ccCameraPose::OrthoEye reported = ccCameraPose::ReportedOrthoEye(p, ccBBox());
 		QVERIFY(std::isfinite(reported.eye.x));
 		QVERIFY(std::isfinite(reported.eye.y));
 		QVERIFY(std::isfinite(reported.eye.z));
 		QVERIFY(std::isfinite(reported.farDepth));
+
+		// each corner of the box from -0.5 to 0.5 is at a depth >= 0.1 * sqrt(3)
+		const ccBBox unit(CCVector3(-0.5, -0.5, -0.5), CCVector3(0.5, 0.5, 0.5), true);
+		for (const CCVector3d& X : Corners(unit))
+		{
+			const double depth = DepthFrom(p, reported.eye, X);
+			QVERIFY2(depth >= 0.1 * std::sqrt(3.0) - 1.0e-9, qPrintable(QString("corner depth %1").arg(depth)));
+		}
+	}
+
+	void orthoEyeOfOnePointBoxUsesFallback()
+	{
+		// owner ruling 2026-11-26: a valid box of size 0 is an empty scene
+		const ccViewportParameters p = MakeParams(Mode::ObjectOrtho);
+
+		// one point behind the eye: without the fallback, farDepth would be 0
+		CCVector3d back(0, 0, 1);
+		p.viewMat.transposed().applyRotation(back); // camera +Z in world
+		const CCVector3d onePoint = ccCameraPose::Eye(p) + back * 5.0;
+		const CCVector3  P(static_cast<PointCoordinateType>(onePoint.x), static_cast<PointCoordinateType>(onePoint.y), static_cast<PointCoordinateType>(onePoint.z));
+		const ccBBox     box(P, P, true);
+		QVERIFY(box.isValid());
+
+		const ccCameraPose::OrthoEye reported = ccCameraPose::ReportedOrthoEye(p, box);
+		const ccCameraPose::OrthoEye empty    = ccCameraPose::ReportedOrthoEye(p, ccBBox());
+		QVERIFY2(reported.farDepth > 0.0, qPrintable(QString("farDepth %1").arg(reported.farDepth)));
+		CompareVectors(reported.eye, empty.eye, 1.0e-12);
+		QCOMPARE(reported.farDepth, empty.farDepth);
 	}
 
 	void orthoSetterIgnoresEyeDepth_data()
