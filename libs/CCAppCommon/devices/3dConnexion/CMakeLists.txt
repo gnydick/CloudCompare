@@ -3,7 +3,8 @@ if(WIN32)
 endif()
 option( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI "Build with hidapi (3D mouse support)" OFF )
 
-# 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper).
+# 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper,
+# back-end interfaces and the supervisor).
 # It builds in each 3D mouse build, and for the tests with no 3D mouse option.
 if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
 	add_library( CC3DMouseCore STATIC )
@@ -16,7 +17,13 @@ if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUS
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseLog.cpp
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSelection.h
 			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSelection.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEnd.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.cpp
 	)
+
+	# cc3DMouseSupervisor is a Q_OBJECT
+	set_target_properties( CC3DMouseCore PROPERTIES AUTOMOC ON )
 
 	# CCAppCommon is a shared library: the static core goes into it
 	set_target_properties( CC3DMouseCore PROPERTIES POSITION_INDEPENDENT_CODE ON )

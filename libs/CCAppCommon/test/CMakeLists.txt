@@ -44,6 +44,29 @@ target_link_libraries( Test3DMouseSelection
 
 add_test( NAME Test3DMouseSelection COMMAND Test3DMouseSelection )
 
+# 3D mouse supervisor: slot, reconcile function, timer, menu and dialog request, with a fake factory (no SDK, no GL)
+add_executable( Test3DMouseSupervisor
+    Test3DMouseSupervisor.cpp
+    Test3DMouseCommon.h
+    Fake3DMouse.h
+)
+
+set_target_properties( Test3DMouseSupervisor PROPERTIES AUTOMOC ON )
+
+target_include_directories( Test3DMouseSupervisor
+    PRIVATE
+        # ccPersistentSettings.h only (header only: no link to CCPluginAPI)
+        $<TARGET_PROPERTY:CCPluginAPI,SOURCE_DIR>/include
+)
+
+target_link_libraries( Test3DMouseSupervisor
+    PRIVATE
+        CC3DMouseCore
+        Qt6::Test
+)
+
+add_test( NAME Test3DMouseSupervisor COMMAND Test3DMouseSupervisor )
+
 # 3D mouse sources: no SDK include outside the ccNavlib* files, and no ccLog::Error line
 add_test(
     NAME Check3DMouseSources
