@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 
 // 3DConnexion vendor IDs.
 // Newer devices (since ~2016) use 0x256f. Older devices (SpaceNavigator,
@@ -226,8 +227,10 @@ bool HIDWorker::openDevice(const cc3DMouse::HIDPermit* permit)
 {
 #ifdef CC_WINDOWS
 	// The HID open rule: with the 3Dconnexion driver running, only a permit of the selection opens the device.
-	// A permit opens whatever the driver state: the probe runs only without one.
-	if (permit == nullptr && !cc3DMouse::HIDOpenAllowed(cc3DMouse::Platform::Windows, cc3DMouseDriverProbe().runs, permit))
+	// The rule asks the probe only without a permit.
+	const std::function<bool()> driverRuns = []()
+	{ return cc3DMouseDriverProbe().runs; };
+	if (!cc3DMouse::HIDOpenAllowed(cc3DMouse::Platform::Windows, driverRuns, permit))
 	{
 		cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QStringLiteral("HID open refused: the 3Dconnexion driver runs"));
 		return false;

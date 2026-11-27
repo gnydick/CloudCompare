@@ -383,6 +383,16 @@ class Test3DMouseSelection : public QObject
 		const cc3DMouse::HIDPermit* permit = withPermit ? withHid.permit() : nullptr;
 
 		QCOMPARE(cc3DMouse::HIDOpenAllowed(platform, driverRuns, permit), expected);
+
+		// The probe form gives the same answer, and asks the probe only on Windows without a permit
+		int  probes = 0;
+		auto probe  = [&probes, driverRuns]()
+		{
+			++probes;
+			return driverRuns;
+		};
+		QCOMPARE(cc3DMouse::HIDOpenAllowed(platform, std::function<bool()>(probe), permit), expected);
+		QCOMPARE(probes, (platform == Platform::Windows && permit == nullptr) ? 1 : 0);
 	}
 
 	void statusTextNamesBackEndOrReason_data()

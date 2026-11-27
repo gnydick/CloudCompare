@@ -23,6 +23,7 @@
 #include <QString>
 
 // System
+#include <functional>
 #include <optional>
 
 //! The 3D mouse back-end selection, the HID permit, the warning form and the status texts (no SDK, no GL)
@@ -143,6 +144,12 @@ namespace cc3DMouse
 
 	//! Pure part of the HID open rule: false only on Windows with the driver running and no permit
 	bool HIDOpenAllowed(Platform platform, bool driverRuns, const HIDPermit* permit);
+
+	//! The same rule, with the probe as input: it asks driverRuns only where the answer depends on it
+	/** Windows with no permit only (the HID open: a permit, or macOS and Linux, start no probe).
+	    The one home of the rule: the bool form calls this form.
+	**/
+	bool HIDOpenAllowed(Platform platform, const std::function<bool()>& driverRuns, const HIDPermit* permit);
 
 	//! The result of the open of the selected back end
 	enum class OpenOutcome

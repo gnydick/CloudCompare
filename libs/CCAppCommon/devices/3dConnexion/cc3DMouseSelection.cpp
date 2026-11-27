@@ -188,7 +188,16 @@ namespace cc3DMouse
 
 	bool HIDOpenAllowed(Platform platform, bool driverRuns, const HIDPermit* permit)
 	{
-		return !(platform == Platform::Windows && driverRuns && permit == nullptr);
+		return HIDOpenAllowed(
+		    platform, [driverRuns]()
+		    { return driverRuns; },
+		    permit);
+	}
+
+	bool HIDOpenAllowed(Platform platform, const std::function<bool()>& driverRuns, const HIDPermit* permit)
+	{
+		// The order of the terms: the probe runs last, and only when the first two hold
+		return !(platform == Platform::Windows && permit == nullptr && driverRuns && driverRuns());
 	}
 
 	QString StatusText(const Selection& selection, OpenOutcome outcome, long errorCode)

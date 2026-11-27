@@ -198,3 +198,18 @@ add_test(
         -DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/../devices/3dConnexion
         -P ${CMAKE_CURRENT_SOURCE_DIR}/Check3DMouseSources.cmake
 )
+
+# The check itself, on fixture folders: a bracket line must not hide a later line from rules 1 and 3
+set( CHECK_FIXTURES ${CMAKE_CURRENT_SOURCE_DIR}/Check3DMouseSourcesFixtures )
+foreach( FIXTURE bracketThenLog bracketThenInclude clean )
+    add_test(
+        NAME Check3DMouseSources_${FIXTURE}
+        COMMAND ${CMAKE_COMMAND}
+            -DSOURCE_DIR=${CHECK_FIXTURES}/${FIXTURE}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/Check3DMouseSources.cmake
+    )
+endforeach()
+# WILL_FAIL passes on any failure: REQUIRED_FILES makes a missing fixture "Not Run" (a failure), not a pass
+set_tests_properties( Check3DMouseSources_bracketThenLog PROPERTIES WILL_FAIL TRUE REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenLog/cc3DMouseFixture.cpp )
+set_tests_properties( Check3DMouseSources_bracketThenInclude PROPERTIES WILL_FAIL TRUE REQUIRED_FILES ${CHECK_FIXTURES}/bracketThenInclude/cc3DMouseFixture.h )
+set_tests_properties( Check3DMouseSources_clean PROPERTIES REQUIRED_FILES ${CHECK_FIXTURES}/clean/cc3DMouseFixture.cpp )
