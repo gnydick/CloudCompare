@@ -31,16 +31,17 @@ file( MAKE_DIRECTORY "${dest}/plugins" "${deps}" )
 file( WRITE "${deps}/a.dll" "a" )
 file( WRITE "${dest}/plugins/b.dll" "b" )
 
-# Copy entries are "<source>|<target>".
+# Resolved entries are "<path>|<file that needs it>"; copy entries are "<source>|<target>".
 # 1. a.dll loaded by two plugins: copied once, not reported missing.
-# 2. plugins/b.dll, loaded from another plugin folder (no twin in deps): not copied, not missing.
 # 3. a system DLL under SystemRoot: never copied.
 # A name no folder holds: reported once, with the file that needs it.
+set( x "${dest}/plugins/x.dll" )
+set( y "${dest}/plugins/y.dll" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "${deps}/a.dll" "${deps}/a.dll" "${dest}/plugins/b.dll" "C:/Windows/System32/c.dll"
-	MISSING "d.dll|${dest}/plugins/x.dll"
+	RESOLVED "${deps}/a.dll|${x}" "${deps}/a.dll|${y}" "C:/Windows/System32/c.dll|${x}"
+	MISSING "d.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
@@ -54,7 +55,7 @@ file( COPY "${deps}/a.dll" DESTINATION "${dest}" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "${deps}/a.dll" "${dest}/a.dll" "${dest}/plugins/b.dll" "C:/Windows/System32/c.dll"
+	RESOLVED "${deps}/a.dll|${x}" "${dest}/a.dll|${y}" "C:/Windows/System32/c.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
@@ -67,30 +68,37 @@ file( WRITE "${dest}/s.dll" "old" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "${dest}/s.dll" "${deps}/s.dll" "${deps}/a.dll"
+	RESOLVED "${dest}/s.dll|${x}" "${deps}/s.dll|${y}" "${deps}/a.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
 expect_equal( "stale DLL: copy list" "${copy}" "${deps}/s.dll|${dest}/s.dll" )
 expect_equal( "stale DLL: report" "${report}" "runtime DLLs copied: 1" )
 
-# 6. A DLL resolved from DEST/plugins with no twin in deps: part of the install, not touched.
+# Qt loads a plugin with LoadLibrary(full path): its dependencies are searched next to the exe,
+# never in the plugin's own folder. A dependency resolved in DEST/plugins is therefore not found.
+# 2. A dependency present in plugins/ and in a deps dir: copied next to the exe.
+# 6. A dependency present only in plugins/: reported missing, not copied.
+file( WRITE "${dest}/plugins/q.dll" "q" )
+file( WRITE "${deps}/q.dll" "q" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "${dest}/plugins/b.dll"
+	RESOLVED "${dest}/plugins/q.dll|${x}" "${dest}/plugins/b.dll|${y}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
-expect_equal( "plugins DLL without twin: copy list" "${copy}" "" )
-expect_equal( "plugins DLL without twin: report" "${report}" "runtime DLLs copied: 0" )
+expect_equal( "plugins-only dependency: copy list" "${copy}" "${deps}/q.dll|${dest}/q.dll" )
+expect_equal( "plugins-only dependency: report"
+	"${report}"
+	"missing runtime DLL: b.dll (needed by y.dll);runtime DLLs copied: 1" )
 
 # 7. A folder named Windows that is not SystemRoot: copied.
 # 8. Under SystemRoot, any case and any separator: excluded.
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "M:/Windows/vcpkg/bin/z.dll" "c:\\windows\\SysWOW64\\e.dll" "C:/WINDOWS/system32/f.dll" "C:/WindowsApps/g.dll"
+	RESOLVED "M:/Windows/vcpkg/bin/z.dll|${x}" "c:\\windows\\SysWOW64\\e.dll|${x}" "C:/WINDOWS/system32/f.dll|${x}" "C:/WindowsApps/g.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
@@ -109,7 +117,7 @@ file( WRITE "${dest}/own.dll" "own" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps}"
-	RESOLVED "${dest}/e1.dll" "${dest}/e2.dll" "${dest}/own.dll"
+	RESOLVED "${dest}/e1.dll|${x}" "${dest}/e2.dll|${x}" "${dest}/own.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
@@ -117,7 +125,7 @@ expect_equal( "install-resolved DLLs: copy list" "${copy}" "${deps}/e1.dll|${des
 expect_equal( "install-resolved DLLs: report" "${report}" "runtime DLLs copied: 1" )
 
 # 13. The twin is the first match in DIRECTORIES order.
-# 14. A DLL resolved from DEST/plugins with a changed twin: refreshed in DEST/plugins.
+# 14. A DLL resolved from DEST/plugins with a changed twin: copied next to the exe, not refreshed in plugins/.
 set( deps2 "${TEST_WORK_DIR}/deps2/bin" )
 file( WRITE "${deps2}/e3.dll" "v2" )
 file( WRITE "${deps}/e3.dll" "v1" )
@@ -127,13 +135,13 @@ file( WRITE "${deps}/p.dll" "new" )
 _RuntimeDllPlan(
 	DEST_FOLDER "${dest}"
 	DIRECTORIES "${deps2}" "${deps}"
-	RESOLVED "${dest}/e3.dll" "${dest}/plugins/p.dll"
+	RESOLVED "${dest}/e3.dll|${x}" "${dest}/plugins/p.dll|${x}"
 	COPY_VAR copy
 	REPORT_VAR report
 )
 expect_equal( "twin order and plugins twin: copy list"
 	"${copy}"
-	"${deps2}/e3.dll|${dest}/e3.dll;${deps}/p.dll|${dest}/plugins/p.dll" )
+	"${deps2}/e3.dll|${dest}/e3.dll;${deps}/p.dll|${dest}/p.dll" )
 
 # 9. Neither SystemRoot nor windir: the path-segment regex is the fallback.
 set( saved_windir "$ENV{windir}" )

@@ -176,6 +176,9 @@ endfunction()
 # and the DLLs in its plugins folder load, found in the folders of CC_RUNTIME_DLL_DIRS.
 # Windows DLLs and Qt DLLs (copied by DeployQt) are not copied. A DLL whose content differs
 # from the copy next to the executable replaces it.
+# The plugins folder is scanned for plugin DLLs, never searched for their dependencies: Qt loads
+# a plugin with LoadLibrary(full path), and Windows then looks next to the executable, not in the
+# plugin's folder. A dependency found only in the plugins folder is reported missing.
 # Not found: DLLs loaded at run time with LoadLibrary, or delay-loaded, are not import-table entries.
 #
 # If CC_RUNTIME_DLL_DIRS is empty, or the platform is not Windows, this function does nothing.
@@ -315,14 +318,18 @@ function( _InstallRuntimeDllsNow )
 			UNRESOLVED_DEPENDENCIES_VAR file_unresolved
 			CONFLICTING_DEPENDENCIES_PREFIX conflicts
 			${kind} "${file}"
-			DIRECTORIES ${RUNTIME_DLLS_DIRECTORIES} "${dest}" "${dest}/plugins"
+			DIRECTORIES ${RUNTIME_DLLS_DIRECTORIES} "${dest}"
 			PRE_EXCLUDE_REGEXES "^api-ms-" "^ext-ms-" "^Qt6"
 			POST_EXCLUDE_REGEXES "${system_regex}"
 		)
 
-		list( APPEND resolved ${file_resolved} )
+		foreach( path ${file_resolved} )
+			list( APPEND resolved "${path}|${file}" )
+		endforeach()
 		foreach( name ${conflicts_FILENAMES} )
-			list( APPEND resolved ${conflicts_${name}} )
+			foreach( path ${conflicts_${name}} )
+				list( APPEND resolved "${path}|${file}" )
+			endforeach()
 		endforeach()
 		foreach( name ${file_unresolved} )
 			list( APPEND missing "${name}|${file}" )
@@ -359,14 +366,17 @@ endfunction()
 # Arguments:
 #	DEST_FOLDER The absolute install folder of the executable.
 #	DIRECTORIES The folders that hold the third-party DLLs (CC_RUNTIME_DLL_DIRS), in search order.
-#	RESOLVED The paths of the resolved DLLs, in any order, with repeats.
+#	RESOLVED One "<path of the resolved DLL>|<path of the file that needs it>" entry per resolved DLL,
+#		in any order, with repeats.
 #	MISSING One "<DLL name>|<path of the file that needs it>" entry per unresolved DLL.
 #	COPY_VAR Receives one "<source>|<target>" entry per target file whose content differs from
 #		its source, or that does not exist:
 #		- a path outside the install: source = that path, target = DEST_FOLDER/<name>;
-#		- a path inside DEST_FOLDER or DEST_FOLDER/plugins with a twin in DIRECTORIES:
-#		  source = the first twin, target = that path;
-#		- nothing for a path under the system folder, or inside the install without a twin.
+#		- a path inside DEST_FOLDER with a twin in DIRECTORIES: source = the first twin, target = that path;
+#		- a path inside DEST_FOLDER/plugins with a twin: source = the first twin, target = DEST_FOLDER/<name>;
+#		- nothing for a path under the system folder, or inside DEST_FOLDER without a twin.
+#		A path inside DEST_FOLDER/plugins without a twin is not found by the Windows loader: it is
+#		reported missing, like a MISSING entry.
 #	REPORT_VAR Receives the report lines: one per missing entry, then the copied count.
 function( _RuntimeDllPlan )
 	cmake_parse_arguments(
@@ -385,7 +395,13 @@ function( _RuntimeDllPlan )
 
 	set( copy "" )
 	set( seen "" )
-	foreach( path ${PLAN_RESOLVED} )
+	set( missing ${PLAN_MISSING} )
+	foreach( entry ${PLAN_RESOLVED} )
+		if( NOT entry MATCHES "^(.+)\\|([^|]+)$" )
+			message( FATAL_ERROR "_RuntimeDllPlan: RESOLVED entry is not <path>|<file>: ${entry}" )
+		endif()
+		set( path "${CMAKE_MATCH_1}" )
+		set( needed_by "${CMAKE_MATCH_2}" )
 		if( path MATCHES "${system_regex}" )
 			continue()
 		endif()
@@ -396,9 +412,7 @@ function( _RuntimeDllPlan )
 		string( TOLOWER "${folder}" folder )
 
 		if( folder STREQUAL dest_key OR folder STREQUAL "${dest_key}/plugins" )
-			# Resolved inside the install: refreshed from its twin, the first same-named file
-			# in DIRECTORIES. No twin: it belongs to the install (CC libraries, plugins, Qt,
-			# copy_files outputs) and is not touched.
+			# Resolved inside the install: its twin is the first same-named file in DIRECTORIES.
 			set( source "" )
 			foreach( directory ${PLAN_DIRECTORIES} )
 				if( EXISTS "${directory}/${name}" )
@@ -406,10 +420,22 @@ function( _RuntimeDllPlan )
 					break()
 				endif()
 			endforeach()
-			if( source STREQUAL "" )
-				continue()
+			if( folder STREQUAL dest_key )
+				# Next to the exe: refreshed from its twin. No twin: it belongs to the install
+				# (CC libraries, Qt, copy_files outputs) and is not touched.
+				if( source STREQUAL "" )
+					continue()
+				endif()
+				set( target "${path}" )
+			else()
+				# In plugins/: the loader does not look there, so the twin goes next to the exe.
+				# No twin: not found.
+				if( source STREQUAL "" )
+					list( APPEND missing "${name}|${needed_by}" )
+					continue()
+				endif()
+				set( target "${PLAN_DEST_FOLDER}/${name}" )
 			endif()
-			set( target "${path}" )
 		else()
 			set( source "${path}" )
 			set( target "${PLAN_DEST_FOLDER}/${name}" )
@@ -438,10 +464,10 @@ function( _RuntimeDllPlan )
 	endforeach()
 
 	set( report "" )
-	if( PLAN_MISSING )
-		list( REMOVE_DUPLICATES PLAN_MISSING )
+	if( missing )
+		list( REMOVE_DUPLICATES missing )
 	endif()
-	foreach( entry ${PLAN_MISSING} )
+	foreach( entry ${missing} )
 		if( NOT entry MATCHES "^([^|]+)\\|(.+)$" )
 			message( FATAL_ERROR "_RuntimeDllPlan: MISSING entry is not <name>|<file>: ${entry}" )
 		endif()
