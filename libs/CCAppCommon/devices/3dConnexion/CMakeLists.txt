@@ -3,6 +3,37 @@ if(WIN32)
 endif()
 option( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI "Build with hidapi (3D mouse support)" OFF )
 
+# 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, log helper).
+# It builds in each 3D mouse build, and for the tests with no 3D mouse option.
+if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
+	add_library( CC3DMouseCore STATIC )
+
+	target_sources( CC3DMouseCore
+		PRIVATE
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEndSetting.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEndSetting.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseLog.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseLog.cpp
+	)
+
+	# CCAppCommon is a shared library: the static core goes into it
+	set_target_properties( CC3DMouseCore PROPERTIES POSITION_INDEPENDENT_CODE ON )
+
+	target_include_directories( CC3DMouseCore
+		PUBLIC
+			${CMAKE_CURRENT_LIST_DIR}
+		PRIVATE
+			# ccPersistentSettings.h only (header only: no link to CCPluginAPI)
+			$<TARGET_PROPERTY:CCPluginAPI,SOURCE_DIR>/include
+	)
+
+	target_link_libraries( CC3DMouseCore
+		PUBLIC
+			QCC_GL_LIB
+			Qt6::Widgets
+	)
+endif()
+
 if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE ) # former 3DxWare SDK (Windows only)
 
 	if( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
@@ -35,6 +66,8 @@ if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE ) # former 3DxWare SDK (Windows only)
 	)
 
 	target_compile_definitions( ${PROJECT_NAME} PUBLIC CC_3DMOUSE_SUPPORT )
+
+	target_link_libraries( ${PROJECT_NAME} PRIVATE CC3DMouseCore )
 
 	function( target_link_3DxWARE ) # 1 argument: ARGV0 = target
 		if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
@@ -90,6 +123,8 @@ elseif( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
 	target_include_directories( ${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_LIST_DIR} )
 
 	target_compile_definitions( ${PROJECT_NAME} PUBLIC CC_3DMOUSE_SUPPORT )
+
+	target_link_libraries( ${PROJECT_NAME} PRIVATE CC3DMouseCore )
 
 	# Used by Mouse3DInput.{h,cpp} and Mouse3DInput_hid.{h,cpp} to enable
 	# the HID-based path. Defined as PUBLIC so that consumers (qCC,

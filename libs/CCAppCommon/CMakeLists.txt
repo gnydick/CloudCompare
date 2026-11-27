@@ -94,4 +94,6 @@ if( BUILD_TESTING )
 	)
 
 	add_test( NAME TestGPUMemoryPanel COMMAND TestGPUMemoryPanel )
+
+	add_subdirectory( test )
 endif()
