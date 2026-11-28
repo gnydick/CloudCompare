@@ -57,40 +57,10 @@ namespace
 	constexpr std::int64_t StillTimeoutMs = 20000;
 	//! Clouds above this size take the LOD path (the application default is 50 million)
 	constexpr unsigned MinLODCloudSize = 1000;
-	//! A grid of n x n x nz points, 10 units wide, centred on the origin
-	std::unique_ptr<ccPointCloud> GridCloud(const QString& name, unsigned n, unsigned nz)
-	{
-		std::unique_ptr<ccPointCloud> cloud(new ccPointCloud(name));
-		if (!cloud->reserve(n * n * nz))
-		{
-			return {};
-		}
-		const PointCoordinateType step = static_cast<PointCoordinateType>(10) / n;
-		for (unsigned k = 0; k < nz; ++k)
-			for (unsigned j = 0; j < n; ++j)
-				for (unsigned i = 0; i < n; ++i)
-				{
-					cloud->addPoint(CCVector3(i * step - 5, j * step - 5, k * step - 1));
-				}
-		return cloud;
-	}
-
 	//! The main cloud: 2 million points, above MAX_POINT_COUNT_PER_LOD_RENDER_PASS (1,048,576), so the full picture needs several LOD passes
 	std::unique_ptr<ccPointCloud> MainCloud()
 	{
 		return GridCloud("lodTestCloud", 250, 32);
-	}
-
-	//! Paints until the draw has built the LOD structure of a cloud (the draw starts the build, as in the application)
-	/** Never ccPointCloud::initLOD here: a second call on a cloud with a built structure starts the build again.
-	 **/
-	bool WaitForLOD(ccGLWindowInterface& win, const ccPointCloud& cloud, int waitMs)
-	{
-		return QTest::qWaitFor([&win, &cloud]()
-		                       {
-			                       win.redraw();
-			                       return cloud.hasUsableLOD(); },
-		                       waitMs);
 	}
 
 	//! The view of the tests: a ccGLWindow that records its paints while an LOD frame-rate test runs
@@ -333,7 +303,9 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
 	}
 
-	//! Every frame of the moving phase is a moving frame: the 'mouse moved' state, and LOD level 0 in the statistics
+	//! Every frame of the moving phase is a moving frame: the 'mouse moved' state, and level 0 in the statistics
+	/** The cloud is cached: level 0 of a moving frame is a stride-decimated draw of its GPU cache, not an LOD pass (#65).
+	 **/
 	void lodTestRunsLevel0WhileMoving()
 	{
 		QVERIFY(m_win);
@@ -348,7 +320,9 @@ class TestWindowLODFrameRate : public QObject
 		for (const TestWindow::Frame& frame : moving)
 		{
 			QVERIFY(frame.mouseMoved);
-			QVERIFY2(frame.stats.lodPasses >= 1, "a moving frame drew no LOD pass");
+			QVERIFY2(frame.stats.pointsSent > 0, "a moving frame drew no point");
+			QCOMPARE(frame.stats.lodPasses, std::uint64_t(0));
+			QCOMPARE(frame.stats.lodVisibilityNs, std::int64_t(0));
 			QCOMPARE(frame.stats.lodLevel, std::uint32_t(0));
 		}
 		QCOMPARE(m_win->lastResult()->moving.count(), moving.size());

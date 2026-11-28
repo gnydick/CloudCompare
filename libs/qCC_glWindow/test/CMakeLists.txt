@@ -88,3 +88,29 @@ target_link_libraries( TestCloudBudgetSetting
 )
 
 add_test( NAME TestCloudBudgetSetting COMMAND TestCloudBudgetSetting )
+
+# Level 0 of a cached cloud while the camera moves, and the frame after it stops (#65)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and mouse events.
+add_executable( TestWindowCloudLOD
+    TestWindowCloudLOD.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowCloudLOD PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowCloudLOD
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowCloudLOD
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
+# a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )

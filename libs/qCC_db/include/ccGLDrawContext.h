@@ -121,6 +121,12 @@ struct ccGLDrawContext
 	bool moreLODPointsAvailable;
 	//! Whether higher levels are available or not
 	bool higherLODLevelsAvailable;
+	//! Whether the camera moves in this paint (mouse drag or 3D mouse)
+	/** While it moves, level 0 of a cached cloud is a stride-decimated draw of its GPU cache, not an LOD pass (#65). **/
+	bool cameraMoving;
+	//! The most points that level 0 of a cached cloud draws while the camera moves (the stride is ceil(cloud size / this value))
+	/** Provisional default; the display setting of #65 sets it. **/
+	unsigned movingCloudPointCount;
 
 	//! Whether to decimate big meshes when rotating the camera
 	bool decimateMeshOnMove;
@@ -187,6 +193,8 @@ struct ccGLDrawContext
 	    , currentLODLevel(0)
 	    , moreLODPointsAvailable(false)
 	    , higherLODLevelsAvailable(false)
+	    , cameraMoving(false)
+	    , movingCloudPointCount(50000000)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)
 	    , sfColorScaleToDisplay(nullptr)

@@ -30,6 +30,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
@@ -48,6 +49,9 @@
 namespace
 {
 	using CachedDrawTestHelpers::DifferingPixels;
+	using CloudFixtures::BlockCount;
+	using CloudFixtures::DecimatedPointCount;
+	using CloudFixtures::MakeCloud;
 	using CachedDrawTestHelpers::SetDecimation;
 
 	using DrawPath = ccPointCloud::DrawPath;
@@ -105,49 +109,6 @@ namespace
 			return "GLTransform";
 		}
 		return "Unknown";
-	}
-
-	//! A cloud with points, RGB colors, normals and one SF (displayed), nothing shown
-	/** The points spread over a box of 10 x 10 x 1 (deterministic), so the points land all over the image.
-	    No name: no PNG file.
-	    \return null if an allocation fails
-	**/
-	std::unique_ptr<ccPointCloud> MakeCloud(unsigned count)
-	{
-		auto cloud = std::make_unique<ccPointCloud>(QString());
-		if (!cloud->reserve(count) || !cloud->reserveTheRGBTable() || !cloud->reserveTheNormsTable())
-		{
-			return nullptr;
-		}
-		std::uint32_t state = 12345u;
-		auto          next  = [&state]()
-		{
-			state = state * 1664525u + 1013904223u;
-			return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
-		};
-		for (unsigned i = 0; i < count; ++i)
-		{
-			cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * next()),
-			                          static_cast<PointCoordinateType>(10.0 * next()),
-			                          static_cast<PointCoordinateType>(next())));
-			cloud->addColor(ccColor::Rgb(static_cast<ColorCompType>(64 + i % 192), static_cast<ColorCompType>(i % 251), static_cast<ColorCompType>(255 - i % 200)));
-			CCVector3 n(static_cast<PointCoordinateType>(next() - 0.5), static_cast<PointCoordinateType>(next() - 0.5), 1);
-			n.normalize();
-			cloud->addNorm(n);
-		}
-		const int index = cloud->addScalarField("sf");
-		if (index < 0)
-		{
-			return nullptr;
-		}
-		ccScalarField::Shared sf = cloud->getCCScalarField(index);
-		for (unsigned i = 0; i < count; ++i)
-		{
-			sf->setValue(i, static_cast<ScalarType>((i * 7919u) % 1000u));
-		}
-		sf->computeMinAndMax();
-		cloud->setCurrentDisplayedScalarField(index);
-		return cloud;
 	}
 
 	//! Sets the display state of the cloud and the flags of the context for one mode
@@ -254,24 +215,6 @@ namespace
 			return QString("GL error 0x%1").arg(error, 0, 16);
 		}
 		return QString();
-	}
-
-	//! Number of points that a decimated draw sends: floor(block size / step) for each block of 65,536
-	std::uint64_t DecimatedPointCount(unsigned count, unsigned decimStep)
-	{
-		std::uint64_t total = 0;
-		for (unsigned start = 0; start < count; start += ccChunk::SIZE)
-		{
-			const unsigned block = std::min<unsigned>(ccChunk::SIZE, count - start);
-			total += block / decimStep;
-		}
-		return total;
-	}
-
-	//! Number of blocks of 65,536 of a cloud
-	std::uint64_t BlockCount(unsigned count)
-	{
-		return (static_cast<std::uint64_t>(count) + ccChunk::SIZE - 1) / ccChunk::SIZE;
 	}
 
 	//! Counts the warnings of the cloud GPU cache

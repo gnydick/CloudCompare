@@ -3783,6 +3783,38 @@ struct DisplayDesc : LODLevelDesc
 	LODIndexSet* indexMap;
 };
 
+//! The step of a decimated draw that sends about 'maxPoints' of 'count' points: ceil(count / maxPoints)
+/** Clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE.
+    'maxPoints' 0 is taken as 1 (the fewest points). The result is at least 1.
+**/
+static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsigned maxPoints)
+{
+	static GLint MaxStride = 0;
+	if (MaxStride <= 0)
+	{
+#ifdef GL_MAX_VERTEX_ATTRIB_STRIDE
+		glFunc->glGetIntegerv(GL_MAX_VERTEX_ATTRIB_STRIDE, &MaxStride);
+#endif
+		if (MaxStride <= 0)
+		{
+			MaxStride = 2048; // the minimum of GL 4.4 (and the value with no query)
+		}
+	}
+	// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
+	const unsigned step = static_cast<unsigned>(ceil(static_cast<float>(count) / std::max(maxPoints, 1u)));
+	return std::max(1u, std::min<unsigned>(step, static_cast<unsigned>(MaxStride) / (3 * sizeof(PointCoordinateType))));
+}
+
+//! A level-0 frame of an LOD cycle while the camera moves (#65): its LOD pass waits for the path choice
+/** The path choice draws the frame as a stride draw of the cache, or, when the cloud does not draw from the cache,
+    as today's LOD pass (the visibility in 'frustum', then the index map).
+**/
+struct MovingLevel0
+{
+	unsigned char maxLevel; //!< max level of the LOD structure
+	Frustum       frustum;  //!< camera frustum of the frame
+};
+
 void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
 	if (m_points.empty())
@@ -3853,6 +3885,40 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	// L.O.D. display
 	DisplayDesc toDisplay(0, size());
+
+	// today's LOD pass (a ready LOD structure): with 'level0Frustum' (level 0), the visibility of the cells first;
+	// then the index map of the current level, and whether the cycle goes on
+	auto lodPass = [&](unsigned char maxLevel, const Frustum* level0Frustum)
+	{
+		if (level0Frustum)
+		{
+			// first time: we flag the cells visibility and count the number of visible points
+			m_lod->flagVisibility(*level0Frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+		}
+
+		unsigned remainingPointsAtThisLevel = 0;
+		toDisplay.startIndex                = 0;
+		toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
+		{
+			ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
+			toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+		}
+		if (toDisplay.count == 0)
+		{
+			// nothing to draw at this level
+			toDisplay.indexMap = nullptr;
+		}
+		else
+		{
+			assert(toDisplay.count == toDisplay.indexMap->size());
+			toDisplay.endIndex = toDisplay.startIndex + toDisplay.count;
+		}
+
+		// could we draw more points at the next level?
+		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
+		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
+	};
+	std::optional<MovingLevel0> movingLevel0;
 	if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
@@ -3904,38 +3970,27 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 							glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
 							glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
 							// camera frustum
-							Frustum frustum(camera.modelViewMat, camera.projectionMat);
+							const Frustum frustum(camera.modelViewMat, camera.projectionMat);
 
-							// first time: we flag the cells visibility and count the number of visible points
-							m_lod->flagVisibility(frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
-						}
-
-						unsigned remainingPointsAtThisLevel = 0;
-						toDisplay.startIndex                = 0;
-						toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
-						{
-							ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
-							toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
-						}
-						if (toDisplay.count == 0)
-						{
-							// nothing to draw at this level
-							toDisplay.indexMap = nullptr;
+							if (context.cameraMoving)
+							{
+								// the path choice decides: a stride draw of the cache, or this LOD pass
+								movingLevel0 = MovingLevel0{maxLevel, frustum};
+							}
+							else
+							{
+								lodPass(maxLevel, &frustum);
+							}
 						}
 						else
 						{
-							assert(toDisplay.count == toDisplay.indexMap->size());
-							toDisplay.endIndex = toDisplay.startIndex + toDisplay.count;
+							lodPass(maxLevel, nullptr);
 						}
-
-						// could we draw more points at the next level?
-						context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
-						context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 					}
 				}
 			}
 
-			if (!toDisplay.indexMap)
+			if (!toDisplay.indexMap && !movingLevel0)
 			{
 				// if we don't have a LoD map, we can only display points at level 0!
 				if (context.currentLODLevel != 0)
@@ -3947,18 +4002,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				// meanwhile we will display less points
 				if (context.minLODPointCount && toDisplay.count > context.minLODPointCount)
 				{
-					static GLint MaxStride = 0;
-					if (MaxStride == 0)
-					{
-#ifdef GL_MAX_VERTEX_ATTRIB_STRIDE
-						glFunc->glGetIntegerv(GL_MAX_VERTEX_ATTRIB_STRIDE, &MaxStride);
-#else
-						MaxStride = 2048;
-#endif
-					}
-					// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
-					toDisplay.decimStep = static_cast<int>(ceil(static_cast<float>(toDisplay.count) / context.minLODPointCount));
-					toDisplay.decimStep = std::min<unsigned>(toDisplay.decimStep, MaxStride / (3 * sizeof(PointCoordinateType)));
+					toDisplay.decimStep = DecimStepFor(glFunc, toDisplay.count, context.minLODPointCount);
 				}
 			}
 		}
@@ -4151,9 +4195,27 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			releaseVBOs();
 			cachedDraw = (m_glCache->prepare(glFunc, cachedKinds, context.drawStats) == ccCloudCachePrepare::Ready);
 		}
-		if (!cachedDraw && m_glCache)
+		if (movingLevel0)
 		{
-			// leaving the cached path: the buffers go, the failed mark and the warning memory stay
+			if (cachedDraw)
+			{
+				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
+				// the cycle stays at level 0 until the camera stops
+				toDisplay.decimStep              = DecimStepFor(glFunc, size(), context.movingCloudPointCount);
+				context.moreLODPointsAvailable   = true;
+				context.higherLODLevelsAvailable = false;
+			}
+			else
+			{
+				// not on the cached path: today's LOD pass
+				lodPass(movingLevel0->maxLevel, &movingLevel0->frustum);
+			}
+		}
+		if (!cachedDraw && m_glCache && !toDisplay.indexMap)
+		{
+			// leaving the cached path: the buffers go, the failed mark and the warning memory stay.
+			// An LOD pass (index map) keeps them (#65): it builds no VBO, so the cache and the VBOs still never both hold
+			// buffers, and the next moving frame draws from them with no build.
 			m_glCache->releaseBuffers();
 		}
 		m_lastDrawPath = cachedDraw ? DrawPath::Cached : DrawPath::Old;

@@ -342,6 +342,7 @@ add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
 add_executable( TestCloudCachedDraw
     TestCloudCachedDraw.cpp
     CachedDrawTestHelpers.h
+    CloudFixtures.h
     StubDisplay.h
 )
 
@@ -355,6 +356,25 @@ target_link_libraries( TestCloudCachedDraw
 )
 
 add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
+
+# Level 0 of the LOD cycle of a cached cloud: stride draw while the camera moves, LOD pass when still (#65; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudLODCachedDraw
+    TestCloudLODCachedDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudLODCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudLODCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudLODCachedDraw COMMAND TestCloudLODCachedDraw )
 
 # Whole-cloud position buffer above 4 GiB (runs only with CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudLargeBuffer
