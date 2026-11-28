@@ -318,3 +318,5 @@ target_link_libraries( TestGLAsyncDepthRead
 )
 
 add_test( NAME TestGLAsyncDepthRead COMMAND TestGLAsyncDepthRead )
+# timing asserts (poll time): never in parallel with another test
+set_tests_properties( TestGLAsyncDepthRead PROPERTIES RUN_SERIAL TRUE )

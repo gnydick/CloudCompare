@@ -22,3 +22,5 @@ target_link_libraries( TestWindowAutoPick
 )
 
 add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
+# timing asserts (poll time) and a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )

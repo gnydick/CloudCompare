@@ -1258,6 +1258,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Whether an auto-pick request waits for its depth (the tests read it)
 	bool autoPickRequestPending() const;
 
+	//! Whether a 3D pass got no request because one was pending (a new pass follows when it ends; the tests read it)
+	bool autoPickPassSkipped() const;
+
+	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
+	void holdAutoPickPollForTest(bool state);
+
 	//! Computes the default increment (for moving the perspective camera, the cutting planes, etc.)
 	double computeDefaultIncrement() const;
 
@@ -1623,10 +1629,20 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	 **/
 	bool startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats);
 
+	//! Caller of pollAutoPickRequest
+	enum class AutoPickPollSite
+	{
+		PaintStart, //!< the start of a paint, before its 3D layer
+		Timer       //!< the poll timer (no paint)
+	};
+
 	//! Tests the pending request without waiting. Ready: applies its point (applyAutoPickPivot).
 	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
-	 **/
-	void pollAutoPickRequest(ccGLDrawStats* stats);
+	    When the request ends and a newer 3D pass got none (m_autoPickPassSkipped), the 3D layer is
+	    deprecated, so a new pass starts the request of the camera of that time: the paint that polls
+	    draws it (PaintStart), or a redraw is asked (Timer).
+	**/
+	void pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site);
 
 	//! The poll timer: makes the context current and polls
 	void onAutoPickPollTimer();
@@ -1645,6 +1661,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The asynchronous read of the auto-pick
 	ccGLAsyncPointRead m_autoPickRead;
+
+	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
+	bool m_autoPickPassSkipped = false;
+
+	//! Test hook (holdAutoPickPollForTest)
+	bool m_autoPickPollHeldForTest = false;
 
 	//! Polls a pending request when no paint comes (single shot)
 	QTimer m_autoPickPollTimer;

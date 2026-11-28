@@ -115,6 +115,17 @@ namespace
 			return autoPickRequestPending();
 		}
 
+		bool passSkipped() const
+		{
+			return autoPickPassSkipped();
+		}
+
+		//! While held, the pending request stays pending (the polls do not test it)
+		void holdPoll(bool state)
+		{
+			holdAutoPickPollForTest(state);
+		}
+
 		//! What a drag of the mouse sets
 		void setMouseMovedState(bool state)
 		{
@@ -289,6 +300,31 @@ namespace
 			return win->getViewportParameters().getPivotPoint();
 		}
 
+		CCVector3d cameraCenter() const
+		{
+			return win->getViewportParameters().getCameraCenter();
+		}
+
+		//! The view rule, then the camera 1.5 times farther from the pivot (room for a camera shift)
+		QString fitViewWithMargin()
+		{
+			const QString why = fitView();
+			if (!why.isEmpty())
+			{
+				return why;
+			}
+			const CCVector3d pivotPoint = pivot();
+			win->setCameraPos(pivotPoint + (cameraCenter() - pivotPoint) * 1.5);
+			return CheckViewHoldsObjects(*win);
+		}
+
+		//! Moves the camera along X with no mouse (the view keeps its direction). Then checks the view rule.
+		QString shiftCamera(double dx)
+		{
+			win->setCameraPos(cameraCenter() + CCVector3d(dx, 0, 0));
+			return CheckViewHoldsObjects(*win);
+		}
+
 	  private:
 		void clearScene()
 		{
@@ -387,6 +423,7 @@ class TestWindowAutoPick : public QObject
 		if (m_view)
 		{
 			m_view->win->setMouseMovedState(false);
+			m_view->win->holdPoll(false);
 			m_view->win->setAutoPickPivotAtCenter(true);
 		}
 	}
@@ -603,6 +640,71 @@ class TestWindowAutoPick : public QObject
 		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
 		QVERIFY(view.waitRequestEndsWithoutPaint());
 		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
+	}
+
+	//! The request is unprojected with the camera of its frame, not with the live camera
+	void requestUsesItsOwnCamera()
+	{
+		constexpr double Shift = 2.0;
+
+		// the point of the first camera, from the synchronous read
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		QVERIFY(view.paintNow());
+		const CCVector3d syncPivot = view.pivot();
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+
+		// the same view, asynchronous read; then the live camera moves before the result
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		QVERIFY(SamePoint(view.cameraCenter(), firstCamera, 1.0e-9));
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+
+		QVERIFY2(SamePoint(view.pivot(), syncPivot, 1.0e-9),
+		         qPrintable(VectorText(view.pivot()) + " / first camera " + VectorText(syncPivot)));
+		// positive control: the live camera would give a point about 'Shift' away
+		QVERIFY2(std::abs(view.pivot().x - (firstCamera.x + Shift)) > Shift / 2, qPrintable(VectorText(view.pivot())));
+	}
+
+	//! A camera change while a request is pending: with no more input, the pivot ends as the point of the final camera
+	void cameraChangeWhilePendingEndsWithFinalPivot()
+	{
+		constexpr double Shift = 2.0;
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->passSkipped());
+		view.win->holdPoll(false);
+
+		// no more input: the timer ends the first request, a redraw starts the request of the final camera
+		const qsizetype paints = view.paintCount();
+		QVERIFY(QTest::qWaitFor([&view, paints]()
+		                        { return view.paintCount() > paints && !view.win->requestPending() && !view.win->passSkipped(); },
+		                        WaitMs));
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		// the centre ray of the final camera (looking down -Z) hits the first plane at x = camera x
+		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
 	}
 
 	//! Last test: the release of the GL state cancels a pending request, with no GL error

@@ -4276,6 +4276,9 @@ QPoint ccGLWindowInterface::autoPickPixel() const
 
 void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
+	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
+	m_autoPickPassSkipped = false;
+
 	if (!m_autoPickPivotAtCenter)
 	{
 		return;
@@ -4288,11 +4291,16 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 	}
 
 	// mono: the result of a frame is used only when the mouse does not move the view and the frame ends
-	// its LOD cycle (doPaintGL drops the candidate of the synchronous read in the other cases).
-	// A pending request is not replaced: when this frame has a new camera and no paint follows,
-	// the pivot stays the point of the frame of the pending request (one 3D pass older).
-	if (m_mouseMoved || renderingParams.nextLODState.inProgress || m_autoPickRead.pending())
+	// its LOD cycle (doPaintGL drops the candidate of the synchronous read in the other cases)
+	if (m_mouseMoved || renderingParams.nextLODState.inProgress)
 	{
+		return;
+	}
+	if (m_autoPickRead.pending())
+	{
+		// a pending request is not replaced. When it ends, a new 3D pass starts the request of
+		// the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
+		m_autoPickPassSkipped = true;
 		return;
 	}
 
@@ -4345,10 +4353,15 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	return started;
 }
 
-void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats)
+void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site)
 {
 	if (!m_autoPickRead.pending())
 	{
+		return;
+	}
+	if (m_autoPickPollHeldForTest)
+	{
+		m_autoPickPollTimer.start();
 		return;
 	}
 	ccQOpenGLFunctions* glFunc = functions();
@@ -4370,15 +4383,32 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats)
 	switch (result)
 	{
 	case ccGLAsyncPointRead::PollResult::NotPending:
-	case ccGLAsyncPointRead::PollResult::NoPoint:
-		break;
+		return;
 	case ccGLAsyncPointRead::PollResult::NotReady:
 		// polls again if no paint comes
 		m_autoPickPollTimer.start();
+		return;
+	case ccGLAsyncPointRead::PollResult::NoPoint:
 		break;
 	case ccGLAsyncPointRead::PollResult::Point:
 		applyAutoPickPivot(P);
 		break;
+	}
+
+	// the request ended. A newer 3D pass got none (it was pending): a new 3D pass starts the request of its camera
+	if (m_autoPickPassSkipped)
+	{
+		m_autoPickPassSkipped = false;
+		deprecate3DLayer();
+		switch (site)
+		{
+		case AutoPickPollSite::PaintStart:
+			// the 3D layer of this paint is drawn again; its pass starts the request
+			break;
+		case AutoPickPollSite::Timer:
+			redraw();
+			break;
+		}
 	}
 }
 
@@ -4389,7 +4419,17 @@ void ccGLWindowInterface::onAutoPickPollTimer()
 		return;
 	}
 	doMakeCurrent();
-	pollAutoPickRequest(nullptr);
+	pollAutoPickRequest(nullptr, AutoPickPollSite::Timer);
+}
+
+void ccGLWindowInterface::holdAutoPickPollForTest(bool state)
+{
+	m_autoPickPollHeldForTest = state;
+}
+
+bool ccGLWindowInterface::autoPickPassSkipped() const
+{
+	return m_autoPickPassSkipped;
 }
 
 void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
@@ -4403,6 +4443,7 @@ void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
 void ccGLWindowInterface::cancelAutoPickRequest()
 {
 	m_autoPickRead.cancel();
+	m_autoPickPassSkipped = false;
 	m_autoPickPollTimer.stop();
 }
 
@@ -4957,7 +4998,7 @@ void ccGLWindowInterface::doPaintGL()
 
 	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
 	// A ready point becomes the pivot before the camera of this frame is read.
-	pollAutoPickRequest(drawStats);
+	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
 
 	// context initialization
 	CC_DRAW_CONTEXT CONTEXT;
