@@ -22,6 +22,7 @@
 
 // qCC_db
 #include <ccBBox.h>
+#include <ccGLAsyncPointRead.h>
 #include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
@@ -45,7 +46,6 @@ class QEvent;
 class QLayout;
 class QMouseEvent;
 class QOpenGLDebugMessage;
-class QOpenGLBuffer;
 class QOpenGLContext;
 class QWheelEvent;
 
@@ -797,6 +797,15 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		return m_autoPickPivotAtCenter;
 	}
 
+	//! Sets whether the auto-pick reads the depth without waiting for the GPU (all views; default: true)
+	/** On: a 3D paint starts a request (ccGLAsyncPointRead); a later paint, or a timer, reads its result.
+	    Off: each 3D paint reads the depth synchronously, as before #73.
+	    Start-up switch: environment variable CC_ASYNC_AUTOPICK=0 turns it off (qCC/main.cpp).
+	**/
+	static void SetAsyncAutoPickEnabled(bool state);
+	//! Whether the auto-pick reads the depth without waiting for the GPU
+	static bool IsAsyncAutoPickEnabled();
+
 	//! Lock the rotation axis
 	void lockRotationAxis(bool state, const CCVector3d& axis);
 
@@ -1238,13 +1247,16 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Toggles auto-refresh mode
 	void toggleAutoRefresh(bool state, int period_ms = 0);
 
-	//! Returns the (relative) depth value at a given pixel position
+	//! Returns the (relative) depth value at a given pixel position (synchronous read: waits for the GPU)
 	/** \return the (relative) depth or 1.0 if none is defined
 	 **/
-	GLfloat getGLDepth(int x, int y, bool extendToNeighbors = false, bool usePBO = false);
+	GLfloat getGLDepth(int x, int y, bool extendToNeighbors = false);
 
-	//! Returns the approximate 3D position of the clicked pixel
-	bool getClick3DPos(int x, int y, CCVector3d& P3D, bool usePBO);
+	//! Returns the approximate 3D position of the clicked pixel (synchronous read: waits for the GPU)
+	bool getClick3DPos(int x, int y, CCVector3d& P3D);
+
+	//! Whether an auto-pick request waits for its depth (the tests read it)
+	bool autoPickRequestPending() const;
 
 	//! Computes the default increment (for moving the perspective camera, the cutting planes, etc.)
 	double computeDefaultIncrement() const;
@@ -1578,28 +1590,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Last texture pool index
 	size_t m_texturePoolLastIndex;
 
-	//! Fast pixel reading mechanism with PBO
-	struct PBOPicking
-	{
-		//! Whether the picking PBO seems supported or not
-		bool supported = true;
-
-		//! PBO object
-		QOpenGLBuffer* glBuffer = nullptr;
-
-		//! Last read operation timestamp
-		qint64 lastReadTime_ms = 0;
-
-		//! Elapsed timer
-		QElapsedTimer timer;
-
-		bool init();
-		void release();
-	};
-
-	//! Fast pixel reading mechanism with PBO
-	PBOPicking m_pickingPBO;
-
 	//! Whether to near and far clipping planes are enabled or not
 	bool m_clippingPlanesEnabled;
 
@@ -1611,6 +1601,53 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Display scale
 	CCVector2d m_displayScale;
+
+  private: // auto-pick of the pivot at the view centre (#73)
+	//! Binds the buffer that holds the depths of the 3D layer, for the life of the object
+	/** The main FBO if there is one, else the buffer that is bound. The destructor binds the former FBO again.
+	 **/
+	class DepthSourceBinding;
+
+	//! The auto-pick step of a 3D pass, after the scene and before the pivot symbol (draw3D)
+	/** Mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
+	    the mouse does not move the view, and no request is pending.
+	    Stereo, capture, asynchronous read off or not supported: the synchronous read (syncAutoPick).
+	**/
+	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
+	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
+	/** \return false when the asynchronous read is not supported (no PBO or no query)
+	 **/
+	bool startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats);
+
+	//! Tests the pending request without waiting. Ready: applies its point (applyAutoPickPivot).
+	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
+	 **/
+	void pollAutoPickRequest(ccGLDrawStats* stats);
+
+	//! The poll timer: makes the context current and polls
+	void onAutoPickPollTimer();
+
+	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
+	void applyAutoPickPivot(const CCVector3d& P);
+
+	//! Drops the pending request (resize, FBO change, release of the GL state)
+	void cancelAutoPickRequest();
+
+	//! The centre pixel of the view (GL pixels, origin: upper left, as getClick3DPos takes it)
+	QPoint autoPickPixel() const;
+
+	//! GL row (origin: lower left) of a pixel row of the view (origin: upper left)
+	int toGLRow(int y) const;
+
+	//! The asynchronous read of the auto-pick
+	ccGLAsyncPointRead m_autoPickRead;
+
+	//! Polls a pending request when no paint comes (single shot)
+	QTimer m_autoPickPollTimer;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(ccGLWindowInterface::INTERACTION_FLAGS);

@@ -1,0 +1,628 @@
+// ##########################################################################
+// #                                                                        #
+// #                              CLOUDCOMPARE                              #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU General Public License as published by  #
+// #  the Free Software Foundation; version 2 or later of the License.      #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Auto-pick of the pivot at the view centre, through the asynchronous depth read (#73)
+// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+
+// qCC_glWindow
+#include <ccGLWindow.h>
+#include <ccGLWindowInterface.h>
+#include <ccGLWindowSignalEmitter.h>
+
+// qCC_db
+#include <ccGLDrawStats.h>
+#include <ccPlane.h>
+
+// qCC_db tests
+#include <GLTestHarness.h>
+#include <ViewFitHelpers.h>
+
+// Qt
+#include <QDir>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
+#include <QSettings>
+#include <QSignalSpy>
+#include <QSurfaceFormat>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QWidget>
+
+// System
+#include <algorithm>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+namespace
+{
+	//! Size of the view (Qt pixels)
+	constexpr int ViewWidth  = 320;
+	constexpr int ViewHeight = 240;
+	//! Longest wait for a request to end, or for a paint (ms)
+	constexpr int WaitMs = 5000;
+	//! Paints of the paint-loop tests
+	constexpr int Paints = 20;
+
+	QString GLString(GLenum name)
+	{
+		QOpenGLContext* context = QOpenGLContext::currentContext();
+		if (!context)
+		{
+			return {};
+		}
+		const GLubyte* text = context->functions()->glGetString(name);
+		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
+	}
+
+	//! Takes every pending GL error of the current context. \return the first one, or GL_NO_ERROR
+	GLenum TakeGLError()
+	{
+		QOpenGLContext* context = QOpenGLContext::currentContext();
+		if (!context)
+		{
+			return GL_INVALID_OPERATION;
+		}
+		GLenum first = GL_NO_ERROR;
+		for (int i = 0; i < 32; ++i)
+		{
+			const GLenum error = context->functions()->glGetError();
+			if (error == GL_NO_ERROR)
+			{
+				break;
+			}
+			if (first == GL_NO_ERROR)
+			{
+				first = error;
+			}
+		}
+		return first;
+	}
+
+	//! The view of the tests: a ccGLWindow, plus access to protected states that no public function gives
+	/** It is built as ccGLWindow::Create builds its window (same surface format).
+	 **/
+	class TestWindow : public ccGLWindow
+	{
+	  public:
+		explicit TestWindow(QSurfaceFormat* format)
+		    : ccGLWindow(format, nullptr, true)
+		{
+		}
+
+		static TestWindow* Create()
+		{
+			QSurfaceFormat format = QSurfaceFormat::defaultFormat();
+			format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
+			format.setStereo(false);
+			return new TestWindow(&format);
+		}
+
+		bool requestPending() const
+		{
+			return autoPickRequestPending();
+		}
+
+		//! What a drag of the mouse sets
+		void setMouseMovedState(bool state)
+		{
+			m_mouseMoved = state;
+		}
+
+		bool hasMainFBO() const
+		{
+			return m_fbo != nullptr;
+		}
+
+		//! The view then paints to the default buffer
+		void removeMainFBO()
+		{
+			m_alwaysUseFBO = false;
+			removeFBO();
+		}
+
+		bool restoreMainFBO()
+		{
+			m_alwaysUseFBO = true;
+			return initFBO(QOpenGLWidget::width(), QOpenGLWidget::height());
+		}
+
+		//! What the resize of the widget calls (with no paint after it)
+		void resizeGLOnly(int w, int h)
+		{
+			onResizeGL(w, h);
+		}
+
+		void releaseGL()
+		{
+			uninitializeGL();
+		}
+	};
+
+	//! Scenes of the tests. Both are centred on the Z axis; the camera looks down -Z.
+	enum class Scene
+	{
+		//! A 10 x 10 plane at z = 0, and a 2 x 2 plane at z = -10 off the axis.
+		//! Box centre: (0, 0, -5). The centre pixel shows the first plane (z = 0), so the pick moves the pivot.
+		CenterHit,
+		//! Two 2 x 2 planes at x = -4 and x = +4 (z = 0). The centre pixel shows nothing.
+		EmptyCenter
+	};
+
+	//! One 3D view, on the screen (real paints and buffer swaps)
+	class View
+	{
+	  public:
+		TestWindow* win    = nullptr;
+		QWidget*    widget = nullptr;
+
+		View()
+		{
+			win    = TestWindow::Create();
+			widget = win;
+			widget->setWindowFlag(Qt::FramelessWindowHint, true);
+			widget->resize(ViewWidth, ViewHeight);
+			widget->move(0, 0);
+			win->setAutoPickPivotAtCenter(true);
+			m_spy.reset(new QSignalSpy(win->signalEmitter(), &ccGLWindowSignalEmitter::drawing3D));
+		}
+
+		~View()
+		{
+			m_spy.reset();
+			clearScene();
+			delete widget;
+		}
+
+		View(const View&)            = delete;
+		View& operator=(const View&) = delete;
+
+		//! Puts the objects of a scene in the view (the former ones go)
+		void setScene(Scene scene)
+		{
+			clearScene();
+			auto add = [this](PointCoordinateType size, double x, double y, double z)
+			{
+				ccGLMatrix trans;
+				trans.setTranslation(CCVector3(static_cast<PointCoordinateType>(x), static_cast<PointCoordinateType>(y), static_cast<PointCoordinateType>(z)));
+				m_planes.emplace_back(new ccPlane(size, size, &trans));
+				win->addToOwnDB(m_planes.back().get());
+			};
+			switch (scene)
+			{
+			case Scene::CenterHit:
+				add(10, 0, 0, 0);
+				add(2, 3, 3, -10);
+				break;
+			case Scene::EmptyCenter:
+				add(2, -4, 0, 0);
+				add(2, 4, 0, 0);
+				break;
+			}
+		}
+
+		//! Mono, perspective, camera on +Z looking down -Z; then the view rule (FitViewToObjects)
+		/** \return FitViewToObjects: empty when the rule holds
+		 **/
+		QString fitView()
+		{
+			if (win->stereoModeIsEnabled())
+			{
+				win->disableStereoMode();
+			}
+			ccViewportParameters params = win->getViewportParameters();
+			params.perspectiveView      = true;
+			params.objectCenteredView   = true;
+			params.viewMat.toIdentity();
+			win->setViewportParameters(params);
+			return FitViewToObjects(*win);
+		}
+
+		//! Shows the view on the screen and waits for its first 3D paint
+		bool show()
+		{
+			widget->show();
+			if (!QTest::qWaitForWindowExposed(widget, WaitMs))
+			{
+				return false;
+			}
+			return QTest::qWaitFor([this]()
+			                       { return m_spy->count() > 0; },
+			                       WaitMs);
+		}
+
+		//! One 3D paint now, with no buffer swap and no event loop (so no timer runs)
+		/** QOpenGLWidget::grabFramebuffer paints the widget at once. QWidget::repaint does not: Qt defers it
+		    while a former frame waits for its swap.
+		**/
+		bool paintNow()
+		{
+			const qsizetype count = m_spy->count();
+			win->deprecate3DLayer();
+			win->grabFramebuffer();
+			return m_spy->count() > count;
+		}
+
+		//! One 3D paint through the event loop: a real paint with its buffer swap (the poll timer can run too)
+		bool paintAndSwap()
+		{
+			const qsizetype count = m_spy->count();
+			win->redraw();
+			return QTest::qWaitFor([this, count]()
+			                       { return m_spy->count() > count; },
+			                       WaitMs);
+		}
+
+		qsizetype paintCount() const
+		{
+			return m_spy->count();
+		}
+
+		//! Runs the event loop until no request is pending, with no paint (only the poll timer can end it)
+		/** \return false when a paint came, or when the request is still pending after WaitMs
+		 **/
+		bool waitRequestEndsWithoutPaint()
+		{
+			const qsizetype count = m_spy->count();
+			widget->setUpdatesEnabled(false);
+			const bool ended = QTest::qWaitFor([this]()
+			                                   { return !win->requestPending(); },
+			                                   WaitMs);
+			widget->setUpdatesEnabled(true);
+			return ended && m_spy->count() == count;
+		}
+
+		CCVector3d pivot() const
+		{
+			return win->getViewportParameters().getPivotPoint();
+		}
+
+	  private:
+		void clearScene()
+		{
+			if (!win)
+			{
+				return;
+			}
+			if (win->getOpenGLContext())
+			{
+				// the planes own GL objects
+				win->doMakeCurrent();
+			}
+			for (auto& plane : m_planes)
+			{
+				win->removeFromOwnDB(plane.get());
+			}
+			m_planes.clear();
+		}
+
+		std::vector<std::unique_ptr<ccPlane>> m_planes;
+		std::unique_ptr<QSignalSpy>           m_spy;
+	};
+
+	QString VectorText(const CCVector3d& v)
+	{
+		return QString("(%1, %2, %3)").arg(v.x, 0, 'g', 12).arg(v.y, 0, 'g', 12).arg(v.z, 0, 'g', 12);
+	}
+
+	bool SamePoint(const CCVector3d& a, const CCVector3d& b, double tolerance)
+	{
+		return (a - b).norm() <= tolerance;
+	}
+} // namespace
+
+//! Gives the view of the test case with a scene, in the view rule, and leaves the test when that fails
+#define PREPARE_VIEW(view, scene) \
+	QVERIFY2(m_view, "No view"); \
+	View& view = *m_view; \
+	view.setScene(scene); \
+	do \
+	{ \
+		const QString why = view.fitView(); \
+		QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why)); \
+	} while (false)
+
+//! Auto-pick of the pivot at the view centre through the asynchronous depth read (needs an OpenGL context)
+class TestWindowAutoPick : public QObject
+{
+	Q_OBJECT
+
+  private:
+	QTemporaryDir         m_settingsDir;
+	std::unique_ptr<View> m_view;
+
+  private Q_SLOTS:
+	void initTestCase()
+	{
+		// the view writes some settings (QSettings): they go to a temporary folder, not to the store of the user
+		QVERIFY(m_settingsDir.isValid());
+		QCoreApplication::setOrganizationName("CCTestWindowAutoPick");
+		QCoreApplication::setApplicationName("TestWindowAutoPick");
+		QSettings::setDefaultFormat(QSettings::IniFormat);
+		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
+		QVERIFY(QDir::fromNativeSeparators(QSettings().fileName()).startsWith(QDir::fromNativeSeparators(m_settingsDir.path())));
+
+		// same rule as the other GL tests: no context, or a software renderer with CC_TEST_REQUIRE_GL=1
+		QString harnessRenderer;
+		{
+			GLTestHarness harness;
+			if (!harness.create())
+			{
+				CC_GL_SKIP();
+			}
+			harnessRenderer = GLString(GL_RENDERER);
+		}
+
+		ccGLDrawStats::SetEnabled(true);
+
+		m_view.reset(new View);
+		m_view->setScene(Scene::CenterHit);
+		QVERIFY2(m_view->show(), "No 3D paint of the view");
+		m_view->win->doMakeCurrent();
+		const QString viewRenderer = GLString(GL_RENDERER);
+		qInfo("TestWindowAutoPick: view GL_RENDERER = '%s', GL_VERSION = '%s', GL size = %d x %d, main FBO = %d",
+		      qPrintable(viewRenderer),
+		      qPrintable(GLString(GL_VERSION)),
+		      m_view->win->glWidth(),
+		      m_view->win->glHeight(),
+		      m_view->win->hasMainFBO() ? 1 : 0);
+		QCOMPARE(viewRenderer, harnessRenderer);
+	}
+
+	void init()
+	{
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		if (m_view)
+		{
+			m_view->win->setMouseMovedState(false);
+			m_view->win->setAutoPickPivotAtCenter(true);
+		}
+	}
+
+	void cleanupTestCase()
+	{
+		m_view.reset();
+		ccGLDrawStats::SetEnabled(false);
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+	}
+
+	void asyncIsTheDefault()
+	{
+		QVERIFY(ccGLWindowInterface::IsAsyncAutoPickEnabled());
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		QVERIFY(!ccGLWindowInterface::IsAsyncAutoPickEnabled());
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+	}
+
+	//! 20 paints: the paints start requests and never read the depth synchronously
+	void twentyPaintsNeverWait()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+
+		std::uint64_t started = 0;
+		std::uint64_t waits   = 0;
+		for (int i = 0; i < Paints; ++i)
+		{
+			QVERIFY(view.paintNow());
+			const ccGLDrawStats& stats = view.win->lastDrawStats();
+			started += stats.pickRequestsStarted;
+			waits += stats.pickReadsNotReady + stats.pickReadsSynchronous;
+		}
+		QCOMPARE(waits, std::uint64_t(0));
+		// positive control: the auto-pick ran (a request needs the former one to be read)
+		QVERIFY2(started >= Paints / 2, qPrintable(QString("%1 requests in %2 paints").arg(started).arg(Paints)));
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		// the pivot is on the first plane
+		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
+	}
+
+	//! With real paints and buffer swaps, the poll at the start of a paint takes less than 1 ms
+	void realSwapPollUnderOneMs()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+
+		std::int64_t maxPollNs = 0;
+		int          polls     = 0;
+		for (int i = 0; i < Paints; ++i)
+		{
+			QVERIFY(view.paintAndSwap());
+			const ccGLDrawStats& stats = view.win->lastDrawStats();
+			if (stats.pickPollNs > 0)
+			{
+				++polls;
+				maxPollNs = std::max(maxPollNs, stats.pickPollNs);
+			}
+			QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(0));
+		}
+		qInfo("realSwapPollUnderOneMs: max poll time = %.3f ms over %d polls in %d paints", maxPollNs / 1.0e6, polls, Paints);
+		// positive control: the paints polled pending requests (the timer polls the others)
+		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(Paints)));
+		QVERIFY2(maxPollNs < 1000000, qPrintable(QString("a poll took %1 ms").arg(maxPollNs / 1.0e6)));
+	}
+
+	//! For a still view, the pivot of the asynchronous read equals the pivot of the synchronous read
+	void stillViewPivotEqualsSyncPivot()
+	{
+		// synchronous read (as before #73)
+		PREPARE_VIEW(view, Scene::CenterHit);
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickReadsSynchronous, std::uint32_t(1));
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		const CCVector3d syncPivot = view.pivot();
+		// positive control: the pick moved the pivot from the box centre (z = -5) to the first plane (z = 0)
+		QVERIFY2(std::abs(start.z + 5.0) < 1.0e-6, qPrintable(VectorText(start)));
+		QVERIFY2(std::abs(syncPivot.z) < 1.0e-3, qPrintable(VectorText(syncPivot)));
+
+		// asynchronous read, from the same view
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		{
+			const QString why = view.fitView();
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(SamePoint(view.pivot(), start, 1.0e-9));
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QCOMPARE(view.win->lastDrawStats().pickReadsSynchronous, std::uint32_t(0));
+		// the paint does not change the pivot: the result comes later
+		QVERIFY(SamePoint(view.pivot(), start, 1.0e-9));
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY2(SamePoint(view.pivot(), syncPivot, 1.0e-9),
+		         qPrintable(VectorText(view.pivot()) + " / sync " + VectorText(syncPivot)));
+	}
+
+	//! A paint of a view that the mouse moves starts no request (the result would be dropped)
+	void mouseMovedStartsNoRequest()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+		const CCVector3d start = view.pivot();
+
+		view.win->setMouseMovedState(true);
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QCOMPARE(view.win->lastDrawStats().pickReadsSynchronous, std::uint32_t(0));
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(SamePoint(view.pivot(), start, 1.0e-9));
+
+		// positive control: the same paint with a still mouse starts one
+		view.win->setMouseMovedState(false);
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+	}
+
+	//! A resize with a pending request cancels it: the pivot does not change, no GL error
+	void resizeCancels()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		view.win->doMakeCurrent();
+		TakeGLError();
+		view.win->resizeGLOnly(ViewWidth - 20, ViewHeight - 20);
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY2(SamePoint(view.pivot(), start, 1.0e-9), qPrintable(VectorText(view.pivot())));
+		view.win->doMakeCurrent();
+		QCOMPARE(static_cast<int>(TakeGLError()), GL_NO_ERROR);
+
+		// positive control: back to the size of the widget, the same paint moves the pivot
+		view.win->resizeGLOnly(view.widget->width(), view.widget->height());
+		{
+			const QString why = view.fitView();
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
+	}
+
+	//! A change of the main FBO with a pending request cancels it
+	void fboChangeCancels()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY(view.win->hasMainFBO());
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		view.win->doMakeCurrent();
+		TakeGLError();
+		view.win->removeMainFBO();
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY(SamePoint(view.pivot(), start, 1.0e-9));
+		view.win->doMakeCurrent();
+		QCOMPARE(static_cast<int>(TakeGLError()), GL_NO_ERROR);
+
+		// without the main FBO (the default buffer): still a request, and the pivot moves
+		{
+			const QString why = view.fitView();
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
+
+		// the FBO back: the request is cancelled again
+		{
+			const QString why = view.fitView();
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+		QVERIFY(view.win->restoreMainFBO());
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(view.paintNow());
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+	}
+
+	//! Stereo: the synchronous read, as before #73
+	void stereoKeepsSyncPick()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY(view.win->enableStereoMode(ccGLWindowInterface::StereoParams()));
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		const ccGLDrawStats stats = view.win->lastDrawStats();
+		view.win->disableStereoMode();
+
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(0));
+		// one read: the left pass only
+		QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(1));
+		QVERIFY(!view.win->requestPending());
+		// the pivot moved in the paint, from the box centre to the first plane
+		QVERIFY2(!SamePoint(view.pivot(), start, 1.0e-3), qPrintable(VectorText(view.pivot())));
+		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
+	}
+
+	//! No geometry at the centre pixel: the request ends, and the pivot does not change
+	void emptyCenterKeepsPivot()
+	{
+		PREPARE_VIEW(view, Scene::EmptyCenter);
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		// positive control: a request ran
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
+	}
+
+	//! Last test: the release of the GL state cancels a pending request, with no GL error
+	void zzReleaseOfTheGLStateCancels()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		view.win->doMakeCurrent();
+		TakeGLError();
+		view.win->releaseGL();
+		QVERIFY(!view.win->requestPending());
+		view.win->doMakeCurrent();
+		QCOMPARE(static_cast<int>(TakeGLError()), GL_NO_ERROR);
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY(SamePoint(view.pivot(), start, 1.0e-9));
+	}
+};
+
+QTEST_MAIN(TestWindowAutoPick)
+#include "TestWindowAutoPick.moc"

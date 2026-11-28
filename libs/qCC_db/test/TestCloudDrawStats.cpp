@@ -28,6 +28,7 @@ class TestCloudDrawStats : public QObject
 		QCOMPARE(s.pickRequestsStarted, std::uint32_t(0));
 		QCOMPARE(s.pickReadsNotReady, std::uint32_t(0));
 		QCOMPARE(s.pickReadsSynchronous, std::uint32_t(0));
+		QCOMPARE(s.pickPollNs, std::int64_t(0));
 		QCOMPARE(s.lodResetNs, std::int64_t(0));
 		QCOMPARE(s.lodVisibilityNs, std::int64_t(0));
 		QCOMPARE(s.lodIndexMapNs, std::int64_t(0));

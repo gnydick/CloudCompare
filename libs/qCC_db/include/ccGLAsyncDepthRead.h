@@ -35,6 +35,10 @@ struct ccGLDrawStats;
     The PBO and the query are private, and poll() is the only code that reads the PBO.
 
     The caller binds the depth source (read framebuffer); the class binds no FBO.
+    Unchecked caller rules for start() (the class reads no GL state to test them):
+    - the bound read framebuffer has a depth buffer (else glReadPixels gives GL_INVALID_OPERATION);
+    - GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS and GL_PACK_SKIP_ROWS are 0 (the GL defaults);
+    - start() while a request is Pending drops that request and replaces it (no result for it).
     start() and poll() leave the GL_PIXEL_PACK_BUFFER binding at 0.
     The GL objects are created by the first start() and belong to its context.
     releaseGL() deletes them (that context current). The destructor makes no GL call:

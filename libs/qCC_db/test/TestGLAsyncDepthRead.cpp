@@ -160,7 +160,7 @@ namespace
 		}
 
 		//! Before a frame: waits until at most QueuedFrames - 1 earlier frames are still on the GPU
-		/** eturn false if the wait fails or takes more than one second
+		/** \return false if the wait fails or takes more than one second
 		 **/
 		bool beginFrame()
 		{
@@ -411,6 +411,40 @@ class TestGLAsyncDepthRead : public QObject
 		read.releaseGL(gl);
 	}
 
+	//! start() while a request is pending replaces it: the poll gives the value of the second start
+	void startTwiceThenPoll()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		// first request: a pixel off the quad (the clear depth 1.0)
+		QVERIFY(read.start(gl, 1, 1, &stats));
+		// second request: the read pixel on the quad
+		QVERIFY(read.start(gl, ReadX, ReadY, &stats));
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Pending);
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(2));
+
+		GLfloat       depth = -1.0f;
+		QElapsedTimer timer;
+		timer.start();
+		while (!read.poll(gl, depth, &stats))
+		{
+			QVERIFY2(timer.elapsed() < PollTimeoutMs, "the read never became ready");
+		}
+		QVERIFY2(qAbs(depth - QuadDepth) < 1.0e-6f, qPrintable(QString("depth = %1").arg(depth)));
+		// one result only: the first request is gone
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		QVERIFY(!read.poll(gl, depth, &stats));
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
 
 	void emptyPixelGivesOne()
 	{

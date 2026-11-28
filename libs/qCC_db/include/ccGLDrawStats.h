@@ -47,6 +47,7 @@ struct QCC_DB_LIB_API ccGLDrawStats
 	std::uint32_t pickRequestsStarted  = 0;
 	std::uint32_t pickReadsNotReady    = 0;
 	std::uint32_t pickReadsSynchronous = 0;
+	std::int64_t  pickPollNs           = 0; //!< time of the auto-pick poll at the start of the paint (0: no request was pending)
 	std::int64_t  lodResetNs           = 0;
 	std::int64_t  lodVisibilityNs      = 0;
 	std::int64_t  lodIndexMapNs        = 0;

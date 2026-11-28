@@ -41,7 +41,6 @@
 #include <QMimeData>
 #include <QNativeGestureEvent>
 #include <QOffscreenSurface>
-#include <QOpenGLBuffer>
 #include <QOpenGLDebugLogger>
 #include <QPainter>
 #include <QPushButton>
@@ -51,6 +50,7 @@
 
 // STL
 #include <array>
+#include <atomic>
 
 #if defined(Q_OS_MAC) || defined(Q_OS_LINUX)
 #include <QDir>
@@ -419,6 +419,12 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
 
 	m_deferredPickingTimer.setSingleShot(true);
 	m_deferredPickingTimer.setInterval(100);
+
+	// auto-pick: polls a pending request when no paint comes (each paint polls first and restarts it)
+	m_autoPickPollTimer.setSingleShot(true);
+	m_autoPickPollTimer.setInterval(16);
+	QObject::connect(&m_autoPickPollTimer, &QTimer::timeout, [this]()
+	                 { onAutoPickPollTimer(); });
 }
 
 ccGLWindowInterface::~ccGLWindowInterface()
@@ -462,7 +468,8 @@ ccGLWindowInterface::~ccGLWindowInterface()
 	delete m_pickingFbo;
 	m_pickingFbo = nullptr;
 
-	m_pickingPBO.release();
+	// no GL call here (functions() is not available any more): uninitializeGL released the GL objects
+	cancelAutoPickRequest();
 
 	delete m_hotZone;
 	m_hotZone = nullptr;
@@ -880,11 +887,17 @@ void ccGLWindowInterface::uninitializeGL()
 		m_pivotGLList = GL_INVALID_LIST_ID;
 	}
 
+	cancelAutoPickRequest();
+	m_autoPickRead.releaseGL(glFunc);
+
 	m_initialized = false;
 }
 
 void ccGLWindowInterface::onResizeGL(int w, int h)
 {
+	// a pending auto-pick request reads a frame of the former size
+	cancelAutoPickRequest();
+
 	// update OpenGL viewport
 	setGLViewport(0, 0, w, h);
 
@@ -3575,6 +3588,8 @@ QString ccGLWindowInterface::GetShaderPath()
 
 void ccGLWindowInterface::removeFBO()
 {
+	// a pending auto-pick request reads the former main FBO
+	cancelAutoPickRequest();
 	removeFBOSafe(m_fbo);
 	removeFBOSafe(m_fbo2);
 }
@@ -4132,48 +4147,37 @@ bool ccGLWindowInterface::initFBOSafe(ccFrameBufferObject*& fbo, int w, int h)
 
 static const GLfloat INVALID_DEPTH = 1.0f;
 
-static const size_t c_depthPickingBufferSize = 9 * sizeof(GLfloat);
-
-bool ccGLWindowInterface::PBOPicking::init()
+//! See the declaration (ccGLWindowInterface.h)
+class ccGLWindowInterface::DepthSourceBinding
 {
-	if (supported && !glBuffer)
+  public:
+	explicit DepthSourceBinding(ccGLWindowInterface& window)
+	    : m_window(window)
+	    , m_formerFBO(window.m_activeFbo)
 	{
-		glBuffer = new QOpenGLBuffer(QOpenGLBuffer::PixelPackBuffer);
-		if (!glBuffer->create())
+		if (window.m_fbo && window.m_activeFbo != window.m_fbo)
 		{
-			ccLog::Warning("Failed to create picking PBO");
-			release();
-			supported = false;
-			return false;
+			window.bindFBO(window.m_fbo);
 		}
-
-		glBuffer->setUsagePattern(QOpenGLBuffer::DynamicRead);
-
-		// we need to allocate it the first time
-		glBuffer->bind();
-		glBuffer->allocate(c_depthPickingBufferSize);
-		GLfloat depthPickingBuffer[9];
-		for (int i = 0; i < 9; ++i)
-			depthPickingBuffer[i] = INVALID_DEPTH;
-		glBuffer->write(0, depthPickingBuffer, sizeof(GLfloat) * 9);
-		glBuffer->release();
-
-		timer.start();
 	}
 
-	return true;
-}
-
-void ccGLWindowInterface::PBOPicking::release()
-{
-	if (glBuffer)
+	~DepthSourceBinding()
 	{
-		delete glBuffer;
-		glBuffer = nullptr;
+		if (m_window.m_activeFbo != m_formerFBO)
+		{
+			m_window.bindFBO(m_formerFBO);
+		}
 	}
-}
 
-GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=false*/, bool usePBO /*=false*/)
+	DepthSourceBinding(const DepthSourceBinding&)            = delete;
+	DepthSourceBinding& operator=(const DepthSourceBinding&) = delete;
+
+  private:
+	ccGLWindowInterface& m_window;
+	ccFrameBufferObject* m_formerFBO;
+};
+
+GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=false*/)
 {
 	doMakeCurrent();
 
@@ -4202,82 +4206,9 @@ GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=
 	}
 	int kernelSize = kernel[0] * kernel[1];
 
-	if (usePBO && m_pickingPBO.supported && !m_pickingPBO.glBuffer)
 	{
-		if (m_pickingPBO.init())
-		{
-			ccLog::Print("[ccGLWindow] Succesfully initialized PBO for faster depth picking");
-			logGLError("m_pickingPBO.init");
-		}
-	}
-
-	ccFrameBufferObject* formerFBO = m_activeFbo;
-	if (m_fbo && m_activeFbo != m_fbo)
-	{
-		bindFBO(m_fbo);
-	}
-
-	bool bufferRestored = false;
-	if (usePBO && m_pickingPBO.glBuffer)
-	{
-		m_pickingPBO.glBuffer->bind();
-
-		qint64 readTime_ms = m_pickingPBO.timer.elapsed();
-		qint64 diff_ms     = readTime_ms - m_pickingPBO.lastReadTime_ms;
-
-		if (diff_ms < 100)
-		{
-			// we can read the previous frame buffer (faster) as there shouldn't be too much differences between the two frames
-			if (m_pickingPBO.glBuffer->read(0, depthPickingBuffer, kernelSize * sizeof(GLfloat)))
-			{
-				bufferRestored = true;
-			}
-			else
-			{
-				ccLog::Warning("Failed to read the picking PBO contents. We won't use it anymore");
-				m_pickingPBO.glBuffer->release();
-				m_pickingPBO.release();
-				m_pickingPBO.supported = false;
-			}
-		}
-
-		m_pickingPBO.lastReadTime_ms = readTime_ms;
-	}
-
-	glFunc->glReadPixels(x, y, kernel[0], kernel[1], GL_DEPTH_COMPONENT, GL_FLOAT, usePBO && m_pickingPBO.glBuffer ? nullptr : depthPickingBuffer);
-
-	if (usePBO && m_pickingPBO.glBuffer)
-	{
-		if (!bufferRestored)
-		{
-			// wait for the buffer to be ready (slower)
-			void* _mappedBuffer = m_pickingPBO.glBuffer->map(QOpenGLBuffer::QOpenGLBuffer::ReadOnly);
-			if (_mappedBuffer)
-			{
-				memcpy(depthPickingBuffer, _mappedBuffer, kernelSize * sizeof(GLfloat));
-				m_pickingPBO.glBuffer->unmap();
-			}
-			else
-			{
-				ccLog::Warning("Failed to map the picking PBO contents. We won't use it anymore");
-				m_pickingPBO.glBuffer->release();
-				m_pickingPBO.release();
-				m_pickingPBO.supported = false;
-
-				// reset the picking buffer to release things gracefully
-				depthPickingBuffer[0] = INVALID_DEPTH;
-				kernelSize            = 1;
-				extendToNeighbors     = false;
-			}
-		}
-		if (m_pickingPBO.glBuffer) // may be null if an error occurred when calling glBuffer->map
-		{
-			m_pickingPBO.glBuffer->release();
-		}
-	}
-	if (m_activeFbo != formerFBO)
-	{
-		bindFBO(formerFBO);
+		DepthSourceBinding depthSource(*this);
+		glFunc->glReadPixels(x, y, kernel[0], kernel[1], GL_DEPTH_COMPONENT, GL_FLOAT, depthPickingBuffer);
 	}
 
 	logGLError("getGLDepth");
@@ -4298,10 +4229,15 @@ GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=
 	return minZ;
 }
 
-bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D, bool usePBO)
+int ccGLWindowInterface::toGLRow(int y) const
 {
-	y               = glHeight() - 1 - y;
-	GLfloat glDepth = getGLDepth(x, y, false, usePBO);
+	return glHeight() - 1 - y;
+}
+
+bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D)
+{
+	y               = toGLRow(y);
+	GLfloat glDepth = getGLDepth(x, y, false);
 	if (glDepth == INVALID_DEPTH)
 	{
 		return false;
@@ -4312,6 +4248,162 @@ bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D, bool useP
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
 	return camera.unproject(P2D, P3D);
+}
+
+// auto-pick of the pivot at the view centre (#73)
+
+static std::atomic<bool> s_asyncAutoPickEnabled{true};
+
+void ccGLWindowInterface::SetAsyncAutoPickEnabled(bool state)
+{
+	s_asyncAutoPickEnabled.store(state);
+}
+
+bool ccGLWindowInterface::IsAsyncAutoPickEnabled()
+{
+	return s_asyncAutoPickEnabled.load();
+}
+
+bool ccGLWindowInterface::autoPickRequestPending() const
+{
+	return m_autoPickRead.pending();
+}
+
+QPoint ccGLWindowInterface::autoPickPixel() const
+{
+	return {glWidth() / 2, glHeight() / 2};
+}
+
+void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
+	if (!m_autoPickPivotAtCenter)
+	{
+		return;
+	}
+
+	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
+	{
+		syncAutoPick(CONTEXT, renderingParams);
+		return;
+	}
+
+	// mono: the result of a frame is used only when the mouse does not move the view and the frame ends
+	// its LOD cycle (doPaintGL drops the candidate of the synchronous read in the other cases).
+	// A pending request is not replaced: when this frame has a new camera and no paint follows,
+	// the pivot stays the point of the frame of the pending request (one 3D pass older).
+	if (m_mouseMoved || renderingParams.nextLODState.inProgress || m_autoPickRead.pending())
+	{
+		return;
+	}
+
+	ccGLCameraParameters camera;
+	getGLCameraParameters(camera);
+	if (!startAutoPickRequest(camera, CONTEXT.drawStats))
+	{
+		// no PBO or no query
+		syncAutoPick(CONTEXT, renderingParams);
+	}
+}
+
+void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
+	if (m_stereoModeEnabled && renderingParams.pass != MONO_OR_LEFT_RENDERING_PASS)
+	{
+		return;
+	}
+	if (CONTEXT.drawStats)
+	{
+		++CONTEXT.drawStats->pickReadsSynchronous;
+	}
+	const QPoint pixel = autoPickPixel();
+	CCVector3d   P;
+	if (getClick3DPos(pixel.x(), pixel.y(), P))
+	{
+		renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
+		renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
+	}
+}
+
+bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+{
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		return false;
+	}
+
+	const QPoint pixel = autoPickPixel();
+	bool         started;
+	{
+		DepthSourceBinding depthSource(*this);
+		started = m_autoPickRead.start(glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
+	}
+	if (started)
+	{
+		m_autoPickPollTimer.start();
+	}
+	return started;
+}
+
+void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats)
+{
+	if (!m_autoPickRead.pending())
+	{
+		return;
+	}
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		return;
+	}
+
+	QElapsedTimer pollTimer;
+	pollTimer.start();
+	CCVector3d                           P;
+	const ccGLAsyncPointRead::PollResult result = m_autoPickRead.poll(glFunc, P, stats);
+	if (stats)
+	{
+		// at least 1 ns: 0 means "no poll" in the record
+		stats->pickPollNs = std::max<qint64>(1, pollTimer.nsecsElapsed());
+	}
+
+	switch (result)
+	{
+	case ccGLAsyncPointRead::PollResult::NotPending:
+	case ccGLAsyncPointRead::PollResult::NoPoint:
+		break;
+	case ccGLAsyncPointRead::PollResult::NotReady:
+		// polls again if no paint comes
+		m_autoPickPollTimer.start();
+		break;
+	case ccGLAsyncPointRead::PollResult::Point:
+		applyAutoPickPivot(P);
+		break;
+	}
+}
+
+void ccGLWindowInterface::onAutoPickPollTimer()
+{
+	if (!m_initialized)
+	{
+		return;
+	}
+	doMakeCurrent();
+	pollAutoPickRequest(nullptr);
+}
+
+void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
+{
+	if (m_autoPickPivotAtCenter && !m_mouseMoved)
+	{
+		setPivotPoint(P, true, false);
+	}
+}
+
+void ccGLWindowInterface::cancelAutoPickRequest()
+{
+	m_autoPickRead.cancel();
+	m_autoPickPollTimer.stop();
 }
 
 void ccGLWindowInterface::lockRotationAxis(bool state, const CCVector3d& axis)
@@ -4859,13 +4951,18 @@ void ccGLWindowInterface::doPaintGL()
 		cancelScheduledRedraw();
 	}
 
+	// statistics: a fresh record per paint, counted into only when the switch is on
+	m_lastDrawStats                = ccGLDrawStats();
+	ccGLDrawStats* const drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
+
+	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
+	// A ready point becomes the pivot before the camera of this frame is read.
+	pollAutoPickRequest(drawStats);
+
 	// context initialization
 	CC_DRAW_CONTEXT CONTEXT;
 	getContext(CONTEXT);
-
-	// statistics: a fresh record per paint, counted into only when the switch is on
-	m_lastDrawStats = ccGLDrawStats();
-	CONTEXT.drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
+	CONTEXT.drawStats = drawStats;
 
 	// rendering parameters
 	RenderingParams renderingParams;
@@ -4940,9 +5037,8 @@ void ccGLWindowInterface::doPaintGL()
 
 	m_shouldBeRefreshed = false;
 
-	if (m_autoPickPivotAtCenter
-	    && !m_mouseMoved
-	    && (renderingParams.hasAutoPivotCandidates[0] || (m_stereoModeEnabled && renderingParams.hasAutoPivotCandidates[1]))
+	// candidates of the synchronous read (syncAutoPick); applyAutoPickPivot tests the other conditions
+	if ((renderingParams.hasAutoPivotCandidates[0] || (m_stereoModeEnabled && renderingParams.hasAutoPivotCandidates[1]))
 	    && !renderingParams.nextLODState.inProgress)
 	{
 		CCVector3d pivot;
@@ -4956,7 +5052,7 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		setPivotPoint(pivot, true, false);
+		applyAutoPickPivot(pivot);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
@@ -5179,31 +5275,8 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	glFunc->glPopAttrib(); // GL_ENABLE_BIT
 
-	// do this before drawing the pivot!
-	if (m_autoPickPivotAtCenter
-	    && (!m_stereoModeEnabled || renderingParams.pass == MONO_OR_LEFT_RENDERING_PASS))
-	{
-		CCVector3d P;
-		if (getClick3DPos(glWidth() / 2, glHeight() / 2, P, !m_stereoModeEnabled)) // can't use PBO in stereo mode
-		{
-			renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
-			renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
-		}
-	}
-
-	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
-	{
-		// draw pivot
-		drawPivot();
-	}
-
-	// for connected items
-	if (m_currentLODState.level == 0)
-	{
-		Q_EMIT m_signalEmitter->drawing3D();
-	}
-
 	// update LOD information
+	// (before the auto-pick, which needs it; it reads only the LOD state and the flags that the scene draw set)
 	if (renderingParams.pass == MONO_OR_LEFT_RENDERING_PASS) // only the first pass is meaningful
 	                                                         //(the second one is just a duplicate of the first)
 	{
@@ -5231,6 +5304,21 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 				// no more geometry to display
 			}
 		}
+	}
+
+	// do this before drawing the pivot!
+	autoPickAfterScene(CONTEXT, renderingParams);
+
+	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
+	{
+		// draw pivot
+		drawPivot();
+	}
+
+	// for connected items
+	if (m_currentLODState.level == 0)
+	{
+		Q_EMIT m_signalEmitter->drawing3D();
 	}
 
 	// reset context
@@ -6404,6 +6492,9 @@ bool ccGLWindowInterface::initFBO(int w, int h)
 {
 	doMakeCurrent();
 
+	// a pending auto-pick request reads the former main FBO
+	cancelAutoPickRequest();
+
 	if (!initFBOSafe(m_fbo, w, h))
 	{
 		ccLog::Warning("[FBO] Initialization failed!");
@@ -6502,7 +6593,7 @@ void ccGLWindowInterface::processMouseDoubleClickEvent(QMouseEvent* event)
 	const int y = static_cast<int>(event->position().y() * devicePixelRatio);
 
 	CCVector3d P;
-	if (getClick3DPos(x, y, P, false))
+	if (getClick3DPos(x, y, P))
 	{
 		setPivotPoint(P, true, true);
 	}
@@ -6570,7 +6661,7 @@ void ccGLWindowInterface::processMouseMoveEvent(QMouseEvent* event)
 		{
 			CCVector3d P;
 			QString    message = QString("2D (%1 ; %2)").arg(x).arg(y);
-			if (getClick3DPos(x, y, P, false))
+			if (getClick3DPos(x, y, P))
 			{
 				message += QString(" --> 3D (%1 ; %2 ; %3)").arg(P.x).arg(P.y).arg(P.z);
 			}

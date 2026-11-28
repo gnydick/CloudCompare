@@ -41,6 +41,7 @@ QString ccGLDrawStats::toLogLine() const
 	       + CC_STAT(bytesBufferBuilds) + CC_STAT(bytesStreamUploads) + CC_STAT(bytesIndexLists)
 	       + CC_STAT(buildsPosition) + CC_STAT(buildsColor) + CC_STAT(buildsSF) + CC_STAT(buildsNormal)
 	       + CC_STAT(pickRequestsStarted) + CC_STAT(pickReadsNotReady) + CC_STAT(pickReadsSynchronous)
+	       + CC_STAT(pickPollNs)
 	       + CC_STAT(lodResetNs) + CC_STAT(lodVisibilityNs) + CC_STAT(lodIndexMapNs)
 	       + CC_STAT(lodCopyNs) + CC_STAT(lodUploadNs) + CC_STAT(lodDrawNs);
 #undef CC_STAT
