@@ -24,6 +24,7 @@
 #include "../include/ccFastMarchingForNormsDirection.h"
 #include "../include/ccFrustum.h"
 #include "../include/ccGBLSensor.h"
+#include "../include/ccGLDecimStep.h"
 #include "../include/ccGLDrawStats.h"
 #include "../include/ccGLSLHelper.h"
 #include "../include/ccGenericGLDisplay.h"
@@ -3801,7 +3802,7 @@ static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsig
 		}
 	}
 	// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
-	const unsigned step = static_cast<unsigned>(ceil(static_cast<float>(count) / std::max(maxPoints, 1u)));
+	const unsigned step = ccGLDecimStepExact(count, maxPoints);
 	return std::max(1u, std::min<unsigned>(step, static_cast<unsigned>(MaxStride) / (3 * sizeof(PointCoordinateType))));
 }
 

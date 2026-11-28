@@ -455,3 +455,18 @@ target_link_libraries( TestGLMemoryBudget
 )
 
 add_test( NAME TestGLMemoryBudget COMMAND TestGLMemoryBudget )
+
+# Exact stride of the moving draw (no GL)
+add_executable( TestDecimStep
+    TestDecimStep.cpp
+)
+
+set_target_properties( TestDecimStep PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestDecimStep
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestDecimStep COMMAND TestDecimStep )
