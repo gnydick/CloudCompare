@@ -34,6 +34,10 @@
   - Test: `CC_TEST_REQUIRE_GL=1 cmd //c "M:\claude-tmp\env.bat ctest --preset win-release -R <regex> --output-on-failure"`.
   - App build (for measurement only): `cmd //c "M:\claude-tmp\env.bat cmake --build --preset win-release-app"`.
 - GL tests use `libs/qCC_db/test/GLTestHarness.h` and `CC_GL_SKIP()`; cloud tests that need a display use `StubDisplay.h`.
+- View rule (owner, 2026-11-27, verbatim: "any tests need to make sure that the objects in the scene are centered on the view pivot point and zoomed out enough to hold the objects"); spec "Tests", view rule:
+  - Every GL test and every measurement sets the pivot to the bounding-box centre of the displayed objects and zooms out until every object is in view.
+  - A partial-view test starts from that view and zooms in toward the pivot only.
+  - The test asserts both conditions before it measures or compares. Put the setup and the check in one shared helper beside `GLTestHarness`, written in the first task that needs it; later tasks reuse it.
 - The work is done only after one run reports every GL test with zero skipped (`CC_TEST_REQUIRE_GL=1`).
 - Models: sonnet for mechanical tasks with complete specs; opus for tasks that need design judgement. Never Fable for mechanical work.
 - Code references below use line numbers of `a2a500c7` (equal to HEAD `c92f66a8` for code). Read the code fresh; lines move as tasks land.

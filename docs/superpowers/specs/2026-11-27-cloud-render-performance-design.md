@@ -434,6 +434,11 @@
 
 ## Tests
 - Framework: Qt Test, as in `libs/qCC_db/test`. GL tests use `GLTestHarness` and `CC_GL_SKIP`.
+- View rule for every GL test and every measurement (owner, 2026-11-27: "any tests need to make sure that the objects in the scene are centered on the view pivot point and zoomed out enough to hold the objects"):
+  - The pivot is the centre of the bounding box of the displayed objects.
+  - The camera is zoomed out until every object is fully in view (the "Global zoom" view).
+  - A test that needs a partial view (culling, zoomed-in) starts from this view and zooms in toward the pivot. The pivot stays at the centre.
+  - The test checks both conditions before it measures or compares, and fails if either does not hold.
 - The work is not done until one run on Windows reports the GL tests with zero skipped (`CC_TEST_REQUIRE_GL=1`).
 - Unit, no GL: the block boxes of a cloud contain every point of their block; a serial and a parallel scan are equal.
 - Unit, no GL: the frustum test never skips a box that holds a point inside the view (random boxes and views).
@@ -485,7 +490,8 @@
 - Step 0 runs on today's build. Each later step repeats the parts that it changes, with its switch on and off.
 
 - Part A — full draw (Display > "Test Frame Rate"). The test turns LOD off by itself (`:5064`).
-  - View 1: the whole cloud in view. View 2: zoomed in until about a quarter of the cloud is in view.
+  - View 1: "Global zoom" (View toolbar), so the pivot is the scene centre and every object is in view.
+  - View 2: from view 1, zoom in toward the pivot until about a quarter of the cloud is in view. Do not pan.
   - Case A1: auto-pick on. Case A2: auto-pick off (View toolbar, "Auto-pick rotation center").
   - Record: the "Framerate" line of the console, for each view and case.
   - Step 0 reads A1 against A2. Equal values confirm that the read is only the place of the wait.
@@ -526,7 +532,7 @@
 - LOD visibility walk: the reset writes every cell (`ccPointCloudLOD.cpp:522`-`:529`); the test marks whole subtrees (`:559`-`:573`).
 - LOD refinement pace of 50 ms and pass size of 1,048,576 points (window file `:4980`; cloud file `:2888`).
 - Clouds with a visibility table: one visibility upload per chunk per frame (`:2953`-`:2983`).
-- Blend is on for every cloud that shows colors (`:3659`-`:3664`). Its GPU cost is not measured.
+- Blend is on for every cloud that shows colors (`:3659`-`:3664`). Its GPU cost is not measured. Filed: #77 (zoomed-out GPU limit).
 - The mesh indexed layout can draw from the cloud cache buffers: one GPU copy of the vertices.
 - Spatial order of the points, if step 3 culls too little.
 - A frame-rate test that keeps LOD on.
