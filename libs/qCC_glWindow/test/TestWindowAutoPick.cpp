@@ -20,9 +20,11 @@
 #include <ccGLWindow.h>
 #include <ccGLWindowInterface.h>
 #include <ccGLWindowSignalEmitter.h>
+#include <ccGuiParameters.h>
 
 // qCC_db
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryBudget.h>
 #include <ccPlane.h>
 
 // qCC_db tests
@@ -35,6 +37,7 @@
 // Qt
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
+#include <QOpenGLFunctions_2_1>
 #include <QSignalSpy>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -424,6 +427,38 @@ class TestWindowAutoPick : public QObject
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
 		QVERIFY(!ccGLWindowInterface::IsAsyncAutoPickEnabled());
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+	}
+
+	//! A 3D paint sets the limit of the cloud budget from the display setting (#71): a change applies at the next frame
+	void paintAppliesCloudBudgetSetting()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+
+		const ccGui::ParamStruct saved = ccGui::Parameters();
+		ccGui::ParamStruct       params = saved;
+
+		params.cloudGPUBudgetBytes = 5ull << 30;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow());
+		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(5ull << 30));
+
+		params.cloudGPUBudgetBytes = 3ull << 30;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow());
+		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(3ull << 30));
+
+		// automatic: the value of the context of this view
+		params.cloudGPUBudgetBytes = 0;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow());
+		view.win->doMakeCurrent();
+		QOpenGLFunctions_2_1 viewGL;
+		QVERIFY(viewGL.initializeOpenGLFunctions());
+		QCOMPARE(ccCloudGLMemoryBudget().limit(), ccGLAutomaticBudget(&viewGL));
+		QVERIFY(ccGui::KnownAutomaticCloudGPUBudget() > 0);
+
+		ccGui::Set(saved);
+		ccCloudGLMemoryBudget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 
 	//! 20 paints: the paints start requests and never read the depth synchronously

@@ -53,4 +53,29 @@ if( BUILD_TESTING )
 			-DUI_FILE=${CMAKE_CURRENT_SOURCE_DIR}/ui/displaySettingsDlg.ui
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/test/CheckDecimateTooltip.cmake
 	)
+
+	find_package( Qt6 REQUIRED COMPONENTS Test )
+
+	# Display settings dialog: the GPU memory budget for clouds (#71)
+	# (the text of the automatic value needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+	add_executable( TestDisplaySettingsDlg
+		test/TestDisplaySettingsDlg.cpp
+	)
+
+	set_target_properties( TestDisplaySettingsDlg PROPERTIES AUTOMOC ON )
+
+	target_include_directories( TestDisplaySettingsDlg
+		PRIVATE
+			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+	)
+
+	target_link_libraries( TestDisplaySettingsDlg
+		PRIVATE
+			CCAppCommon
+			GLTestHarness
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestDisplaySettingsDlg COMMAND TestDisplaySettingsDlg )
 endif()

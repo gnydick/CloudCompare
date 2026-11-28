@@ -66,3 +66,25 @@ target_link_libraries( TestWindowLODFrameRate
 add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
 # frame times and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
+
+# From the GPU memory budget setting of clouds to the limit of the process budget (#71)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+add_executable( TestCloudBudgetSetting
+    TestCloudBudgetSetting.cpp
+)
+
+set_target_properties( TestCloudBudgetSetting PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestCloudBudgetSetting
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestCloudBudgetSetting
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudBudgetSetting COMMAND TestCloudBudgetSetting )

@@ -20,6 +20,9 @@
 
 // Qt
 #include <QString>
+#include <QtGlobal>
+
+class QOpenGLFunctions_2_1;
 
 // qCC_db
 #include <ccColorTypes.h>
@@ -84,6 +87,12 @@ class CCGLWINDOW_LIB_API ccGui
 		bool displayCrossOnTop;
 		//! Whether to use VBOs for faster display
 		bool useVBOs;
+
+		//! GPU memory budget for the cache buffers of clouds, in bytes (0 = automatic)
+		/** Automatic = half of the dedicated video memory, else 2 GiB (see ccGLAutomaticBudget).
+		    ApplyCloudGPUBudget turns it into the limit of the process budget.
+		**/
+		quint64 cloudGPUBudgetBytes;
 
 		//! Label marker size
 		unsigned labelMarkerSize;
@@ -156,6 +165,20 @@ class CCGLWINDOW_LIB_API ccGui
 
 	//! Sets GUI parameters
 	static void Set(const ParamStruct& params);
+
+	//! Sets the limit of the cloud GPU memory budget of the process from the setting
+	/** Every 3D paint calls it, so a change applies at the next frame.
+	    Nothing stops other code from calling ccCloudGLMemoryBudget().setLimit (shared helper, no type guard).
+	    \param settingBytes ParamStruct::cloudGPUBudgetBytes (0 = automatic)
+	    \param gl the GL functions of the current context. With nullptr, an automatic setting uses the
+	              value of the first context (KnownAutomaticCloudGPUBudget), or leaves the limit as it is
+	              while no context has given one.
+	**/
+	static void ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl);
+
+	//! The automatic budget as ApplyCloudGPUBudget got it from a context (0 while no context gave one)
+	/** It is read once per process, at the first call with a context. **/
+	static quint64 KnownAutomaticCloudGPUBudget();
 
   protected:
 	//! Parameters set

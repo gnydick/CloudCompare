@@ -5373,6 +5373,9 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		return;
 	}
 
+	// the GPU memory budget of the clouds: a change of the setting applies at this frame ("automatic" needs this context)
+	ccGui::ApplyCloudGPUBudget(ccGui::Parameters().cloudGPUBudgetBytes, glFunc);
+
 	glFunc->glPointSize(m_viewportParams.defaultPointSize);
 	glFunc->glLineWidth(m_viewportParams.defaultLineWidth);
 
