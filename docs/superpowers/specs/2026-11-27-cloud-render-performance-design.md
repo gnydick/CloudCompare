@@ -487,6 +487,11 @@
 - The owner runs it. One build, Release, same scene, same window size, no other load on the machine.
 - State with each number: the build, the switch values, the view, the point size, and the display mode (RGB or SF).
 - Change one switch at a time. Run each case 3 times, in alternate order. Report every run.
+- Standard frame-rate view (owner, 2026-11-27: "that will be the standard way to test frame rate. i'll zoom and center then put the pivot point in the top left corner of the viewport"):
+  - Select the object, "Zoom and center" (pivot = bounding-box centre, object fits the view).
+  - Then move the view so the pivot is in the top-left corner of the viewport.
+  - Auto-pick must be off for this view: auto-pick on moves the pivot to the screen centre at the next frame.
+  - So #73 (auto-pick) A/B runs use the old/new read switch (`CC_ASYNC_AUTOPICK=0` vs default) with auto-pick on, from the same start view.
 - Step 0 runs on today's build. Each later step repeats the parts that it changes, with its switch on and off.
 
 - Part A — full draw (Display > "Test Frame Rate"). The test turns LOD off by itself (`:5064`).
