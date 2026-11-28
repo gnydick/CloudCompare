@@ -307,6 +307,36 @@ public:
 
 ## Step 3 — LOD passes from the cache (#65)
 
+### Task 8a: LOD frame-rate test
+**Model:** opus
+
+**Why:** owner, 2026-11-27, verbatim: "we're not sure if lod is slow. it should really be tested with the object taking lod into effect, but if you run the fps test it will cancel if you interact with the program". Spec "Measurement", part B.
+
+**Files:**
+- Modify: `libs/qCC_glWindow/src/ccGLWindowInterface.cpp` (frame-rate test `:4742`-`:4830`), its header
+- Modify: `qCC/mainwindow.cpp` and `qCC/ui_templates/mainWindow.ui` (Display menu action "Test Frame Rate (LOD)", next to "Test Frame Rate")
+- Test: `libs/qCC_glWindow/test` (window fixture from Task 3)
+
+**Interfaces:**
+- Produces `void ccGLWindowInterface::startLODFrameRateTest(); bool isLODFrameRateTestInProgress();`
+- Reuses the timer and the view turn of the frame-rate test; does not call `stopLODCycle()`.
+- Phase 1: 10 s; every frame is a moving frame (the same flag mouse turning sets), so LOD level 0 runs each frame.
+- Phase 2: the view stops; ends when the LOD cycle reports the full picture, or after 60 s (then it says "incomplete").
+- Records the duration of every frame; prints: `LOD test: moving median <ms> p90 <ms> frames <n>; still: full picture in <ms>, <k> passes`.
+- Refuses to start (one console line, no change of view) when any displayed cloud above `minLODPointCount` has no ready LOD structure, or when "decimate cloud on move" is off.
+- Applies the view rule helper (Global Constraints) before it starts; restores the view matrix at the end as the frame-rate test does.
+- User input during the test stops it, as the frame-rate test does; the console line then says "cancelled".
+
+- [ ] **Step 1: Write** GL tests: `lodTestRunsLevel0WhileMoving` (phase-1 frames all have LOD level 0 in the draw statistics); `lodTestReachesFullPicture` (phase 2 ends with the LOD cycle complete); `lodTestRefusesWithoutLODStructure`; `lodTestRestoresView`.
+- [ ] **Step 2: Run** them. Expected: FAIL.
+- [ ] **Step 3: Implement** the test mode and the menu action.
+- [ ] **Step 4: Run** the full suite. Expected: all pass.
+- [ ] **Step 5: Commit** `feat: LOD frame-rate test that keeps LOD on (#65)` with the changed paths.
+
+### Controller step after Task 8a (not an implementer task)
+- Owner: run "Test Frame Rate (LOD)" on today's code path (no cache), 3 runs, view rule. This is the LOD baseline.
+- If the moving median is already at or below 20 ms, report to the owner before Tasks 9 and 10: LOD may not be slow.
+
 ### Task 8: LOD pass timers
 **Model:** sonnet
 
@@ -328,7 +358,7 @@ public:
 - [ ] **Step 5: Commit** `feat: LOD pass timers in the draw statistics (#65)` with the changed paths.
 
 ### Controller step after Task 8 (not an implementer task)
-- Owner: part B with `CC_DIAG_CLOUD_DRAW_STATS=1`. Record the LOD fields.
+- Owner: "Test Frame Rate (LOD)" (Task 8a) with `CC_DIAG_CLOUD_DRAW_STATS=1`. Record the LOD fields.
 - Stop rule (spec `:325`): if copy + upload are less than half of the pass, stop and report before Task 9.
 
 ### Task 9: LOD passes drawn from the cache

@@ -496,8 +496,16 @@
   - Record: the "Framerate" line of the console, for each view and case.
   - Step 0 reads A1 against A2. Equal values confirm that the read is only the place of the wait.
   - Step 1 adds: cache switch on and off. Step 3 adds: culling switch on and off, in view 2.
-- Part B — LOD while moving. The frame-rate test cannot measure it.
-  - Display settings: "When moved, decimate clouds over" on ("decimate cloud on move" in this file).
+- Part B — LOD while moving, through the new "LOD frame-rate test" (Display menu), not by hand.
+  - Owner, 2026-11-27: "we're not sure if lod is slow. it should really be tested with the object taking lod into effect, but if you run the fps test it will cancel if you interact with the program".
+  - So the claim "LOD passes are slow" is not settled. The trace frames came from mouse use with LOD on by accident (uncontrolled).
+  - The LOD test turns the view by itself, as the frame-rate test does, but keeps LOD on. No mouse input is needed.
+  - Phase 1, moving: 10 s of turning; each frame is drawn as a moving frame (level 0).
+  - Phase 2, still: the view stops; the test waits until the LOD cycle draws the full picture.
+  - Console lines: median and 90th-percentile frame time of phase 1; phase 2 time to the full picture and its pass count.
+  - It starts only when the LOD structure of every displayed cloud is ready; else it says so and does not start.
+  - It obeys the view rule (pivot at the scene centre, every object in view) and checks it before it starts.
+  - Manual turning stays as a check only:   - Display settings: "When moved, decimate clouds over" on ("decimate cloud on move" in this file).
   - Wait until the console says the LOD structure is ready.
   - Turn the view with the mouse for 10 s, at a steady speed. Then release and wait 10 s.
   - Record with the diagnostic switch on: median frame time of the level-0 frames and of the refinement frames.
@@ -535,7 +543,7 @@
 - Blend is on for every cloud that shows colors (`:3659`-`:3664`). Its GPU cost is not measured. Filed: #77 (zoomed-out GPU limit).
 - The mesh indexed layout can draw from the cloud cache buffers: one GPU copy of the vertices.
 - Spatial order of the points, if step 3 culls too little.
-- A frame-rate test that keeps LOD on.
+- A frame-rate test that keeps LOD on. Now in scope: "LOD frame-rate test", step 2 first task.
 - The mesh caches join the GPU memory budget.
 
 ## Owner answers (2026-11-27)
