@@ -32,6 +32,7 @@
 
 // qCC_db
 #include <ccColorScalesManager.h>
+#include <ccGLDrawStats.h>
 #include <ccIncludeGL.h>
 #include <ccLog.h>
 #include <ccNormalVectors.h>
@@ -99,6 +100,14 @@ int main(int argc, char** argv)
 #endif
 
 	bool commandLine = IsCommandLine(argc, argv);
+
+	// Start-up switches (environment variables, read once here, before the main window exists).
+	// Value 0 turns a change off. Every task that adds a switch adds its line to this list.
+	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line ("[DrawStats]") in the console
+	if (qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS") == QLatin1String("1"))
+	{
+		ccGLDrawStats::SetEnabled(true);
+	}
 
 	// Convert the input arguments to QString before the application is initialized
 	// (as it will force utf8, which might prevent from properly reading filenames from the command line)

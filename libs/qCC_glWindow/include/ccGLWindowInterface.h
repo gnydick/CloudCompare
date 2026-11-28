@@ -22,6 +22,7 @@
 
 // qCC_db
 #include <ccBBox.h>
+#include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
 
@@ -826,6 +827,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Tests frame rate
 	void startFrameRateTest();
 
+	//! Statistics of the last paint (all zero when ccGLDrawStats is off)
+	const ccGLDrawStats& lastDrawStats() const
+	{
+		return m_lastDrawStats;
+	}
+
 	//! Request an update of the display
 	/** The request will be executed if not in auto refresh mode already
 	 **/
@@ -1478,6 +1485,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	bool m_LODPendingRefresh;
 	//! LOD refresh signal should be ignored
 	bool m_LODPendingIgnore;
+
+	//! Statistics of the last paint (reset at each paint; filled only when ccGLDrawStats::IsEnabled())
+	ccGLDrawStats m_lastDrawStats;
 
 	//! Internal timer
 	QElapsedTimer m_timer;

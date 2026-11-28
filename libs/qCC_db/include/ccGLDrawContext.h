@@ -26,6 +26,7 @@
 
 class ccGenericGLDisplay;
 class ccScalarField;
+struct ccGLDrawStats;
 class ccColorRampShader;
 class ccShader;
 
@@ -161,6 +162,9 @@ struct ccGLDrawContext
 	//! Entity picking mechanism
 	ccColorBasedEntityPicking entityPicking;
 
+	//! Per-paint statistics record (null = statistics off; the record belongs to the window)
+	ccGLDrawStats* drawStats;
+
 	// Default constructor
 	ccGLDrawContext()
 	    : drawingFlags(0)
@@ -197,6 +201,7 @@ struct ccGLDrawContext
 	    , destBlend(GL_ONE_MINUS_SRC_ALPHA)
 	    , stereoPassIndex(0)
 	    , drawRoundedPoints(false)
+	    , drawStats(nullptr)
 	{
 	}
 

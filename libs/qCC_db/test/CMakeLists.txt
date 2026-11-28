@@ -287,3 +287,18 @@ target_link_libraries( BenchMeshDraw
         GLTestHarness
         QCC_DB_LIB
 )
+
+# Cloud draw statistics record
+add_executable( TestCloudDrawStats
+    TestCloudDrawStats.cpp
+)
+
+set_target_properties( TestCloudDrawStats PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudDrawStats
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )

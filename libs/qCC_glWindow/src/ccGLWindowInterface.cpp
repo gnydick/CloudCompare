@@ -4863,6 +4863,10 @@ void ccGLWindowInterface::doPaintGL()
 	CC_DRAW_CONTEXT CONTEXT;
 	getContext(CONTEXT);
 
+	// statistics: a fresh record per paint, counted into only when the switch is on
+	m_lastDrawStats = ccGLDrawStats();
+	CONTEXT.drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
+
 	// rendering parameters
 	RenderingParams renderingParams;
 	renderingParams.drawBackground = false;
@@ -4928,6 +4932,11 @@ void ccGLWindowInterface::doPaintGL()
 	}
 
 	swapGLBuffers();
+
+	if (CONTEXT.drawStats)
+	{
+		ccLog::Print(CONTEXT.drawStats->toLogLine());
+	}
 
 	m_shouldBeRefreshed = false;
 
