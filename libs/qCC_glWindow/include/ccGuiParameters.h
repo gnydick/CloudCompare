@@ -94,6 +94,11 @@ class CCGLWINDOW_LIB_API ccGui
 		**/
 		quint64 cloudGPUBudgetBytes;
 
+		//! Most points that one frame of a moving cloud draws, for clouds held on the GPU (#65)
+		/** Level 0 of such a cloud draws every Nth point while the camera moves, N = ceil(size / this).
+		**/
+		unsigned movingCloudPointCount;
+
 		//! Label marker size
 		unsigned labelMarkerSize;
 

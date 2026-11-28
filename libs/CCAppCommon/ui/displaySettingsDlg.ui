@@ -761,13 +761,51 @@
           </widget>
          </item>
          <item row="5" column="0">
+          <widget class="QLabel" name="movingPointCountLabel">
+           <property name="text">
+            <string>Points drawn while moving</string>
+           </property>
+          </widget>
+         </item>
+         <item row="5" column="1">
+          <widget class="QDoubleSpinBox" name="movingPointCountDoubleSpinBox">
+           <property name="toolTip">
+            <string>Most points that one frame of a moving cloud draws (clouds held on the GPU)</string>
+           </property>
+           <property name="statusTip">
+            <string>Most points that one frame of a moving cloud draws (clouds held on the GPU)</string>
+           </property>
+           <property name="whatsThis">
+            <string>Most points that one frame of a moving cloud draws (clouds held on the GPU)</string>
+           </property>
+           <property name="suffix">
+            <string notr="true"> M. points</string>
+           </property>
+           <property name="decimals">
+            <number>1</number>
+           </property>
+           <property name="minimum">
+            <double>0.100000000000000</double>
+           </property>
+           <property name="maximum">
+            <double>10000.000000000000000</double>
+           </property>
+           <property name="singleStep">
+            <double>5.000000000000000</double>
+           </property>
+           <property name="value">
+            <double>50.000000000000000</double>
+           </property>
+          </widget>
+         </item>
+         <item row="6" column="0">
           <widget class="QLabel" name="cloudGPUBudgetLabel">
            <property name="text">
             <string>GPU memory budget for clouds</string>
            </property>
           </widget>
          </item>
-         <item row="5" column="1">
+         <item row="6" column="1">
           <widget class="QDoubleSpinBox" name="cloudGPUBudgetDoubleSpinBox">
            <property name="toolTip">
             <string>Video memory that the GPU buffers of point clouds may use. Clouds that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
@@ -798,14 +836,14 @@
            </property>
           </widget>
          </item>
-         <item row="6" column="0">
+         <item row="7" column="0">
           <widget class="QLabel" name="label_22">
            <property name="text">
             <string>Auto-compute octree for picking</string>
            </property>
           </widget>
          </item>
-         <item row="6" column="1">
+         <item row="7" column="1">
           <widget class="QComboBox" name="autoComputeOctreeComboBox">
            <property name="toolTip">
             <string>Octree computation can be long but the picking is then much faster</string>
@@ -830,24 +868,24 @@
            </item>
           </widget>
          </item>
-         <item row="7" column="0">
+         <item row="8" column="0">
           <widget class="QLabel" name="label_19">
            <property name="text">
             <string>Application style</string>
            </property>
           </widget>
          </item>
-         <item row="7" column="1">
+         <item row="8" column="1">
           <widget class="QComboBox" name="appStyleComboBox"/>
          </item>
-         <item row="8" column="0">
+         <item row="9" column="0">
           <widget class="QLabel" name="label_21">
            <property name="text">
             <string>Picking cursor</string>
            </property>
           </widget>
          </item>
-         <item row="8" column="1">
+         <item row="9" column="1">
           <widget class="QComboBox" name="pickingCursorComboBox">
            <item>
             <property name="text">
@@ -861,14 +899,14 @@
            </item>
           </widget>
          </item>
-         <item row="9" column="0">
+         <item row="10" column="0">
           <widget class="QLabel" name="label_23">
            <property name="text">
             <string>Log/console verbosity level</string>
            </property>
           </widget>
          </item>
-         <item row="9" column="1">
+         <item row="10" column="1">
           <widget class="QComboBox" name="logVerbosityComboBox">
            <property name="currentIndex">
             <number>1</number>

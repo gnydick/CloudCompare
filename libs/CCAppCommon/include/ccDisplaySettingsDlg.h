@@ -59,6 +59,7 @@ class CCAPPCOMMON_LIB_API ccDisplaySettingsDlg : public QDialog
 	void changeMaxMeshSize(double);
 	void changeMaxCloudSize(double);
 	void changeCloudGPUBudget(double);
+	void changeMovingPointCount(double);
 	void changeVBOUsage();
 	void changeColorScaleRampWidth(int);
 	void changePickingCursor(int);

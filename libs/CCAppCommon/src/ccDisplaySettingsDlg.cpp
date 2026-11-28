@@ -109,6 +109,7 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 	connect(m_ui->maxCloudSizeDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMaxCloudSize);
 	connect(m_ui->maxMeshSizeDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMaxMeshSize);
 	connect(m_ui->cloudGPUBudgetDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeCloudGPUBudget);
+	connect(m_ui->movingPointCountDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMovingPointCount);
 
 	connect(m_ui->autoComputeOctreeComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changeAutoComputeOctreeOption);
 	connect(m_ui->pickingCursorComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changePickingCursor);
@@ -233,6 +234,11 @@ void ccDisplaySettingsDlg::refresh()
 			// the box shows one decimal: showing the value must not round the stored bytes
 			const QSignalBlocker blocker(m_ui->cloudGPUBudgetDoubleSpinBox);
 			m_ui->cloudGPUBudgetDoubleSpinBox->setValue(static_cast<double>(m_parameters.cloudGPUBudgetBytes) / s_bytesPerGiB);
+		}
+		{
+			// the box shows one decimal: showing the value must not round the stored count
+			const QSignalBlocker blocker(m_ui->movingPointCountDoubleSpinBox);
+			m_ui->movingPointCountDoubleSpinBox->setValue(m_parameters.movingCloudPointCount / 1000000.0);
 		}
 		m_ui->showCrossCheckBox->setChecked(m_parameters.displayCross);
 		m_ui->crossOnTopCheckBox->setChecked(m_parameters.displayCrossOnTop);
@@ -447,6 +453,11 @@ void ccDisplaySettingsDlg::changeMaxCloudSize(double val)
 void ccDisplaySettingsDlg::changeCloudGPUBudget(double valGiB)
 {
 	m_parameters.cloudGPUBudgetBytes = static_cast<quint64>(std::llround(valGiB * s_bytesPerGiB));
+}
+
+void ccDisplaySettingsDlg::changeMovingPointCount(double valMillions)
+{
+	m_parameters.movingCloudPointCount = static_cast<unsigned>(std::llround(valMillions * 1000000));
 }
 
 void ccDisplaySettingsDlg::refreshAutomaticBudgetText()

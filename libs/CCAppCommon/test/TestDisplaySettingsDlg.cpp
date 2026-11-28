@@ -58,12 +58,14 @@ namespace
 	{
 		ccDisplaySettingsDlg dlg{nullptr};
 		QDoubleSpinBox*      spin  = nullptr;
+		QDoubleSpinBox*      movingSpin = nullptr;
 		QPushButton*         apply = nullptr;
 
 		Dialog()
 		{
 			spin  = dlg.findChild<QDoubleSpinBox*>("cloudGPUBudgetDoubleSpinBox");
-			apply = dlg.findChild<QPushButton*>("applyButton");
+			movingSpin = dlg.findChild<QDoubleSpinBox*>("movingPointCountDoubleSpinBox");
+			apply      = dlg.findChild<QPushButton*>("applyButton");
 			if (QComboBox* style = dlg.findChild<QComboBox*>("appStyleComboBox"))
 			{
 				style->clear();
@@ -121,6 +123,46 @@ class TestDisplaySettingsDlg : public QObject
 		QSettings settings;
 		settings.beginGroup("OpenGL");
 		QCOMPARE(settings.value("cloudGPUBudget").toULongLong(), 1000 * GiB);
+	}
+
+	void movingPointCountDefault()
+	{
+		QCOMPARE(ccGui::ParamStruct().movingCloudPointCount, 50000000u);
+	}
+
+	void movingPointCountPersists()
+	{
+		ccGui::ParamStruct params;
+		params.movingCloudPointCount = 12000000;
+		params.toPersistentSettings();
+
+		ccGui::ParamStruct loaded;
+		loaded.fromPersistentSettings();
+		QCOMPARE(loaded.movingCloudPointCount, 12000000u);
+
+		// the key is "movingCloudPointCount" in the group OpenGL
+		QSettings settings;
+		settings.beginGroup("OpenGL");
+		QCOMPARE(settings.value("movingCloudPointCount").toUInt(), 12000000u);
+	}
+
+	void dialogShowsAndAppliesMovingPointCount()
+	{
+		ccGui::ParamStruct params    = ccGui::Parameters();
+		params.movingCloudPointCount = 12000000;
+		ccGui::Set(params);
+
+		Dialog d;
+		QVERIFY(d.movingSpin && d.apply);
+		QCOMPARE(d.movingSpin->value(), 12.0);
+		QCOMPARE(d.movingSpin->suffix(), QString(" M. points"));
+		QCOMPARE(d.movingSpin->decimals(), 1);
+		QCOMPARE(d.movingSpin->minimum(), 0.1);
+		QCOMPARE(d.movingSpin->maximum(), 10000.0);
+
+		d.movingSpin->setValue(3.5);
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().movingCloudPointCount, 3500000u);
 	}
 
 	void dialogShowsAutomaticAtZero()

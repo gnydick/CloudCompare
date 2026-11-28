@@ -100,6 +100,7 @@ void ccGui::ParamStruct::reset()
 	minLoDCloudSize        = 50000000;
 	useVBOs                = true;
 	cloudGPUBudgetBytes    = 0;
+	movingCloudPointCount  = 50000000;
 	displayCross           = true;
 	displayCrossOnTop      = false;
 	pickingCursorShape     = Qt::CrossCursor;
@@ -160,6 +161,7 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	minLoDCloudSize         = settings.value("minLoDCloudSize", 50000000).toUInt();
 	useVBOs                 = settings.value("useVBOs", true).toBool();
 	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
+	movingCloudPointCount   = settings.value("movingCloudPointCount", 50000000).toUInt();
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	displayCrossOnTop       = settings.value("crossOnTop", false).toBool();
 	labelMarkerSize         = static_cast<unsigned>(std::max(0, settings.value("labelMarkerSize", 5).toInt()));
@@ -205,6 +207,7 @@ void ccGui::ParamStruct::toPersistentSettings() const
 	settings.setValue("minLoDCloudSize", minLoDCloudSize);
 	settings.setValue("useVBOs", useVBOs);
 	settings.setValue("cloudGPUBudget", cloudGPUBudgetBytes);
+	settings.setValue("movingCloudPointCount", movingCloudPointCount);
 	settings.setValue("crossDisplayed", displayCross);
 	settings.setValue("crossOnTop", displayCrossOnTop);
 	settings.setValue("labelMarkerSize", labelMarkerSize);
