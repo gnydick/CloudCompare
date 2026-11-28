@@ -419,3 +419,19 @@ target_link_libraries( TestCloudCulling
 )
 
 add_test( NAME TestCloudCulling COMMAND TestCloudCulling )
+
+# GPU memory budget and its automatic limit (the automatic limit needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLMemoryBudget
+    TestGLMemoryBudget.cpp
+)
+
+set_target_properties( TestGLMemoryBudget PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLMemoryBudget
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLMemoryBudget COMMAND TestGLMemoryBudget )
