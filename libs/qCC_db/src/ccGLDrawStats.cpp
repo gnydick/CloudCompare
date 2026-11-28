@@ -34,15 +34,10 @@ bool ccGLDrawStats::IsEnabled()
 
 QString ccGLDrawStats::toLogLine() const
 {
-	// the printed name is the field name (stringized)
-#define CC_STAT(field) QStringLiteral(" " #field "=%1").arg(field)
-	return QStringLiteral("[DrawStats]")
-	       + CC_STAT(cloudDrawCalls) + CC_STAT(pointsSent) + CC_STAT(blocksDrawn) + CC_STAT(blocksTotal)
-	       + CC_STAT(bytesBufferBuilds) + CC_STAT(bytesStreamUploads) + CC_STAT(bytesIndexLists)
-	       + CC_STAT(buildsPosition) + CC_STAT(buildsColor) + CC_STAT(buildsSF) + CC_STAT(buildsNormal)
-	       + CC_STAT(pickRequestsStarted) + CC_STAT(pickReadsNotReady) + CC_STAT(pickReadsSynchronous)
-	       + CC_STAT(pickPollNs)
-	       + CC_STAT(lodResetNs) + CC_STAT(lodVisibilityNs) + CC_STAT(lodIndexMapNs)
-	       + CC_STAT(lodCopyNs) + CC_STAT(lodUploadNs) + CC_STAT(lodDrawNs);
+	// every field of the list, in its order; the printed name is the field name (stringized)
+	QString line = QStringLiteral("[DrawStats]");
+#define CC_STAT(type, field) line += QStringLiteral(" " #field "=%1").arg(field);
+	CC_GL_DRAW_STATS_FIELDS(CC_STAT)
 #undef CC_STAT
+	return line;
 }

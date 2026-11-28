@@ -725,6 +725,7 @@ void MainWindow::connectActions()
 	connect(m_ui->actionRefresh, &QAction::triggered, this, &MainWindow::refreshAll);
 	connect(m_ui->actionRefreshGPUCache, &QAction::triggered, this, &MainWindow::doActionRefreshGPUCache);
 	connect(m_ui->actionTestFrameRate, &QAction::triggered, this, &MainWindow::testFrameRate);
+	connect(m_ui->actionTestLODFrameRate, &QAction::triggered, this, &MainWindow::testLODFrameRate);
 	connect(m_ui->actionToggleCenteredPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowCenteredPerspective);
 	connect(m_ui->actionToggleViewerBasedPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowViewerBasedPerspective);
 	connect(m_ui->actionShowCursor3DCoordinates, &QAction::toggled, this, &MainWindow::toggleActiveWindowShowCursorCoords);
@@ -7793,6 +7794,13 @@ void MainWindow::testFrameRate()
 		win->startFrameRateTest();
 }
 
+void MainWindow::testLODFrameRate()
+{
+	ccGLWindowInterface* win = getActiveGLWindow();
+	if (win)
+		win->startLODFrameRateTest();
+}
+
 void MainWindow::showDisplaySettings()
 {
 	ccDisplaySettingsDlg displayOptionsDlg(this);
@@ -11879,6 +11887,7 @@ void MainWindow::updateMenus()
 	m_ui->actionTranslateRotate->setEnabled(hasMdiChild && hasSelectedEntities);
 	m_ui->actionPointPicking->setEnabled(hasMdiChild && hasLoadedEntities);
 	m_ui->actionTestFrameRate->setEnabled(hasMdiChild);
+	m_ui->actionTestLODFrameRate->setEnabled(hasMdiChild);
 	m_ui->actionRenderToFile->setEnabled(hasMdiChild);
 	m_ui->actionToggleSunLight->setEnabled(hasMdiChild);
 	m_ui->actionToggleCustomLight->setEnabled(hasMdiChild);
@@ -12792,6 +12801,7 @@ void MainWindow::populateActionList()
 	m_actions.push_back(m_ui->actionToggleViewerBasedPerspective);
 	m_actions.push_back(m_ui->actionRefresh);
 	m_actions.push_back(m_ui->actionTestFrameRate);
+	m_actions.push_back(m_ui->actionTestLODFrameRate);
 	m_actions.push_back(m_ui->actionRenderToFile);
 	m_actions.push_back(m_ui->actionAboutPlugins);
 	m_actions.push_back(m_ui->actionConvertToRGB);

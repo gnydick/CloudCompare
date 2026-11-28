@@ -372,3 +372,18 @@ target_link_libraries( TestCloudLargeBuffer
 )
 
 add_test( NAME TestCloudLargeBuffer COMMAND TestCloudLargeBuffer )
+
+# Median and 90th percentile of durations (LOD frame-rate test, #65)
+add_executable( TestDurationSummary
+    TestDurationSummary.cpp
+)
+
+set_target_properties( TestDurationSummary PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestDurationSummary
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestDurationSummary COMMAND TestDurationSummary )

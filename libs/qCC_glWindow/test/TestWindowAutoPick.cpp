@@ -29,11 +29,12 @@
 #include <GLTestHarness.h>
 #include <ViewFitHelpers.h>
 
+// Local
+#include "WindowTestHelpers.h"
+
 // Qt
-#include <QDir>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
-#include <QSettings>
 #include <QSignalSpy>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
@@ -55,17 +56,6 @@ namespace
 	constexpr int WaitMs = 5000;
 	//! Paints of the paint-loop tests
 	constexpr int Paints = 20;
-
-	QString GLString(GLenum name)
-	{
-		QOpenGLContext* context = QOpenGLContext::currentContext();
-		if (!context)
-		{
-			return {};
-		}
-		const GLubyte* text = context->functions()->glGetString(name);
-		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
-	}
 
 	//! Takes every pending GL error of the current context. \return the first one, or GL_NO_ERROR
 	GLenum TakeGLError()
@@ -104,9 +94,7 @@ namespace
 
 		static TestWindow* Create()
 		{
-			QSurfaceFormat format = QSurfaceFormat::defaultFormat();
-			format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
-			format.setStereo(false);
+			QSurfaceFormat format = TestWindowFormat();
 			return new TestWindow(&format);
 		}
 
@@ -383,12 +371,7 @@ class TestWindowAutoPick : public QObject
 	void initTestCase()
 	{
 		// the view writes some settings (QSettings): they go to a temporary folder, not to the store of the user
-		QVERIFY(m_settingsDir.isValid());
-		QCoreApplication::setOrganizationName("CCTestWindowAutoPick");
-		QCoreApplication::setApplicationName("TestWindowAutoPick");
-		QSettings::setDefaultFormat(QSettings::IniFormat);
-		QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_settingsDir.path());
-		QVERIFY(QDir::fromNativeSeparators(QSettings().fileName()).startsWith(QDir::fromNativeSeparators(m_settingsDir.path())));
+		QVERIFY(IsolateSettings(m_settingsDir, "TestWindowAutoPick"));
 
 		// same rule as the other GL tests: no context, or a software renderer with CC_TEST_REQUIRE_GL=1
 		QString harnessRenderer;

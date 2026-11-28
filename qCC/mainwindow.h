@@ -264,6 +264,8 @@ class MainWindow : public QMainWindow
 	void showDisplaySettings();
 	void showSelectedEntitiesHistogram();
 	void testFrameRate();
+	//! Frame-rate test with LOD on: 10 s of turning, then the still view until the full picture (#65)
+	void testLODFrameRate();
 	//! Releases the GPU caches of all meshes in the DB tree, then redraws all views (the next draw builds the buffers again)
 	void doActionRefreshGPUCache();
 	void toggleFullScreen(bool state);

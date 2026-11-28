@@ -4303,6 +4303,12 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			}
 			else if (toDisplay.indexMap) // LoD display
 			{
+				if (context.drawStats)
+				{
+					++context.drawStats->lodPasses;
+					context.drawStats->lodLevel = context.currentLODLevel;
+				}
+
 				unsigned s = toDisplay.startIndex;
 				while (s < toDisplay.endIndex)
 				{

@@ -427,8 +427,18 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
 	                 { onAutoPickPollTimer(); });
 }
 
+// frame-rate tests (defined with them, below)
+static void ReleaseFrameRateTimer();
+static bool IsUserInput(QEvent::Type type);
+
 ccGLWindowInterface::~ccGLWindowInterface()
 {
+	if (m_lodFrameRateTest)
+	{
+		// the timer of the frame-rate tests is shared: free it for the other views
+		ReleaseFrameRateTimer();
+	}
+
 	doMakeCurrent();
 
 	// we must unlink entities currently linked to this window
@@ -4703,6 +4713,11 @@ void ccGLWindowInterface::set3DMouseActive(bool state)
 	// This mirrors the behaviour of a regular mouse drag, allowing smoother
 	// interactions with large meshes. When the 3D mouse is released,
 	// m_mouseMoved should be set to false so the LOD refinement cycle can start.
+	if (state)
+	{
+		// user input
+		stopLODFrameRateTest(true);
+	}
 	m_mouseMoved = state;
 }
 
@@ -4761,6 +4776,12 @@ void ccGLWindowInterface::doDropEvent(QDropEvent* event)
 
 bool ccGLWindowInterface::processEvents(QEvent* evt)
 {
+	// every event of the view comes here first (ccGLWindow::event, ccGLWindowStereo::event)
+	if (m_lodFrameRateTest && IsUserInput(evt->type()))
+	{
+		stopLODFrameRateTest(true);
+	}
+
 	switch (evt->type())
 	{
 
@@ -4879,9 +4900,18 @@ static QElapsedTimer  s_frameRateElapsedTimer;
 static qint64         s_frameRateElapsedTime_ms = 0; // i.e. not initialized
 static unsigned       s_frameRateCurrentFrame   = 0;
 
+//! Frees the timer of the frame-rate tests (it is active exactly while one of them runs)
+static void ReleaseFrameRateTimer()
+{
+	s_frameRateTimer.stop();
+	s_frameRateTimer.disconnect();
+	s_frameRateTimer.setSingleShot(false);
+}
+
 void ccGLWindowInterface::startFrameRateTest()
 {
-	if (s_frameRateTestInProgress)
+	// the LOD frame-rate test uses the same timer
+	if (s_frameRateTestInProgress || s_frameRateTimer.isActive())
 	{
 		ccLog::Error("Framerate test already in progress!");
 		return;
@@ -4913,8 +4943,7 @@ void ccGLWindowInterface::stopFrameRateTest()
 {
 	if (s_frameRateTestInProgress)
 	{
-		s_frameRateTimer.stop();
-		s_frameRateTimer.disconnect();
+		ReleaseFrameRateTimer();
 	}
 	s_frameRateTestInProgress = false;
 
@@ -4954,18 +4983,195 @@ void ccGLWindowInterface::updateFrameRateTest()
 		}
 		else
 		{
-			// rotate base view matrix
-			ccGLMatrixd rotMat;
-			rotMat.initFromParameters(2 * M_PI / FRAMERATE_TEST_MIN_FRAMES, CCVector3d(0, 1, 0), CCVector3d(0, 0, 0));
-			m_viewportParams.viewMat = rotMat * m_viewportParams.viewMat;
-			invalidateVisualization();
-			invalidateViewport();
+			turnViewForFrameRateTest();
 		}
 	}
 	else
 	{
 		assert(false);
 	}
+}
+
+void ccGLWindowInterface::turnViewForFrameRateTest()
+{
+	// rotate base view matrix
+	ccGLMatrixd rotMat;
+	rotMat.initFromParameters(2 * M_PI / FRAMERATE_TEST_MIN_FRAMES, CCVector3d(0, 1, 0), CCVector3d(0, 0, 0));
+	m_viewportParams.viewMat = rotMat * m_viewportParams.viewMat;
+	invalidateVisualization();
+	invalidateViewport();
+}
+
+// LOD frame-rate test (#65): it uses the timer and the view turn of the frame-rate test
+static const std::int64_t LOD_FRAMERATE_TEST_MOVING_MSEC        = 10000;
+static const std::int64_t LOD_FRAMERATE_TEST_STILL_TIMEOUT_MSEC = 60000;
+
+//! Whether an event is user input (it cancels the LOD frame-rate test)
+static bool IsUserInput(QEvent::Type type)
+{
+	switch (type)
+	{
+	case QEvent::MouseButtonPress:
+	case QEvent::MouseButtonDblClick:
+	case QEvent::Wheel:
+	case QEvent::KeyPress:
+	case QEvent::TouchBegin:
+	case QEvent::NativeGesture:
+	case QEvent::TabletPress:
+		return true;
+	default:
+		return false;
+	}
+}
+
+void ccGLWindowInterface::startLODFrameRateTest()
+{
+	startLODFrameRateTest(LOD_FRAMERATE_TEST_MOVING_MSEC, LOD_FRAMERATE_TEST_STILL_TIMEOUT_MSEC);
+}
+
+QString ccGLWindowInterface::lodFrameRateTestRefusal() const
+{
+	// the timer is active exactly while a frame-rate test (of any view) runs
+	if (m_lodFrameRateTest || s_frameRateTestInProgress || s_frameRateTimer.isActive())
+	{
+		return "a frame-rate test is in progress";
+	}
+
+	const ccGui::ParamStruct& params = getDisplayParameters();
+	if (!params.decimateCloudOnMove)
+	{
+		return "\"decimate clouds on move\" is off (Display settings)";
+	}
+	// the conditions of the LOD block of draw3D
+	if (!isLODEnabled() || !m_fbo || m_stereoModeEnabled)
+	{
+		return "this view draws no LOD (it needs a frame buffer object, and no stereo mode)";
+	}
+
+	for (const ccHObject* root : {m_globalDBRoot, m_winDBRoot})
+	{
+		if (!root)
+		{
+			continue;
+		}
+		ccHObject::Container clouds;
+		root->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, false);
+		for (ccHObject* object : clouds)
+		{
+			const ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(object);
+			if (cloud && cloud->isDisplayedIn(this) && cloud->size() > params.minLoDCloudSize && !cloud->hasUsableLOD())
+			{
+				return QString("cloud '%1' has no ready LOD structure (wait for the console line \"[LoD] Acceleration structure ready\")").arg(cloud->getName());
+			}
+		}
+	}
+
+	return {};
+}
+
+void ccGLWindowInterface::startLODFrameRateTest(std::int64_t movingMs, std::int64_t stillTimeoutMs)
+{
+	const QString refusal = lodFrameRateTestRefusal();
+	if (!refusal.isEmpty())
+	{
+		ccLog::Warning("LOD test: not started: " + refusal);
+		return;
+	}
+
+	m_lodFrameRateTest.reset(new ccLODFrameRateTest(movingMs, stillTimeoutMs, m_viewportParams.viewMat, m_mouseMoved));
+
+	// every frame of the moving phase is a moving frame: the state that a drag of the mouse sets
+	m_mouseMoved = true;
+
+	// each frame: a redraw, which restarts the LOD cycle at level 0 (as each move of a drag does)
+	QObject::connect(&s_frameRateTimer, &QTimer::timeout, asQObject(), [this]()
+	                 { redraw(); },
+	                 Qt::QueuedConnection);
+
+	displayNewMessage("[LOD frame-rate test in progress]",
+	                  ccGLWindow::UPPER_CENTER_MESSAGE,
+	                  true,
+	                  3600);
+
+	s_frameRateTimer.start(0);
+}
+
+void ccGLWindowInterface::updateLODFrameRateTest(bool lodPassPainted, bool fullPicture)
+{
+	if (!m_lodFrameRateTest)
+	{
+		return;
+	}
+
+	switch (m_lodFrameRateTest->phase())
+	{
+	case ccLODFrameRateTest::Phase::Moving:
+		if (!m_lodFrameRateTest->addMovingFrame())
+		{
+			turnViewForFrameRateTest();
+			break;
+		}
+		{
+			// the view stops, as when the mouse button is released
+			ReleaseFrameRateTimer();
+			m_mouseMoved = false;
+			m_lodFrameRateTest->startStill();
+
+			// time limit of the still phase
+			QObject::connect(&s_frameRateTimer, &QTimer::timeout, asQObject(), [this]()
+			                 { stopLODFrameRateTest(false); });
+			s_frameRateTimer.setSingleShot(true);
+			s_frameRateTimer.start(static_cast<int>(m_lodFrameRateTest->stillTimeoutMs()));
+
+			// a new LOD cycle from level 0 (the redraw restarts it), as the release of the mouse button does
+			QTimer::singleShot(0, asQObject(), [this]()
+			                   { redraw(); });
+		}
+		break;
+
+	case ccLODFrameRateTest::Phase::Still:
+		if (lodPassPainted)
+		{
+			m_lodFrameRateTest->addStillPass(fullPicture);
+			if (m_lodFrameRateTest->phase() == ccLODFrameRateTest::Phase::Finished)
+			{
+				// not inside the paint (the end redraws)
+				QTimer::singleShot(0, asQObject(), [this]()
+				                   { stopLODFrameRateTest(false); });
+			}
+		}
+		break;
+
+	case ccLODFrameRateTest::Phase::Finished:
+		break;
+	}
+}
+
+void ccGLWindowInterface::stopLODFrameRateTest(bool cancelled)
+{
+	if (!m_lodFrameRateTest)
+	{
+		return;
+	}
+
+	ReleaseFrameRateTimer();
+
+	const ccLODFrameRateTestResult result = cancelled ? m_lodFrameRateTest->cancelledResult() : m_lodFrameRateTest->result();
+
+	// we restore the original view mat and the 'mouse moved' state
+	m_viewportParams.viewMat = m_lodFrameRateTest->viewMatToRestore();
+	m_mouseMoved             = m_lodFrameRateTest->mouseMovedToRestore();
+	m_lodFrameRateTest.reset();
+	m_lastLODFrameRateTestResult = result;
+	invalidateVisualization();
+	invalidateViewport();
+
+	displayNewMessage(QString(), ccGLWindow::UPPER_CENTER_MESSAGE); // clear message in the upper center area
+	const QString line = result.toLogLine();
+	displayNewMessage(line, ccGLWindow::LOWER_LEFT_MESSAGE, true);
+	ccLog::Print(line);
+
+	redraw();
 }
 
 void ccGLWindowInterface::doPaintGL()
@@ -5099,6 +5305,9 @@ void ccGLWindowInterface::doPaintGL()
 	debugTimings.push_back(m_timer.nsecsElapsed());
 #endif
 
+	// the 3D pass of this paint ran with LOD on (draw3D sets the state 'in progress')
+	const bool lodPassPainted = m_currentLODState.inProgress;
+
 	if (renderingParams.nextLODState.inProgress)
 	{
 		// if the LOD display process is not finished
@@ -5138,6 +5347,9 @@ void ccGLWindowInterface::doPaintGL()
 			// just in case
 			m_LODPendingRefresh = false;
 		}
+
+		// after the LOD schedule, which reads the 'mouse moved' state of this paint
+		updateLODFrameRateTest(lodPassPainted, !renderingParams.nextLODState.inProgress);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());

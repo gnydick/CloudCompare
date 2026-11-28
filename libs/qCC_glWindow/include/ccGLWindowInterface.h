@@ -29,6 +29,7 @@
 
 // qCC
 #include "ccGuiParameters.h"
+#include "ccLODFrameRateTest.h"
 
 // Qt
 #include <QElapsedTimer>
@@ -39,6 +40,8 @@
 
 // system
 #include <list>
+#include <memory>
+#include <optional>
 
 class QDragEnterEvent;
 class QDropEvent;
@@ -836,6 +839,20 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Tests frame rate
 	void startFrameRateTest();
 
+	//! Tests the frame rate with LOD on (#65): 10 s of turning (every frame a moving frame), then the still view
+	/** The still phase ends when the LOD cycle reports the full picture, or after 60 s (incomplete).
+	    It uses the view of the user as it is. It restores the view matrix at the end. User input cancels it.
+	    It does not start (one console line, no change of the view) when a displayed cloud above the LOD minimum
+	    has no ready LOD structure, when "decimate clouds on move" is off, or when this view draws no LOD.
+	**/
+	void startLODFrameRateTest();
+
+	//! Whether the LOD frame-rate test of this view is in progress
+	bool isLODFrameRateTestInProgress() const
+	{
+		return m_lodFrameRateTest != nullptr;
+	}
+
 	//! Statistics of the last paint (all zero when ccGLDrawStats is off)
 	const ccGLDrawStats& lastDrawStats() const
 	{
@@ -1280,6 +1297,26 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	 **/
 	void updateFrameRateTest();
 
+	//! Turns the view by one step of the frame-rate tests (both tests use it)
+	void turnViewForFrameRateTest();
+
+	//! startLODFrameRateTest with other durations (the tests use short ones)
+	void startLODFrameRateTest(std::int64_t movingMs, std::int64_t stillTimeoutMs);
+
+	//! Why the LOD frame-rate test cannot start now (empty: it can)
+	QString lodFrameRateTestRefusal() const;
+
+	//! Updates the LOD frame-rate test after a paint
+	/** \param lodPassPainted whether the paint drew an LOD pass
+	    \param fullPicture whether the LOD cycle reported the full picture in this paint
+	**/
+	void updateLODFrameRateTest(bool lodPassPainted, bool fullPicture);
+
+	//! Ends the LOD frame-rate test: logs its line, restores the view (nothing when no test runs)
+	/** \param cancelled true when user input ends it
+	 **/
+	void stopLODFrameRateTest(bool cancelled);
+
   protected: // members
 	//! Unique ID
 	int m_uniqueID;
@@ -1506,6 +1543,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Statistics of the last paint (reset at each paint; filled only when ccGLDrawStats::IsEnabled())
 	ccGLDrawStats m_lastDrawStats;
+
+	//! The LOD frame-rate test in progress (none: no test)
+	std::unique_ptr<ccLODFrameRateTest> m_lodFrameRateTest;
+	//! Result of the last LOD frame-rate test of this view (the tests read it)
+	std::optional<ccLODFrameRateTestResult> m_lastLODFrameRateTestResult;
 
 	//! Internal timer
 	QElapsedTimer m_timer;

@@ -5,6 +5,7 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowAutoPick
     TestWindowAutoPick.cpp
+    WindowTestHelpers.h
 )
 
 set_target_properties( TestWindowAutoPick PROPERTIES AUTOMOC ON )
@@ -24,3 +25,44 @@ target_link_libraries( TestWindowAutoPick
 add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
 # timing asserts (poll time) and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
+
+# Measures and console line of the LOD frame-rate test (#65); no GL
+add_executable( TestLODFrameRateResult
+    TestLODFrameRateResult.cpp
+)
+
+set_target_properties( TestLODFrameRateResult PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLODFrameRateResult
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
+
+# LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and buffer swaps.
+add_executable( TestWindowLODFrameRate
+    TestWindowLODFrameRate.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowLODFrameRate PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowLODFrameRate
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowLODFrameRate
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
+# frame times and a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )

@@ -159,27 +159,27 @@ class TestCloudDrawStats : public QObject
 	void defaultRecordIsZero()
 	{
 		const ccGLDrawStats s{};
-		QCOMPARE(s.cloudDrawCalls, std::uint64_t(0));
-		QCOMPARE(s.pointsSent, std::uint64_t(0));
-		QCOMPARE(s.blocksDrawn, std::uint64_t(0));
-		QCOMPARE(s.blocksTotal, std::uint64_t(0));
-		QCOMPARE(s.bytesBufferBuilds, std::uint64_t(0));
-		QCOMPARE(s.bytesStreamUploads, std::uint64_t(0));
-		QCOMPARE(s.bytesIndexLists, std::uint64_t(0));
-		QCOMPARE(s.buildsPosition, std::uint32_t(0));
-		QCOMPARE(s.buildsColor, std::uint32_t(0));
-		QCOMPARE(s.buildsSF, std::uint32_t(0));
-		QCOMPARE(s.buildsNormal, std::uint32_t(0));
-		QCOMPARE(s.pickRequestsStarted, std::uint32_t(0));
-		QCOMPARE(s.pickReadsNotReady, std::uint32_t(0));
-		QCOMPARE(s.pickReadsSynchronous, std::uint32_t(0));
-		QCOMPARE(s.pickPollNs, std::int64_t(0));
-		QCOMPARE(s.lodResetNs, std::int64_t(0));
-		QCOMPARE(s.lodVisibilityNs, std::int64_t(0));
-		QCOMPARE(s.lodIndexMapNs, std::int64_t(0));
-		QCOMPARE(s.lodCopyNs, std::int64_t(0));
-		QCOMPARE(s.lodUploadNs, std::int64_t(0));
-		QCOMPARE(s.lodDrawNs, std::int64_t(0));
+#define CC_CHECK_ZERO(type, name) QCOMPARE(s.name, type(0));
+		CC_GL_DRAW_STATS_FIELDS(CC_CHECK_ZERO)
+#undef CC_CHECK_ZERO
+		// the fields of the LOD frame-rate test (#65) are in the list
+		QCOMPARE(s.lodPasses, std::uint64_t(0));
+		QCOMPARE(s.lodLevel, std::uint32_t(0));
+	}
+
+	//! One name=value per field of the list, and nothing else
+	void toLogLineHasEveryField()
+	{
+		const QString line = ccGLDrawStats{}.toLogLine();
+		int           fields = 0;
+#define CC_CHECK_IN_LINE(type, name) \
+	++fields; \
+	QVERIFY2(line.contains(QStringLiteral(" " #name "=0")), #name);
+		CC_GL_DRAW_STATS_FIELDS(CC_CHECK_IN_LINE)
+#undef CC_CHECK_IN_LINE
+		QCOMPARE(line.count('='), fields);
+		QVERIFY(line.contains(" lodPasses=0"));
+		QVERIFY(line.contains(" lodLevel=0"));
 	}
 
 	void toLogLinePrintsZeros()

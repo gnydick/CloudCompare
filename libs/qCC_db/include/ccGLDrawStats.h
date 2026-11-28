@@ -26,34 +26,47 @@
 // System
 #include <cstdint>
 
+//! The counters of ccGLDrawStats, as X(type, name), in the order of the log line
+/** The one list of the fields: the members and toLogLine() are generated from it.
+    Keep the list without padding (the 8-byte fields, then the 4-byte fields in pairs, then the 8-byte fields):
+    then the size check below the struct sees every member that is not in the list.
+**/
+#define CC_GL_DRAW_STATS_FIELDS(X) \
+	X(std::uint64_t, cloudDrawCalls) \
+	X(std::uint64_t, pointsSent) \
+	X(std::uint64_t, blocksDrawn) \
+	X(std::uint64_t, blocksTotal) \
+	X(std::uint64_t, bytesBufferBuilds) /* bytes built in this paint, not bytes held (a failed prepare frees the buffers built before it) */ \
+	X(std::uint64_t, bytesStreamUploads) \
+	X(std::uint64_t, bytesIndexLists) \
+	X(std::uint64_t, lodPasses) /* LOD passes of the clouds: draws through an LOD index map */ \
+	X(std::uint32_t, buildsPosition) \
+	X(std::uint32_t, buildsColor) \
+	X(std::uint32_t, buildsSF) \
+	X(std::uint32_t, buildsNormal) \
+	X(std::uint32_t, pickRequestsStarted) \
+	X(std::uint32_t, pickReadsNotReady) \
+	X(std::uint32_t, pickReadsSynchronous) \
+	X(std::uint32_t, lodLevel) /* LOD level of the LOD passes (0 when lodPasses is 0) */ \
+	X(std::int64_t, pickPollNs) /* time of the auto-pick poll at the start of the paint (0: no request was pending) */ \
+	X(std::int64_t, lodResetNs) \
+	X(std::int64_t, lodVisibilityNs) \
+	X(std::int64_t, lodIndexMapNs) \
+	X(std::int64_t, lodCopyNs) \
+	X(std::int64_t, lodUploadNs) \
+	X(std::int64_t, lodDrawNs)
+
 //! Per-paint counters of the point cloud draw path
 /** One record per paint. Every counter is zero until the draw path counts into it.
     The draw path counts only when the display context points at a record
     (ccGLDrawContext::drawStats), which the window sets only when IsEnabled().
+    The fields come from CC_GL_DRAW_STATS_FIELDS; add a field there, never here.
 **/
 struct QCC_DB_LIB_API ccGLDrawStats
 {
-	std::uint64_t cloudDrawCalls       = 0;
-	std::uint64_t pointsSent           = 0;
-	std::uint64_t blocksDrawn          = 0;
-	std::uint64_t blocksTotal          = 0;
-	std::uint64_t bytesBufferBuilds    = 0; //!< bytes built in this paint, not bytes held (a failed prepare frees the buffers built before it)
-	std::uint64_t bytesStreamUploads   = 0;
-	std::uint64_t bytesIndexLists      = 0;
-	std::uint32_t buildsPosition       = 0;
-	std::uint32_t buildsColor          = 0;
-	std::uint32_t buildsSF             = 0;
-	std::uint32_t buildsNormal         = 0;
-	std::uint32_t pickRequestsStarted  = 0;
-	std::uint32_t pickReadsNotReady    = 0;
-	std::uint32_t pickReadsSynchronous = 0;
-	std::int64_t  pickPollNs           = 0; //!< time of the auto-pick poll at the start of the paint (0: no request was pending)
-	std::int64_t  lodResetNs           = 0;
-	std::int64_t  lodVisibilityNs      = 0;
-	std::int64_t  lodIndexMapNs        = 0;
-	std::int64_t  lodCopyNs            = 0;
-	std::int64_t  lodUploadNs          = 0;
-	std::int64_t  lodDrawNs            = 0;
+#define CC_GL_DRAW_STATS_MEMBER(type, name) type name = 0;
+	CC_GL_DRAW_STATS_FIELDS(CC_GL_DRAW_STATS_MEMBER)
+#undef CC_GL_DRAW_STATS_MEMBER
 
 	//! One log line: prefix "[DrawStats]", then every field as name=value (zeros included)
 	QString toLogLine() const;
@@ -63,3 +76,10 @@ struct QCC_DB_LIB_API ccGLDrawStats
 	//! Whether the statistics are on
 	static bool IsEnabled();
 };
+
+// A member declared outside CC_GL_DRAW_STATS_FIELDS would be missing from the log line: the size of the struct
+// is the sum of the sizes in the list (the list has no padding), so such a member fails the build here.
+#define CC_GL_DRAW_STATS_SIZE(type, name) +sizeof(type)
+static_assert(sizeof(ccGLDrawStats) == 0 CC_GL_DRAW_STATS_FIELDS(CC_GL_DRAW_STATS_SIZE),
+              "ccGLDrawStats has a member outside CC_GL_DRAW_STATS_FIELDS, or the list has padding (reorder it)");
+#undef CC_GL_DRAW_STATS_SIZE

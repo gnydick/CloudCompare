@@ -114,6 +114,7 @@
     <addaction name="actionAdjustZoom"/>
     <addaction name="actionViewInformation"/>
     <addaction name="actionTestFrameRate"/>
+    <addaction name="actionTestLODFrameRate"/>
     <addaction name="separator"/>
     <addaction name="menuLights"/>
     <addaction name="menuActiveScalarField"/>
@@ -1896,6 +1897,14 @@ QTreeView::branch:open:has-children:has-siblings  {
   <action name="actionTestFrameRate">
    <property name="text">
     <string>Test Frame Rate</string>
+   </property>
+  </action>
+  <action name="actionTestLODFrameRate">
+   <property name="text">
+    <string>Test Frame Rate (LOD)</string>
+   </property>
+   <property name="statusTip">
+    <string>Turn the view for 10 s with LOD on, then wait for the full picture. The result goes to the console.</string>
    </property>
   </action>
   <action name="actionRenderToFile">
