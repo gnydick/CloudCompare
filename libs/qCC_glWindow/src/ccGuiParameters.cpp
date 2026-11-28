@@ -24,6 +24,10 @@
 #include <ccBasicTypes.h>
 #include <ccGLMemoryBudget.h>
 
+// System
+#include <algorithm>
+#include <limits>
+
 // Unique instance of ccGui
 static std::unique_ptr<ccGui> s_gui;
 
@@ -69,6 +73,11 @@ void ccGui::ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl)
 	{
 		ccCloudGLMemoryBudget().setLimit(limit);
 	}
+}
+
+unsigned ccGui::ParamStruct::ClampMovingCloudPointCount(quint64 count)
+{
+	return static_cast<unsigned>(std::clamp<quint64>(count, 100000, std::numeric_limits<unsigned>::max()));
 }
 
 ccGui::ParamStruct::ParamStruct()
@@ -161,7 +170,11 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	minLoDCloudSize         = settings.value("minLoDCloudSize", 50000000).toUInt();
 	useVBOs                 = settings.value("useVBOs", true).toBool();
 	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
-	movingCloudPointCount   = settings.value("movingCloudPointCount", 50000000).toUInt();
+	{
+		bool          ok    = false;
+		const quint64 count = settings.value("movingCloudPointCount", 50000000).toULongLong(&ok);
+		movingCloudPointCount = ok ? ClampMovingCloudPointCount(count) : 50000000;
+	}
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	displayCrossOnTop       = settings.value("crossOnTop", false).toBool();
 	labelMarkerSize         = static_cast<unsigned>(std::max(0, settings.value("labelMarkerSize", 5).toInt()));

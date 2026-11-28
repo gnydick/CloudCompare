@@ -35,6 +35,9 @@
 #include <QTemporaryDir>
 #include <QTest>
 
+// System
+#include <limits>
+
 namespace
 {
 	constexpr quint64 GiB = 1ull << 30;
@@ -163,6 +166,40 @@ class TestDisplaySettingsDlg : public QObject
 		d.movingSpin->setValue(3.5);
 		d.apply->click();
 		QCOMPARE(ccGui::Parameters().movingCloudPointCount, 3500000u);
+	}
+
+	void dialogClampsMovingPointCountWithoutWrap()
+	{
+		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
+		Dialog         d;
+		QVERIFY(d.movingSpin && d.apply);
+		d.movingSpin->setValue(5000.0); // 5e9 does not fit 32 bits
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().movingCloudPointCount, maxUnsigned);
+		d.movingSpin->setValue(10000.0);
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().movingCloudPointCount, maxUnsigned);
+	}
+
+	void movingPointCountLoadIsSanitised()
+	{
+		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
+		const auto     loadWith    = [](const QVariant& value)
+		{
+			{
+				QSettings settings;
+				settings.beginGroup("OpenGL");
+				settings.setValue("movingCloudPointCount", value);
+			}
+			ccGui::ParamStruct loaded;
+			loaded.fromPersistentSettings();
+			return loaded.movingCloudPointCount;
+		};
+		QCOMPARE(loadWith(0), 100000u);
+		QCOMPARE(loadWith(5), 100000u);
+		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
+		QCOMPARE(loadWith(QString("garbage")), 50000000u);
+		QCOMPARE(loadWith(12000000), 12000000u);
 	}
 
 	void dialogShowsAutomaticAtZero()

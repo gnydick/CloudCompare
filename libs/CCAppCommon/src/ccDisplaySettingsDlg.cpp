@@ -457,7 +457,7 @@ void ccDisplaySettingsDlg::changeCloudGPUBudget(double valGiB)
 
 void ccDisplaySettingsDlg::changeMovingPointCount(double valMillions)
 {
-	m_parameters.movingCloudPointCount = static_cast<unsigned>(std::llround(valMillions * 1000000));
+	m_parameters.movingCloudPointCount = ccGui::ParamStruct::ClampMovingCloudPointCount(static_cast<quint64>(std::llround(valMillions * 1000000)));
 }
 
 void ccDisplaySettingsDlg::refreshAutomaticBudgetText()

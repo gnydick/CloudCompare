@@ -99,6 +99,11 @@ class CCGLWINDOW_LIB_API ccGui
 		**/
 		unsigned movingCloudPointCount;
 
+		//! The one route from a raw count to movingCloudPointCount: clamps to [100000, UINT_MAX] (no wrap)
+		/** 100000 = the minimum of the dialog (0.1 M. points).
+		**/
+		static unsigned ClampMovingCloudPointCount(quint64 count);
+
 		//! Label marker size
 		unsigned labelMarkerSize;
 
