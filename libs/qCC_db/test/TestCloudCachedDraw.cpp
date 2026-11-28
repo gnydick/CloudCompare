@@ -48,6 +48,7 @@
 namespace
 {
 	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::SetDecimation;
 
 	using DrawPath = ccPointCloud::DrawPath;
 	using Kind     = ccCloudBufferKind;
@@ -271,24 +272,6 @@ namespace
 	std::uint64_t BlockCount(unsigned count)
 	{
 		return (static_cast<std::uint64_t>(count) + ccChunk::SIZE - 1) / ccChunk::SIZE;
-	}
-
-	//! Sets the context so that drawMeOnly draws one point in 'decimStep' (level 0 of an LOD pass, no index map)
-	/** decimStep = ceil(count / minLODPointCount). The second stereo pass never asks for an index map,
-	    so the step is the same whatever the state of the LOD structure (its build starts on the first draw).
-	**/
-	void SetDecimation(CC_DRAW_CONTEXT& ctx, unsigned count, unsigned decimStep)
-	{
-		ctx.drawingFlags |= CC_LOD_ACTIVATED;
-		ctx.decimateCloudOnMove = true;
-		ctx.currentLODLevel     = 0;
-		ctx.stereoPassIndex     = 1;
-		// the smallest value that gives the step: count / minLOD lands in (decimStep - 1, decimStep]
-		ctx.minLODPointCount = (count + decimStep - 1) / decimStep;
-		while (static_cast<unsigned>(std::ceil(static_cast<float>(count) / ctx.minLODPointCount)) > decimStep)
-		{
-			++ctx.minLODPointCount;
-		}
 	}
 
 	//! Counts the warnings of the cloud GPU cache

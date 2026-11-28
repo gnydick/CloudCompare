@@ -18,6 +18,7 @@
 
 // qCC_db
 #include <ccGLDrawContext.h>
+#include <ccGLMatrix.h>
 #include <ccHObject.h>
 #include <ccMesh.h>
 
@@ -87,6 +88,17 @@ class GLTestHarness
 	**/
 	QImage render(ccHObject& entity);
 
+	//! Clears the FBO, loads the two matrices as they are, draws, reads back. For a partial view.
+	/** Same framebuffer, clear color, light and dump file as 'render'.
+	    The view rule is not checked: 'lastView' reports no view after this call, so RenderWithViewRule
+	    refuses the image. A test builds its matrices from the fit view of a 'render' that passed
+	    the rule (ZoomedTowardPivot of 'lastView'), and asserts that view first.
+	    \param projection loaded in GL_PROJECTION
+	    \param modelView loaded in GL_MODELVIEW
+	    \return the image, or a null image when GL fails or the PNG file cannot be written
+	**/
+	QImage renderWithView(ccHObject& entity, const ccGLMatrixd& projection, const ccGLMatrixd& modelView);
+
 	//! The view volume of the last 'render' (valid = false before any, and when the last one did not draw)
 	/** The view rule check (CheckOrthoViewHoldsBox) reads it. **/
 	const OrthoViewVolume& lastView() const
@@ -108,6 +120,9 @@ class GLTestHarness
 	GLint elementArrayBufferBinding();
 
   private:
+	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
+	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
+
 	std::unique_ptr<QOffscreenSurface>        m_surface;
 	std::unique_ptr<QOpenGLContext>           m_context;
 	std::unique_ptr<QOpenGLFramebufferObject> m_fbo;

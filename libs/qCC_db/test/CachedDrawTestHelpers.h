@@ -36,6 +36,7 @@
 
 // System
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <vector>
 
@@ -109,6 +110,24 @@ namespace CachedDrawTestHelpers
 			}
 		}
 		return differing;
+	}
+
+	//! Sets the context so that drawMeOnly draws one point in 'decimStep' (level 0 of an LOD pass, no index map)
+	/** decimStep = ceil(count / minLODPointCount). The second stereo pass never asks for an index map,
+	    so the step is the same whatever the state of the LOD structure (its build starts on the first draw).
+	**/
+	inline void SetDecimation(CC_DRAW_CONTEXT& ctx, unsigned count, unsigned decimStep)
+	{
+		ctx.drawingFlags |= CC_LOD_ACTIVATED;
+		ctx.decimateCloudOnMove = true;
+		ctx.currentLODLevel     = 0;
+		ctx.stereoPassIndex     = 1;
+		// the smallest value that gives the step: count / minLOD lands in (decimStep - 1, decimStep]
+		ctx.minLODPointCount = (count + decimStep - 1) / decimStep;
+		while (static_cast<unsigned>(std::ceil(static_cast<float>(count) / ctx.minLODPointCount)) > decimStep)
+		{
+			++ctx.minLODPointCount;
+		}
 	}
 
 	//! Gives the sub-mesh the display state that 'applyMode' gave to its parent

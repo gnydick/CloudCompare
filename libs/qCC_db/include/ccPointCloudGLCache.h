@@ -19,6 +19,7 @@
 // ##########################################################################
 
 // Local
+#include "ccBlockBoxes.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
 #include "qCC_db.h"
@@ -26,6 +27,7 @@
 // System
 #include <array>
 #include <cstddef>
+#include <vector>
 
 class QOpenGLFunctions_2_1;
 class ccPointCloud;
@@ -68,6 +70,11 @@ enum class ccCloudCachePrepare
     'prepare' needs a current GL context, on its thread (the GUI thread). It logs its warnings (ccLog::Warning).
     The destructor and release() need no current context and never make one current:
     the buffers are freed only through ccGLBufferSlot.
+
+    The cache also holds the box table of the position buffer: one box per block of ccChunk::SIZE points.
+    The table is built by the 'prepare' that builds the Position buffer, so it has the points stamp of that buffer.
+    It is cleared with the buffers. It is empty when its build failed (std::bad_alloc) or when the cloud has more
+    points than a draw range can name (ccBlockBoxes::RangesFit): an empty table means "no culling, draw all".
 
     The cloud must outlive the cache object (the cloud owns it: ccPointCloud::glCache).
 **/
@@ -121,6 +128,16 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	std::size_t entryCount(ccCloudBufferKind kind) const;
 	//! Sum of the byte counts of the built buffers
 	std::size_t byteCount() const;
+	//! The box table of the position buffer (empty: no table, nothing may be culled)
+	const std::vector<ccBlockBoxes::Box>& blockBoxes() const
+	{
+		return m_boxes;
+	}
+	//! Number of successful builds of the box table (kept across release())
+	unsigned boxRebuildCount() const
+	{
+		return m_boxRebuilds;
+	}
 	//! Number of successful builds of the buffer of a kind (kept across release())
 	unsigned rebuildCount(ccCloudBufferKind kind) const;
 
@@ -134,8 +151,12 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& sources);
 	//! The slot of a kind (nullptr for a kind out of range)
 	const ccGLBufferSlot* slotOf(ccCloudBufferKind kind) const;
+	//! Builds the box table of the points that the Position buffer was just built from (an empty table on a failure)
+	void buildBoxes(std::size_t pointCount);
 
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
+	std::vector<ccBlockBoxes::Box> m_boxes; //!< empty whenever the Position buffer does not exist
+	unsigned                       m_boxRebuilds = 0;
 };

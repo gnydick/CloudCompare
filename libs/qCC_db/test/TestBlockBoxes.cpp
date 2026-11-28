@@ -26,6 +26,7 @@
 // System
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <random>
 
 namespace
@@ -300,6 +301,57 @@ class TestBlockBoxes : public QObject
 		{
 			QCOMPARE(covered[i], visible[i / blockSize]);
 		}
+	}
+
+	void mergeIgnoresEntriesPastLastBlock()
+	{
+		// 350 points of blocks of 100: 4 blocks. Entries 4 and 5 name no block.
+		const std::vector<char>          visible = {0, 0, 0, 1, 1, 1};
+		std::vector<ccBlockBoxes::Range> ranges;
+		ccBlockBoxes::MergeVisible(visible, 100, 350, ranges);
+		QCOMPARE(ranges.size(), std::size_t(1));
+		QCOMPARE(ranges[0].first, GLint(300));
+		QCOMPARE(ranges[0].count, GLsizei(50));
+	}
+
+	void mergeTreatsMissingEntriesAsNotVisible()
+	{
+		// a vector shorter than the block count: the blocks it does not name are not drawn
+		const std::vector<char>          visible = {1, 1};
+		std::vector<ccBlockBoxes::Range> ranges;
+		ccBlockBoxes::MergeVisible(visible, 100, 350, ranges);
+		QCOMPARE(ranges.size(), std::size_t(1));
+		QCOMPARE(ranges[0].first, GLint(0));
+		QCOMPARE(ranges[0].count, GLsizei(200));
+	}
+
+	void mergeWithBlockSizeZeroGivesNothing()
+	{
+		const std::vector<char>          visible = {1, 1, 1};
+		std::vector<ccBlockBoxes::Range> ranges(3);
+		ccBlockBoxes::MergeVisible(visible, 0, 300, ranges);
+		QVERIFY(ranges.empty());
+	}
+
+	void mergeBeyondTheGLRangeGivesNothing()
+	{
+		if (sizeof(std::size_t) < 8)
+		{
+			QSKIP("a size_t above the GLsizei range needs 64 bits");
+		}
+		// no allocation: one block that holds more points than a draw range can name
+		const std::size_t                total   = static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()) + 1;
+		const std::vector<char>          visible = {1};
+		std::vector<ccBlockBoxes::Range> ranges(2);
+		ccBlockBoxes::MergeVisible(visible, total, total, ranges);
+		QVERIFY(ranges.empty());
+		QVERIFY(!ccBlockBoxes::RangesFit(total));
+		// positive control: the largest size that fits is merged
+		const std::size_t fits = static_cast<std::size_t>(std::numeric_limits<GLsizei>::max());
+		QVERIFY(ccBlockBoxes::RangesFit(fits));
+		ccBlockBoxes::MergeVisible(visible, fits, fits, ranges);
+		QCOMPARE(ranges.size(), std::size_t(1));
+		QCOMPARE(ranges[0].count, std::numeric_limits<GLsizei>::max());
 	}
 };
 

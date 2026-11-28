@@ -99,10 +99,19 @@ namespace ccBlockBoxes
 		return false;
 	}
 
+	bool RangesFit(std::size_t total)
+	{
+		return total <= static_cast<std::size_t>(std::numeric_limits<GLsizei>::max());
+	}
+
 	void MergeVisible(const std::vector<char>& visible, std::size_t blockSize, std::size_t total, std::vector<Range>& ranges)
 	{
 		ranges.clear();
-		assert(total <= static_cast<std::size_t>(std::numeric_limits<GLsizei>::max()));
+		// a release build gives no range for these inputs, as a debug build does (no assert stands in for the test)
+		if (blockSize == 0 || !RangesFit(total))
+		{
+			return;
+		}
 
 		for (std::size_t b = 0; b < visible.size(); ++b)
 		{

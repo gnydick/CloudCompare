@@ -18,6 +18,7 @@
 #include "../include/ccPointCloud.h"
 
 // Local
+#include "../include/ccBlockBoxes.h"
 #include "../include/ccChunk.h"
 #include "../include/ccColorRampShader.h"
 #include "../include/ccFastMarchingForNormsDirection.h"
@@ -2979,20 +2980,71 @@ static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
 	return {ccGLSL::ATTR_POS_ARRAY, 0, GL_FLOAT, GL_FALSE, 0};
 }
 
+//! Counts the blocks of a cached draw (blocksTotal) and those that the view test keeps (blocksDrawn). No block is skipped (#69).
+/** One source of the two counts for the full and the decimated draw.
+    A block is a range of ccChunk::SIZE points, as in the box table of the cache.
+    Without a table that matches the point count (no table: its build failed, or the cloud is too large), every block counts as kept.
+    The view test uses the matrices that GL holds now (they include the GL transformation of the entity),
+    and a margin of half the point size, in NDC (the point size in pixels over the viewport size).
+    \param pointSizeSetting the point size of the cloud, 0 for the one that GL holds
+**/
+static void CountBlocksInView(QOpenGLFunctions_2_1* glFunc, const std::vector<ccBlockBoxes::Box>& boxes, size_t pointCount, unsigned pointSizeSetting, ccGLDrawStats& stats)
+{
+	const std::uint64_t total = (static_cast<std::uint64_t>(pointCount) + ccChunk::SIZE - 1) / ccChunk::SIZE;
+	stats.blocksTotal += total;
+
+	GLint viewport[4] = {0, 0, 0, 0};
+	glFunc->glGetIntegerv(GL_VIEWPORT, viewport);
+	if (boxes.size() != total || viewport[2] <= 0 || viewport[3] <= 0)
+	{
+		stats.blocksDrawn += total;
+		return;
+	}
+
+	GLdouble projection[16];
+	GLdouble modelView[16];
+	glFunc->glGetDoublev(GL_PROJECTION_MATRIX, projection);
+	glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
+	const ccGLMatrixd mvp = ccGLMatrixd(projection) * ccGLMatrixd(modelView);
+
+	GLfloat pointSize = static_cast<GLfloat>(pointSizeSetting);
+	if (pointSizeSetting == 0)
+	{
+		glFunc->glGetFloatv(GL_POINT_SIZE, &pointSize);
+	}
+	// half the point size in pixels is pointSize / 2; one pixel is 2 / size in NDC
+	const double marginX = static_cast<double>(pointSize) / viewport[2];
+	const double marginY = static_cast<double>(pointSize) / viewport[3];
+
+	for (const ccBlockBoxes::Box& box : boxes)
+	{
+		if (ccBlockBoxes::MayBeVisible(box, mvp.data(), marginX, marginY))
+		{
+			++stats.blocksDrawn;
+		}
+	}
+}
+
 //! Draws a cloud from its whole-cloud GPU cache (the cached path). The program is bound by the caller.
 /** decimStep <= 1 (full draw): one pointer per attribute (stride 0) and one glDrawArrays of every point.
     decimStep > 1 (decimated draw): per block of ccChunk::SIZE points, the pointers start at the block
     with a stride of decimStep entries, and one glDrawArrays of floor(blockSize / decimStep) points:
     the points of the old path, in its order.
     On return: the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings are 0 and the arrays of 'kinds' are disabled.
+    It also counts the blocks (CountBlocksInView) when 'stats' is set: it draws every block still.
     \param kinds the buffers that the program reads (each one 'Ready' in the cache)
+    \param pointSizeSetting the point size of the cloud, 0 for the one that GL holds
 **/
-static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, ccGLDrawStats* stats)
+static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, unsigned pointSizeSetting, ccGLDrawStats* stats)
 {
 	const ccGLBindingReset bindingReset(glFunc);
 	if (pointCount == 0)
 	{
 		return;
+	}
+	if (stats)
+	{
+		CountBlocksInView(glFunc, cache.blockBoxes(), pointCount, pointSizeSetting, *stats);
 	}
 
 	const unsigned step       = std::max(decimStep, 1u);
@@ -4338,7 +4390,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
 			{
-				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, context.drawStats);
+				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, m_pointSize, context.drawStats);
 			}
 			else if (toDisplay.indexMap) // LoD display
 			{

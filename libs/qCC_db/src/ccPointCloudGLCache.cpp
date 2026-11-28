@@ -20,6 +20,7 @@
 
 // Local
 #include "../include/ccAdvancedTypes.h"
+#include "../include/ccChunk.h"
 #include "../include/ccGLDrawStats.h"
 #include "../include/ccLog.h"
 #include "../include/ccMeshBufferFill.h"
@@ -32,6 +33,7 @@
 // System
 #include <cassert>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 
 // direct uploads: the source array already has the layout of the buffer
@@ -244,6 +246,28 @@ void ccPointCloudGLCache::releaseBuffers()
 	{
 		slot.release();
 	}
+	// the table belongs to the Position buffer: it goes with it
+	m_boxes.clear();
+}
+
+void ccPointCloudGLCache::buildBoxes(std::size_t pointCount)
+{
+	m_boxes.clear();
+	// a draw range cannot name every point of a cloud above the GL range: no table, so no culling
+	if (pointCount == 0 || !ccBlockBoxes::RangesFit(pointCount))
+	{
+		return;
+	}
+	try
+	{
+		ccBlockBoxes::Compute(m_cloud.getPoint(0), pointCount, ccChunk::SIZE, m_boxes, ccParallel::Mode::Parallel);
+		++m_boxRebuilds;
+	}
+	catch (const std::bad_alloc&)
+	{
+		// 'Compute' leaves its output untouched on a failure; the table stays empty and the cloud draws all its blocks
+		m_boxes.clear();
+	}
 }
 
 std::size_t ccPointCloudGLCache::entryCount(ccCloudBufferKind kind) const
@@ -384,11 +408,21 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 		if (result == ccGLBufferSlot::Result::UnmapFailed)
 		{
 			// the slot released its buffer; one warning for this cache object, until release()
+			if (kind == Kind::Position)
+			{
+				m_boxes.clear();
+			}
 			if (m_failure.warningIsDue(UnmapCode, Values{}))
 			{
 				ccLog::Warning(Warning(m_cloud, QString("the driver lost the content of a buffer (%1); the next draw tries again").arg(KindName(kind))));
 			}
 			return Prepare::RebuildFailed;
+		}
+
+		if (kind == Kind::Position)
+		{
+			// the same frame as the build of the buffer, from the same points
+			buildBoxes(s.pointCount);
 		}
 
 		if (stats)

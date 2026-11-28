@@ -296,7 +296,18 @@ double GLTestHarness::DrawnFraction(const QImage& image)
 
 QImage GLTestHarness::render(ccHObject& entity)
 {
+	return renderImpl(entity, nullptr, nullptr);
+}
+
+QImage GLTestHarness::renderWithView(ccHObject& entity, const ccGLMatrixd& projection, const ccGLMatrixd& modelView)
+{
+	return renderImpl(entity, &projection, &modelView);
+}
+
+QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView)
+{
 	// a render that does not draw reports no view (never the view of an older render)
+	// (a render with given matrices reports none: the view rule is the test's to assert on its fit view)
 	m_lastView = OrthoViewVolume{};
 
 	if (!m_gl)
@@ -341,7 +352,16 @@ QImage GLTestHarness::render(ccHObject& entity)
 	}
 
 	ccBBox box = entity.getBB_recursive(false, true);
-	if (box.isValid())
+	if (box.isValid() && projection && modelView)
+	{
+		m_gl->glMatrixMode(GL_PROJECTION);
+		m_gl->glLoadMatrixd(projection->data());
+		m_gl->glMatrixMode(GL_MODELVIEW);
+		m_gl->glLoadMatrixd(modelView->data());
+
+		entity.draw(m_drawContext);
+	}
+	else if (box.isValid())
 	{
 		// orthographic view on the box, with a margin of 5% on each side
 		const CCVector3 minCorner = box.minCorner();

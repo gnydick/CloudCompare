@@ -58,8 +58,8 @@ namespace ccBlockBoxes
 	    Each test is linear in the position: if it fails at all 8 corners, it fails in the whole box, whatever the sign of w.
 	    So a box behind the camera or crossing the eye plane is never wrongly skipped.
 	    No near, far or user clip plane is tested.
-	    \param marginX half the point size over the viewport width (NDC)
-	    \param marginY half the point size over the viewport height (NDC)
+	    \param marginX half the point size in NDC: the point size in pixels over the viewport width (1 pixel is 2 / width in NDC)
+	    \param marginY the same, over the viewport height
 	**/
 	QCC_DB_LIB_API bool MayBeVisible(const Box& box, const double mvp[16], double marginX, double marginY);
 
@@ -70,10 +70,18 @@ namespace ccBlockBoxes
 		GLsizei count;
 	};
 
+	//! Whether a draw range can name every point of an array of 'total' points (the offsets and counts are GLint and GLsizei)
+	/** The one test of this limit: MergeVisible gives no range above it, and a cache that builds a box table
+	    for the draw ranges builds none above it.
+	**/
+	QCC_DB_LIB_API bool RangesFit(std::size_t total);
+
 	//! Adjacent visible blocks merge into one range. 'ranges' is replaced.
 	/** Block b covers [b * blockSize, min((b + 1) * blockSize, total)). visible[b] != 0 means block b is drawn.
-	    No two ranges touch. Entries of 'visible' past the last block of 'total' are ignored.
-	    A range holds GLint offsets: 'total' must fit in GLsizei (asserted).
+	    No two ranges touch.
+	    Entries of 'visible' past the last block of 'total' are ignored.
+	    A 'visible' shorter than the block count: the blocks it does not name are not drawn.
+	    'ranges' is empty (in debug and release builds alike) when blockSize is 0 or when RangesFit(total) is false.
 	**/
 	QCC_DB_LIB_API void MergeVisible(const std::vector<char>& visible, std::size_t blockSize, std::size_t total, std::vector<Range>& ranges);
 } // namespace ccBlockBoxes

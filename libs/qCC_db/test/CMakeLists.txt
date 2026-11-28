@@ -402,3 +402,20 @@ target_link_libraries( TestBlockBoxes
 )
 
 add_test( NAME TestBlockBoxes COMMAND TestBlockBoxes )
+
+# Box table of the cloud GPU cache and the count of the blocks outside the view (#69; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudCulling
+    TestCloudCulling.cpp
+    CachedDrawTestHelpers.h
+)
+
+set_target_properties( TestCloudCulling PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudCulling
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudCulling COMMAND TestCloudCulling )

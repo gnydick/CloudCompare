@@ -24,7 +24,9 @@
 
 // qCC_db
 #include <ccBBox.h>
+#include <ccGLMatrix.h>
 #include <ccGenericGLDisplay.h>
+#include <ccIncludeGL.h>
 
 // Qt
 #include <QString>
@@ -135,6 +137,28 @@ struct OrthoViewVolume
 	CCVector3d maxCorner{0, 0, 0};
 	bool       valid = false;
 };
+
+//! The orthographic projection of a view volume: the one that glOrtho gives in GLTestHarness::render (looking down -Z)
+inline ccGLMatrixd OrthoProjectionOf(const OrthoViewVolume& view)
+{
+	return ccGL::Ortho(view.minCorner.x, view.maxCorner.x, view.minCorner.y, view.maxCorner.y, -view.maxCorner.z, -view.minCorner.z);
+}
+
+//! The view volume zoomed in toward the pivot: the centre is kept, the X and Y extents are scaled by 'factor' (0 < factor <= 1)
+/** The only change that a partial-view test makes to a fit view (view rule: zoom in toward the pivot only).
+    The Z range is kept, so the depth of the view does not cut the objects.
+**/
+inline OrthoViewVolume ZoomedTowardPivot(const OrthoViewVolume& view, double factor)
+{
+	OrthoViewVolume zoomed = view;
+	const CCVector3d center = (view.minCorner + view.maxCorner) / 2.0;
+	const CCVector3d half   = (view.maxCorner - view.minCorner) / 2.0;
+	zoomed.minCorner.x = center.x - half.x * factor;
+	zoomed.maxCorner.x = center.x + half.x * factor;
+	zoomed.minCorner.y = center.y - half.y * factor;
+	zoomed.maxCorner.y = center.y + half.y * factor;
+	return zoomed;
+}
 
 //! Checks the view rule on an orthographic view volume. Empty string: the rule holds; else the reason.
 /** 1. The pivot (the centre of the volume) is the centre of the bounding box of the displayed objects.
