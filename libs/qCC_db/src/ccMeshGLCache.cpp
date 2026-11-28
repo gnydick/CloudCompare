@@ -50,7 +50,7 @@ namespace
 	using Kind   = ccMeshBufferKind;
 	using Plan   = ccMeshBufferPlan;
 	using Stamps = ccGLBufferSlot::Stamps;
-	using Values = ccMeshCacheFailureState::Values;
+	using Values = ccGLCacheFailureState::Values;
 	using ccMeshBufferFill::Layout;
 	using ccMeshBufferFill::SourceCheck;
 

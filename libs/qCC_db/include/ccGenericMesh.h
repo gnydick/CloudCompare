@@ -40,7 +40,7 @@ namespace CCCoreLib
 
 class ccColorScale;
 class ccGenericPointCloud;
-class ccMeshCacheFailureState;
+class ccGLCacheFailureState;
 class ccMeshIndexCache;
 class ccMeshVertexCache;
 class ccPointCloud;
@@ -550,7 +550,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	std::unique_ptr<ccMeshIndexCache> m_indexCache;
 
 	//! Memory of the warnings of warnCachedDrawRefused (null until the first warning)
-	std::unique_ptr<ccMeshCacheFailureState> m_cachedDrawWarnings;
+	std::unique_ptr<ccGLCacheFailureState> m_cachedDrawWarnings;
 
 	//! Whether the mesh has a unique material (i.e. all triangles share the same material)
 	std::optional<bool> m_hasUniqueMaterial;

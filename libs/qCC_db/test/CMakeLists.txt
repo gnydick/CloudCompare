@@ -288,7 +288,7 @@ target_link_libraries( BenchMeshDraw
         QCC_DB_LIB
 )
 
-# Cloud draw statistics record
+# Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats
     TestCloudDrawStats.cpp
 )
@@ -297,6 +297,7 @@ set_target_properties( TestCloudDrawStats PROPERTIES AUTOMOC ON )
 
 target_link_libraries( TestCloudDrawStats
     PRIVATE
+        GLTestHarness
         QCC_DB_LIB
         Qt6::Test
 )

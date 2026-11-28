@@ -352,6 +352,10 @@ QImage GLTestHarness::render(ccHObject& entity)
 		              -(maxCorner.z + marginZ), -(minCorner.z - marginZ));
 		m_gl->glMatrixMode(GL_MODELVIEW);
 
+		m_lastView.minCorner = CCVector3d(minCorner.x - marginX, minCorner.y - marginY, minCorner.z - marginZ);
+		m_lastView.maxCorner = CCVector3d(maxCorner.x + marginX, maxCorner.y + marginY, maxCorner.z + marginZ);
+		m_lastView.valid     = true;
+
 		entity.draw(m_drawContext);
 	}
 

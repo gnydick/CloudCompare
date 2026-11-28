@@ -23,6 +23,7 @@
 #include "../include/ccFastMarchingForNormsDirection.h"
 #include "../include/ccFrustum.h"
 #include "../include/ccGBLSensor.h"
+#include "../include/ccGLDrawStats.h"
 #include "../include/ccGLSLHelper.h"
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericMesh.h"
@@ -2895,6 +2896,28 @@ static PointCoordinateType s_normalBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 
 static ColorCompType       s_rgbBuffer4ub[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 4];
 static float               s_visibilityBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS];
 
+// Every stream upload of the old draw path goes through StreamUpload, and every cloud draw call through DrawCloudPoints:
+// they are the only places that count into the draw statistics ('stats' null: nothing is counted).
+static void StreamUpload(ccGLDrawStats* stats, QOpenGLBuffer& buffer, const void* data, int bytes)
+{
+	buffer.write(0, data, bytes);
+	if (stats)
+	{
+		stats->bytesStreamUploads += static_cast<std::uint64_t>(bytes);
+	}
+}
+
+template <class QOpenGLFunctions>
+static void DrawCloudPoints(QOpenGLFunctions* glFunc, ccGLDrawStats* stats, GLsizei count)
+{
+	glFunc->glDrawArrays(GL_POINTS, 0, count);
+	if (stats)
+	{
+		stats->cloudDrawCalls += 1;
+		stats->pointsSent += static_cast<std::uint64_t>(count);
+	}
+}
+
 void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t chunkIndex, unsigned decimStep, bool useVBOs, bool useProg /*=false*/)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
@@ -2933,7 +2956,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 		if (s_vboVertex.isCreated())
 		{
 			s_vboVertex.bind();
-			s_vboVertex.write(0, ccChunk::Start(m_points, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_points) * 3 * sizeof(PointCoordinateType)));
+			StreamUpload(context.drawStats, s_vboVertex, ccChunk::Start(m_points, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_points) * 3 * sizeof(PointCoordinateType)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_POS_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, decimStep * 3 * sizeof(PointCoordinateType), nullptr);
 			s_vboVertex.release();
@@ -2953,6 +2976,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 template <class QOpenGLFunctions>
 static void glChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableType& m_pointsVisibility,
                                      QOpenGLFunctions*                               glFunc,
+                                     ccGLDrawStats*                                  stats,
                                      size_t                                          chunkIndex,
                                      unsigned                                        decimStep)
 {
@@ -2976,7 +3000,7 @@ static void glChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableT
 	}
 
 	s_vboVisib.bind();
-	s_vboVisib.write(0, s_visibilityBuffer, static_cast<int>(count * sizeof(float)));
+	StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>(count * sizeof(float)));
 	glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_VIS_ARRAY);
 	glFunc->glVertexAttribPointer(ccGLSL::ATTR_VIS_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 	s_vboVisib.release();
@@ -3033,7 +3057,7 @@ void ccPointCloud::glChunkNormalPointer(const CC_DRAW_CONTEXT& context, size_t c
 				}
 
 				s_vboNormals.bind();
-				s_vboNormals.write(0, s_normalBuffer, static_cast<int>(count * sizeof(float)));
+				StreamUpload(context.drawStats, s_vboNormals, s_normalBuffer, static_cast<int>(count * sizeof(float)));
 				glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_NOR_ARRAY);
 				glFunc->glVertexAttribPointer(ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 				s_vboNormals.release();
@@ -3112,7 +3136,7 @@ void ccPointCloud::glChunkColorPointer(const CC_DRAW_CONTEXT& context, size_t ch
 		if (s_vboColor.isCreated())
 		{
 			s_vboColor.bind();
-			s_vboColor.write(0, ccChunk::Start(*m_rgbaColors, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_rgbaColors->size()) * 4 * sizeof(unsigned char)));
+			StreamUpload(context.drawStats, s_vboColor, ccChunk::Start(*m_rgbaColors, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_rgbaColors->size()) * 4 * sizeof(unsigned char)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_COL_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, decimStep * 4 * sizeof(ColorCompType), nullptr);
 			s_vboColor.release();
@@ -3170,7 +3194,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 		if (s_vboSF.isCreated())
 		{
 			s_vboSF.bind();
-			s_vboSF.write(0, ccChunk::Start(m_currentDisplayedScalarField->data(), chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_currentDisplayedScalarField->size()) * sizeof(float)));
+			StreamUpload(context.drawStats, s_vboSF, ccChunk::Start(m_currentDisplayedScalarField->data(), chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_currentDisplayedScalarField->size()) * sizeof(float)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_SF_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, decimStep * sizeof(float), nullptr);
 			s_vboSF.release();
@@ -3205,6 +3229,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 template <class QOpenGLFunctions>
 static void glLODChunkVertexPointer(ccPointCloud*      cloud,
                                     QOpenGLFunctions*  glFunc,
+                                    ccGLDrawStats*     stats,
                                     const LODIndexSet& indexMap,
                                     unsigned           startIndex,
                                     unsigned           stopIndex,
@@ -3228,7 +3253,7 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 		if (s_vboVertex.isCreated())
 		{
 			s_vboVertex.bind();
-			s_vboVertex.write(0, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
+			StreamUpload(stats, s_vboVertex, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_POS_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, 0, nullptr);
 			s_vboVertex.release();
@@ -3248,6 +3273,7 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 template <class QOpenGLFunctions>
 static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableType& m_pointsVisibility,
                                         QOpenGLFunctions*                               glFunc,
+                                        ccGLDrawStats*                                  stats,
                                         const LODIndexSet&                              indexMap,
                                         unsigned                                        startIndex,
                                         unsigned                                        stopIndex)
@@ -3270,7 +3296,7 @@ static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTab
 	}
 
 	s_vboVisib.bind();
-	s_vboVisib.write(0, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+	StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
 	glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_VIS_ARRAY);
 	glFunc->glVertexAttribPointer(ccGLSL::ATTR_VIS_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 	s_vboVisib.release();
@@ -3279,6 +3305,7 @@ static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTab
 template <class QOpenGLFunctions>
 static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
                                     QOpenGLFunctions*            glFunc,
+                                    ccGLDrawStats*               stats,
                                     const LODIndexSet&           indexMap,
                                     unsigned                     startIndex,
                                     unsigned                     stopIndex,
@@ -3300,7 +3327,7 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 			}
 
 			s_vboNormals.bind();
-			s_vboNormals.write(0, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			StreamUpload(stats, s_vboNormals, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_NOR_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboNormals.release();
@@ -3334,6 +3361,7 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 template <class QOpenGLFunctions>
 static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
                                    QOpenGLFunctions*          glFunc,
+                                   ccGLDrawStats*             stats,
                                    const LODIndexSet&         indexMap,
                                    unsigned                   startIndex,
                                    unsigned                   stopIndex,
@@ -3361,7 +3389,7 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 		{
 			// we must re-order colors in a dedicated static array
 			s_vboColor.bind();
-			s_vboColor.write(0, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
+			StreamUpload(stats, s_vboColor, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_COL_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
 			s_vboColor.release();
@@ -3381,6 +3409,7 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 template <class QOpenGLFunctions>
 static void glLODChunkSFPointer(const ccScalarField& sf,
                                 QOpenGLFunctions*    glFunc,
+                                ccGLDrawStats*       stats,
                                 const LODIndexSet&   indexMap,
                                 unsigned             startIndex,
                                 unsigned             stopIndex,
@@ -3402,7 +3431,7 @@ static void glLODChunkSFPointer(const ccScalarField& sf,
 			}
 
 			s_vboSF.bind();
-			s_vboSF.write(0, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			StreamUpload(stats, s_vboSF, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_SF_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboSF.release();
@@ -4128,35 +4157,35 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					const auto& indexMap = (*toDisplay.indexMap);
 
 					// points
-					glLODChunkVertexPointer<QOpenGLFunctions_2_1>(this, glFunc, indexMap, s, e, useProgram);
+					glLODChunkVertexPointer<QOpenGLFunctions_2_1>(this, glFunc, context.drawStats, indexMap, s, e, useProgram);
 
 					// normals
 					if (glParams.showNorms)
 					{
 						assert(m_normals);
-						glLODChunkNormalPointer<QOpenGLFunctions_2_1>(*m_normals, glFunc, indexMap, s, e, useProgram);
+						glLODChunkNormalPointer<QOpenGLFunctions_2_1>(*m_normals, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 
 					// visibility table
 					if (visTableEnabled && useProgram)
 					{
-						glLODChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, indexMap, s, e);
+						glLODChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, context.drawStats, indexMap, s, e);
 					}
 
 					// SFs
 					if (glParams.showSF)
 					{
 						assert(m_currentDisplayedScalarField);
-						glLODChunkSFPointer<QOpenGLFunctions_2_1>(*m_currentDisplayedScalarField, glFunc, indexMap, s, e, useProgram);
+						glLODChunkSFPointer<QOpenGLFunctions_2_1>(*m_currentDisplayedScalarField, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 					// colors
 					else if (glParams.showColors)
 					{
 						assert(m_rgbaColors);
-						glLODChunkColorPointer<QOpenGLFunctions_2_1>(*m_rgbaColors, glFunc, indexMap, s, e, useProgram);
+						glLODChunkColorPointer<QOpenGLFunctions_2_1>(*m_rgbaColors, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 
-					glFunc->glDrawArrays(GL_POINTS, 0, count);
+					DrawCloudPoints(glFunc, context.drawStats, count);
 
 					if (useProgram)
 					{
@@ -4195,7 +4224,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					// visibility table
 					if (visTableEnabled && useProgram)
 					{
-						glChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, k, toDisplay.decimStep);
+						glChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, context.drawStats, k, toDisplay.decimStep);
 					}
 
 					// normals
@@ -4219,7 +4248,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 						chunkSize = chunkSize / static_cast<size_t>(toDisplay.decimStep); // equivalent to floor if value >= 0
 					}
 
-					glFunc->glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(chunkSize));
+					DrawCloudPoints(glFunc, context.drawStats, static_cast<GLsizei>(chunkSize));
 
 					if (useProgram)
 					{

@@ -727,10 +727,10 @@ void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
 	{
 		if (!m_cachedDrawWarnings)
 		{
-			m_cachedDrawWarnings = std::make_unique<ccMeshCacheFailureState>();
+			m_cachedDrawWarnings = std::make_unique<ccGLCacheFailureState>();
 		}
 		// constant values: once per mesh and per reason
-		if (!m_cachedDrawWarnings->warningIsDue(static_cast<int>(refusal), ccMeshCacheFailureState::Values{}))
+		if (!m_cachedDrawWarnings->warningIsDue(static_cast<int>(refusal), ccGLCacheFailureState::Values{}))
 		{
 			return;
 		}

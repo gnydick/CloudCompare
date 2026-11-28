@@ -127,3 +127,50 @@ QString FitViewToObjects(Window& win)
 	}
 	return why;
 }
+
+//! The orthographic view volume of an offscreen render, in world coordinates (see GLTestHarness::render)
+struct OrthoViewVolume
+{
+	CCVector3d minCorner{0, 0, 0};
+	CCVector3d maxCorner{0, 0, 0};
+	bool       valid = false;
+};
+
+//! Checks the view rule on an orthographic view volume. Empty string: the rule holds; else the reason.
+/** 1. The pivot (the centre of the volume) is the centre of the bounding box of the displayed objects.
+    2. The volume holds the whole box (zoomed out enough).
+    The offscreen harness has no camera object, so it reports its volume; this is the same rule as
+    CheckViewHoldsObjects, for that view.
+**/
+inline QString CheckOrthoViewHoldsBox(const OrthoViewVolume& view, const ccBBox& box)
+{
+	if (!view.valid)
+	{
+		return QStringLiteral("no view was set");
+	}
+	if (!box.isValid())
+	{
+		return QStringLiteral("no displayed object");
+	}
+	const CCVector3d center    = box.getCenter();
+	const CCVector3d pivot     = (view.minCorner + view.maxCorner) / 2.0;
+	const double     tolerance = 1.0e-6 * std::max(1.0, static_cast<double>(box.getDiagNorm()));
+	if ((pivot - center).norm() > tolerance)
+	{
+		return QStringLiteral("view centre (%1, %2, %3) is not the box centre (%4, %5, %6)")
+		    .arg(pivot.x)
+		    .arg(pivot.y)
+		    .arg(pivot.z)
+		    .arg(center.x)
+		    .arg(center.y)
+		    .arg(center.z);
+	}
+	const CCVector3 lo = box.minCorner();
+	const CCVector3 hi = box.maxCorner();
+	if (lo.x < view.minCorner.x || lo.y < view.minCorner.y || lo.z < view.minCorner.z
+	    || hi.x > view.maxCorner.x || hi.y > view.maxCorner.y || hi.z > view.maxCorner.z)
+	{
+		return QStringLiteral("the box is not inside the view volume");
+	}
+	return {};
+}

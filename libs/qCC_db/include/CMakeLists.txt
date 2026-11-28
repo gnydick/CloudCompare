@@ -44,6 +44,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheFailureState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawContext.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrix.h

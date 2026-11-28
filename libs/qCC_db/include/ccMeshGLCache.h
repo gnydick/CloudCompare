@@ -20,6 +20,7 @@
 
 // Local
 #include "ccGLBufferSlot.h"
+#include "ccGLCacheFailureState.h"
 #include "ccMeshBufferFill.h"
 #include "qCC_db.h"
 
@@ -89,80 +90,6 @@ enum class ccMeshCachePrepare
 // SourceCheckFailed: a source is too short, an index is out of range, the vertices are not a ccPointCloud,
 // or the mask asks for a buffer that this cache object does not hold.
 
-//! Failed mark of one cache object, and the memory of its warnings
-/** Generic: it holds values only. The cache gives it the stamp values to keep.
- **/
-class ccMeshCacheFailureState
-{
-  public:
-	//! Stamp values (unused entries are 0)
-	using Values = std::array<std::uint64_t, 6>;
-
-	//! Sets the mark, with the stamp values seen at the failure
-	inline void setMark(const Values& values)
-	{
-		m_marked     = true;
-		m_markValues = values;
-	}
-
-	//! Whether the mark is set. A mark whose stored values differ from 'current' is cleared first.
-	inline bool isMarked(const Values& current)
-	{
-		if (m_marked && m_markValues != current)
-		{
-			m_marked = false;
-		}
-		return m_marked;
-	}
-
-	//! Whether a warning is due for this failure: true once per value of 'values', for each code
-	/** One entry is kept per code: two causes that fail in turn do not hide each other.
-	 **/
-	inline bool warningIsDue(int code, const Values& values)
-	{
-		for (Warned& warned : m_warned)
-		{
-			if (warned.code == code)
-			{
-				if (warned.values == values)
-				{
-					return false;
-				}
-				warned.values = values;
-				return true;
-			}
-		}
-		try
-		{
-			m_warned.push_back(Warned{code, values});
-		}
-		catch (const std::bad_alloc&)
-		{
-			// not remembered: the warning comes again
-		}
-		return true;
-	}
-
-	//! Clears the mark and the memory of the warnings
-	inline void clear()
-	{
-		m_marked = false;
-		m_warned.clear();
-	}
-
-  private:
-	struct Warned
-	{
-		int    code;
-		Values values;
-	};
-
-	bool   m_marked = false;
-	Values m_markValues{};
-	//! Empty until the first failure
-	std::vector<Warned> m_warned;
-};
-
 //! What one buffer is built from
 struct ccMeshBufferPlan
 {
@@ -183,7 +110,7 @@ class ccMeshCacheCore
 	              "the kinds First to First + SlotCount - 1 exist");
 
   public:
-	using Values = ccMeshCacheFailureState::Values;
+	using Values = ccGLCacheFailureState::Values;
 
 	//! Mask of the kinds that this object holds
 	unsigned heldKinds() const;
@@ -193,9 +120,9 @@ class ccMeshCacheCore
 	 **/
 	ccGLBufferSlot& slot(ccMeshBufferKind kind);
 
-	//! See ccMeshCacheFailureState::isMarked
+	//! See ccGLCacheFailureState::isMarked
 	bool isMarked(const Values& current);
-	//! See ccMeshCacheFailureState::warningIsDue
+	//! See ccGLCacheFailureState::warningIsDue
 	bool warningIsDue(int code, const Values& values);
 
 	//! Builds each asked slot that is not fresh
@@ -225,7 +152,7 @@ class ccMeshCacheCore
 	std::array<ccGLBufferSlot, SlotCount> m_slots;
 	//! Never built: see slot()
 	ccGLBufferSlot          m_spare;
-	ccMeshCacheFailureState m_failure;
+	ccGLCacheFailureState m_failure;
 };
 
 //! Vertex attribute buffers of one ccMesh (the mesh and its sub-meshes draw from them)

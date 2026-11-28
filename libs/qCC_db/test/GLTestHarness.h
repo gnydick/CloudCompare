@@ -21,6 +21,9 @@
 #include <ccHObject.h>
 #include <ccMesh.h>
 
+// Local
+#include "ViewFitHelpers.h"
+
 // Qt
 #include <QImage>
 #include <QOpenGLContext>
@@ -84,6 +87,13 @@ class GLTestHarness
 	**/
 	QImage render(ccHObject& entity);
 
+	//! The view volume of the last 'render' that drew (valid = false before any)
+	/** The view rule check (CheckOrthoViewHoldsBox) reads it. **/
+	const OrthoViewVolume& lastView() const
+	{
+		return m_lastView;
+	}
+
 	//! The image that 'render' gives when nothing is drawn
 	static QImage BlankImage();
 
@@ -103,6 +113,7 @@ class GLTestHarness
 	std::unique_ptr<QOpenGLFramebufferObject> m_fbo;
 	QOpenGLFunctions_2_1*                     m_gl;
 	CC_DRAW_CONTEXT                           m_drawContext;
+	OrthoViewVolume                           m_lastView;
 };
 
 //! Two harnesses, for the tests of GL objects that change context or outlive one
