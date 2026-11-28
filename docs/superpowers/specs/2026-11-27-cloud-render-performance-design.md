@@ -188,7 +188,12 @@
    - Rejected: it changes the picture of each level. The ticket forbids this.
 4. Draw level 0 as a stride-decimated draw of the GPU buffers while the camera moves.
    - Measured: 5.6 ms per frame for this kind of draw (window 44-51 s).
-   - It changes the picture of level 0. The owner must choose (open question 2).
+   - It changes the picture of level 0.
+   - **Chosen as well, for level 0 of a cached cloud** (owner, 2026-11-27: "B but it should be a configurable threshold").
+   - Threshold: a display setting "Points drawn while moving", the most points one moving frame draws. (my reading of "threshold"; the owner can correct it)
+     - The stride is `ceil(cloud size / threshold)`.
+     - Default: chosen by measurement in step 2, the largest round count that keeps the moving frame at or below 10 ms on the owner's scene.
+   - Approach 1 still serves the refinement passes and clouds not on the cached path.
 
 ### #67 — draw calls
 1. One GL buffer per attribute for the whole cloud. **Chosen.**
@@ -363,11 +368,14 @@
 ### GPU memory budget (step 5)
 - One budget for the process, in bytes, for all cloud cache buffers. (designer's call)
 - The budget class is generic (reserve, release, total). It goes to the shared home. The mesh cache can join it later.
-- Default value: half of the dedicated video memory when the driver reports it; else 2 GiB. (designer's call; open question 3)
+- Default value: half of the dedicated video memory when the driver reports it; else 2 GiB. (designer's call)
+- The budget is a display setting the user can change (owner, 2026-11-27: "Make it configurable").
+  - The setting holds a byte value; "automatic" keeps the default above.
+  - A change applies at the next frame; clouds above the new budget release their buffers.
   - Source: `GL_NVX_gpu_memory_info` or `GL_ATI_meminfo`, read with `glGetIntegerv`. No new dependency.
 - A cloud reserves the bytes of its needed kinds before a build. A refused reserve builds nothing.
 - A refused reserve and a GL allocation failure give the same state: "not resident", with the failed mark.
-- A cloud is resident with all its points or with none. (designer's call; open question 3)
+- A cloud is resident with all its points or with none. (designer's call; owner accepted 2026-11-27)
 - A cloud that is not resident never streams all its points in one frame, except for entity picking.
   - LOD structure ready: every frame is an LOD pass through the stream buffers, also when the camera is still.
     - This holds also when "decimate cloud on move" is off, and in the frame-rate test. (designer's call)
@@ -522,10 +530,10 @@
 - A frame-rate test that keeps LOD on.
 - The mesh caches join the GPU memory budget.
 
-## Open questions for the owner
-1. How many points does the cloud have (Properties panel)? The trace says about 414.7 million; the tickets say 207 million.
-2. LOD level 0 while the camera moves: keep today's picture, or accept a stride-decimated picture (5.6 ms per frame, measured)?
-3. #71: is "a cloud is on the GPU with all its points or with none" acceptable, with a default budget of half the video memory?
+## Owner answers (2026-11-27)
+1. Point count: "414.7" (million). The trace is right; the tickets said 207 million.
+2. Level 0 while moving: "B but it should be a configurable threshold". See approach 4 of #65.
+3. Budget: "Make it configurable". See the GPU memory budget section.
 
 ## Glossary
 - **Full-draw frame**: a frame that sends every point of the cloud; the frame class that the frame-rate test measures.
