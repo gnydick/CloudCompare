@@ -30,6 +30,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPointCloud.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPrimitive.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccGLSLHelper.cpp

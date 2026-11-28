@@ -302,3 +302,19 @@ target_link_libraries( TestCloudDrawStats
 )
 
 add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
+
+# Asynchronous depth read (needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLAsyncDepthRead
+    TestGLAsyncDepthRead.cpp
+)
+
+set_target_properties( TestGLAsyncDepthRead PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLAsyncDepthRead
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLAsyncDepthRead COMMAND TestGLAsyncDepthRead )
