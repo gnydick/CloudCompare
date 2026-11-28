@@ -1,0 +1,307 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Block bounding boxes, clip-space frustum test and range merge (#69)
+
+// qCC_db
+#include <ccBlockBoxes.h>
+#include <ccChunk.h>
+
+// Qt
+#include <QTest>
+
+// System
+#include <cmath>
+#include <cstring>
+#include <random>
+
+namespace
+{
+	std::vector<CCVector3> RandomPoints(std::size_t n, unsigned seed)
+	{
+		std::mt19937                          rng(seed);
+		std::uniform_real_distribution<float> d(-100.0f, 100.0f);
+		std::vector<CCVector3>                pts(n);
+		for (CCVector3& p : pts)
+		{
+			p = CCVector3(d(rng), d(rng), d(rng));
+		}
+		return pts;
+	}
+
+	//! Column-major product a * b
+	void Multiply(const double a[16], const double b[16], double out[16])
+	{
+		for (int c = 0; c < 4; ++c)
+		{
+			for (int r = 0; r < 4; ++r)
+			{
+				double s = 0;
+				for (int k = 0; k < 4; ++k)
+				{
+					s += a[k * 4 + r] * b[c * 4 + k];
+				}
+				out[c * 4 + r] = s;
+			}
+		}
+	}
+
+	void Ortho(double l, double r, double b, double t, double n, double f, double m[16])
+	{
+		for (int i = 0; i < 16; ++i)
+		{
+			m[i] = 0;
+		}
+		m[0]  = 2 / (r - l);
+		m[5]  = 2 / (t - b);
+		m[10] = -2 / (f - n);
+		m[12] = -(r + l) / (r - l);
+		m[13] = -(t + b) / (t - b);
+		m[14] = -(f + n) / (f - n);
+		m[15] = 1;
+	}
+
+	void Perspective(double half, double n, double f, double m[16])
+	{
+		for (int i = 0; i < 16; ++i)
+		{
+			m[i] = 0;
+		}
+		m[0]  = n / half;
+		m[5]  = n / half;
+		m[10] = -(f + n) / (f - n);
+		m[11] = -1;
+		m[14] = -2 * f * n / (f - n);
+	}
+
+	void Translate(double x, double y, double z, double m[16])
+	{
+		for (int i = 0; i < 16; ++i)
+		{
+			m[i] = (i % 5 == 0) ? 1 : 0;
+		}
+		m[12] = x;
+		m[13] = y;
+		m[14] = z;
+	}
+
+	//! True when the point projects inside the NDC square in front of the eye
+	bool InView(const double mvp[16], const float p[3])
+	{
+		const double x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
+		const double y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+		const double w = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
+		return w > 0 && std::abs(x / w) <= 1 && std::abs(y / w) <= 1;
+	}
+} // namespace
+
+class TestBlockBoxes : public QObject
+{
+	Q_OBJECT
+
+  private Q_SLOTS:
+	void boxesHoldTheirPoints()
+	{
+		const std::size_t      n   = 300000; // 4 full blocks and a short one
+		std::vector<CCVector3> pts = RandomPoints(n, 1);
+
+		std::vector<ccBlockBoxes::Box> boxes;
+		ccBlockBoxes::Compute(pts.data(), n, ccChunk::SIZE, boxes, ccParallel::Mode::Parallel);
+
+		QCOMPARE(boxes.size(), std::size_t(5));
+		for (std::size_t i = 0; i < n; ++i)
+		{
+			const ccBlockBoxes::Box& b = boxes[i / ccChunk::SIZE];
+			for (int d = 0; d < 3; ++d)
+			{
+				QVERIFY(pts[i].u[d] >= b.min[d] && pts[i].u[d] <= b.max[d]);
+			}
+		}
+		// tight: each side is reached by a point of its block
+		for (std::size_t blk = 0; blk < boxes.size(); ++blk)
+		{
+			const std::size_t end = std::min((blk + 1) * ccChunk::SIZE, n);
+			for (int d = 0; d < 3; ++d)
+			{
+				bool hitMin = false;
+				bool hitMax = false;
+				for (std::size_t i = blk * ccChunk::SIZE; i < end; ++i)
+				{
+					hitMin |= pts[i].u[d] == boxes[blk].min[d];
+					hitMax |= pts[i].u[d] == boxes[blk].max[d];
+				}
+				QVERIFY(hitMin && hitMax);
+			}
+		}
+	}
+
+	void emptyInputGivesEmptyTable()
+	{
+		std::vector<ccBlockBoxes::Box> boxes(3);
+		ccBlockBoxes::Compute(nullptr, 0, ccChunk::SIZE, boxes, ccParallel::Mode::Serial);
+		QVERIFY(boxes.empty());
+	}
+
+	void parallelEqualsSerial()
+	{
+		const std::size_t      n   = 300000;
+		std::vector<CCVector3> pts = RandomPoints(n, 2);
+
+		std::vector<ccBlockBoxes::Box> s;
+		std::vector<ccBlockBoxes::Box> p;
+		ccBlockBoxes::Compute(pts.data(), n, ccChunk::SIZE, s, ccParallel::Mode::Serial);
+		ccBlockBoxes::Compute(pts.data(), n, ccChunk::SIZE, p, ccParallel::Mode::Parallel);
+		QCOMPARE(p.size(), s.size());
+		QVERIFY(std::memcmp(s.data(), p.data(), s.size() * sizeof(ccBlockBoxes::Box)) == 0);
+	}
+
+	void neverSkipsVisiblePoint()
+	{
+		std::mt19937                           rng(3);
+		std::uniform_real_distribution<double> u(-1, 1);
+		std::uniform_real_distribution<float>  c(-20.0f, 20.0f);
+		std::uniform_real_distribution<float>  e(0.0f, 6.0f);
+
+		int skipped   = 0;
+		int checked   = 0;
+		int keptCases = 0;
+		for (int iter = 0; iter < 10000; ++iter)
+		{
+			double proj[16];
+			double view[16];
+			double mvp[16];
+			if (iter % 2 == 0)
+			{
+				Ortho(-10, 10, -10, 10, 1, 100, proj);
+			}
+			else
+			{
+				Perspective(5, 5, 100, proj);
+			}
+			Translate(u(rng) * 10, u(rng) * 10, -30 + u(rng) * 40, view); // some boxes end up behind the eye
+			Multiply(proj, view, mvp);
+
+			ccBlockBoxes::Box box;
+			for (int d = 0; d < 3; ++d)
+			{
+				box.min[d] = c(rng);
+				box.max[d] = box.min[d] + e(rng);
+			}
+			const double margin = (iter % 3 == 0) ? 0.0 : 0.02;
+			const bool   may    = ccBlockBoxes::MayBeVisible(box, mvp, margin, margin);
+			skipped += may ? 0 : 1;
+			keptCases += may ? 1 : 0;
+
+			for (int k = 0; k < 20; ++k)
+			{
+				float p[3];
+				for (int d = 0; d < 3; ++d)
+				{
+					p[d] = box.min[d] + (box.max[d] - box.min[d]) * static_cast<float>(std::abs(u(rng)));
+				}
+				if (InView(mvp, p))
+				{
+					++checked;
+					QVERIFY2(may, "a box holding a visible point was skipped");
+				}
+			}
+		}
+		// positive control: the data holds both outcomes and many visible points, so the check above can fail
+		QVERIFY(checked > 1000);
+		QVERIFY(skipped > 1000);
+		QVERIFY(keptCases > 1000);
+	}
+
+	void skipsBoxBehindLeftPlane()
+	{
+		double mvp[16];
+		Ortho(-10, 10, -10, 10, 1, 100, mvp);
+		const ccBlockBoxes::Box left{{-30, -1, -50}, {-11, 1, -40}};
+		QVERIFY(!ccBlockBoxes::MayBeVisible(left, mvp, 0.0, 0.0));
+		const ccBlockBoxes::Box inside{{-1, -1, -50}, {1, 1, -40}};
+		QVERIFY(ccBlockBoxes::MayBeVisible(inside, mvp, 0.0, 0.0));
+		const ccBlockBoxes::Box touching{{-30, -1, -50}, {-10, 1, -40}};
+		QVERIFY(ccBlockBoxes::MayBeVisible(touching, mvp, 0.0, 0.0));
+	}
+
+	void marginKeepsEdgeBox()
+	{
+		double mvp[16];
+		Ortho(-10, 10, -10, 10, 1, 100, mvp);
+		// just outside the right plane (x = 10): NDC x = 1.05 at the nearest side
+		const ccBlockBoxes::Box edge{{10.5f, -1, -50}, {12, 1, -40}};
+		QVERIFY(!ccBlockBoxes::MayBeVisible(edge, mvp, 0.0, 0.0));
+		QVERIFY(ccBlockBoxes::MayBeVisible(edge, mvp, 0.06, 0.06));
+		QVERIFY(!ccBlockBoxes::MayBeVisible(edge, mvp, 0.04, 0.06));
+	}
+
+	void boxCrossingTheEyePlaneIsKept()
+	{
+		double proj[16];
+		Perspective(5, 5, 100, proj);
+		// spans z from -10 to +10: some corners have w <= 0, the middle is in view
+		const ccBlockBoxes::Box crossing{{-1, -1, -10}, {1, 1, 10}};
+		QVERIFY(ccBlockBoxes::MayBeVisible(crossing, proj, 0.0, 0.0));
+	}
+
+	void mergeGivesSamePointSet_data()
+	{
+		QTest::addColumn<QString>("pattern");
+		QTest::newRow("all") << "1111";
+		QTest::newRow("none") << "0000";
+		QTest::newRow("alternate") << "1010";
+		QTest::newRow("last only") << "0001";
+		QTest::newRow("first only") << "1000";
+		QTest::newRow("middle pair") << "0110";
+	}
+
+	void mergeGivesSamePointSet()
+	{
+		QFETCH(QString, pattern);
+		const std::size_t blockSize = 100;
+		const std::size_t total     = 350; // 4 blocks, the last one holds 50
+		std::vector<char> visible;
+		for (QChar ch : pattern)
+		{
+			visible.push_back(ch == '1' ? 1 : 0);
+		}
+
+		std::vector<ccBlockBoxes::Range> ranges;
+		ccBlockBoxes::MergeVisible(visible, blockSize, total, ranges);
+
+		std::vector<char> covered(total, 0);
+		for (std::size_t r = 0; r < ranges.size(); ++r)
+		{
+			QVERIFY(ranges[r].count > 0);
+			if (r > 0)
+			{
+				// strictly apart: no two ranges touch
+				QVERIFY(ranges[r].first > ranges[r - 1].first + ranges[r - 1].count);
+			}
+			for (GLint i = ranges[r].first; i < ranges[r].first + ranges[r].count; ++i)
+			{
+				covered[static_cast<std::size_t>(i)] = 1;
+			}
+		}
+		for (std::size_t i = 0; i < total; ++i)
+		{
+			QCOMPARE(covered[i], visible[i / blockSize]);
+		}
+	}
+};
+
+QTEST_MAIN(TestBlockBoxes)
+#include "TestBlockBoxes.moc"

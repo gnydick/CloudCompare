@@ -387,3 +387,18 @@ target_link_libraries( TestDurationSummary
 )
 
 add_test( NAME TestDurationSummary COMMAND TestDurationSummary )
+
+# Block bounding boxes, clip-space frustum test and range merge (#69)
+add_executable( TestBlockBoxes
+    TestBlockBoxes.cpp
+)
+
+set_target_properties( TestBlockBoxes PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestBlockBoxes
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestBlockBoxes COMMAND TestBlockBoxes )

@@ -10,6 +10,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccBackgroundTask.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBasicTypes.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccBlockBoxes.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBox.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.h
