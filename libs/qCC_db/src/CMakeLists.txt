@@ -60,6 +60,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlane.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloud.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudGLCache.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudInterpolator.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudLOD.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPolyline.cpp

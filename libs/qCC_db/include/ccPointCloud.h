@@ -30,6 +30,9 @@
 // Qt
 #include <QOpenGLBuffer>
 
+// System
+#include <memory>
+
 #ifdef _MSC_VER
 // To get rid of the warnings about dominant inheritance
 #pragma warning(disable : 4250)
@@ -40,6 +43,7 @@ class ccMesh;
 class QOpenGLBuffer;
 class ccProgressDialog;
 class ccPointCloudLOD;
+class ccPointCloudGLCache;
 
 /***************************************************
                 ccPointCloud
@@ -961,6 +965,22 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Returns the VBOs size (if any)
 	size_t vboSize() const;
 
+	//! Whole-cloud GPU buffers of this cloud (created on the first call; the cloud owns it)
+	ccPointCloudGLCache& glCache();
+
+	//! Releases the buffers of the whole-cloud GPU cache, and clears its failed mark (no GL call; no current context needed)
+	/** Makes no cache object when none exists.
+	 **/
+	void releaseGLCache();
+
+	//! Sets whether clouds draw from their whole-cloud GPU caches (default: true)
+	/** No draw path reads it yet: the cached cloud draw (#67) is its first reader.
+	 **/
+	static void SetGLCacheEnabled(bool state);
+
+	//! Returns whether clouds draw from their whole-cloud GPU caches
+	static bool IsGLCacheEnabled();
+
 	//! Removes the duplicate points and return the corresponding cloud (if any, or the same cloud if there's no duplicate point)
 	ccPointCloud* removeDuplicatePoints(double minDistanceBetweenPoints, ccProgressDialog* pDlg = nullptr);
 
@@ -1070,6 +1090,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Set of VBOs attached to this cloud
 	vboSet m_vboManager;
+
+	//! Whole-cloud GPU buffers (null until the first call of glCache)
+	std::unique_ptr<ccPointCloudGLCache> m_glCache;
 
 	//! Touches the points, colors and normals stamps
 	void touchAllStamps();

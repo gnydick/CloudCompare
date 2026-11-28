@@ -36,6 +36,7 @@
 #include "../include/ccNormalCompressor.h"
 #include "../include/ccNormalVectors.h"
 #include "../include/ccOctree.h"
+#include "../include/ccPointCloudGLCache.h"
 #include "../include/ccPointCloudLOD.h"
 #include "../include/ccPolyline.h"
 #include "../include/ccProgressDialog.h"
@@ -6329,6 +6330,36 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 size_t ccPointCloud::vboSize() const
 {
 	return m_vboManager.totalMemSizeBytes;
+}
+
+// Whether clouds draw from their whole-cloud GPU caches
+static bool s_cloudGLCacheEnabled = true;
+
+void ccPointCloud::SetGLCacheEnabled(bool state)
+{
+	s_cloudGLCacheEnabled = state;
+}
+
+bool ccPointCloud::IsGLCacheEnabled()
+{
+	return s_cloudGLCacheEnabled;
+}
+
+ccPointCloudGLCache& ccPointCloud::glCache()
+{
+	if (!m_glCache)
+	{
+		m_glCache = std::make_unique<ccPointCloudGLCache>(*this);
+	}
+	return *m_glCache;
+}
+
+void ccPointCloud::releaseGLCache()
+{
+	if (m_glCache)
+	{
+		m_glCache->release();
+	}
 }
 
 void ccPointCloud::releaseVBOs()

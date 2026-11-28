@@ -87,7 +87,7 @@ class GLTestHarness
 	**/
 	QImage render(ccHObject& entity);
 
-	//! The view volume of the last 'render' that drew (valid = false before any)
+	//! The view volume of the last 'render' (valid = false before any, and when the last one did not draw)
 	/** The view rule check (CheckOrthoViewHoldsBox) reads it. **/
 	const OrthoViewVolume& lastView() const
 	{

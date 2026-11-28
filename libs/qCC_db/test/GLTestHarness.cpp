@@ -296,6 +296,9 @@ double GLTestHarness::DrawnFraction(const QImage& image)
 
 QImage GLTestHarness::render(ccHObject& entity)
 {
+	// a render that does not draw reports no view (never the view of an older render)
+	m_lastView = OrthoViewVolume{};
+
 	if (!m_gl)
 	{
 		return {};

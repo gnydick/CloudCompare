@@ -23,10 +23,21 @@
 #include <QOpenGLFunctions_2_1>
 
 // System
+#include <algorithm>
 #include <cassert>
 
-bool ccGLBufferTestHooks::failNextAllocation = false;
-bool ccGLBufferTestHooks::failNextUnmap      = false;
+bool     ccGLBufferTestHooks::failNextAllocation = false;
+bool     ccGLBufferTestHooks::failNextUnmap      = false;
+unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
+
+ccGLBindingReset::~ccGLBindingReset()
+{
+	if (m_gl)
+	{
+		m_gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
+		m_gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	}
+}
 
 namespace
 {
@@ -178,13 +189,22 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 		return result;
 	}
 
+	// in slices: one very large glBufferSubData call can stall or fail in a driver
 	const GLenum target = static_cast<GLenum>(type);
+	unsigned     slices = 0;
 	if (byteCount != 0 && src)
 	{
-		gl->glBufferSubData(target, 0, static_cast<GLsizeiptr>(byteCount), src);
+		const char* bytes = static_cast<const char*>(src);
+		for (std::size_t offset = 0; offset < byteCount; offset += UploadSliceBytes)
+		{
+			const std::size_t size = (std::min)(UploadSliceBytes, byteCount - offset);
+			gl->glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size), bytes + offset);
+			++slices;
+		}
 	}
 	gl->glBindBuffer(target, 0);
 
+	ccGLBufferTestHooks::uploadSliceCount = slices;
 	finish(byteCount, entryCount, stamps);
 	return Result::Ok;
 }

@@ -51,6 +51,9 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	//! Largest entry count of a buffer: one draw call takes a signed 32-bit count
 	static constexpr std::size_t MaxEntryCount = 2147483647;
 
+	//! Largest byte count of one glBufferSubData call of upload() (64 MiB)
+	static constexpr std::size_t UploadSliceBytes = std::size_t(64) << 20;
+
 	ccGLBufferSlot();
 	~ccGLBufferSlot();
 
@@ -80,7 +83,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	};
 
 	//! Sizes the buffer with glBufferData, then copies src with glBufferSubData. Leaves the binding at 0.
-	/** On a failure the buffer is released.
+	/** The copy goes in slices of UploadSliceBytes, in order (one glBufferSubData call per slice).
+	    On a failure the buffer is released.
 	    \param gl the GL functions of the current context
 	    \param type vertex buffer or index buffer
 	    \param usage GL usage hint (GL_STATIC_DRAW, GL_DYNAMIC_DRAW...)
@@ -162,4 +166,26 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static bool failNextAllocation;
 	//! The next rebuild() returns UnmapFailed, then the flag resets
 	static bool failNextUnmap;
+	//! Number of glBufferSubData calls of the last upload() that returned Ok (written by upload(), never read by it)
+	static unsigned uploadSliceCount;
+};
+
+//! Sets the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings to 0 when it goes out of scope
+/** A cache's 'prepare' holds one for its whole body, so every return path leaves both bindings at 0.
+    With gl == nullptr it makes no GL call.
+**/
+class QCC_DB_LIB_API ccGLBindingReset
+{
+  public:
+	explicit ccGLBindingReset(QOpenGLFunctions_2_1* gl)
+	    : m_gl(gl)
+	{
+	}
+	~ccGLBindingReset();
+
+	ccGLBindingReset(const ccGLBindingReset&)            = delete;
+	ccGLBindingReset& operator=(const ccGLBindingReset&) = delete;
+
+  private:
+	QOpenGLFunctions_2_1* m_gl;
 };

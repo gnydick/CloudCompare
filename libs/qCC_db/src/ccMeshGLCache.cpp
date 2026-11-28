@@ -165,27 +165,6 @@ namespace
 		}
 		return QString("not enough GPU memory for a buffer (%1)").arg(KindName(kind));
 	}
-
-	//! Resets both buffer bindings when 'prepare' returns, on every path
-	struct BindingReset
-	{
-		explicit BindingReset(QOpenGLFunctions_2_1* gl)
-		    : m_gl(gl)
-		{
-		}
-		~BindingReset()
-		{
-			if (m_gl)
-			{
-				m_gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
-				m_gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
-			}
-		}
-		BindingReset(const BindingReset&)            = delete;
-		BindingReset& operator=(const BindingReset&) = delete;
-
-		QOpenGLFunctions_2_1* m_gl;
-	};
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -478,7 +457,7 @@ ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned
 {
 	warning.clear();
 	assert(gl);
-	const BindingReset bindingReset(gl);
+	const ccGLBindingReset bindingReset(gl);
 
 	const Sources s = readSources();
 
@@ -818,7 +797,7 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 {
 	warning.clear();
 	assert(gl);
-	const BindingReset bindingReset(gl);
+	const ccGLBindingReset bindingReset(gl);
 
 	const Sources s = readSources();
 

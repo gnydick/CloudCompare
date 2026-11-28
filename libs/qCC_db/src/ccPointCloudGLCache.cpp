@@ -1,0 +1,369 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// #          COPYRIGHT: EDF R&D / TELECOM ParisTech (ENST-TSI)             #
+// #                                                                        #
+// ##########################################################################
+
+#include "../include/ccPointCloudGLCache.h"
+
+// Local
+#include "../include/ccAdvancedTypes.h"
+#include "../include/ccGLDrawStats.h"
+#include "../include/ccLog.h"
+#include "../include/ccMeshBufferFill.h"
+#include "../include/ccPointCloud.h"
+#include "../include/ccScalarField.h"
+
+// Qt
+#include <QOpenGLFunctions_2_1>
+
+// System
+#include <cassert>
+#include <cstdint>
+#include <type_traits>
+
+// direct uploads: the source array already has the layout of the buffer
+static_assert(sizeof(PointCoordinateType) == sizeof(GLfloat), "the position buffer holds GL_FLOAT values");
+static_assert(sizeof(CCVector3) == 3 * sizeof(PointCoordinateType), "the point array is uploaded as it is: 3 coordinates per point");
+static_assert(sizeof(ccColor::Rgba) == 4 * sizeof(ColorCompType) && sizeof(ColorCompType) == sizeof(GLubyte), "the color array is uploaded as it is: 4 GL_UNSIGNED_BYTE per color");
+static_assert(std::is_same<decltype(std::declval<const CCCoreLib::ScalarField&>().getLocalValues()), const float*>::value && sizeof(float) == sizeof(GLfloat),
+              "the SF values are uploaded as they are: 1 GL_FLOAT per point");
+// a mask of ccCloudBufferBit values is an unsigned
+static_assert(static_cast<unsigned>(ccCloudBufferKind::Count) <= 32, "every kind has a bit in an unsigned");
+
+namespace
+{
+	using Kind    = ccCloudBufferKind;
+	using Prepare = ccCloudCachePrepare;
+	using Stamps  = ccGLBufferSlot::Stamps;
+	using Values  = ccGLCacheFailureState::Values;
+
+	constexpr std::size_t KindCount = static_cast<std::size_t>(Kind::Count);
+	constexpr unsigned    AllKinds  = (1u << KindCount) - 1u;
+
+	// codes of the warnings (the memory of the warnings keeps one entry per code)
+	constexpr int ShortColorsCode  = 1;
+	constexpr int ShortNormalsCode = 2;
+	constexpr int ShortSFCode      = 3;
+	constexpr int UnknownKindCode  = 4;
+	constexpr int UnmapCode        = 5;
+
+	const char* KindName(Kind kind)
+	{
+		switch (kind)
+		{
+		case Kind::Position:
+			return "positions";
+		case Kind::Color:
+			return "RGBA colors";
+		case Kind::SF:
+			return "scalar field values";
+		case Kind::NormalIndex:
+			return "normals";
+		case Kind::Count:
+			break;
+		}
+		return "unknown";
+	}
+
+	//! Bytes per entry of a kind
+	std::size_t BytesPerEntry(Kind kind)
+	{
+		switch (kind)
+		{
+		case Kind::Position:
+			return sizeof(CCVector3);
+		case Kind::Color:
+			return sizeof(ccColor::Rgba);
+		case Kind::SF:
+			return sizeof(float);
+		case Kind::NormalIndex:
+			return sizeof(float);
+		case Kind::Count:
+			break;
+		}
+		assert(false);
+		return 0;
+	}
+
+	//! Text of a warning. Each one says that the cloud still draws, on the old path.
+	QString Warning(const ccPointCloud& cloud, const QString& reason)
+	{
+		return QString("[Cloud GPU cache] Cloud '%1' is drawn without GPU cache: %2").arg(cloud.getName(), reason);
+	}
+
+	QString AllocationFailureReason(Kind kind, std::size_t entryCount)
+	{
+		if (entryCount > ccGLBufferSlot::MaxEntryCount)
+		{
+			return QString("a buffer (%1) needs %2 entries, more than one draw call takes").arg(KindName(kind)).arg(entryCount);
+		}
+		return QString("not enough GPU memory for a buffer (%1)").arg(KindName(kind));
+	}
+
+	//! Counts one build of a kind in the statistics record
+	void CountBuild(ccGLDrawStats& stats, Kind kind, std::size_t bytes)
+	{
+		stats.bytesBufferBuilds += bytes;
+		switch (kind)
+		{
+		case Kind::Position:
+			++stats.buildsPosition;
+			return;
+		case Kind::Color:
+			++stats.buildsColor;
+			return;
+		case Kind::SF:
+			++stats.buildsSF;
+			return;
+		case Kind::NormalIndex:
+			++stats.buildsNormal;
+			return;
+		case Kind::Count:
+			break;
+		}
+		assert(false);
+	}
+} // namespace
+
+struct ccPointCloudGLCache::Sources
+{
+	std::uint64_t points  = 0;
+	std::uint64_t colors  = 0;
+	std::uint64_t normals = 0;
+	std::uint64_t sfStamp = 0; //!< stamp of the displayed SF (0 when none is displayed)
+
+	const RGBAColorsTableType*   colorTable  = nullptr;
+	const NormsIndexesTableType* normalTable = nullptr;
+	const ccScalarField*         sf          = nullptr; //!< the displayed SF
+	std::size_t                  pointCount  = 0;
+
+	//! Values of the failed mark
+	Values markValues() const
+	{
+		return Values{points, colors, normals, sfStamp, pointCount, 0};
+	}
+
+	//! Change stamp values that the buffer of a kind is built from
+	Stamps stamps(Kind kind) const
+	{
+		switch (kind)
+		{
+		case Kind::Position:
+			return Stamps{points, 0, 0, 0};
+		case Kind::Color:
+			return Stamps{colors, 0, 0, 0};
+		case Kind::SF:
+			return Stamps{sfStamp, 0, 0, 0};
+		case Kind::NormalIndex:
+			return Stamps{normals, 0, 0, 0};
+		case Kind::Count:
+			break;
+		}
+		assert(false);
+		return Stamps{};
+	}
+};
+
+ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
+    : m_cloud(cloud)
+{
+}
+
+// the slots free their buffers through QOpenGLBuffer: no GL call is made here
+ccPointCloudGLCache::~ccPointCloudGLCache() = default;
+
+ccPointCloudGLCache::Sources ccPointCloudGLCache::readSources() const
+{
+	Sources s;
+
+	// the stamps first: a change that lands during the reads below gives one more rebuild
+	s.points                       = m_cloud.pointsStamp().current();
+	s.colors                       = m_cloud.colorsStamp().current();
+	s.normals                      = m_cloud.normalsStamp().current();
+	const ccScalarField::Shared sf = m_cloud.getCurrentDisplayedScalarField();
+	s.sfStamp                      = sf ? sf->changeStamp().current() : 0;
+
+	// the cloud keeps its tables and its displayed SF alive during a 'prepare' call
+	s.colorTable  = m_cloud.rgbaColors().get();
+	s.normalTable = m_cloud.normals().get();
+	s.sf          = sf.get();
+	s.pointCount  = m_cloud.size();
+
+	return s;
+}
+
+const ccGLBufferSlot* ccPointCloudGLCache::slotOf(ccCloudBufferKind kind) const
+{
+	const std::size_t k = static_cast<std::size_t>(kind);
+	return k < KindCount ? &m_slots[k] : nullptr;
+}
+
+bool ccPointCloudGLCache::bind(ccCloudBufferKind kind)
+{
+	const std::size_t k = static_cast<std::size_t>(kind);
+	return k < KindCount && m_slots[k].bind();
+}
+
+void ccPointCloudGLCache::release()
+{
+	for (ccGLBufferSlot& slot : m_slots)
+	{
+		slot.release();
+	}
+	m_failure.clear();
+}
+
+std::size_t ccPointCloudGLCache::entryCount(ccCloudBufferKind kind) const
+{
+	const ccGLBufferSlot* slot = slotOf(kind);
+	return slot ? slot->entryCount() : 0;
+}
+
+std::size_t ccPointCloudGLCache::byteCount() const
+{
+	std::size_t bytes = 0;
+	for (const ccGLBufferSlot& slot : m_slots)
+	{
+		bytes += slot.byteCount();
+	}
+	return bytes;
+}
+
+unsigned ccPointCloudGLCache::rebuildCount(ccCloudBufferKind kind) const
+{
+	const ccGLBufferSlot* slot = slotOf(kind);
+	return slot ? slot->rebuildCount() : 0;
+}
+
+ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& s)
+{
+	const Stamps              stamps     = s.stamps(kind);
+	const std::size_t         entryCount = s.pointCount;
+	const std::size_t         byteCount  = entryCount * BytesPerEntry(kind);
+	const QOpenGLBuffer::Type type       = QOpenGLBuffer::VertexBuffer;
+	// written once per change of the source, drawn on many frames
+	const GLenum        usage  = GL_STATIC_DRAW;
+	ccGLBufferSlot&     target = m_slots[static_cast<std::size_t>(kind)];
+	const ccPointCloud* cloud  = &m_cloud;
+
+	// the source checks of 'prepare' passed: each source exists and holds at least entryCount entries
+	switch (kind)
+	{
+	case Kind::Position:
+		// the points of a cloud are one array of CCVector3
+		return target.upload(gl, type, usage, entryCount != 0 ? cloud->getPoint(0)->u : nullptr, byteCount, entryCount, stamps);
+	case Kind::Color:
+		return target.upload(gl, type, usage, s.colorTable->data(), byteCount, entryCount, stamps);
+	case Kind::SF:
+		// the local values, as the old path sends them (the shader adds the offset)
+		return target.upload(gl, type, usage, s.sf->getLocalValues(), byteCount, entryCount, stamps);
+	case Kind::NormalIndex:
+		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [cloud](void* dst)
+		                      { ccMeshBufferFill::FillVertexNormalIndexes(nullptr, *cloud, static_cast<float*>(dst), ccParallel::Mode::Parallel); });
+	case Kind::Count:
+		break;
+	}
+
+	assert(false);
+	return ccGLBufferSlot::Result::AllocationFailed;
+}
+
+ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats)
+{
+	assert(gl);
+	const ccGLBindingReset bindingReset(gl);
+
+	const Sources s = readSources();
+
+	if (m_failure.isMarked(s.markValues()))
+	{
+		return Prepare::Marked;
+	}
+
+	// a request that this cache cannot build is never 'Ready'
+	if (kindBits & ~AllKinds)
+	{
+		if (m_failure.warningIsDue(UnknownKindCode, Values{kindBits, 0, 0, 0, 0, 0}))
+		{
+			ccLog::Warning(Warning(m_cloud, "a buffer was asked that the cloud cache does not hold"));
+		}
+		return Prepare::SourceCheckFailed;
+	}
+
+	// source sizes, before any upload or fill: each asked source holds one entry per point
+	struct Check
+	{
+		Kind          kind;
+		bool          ok;
+		int           code;
+		std::uint64_t stamp;
+		const char*   reason;
+	};
+	const Check checks[] = {
+	    {Kind::Color, s.colorTable && s.colorTable->size() >= s.pointCount, ShortColorsCode, s.colors, "the color table has less entries than the cloud has points"},
+	    {Kind::NormalIndex, s.normalTable && s.normalTable->size() >= s.pointCount, ShortNormalsCode, s.normals, "the normals table has less entries than the cloud has points"},
+	    {Kind::SF, s.sf && s.sf->size() >= s.pointCount, ShortSFCode, s.sfStamp, "the displayed scalar field has less values than the cloud has points"},
+	};
+	for (const Check& check : checks)
+	{
+		if ((kindBits & ccCloudBufferBit(check.kind)) && !check.ok)
+		{
+			if (m_failure.warningIsDue(check.code, Values{check.stamp, s.pointCount, 0, 0, 0, 0}))
+			{
+				ccLog::Warning(Warning(m_cloud, check.reason));
+			}
+			return Prepare::SourceCheckFailed;
+		}
+	}
+
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(i);
+		if (!(kindBits & ccCloudBufferBit(kind)) || m_slots[i].isFresh(s.stamps(kind), s.pointCount))
+		{
+			continue;
+		}
+
+		const ccGLBufferSlot::Result result = build(gl, kind, s);
+		if (result == ccGLBufferSlot::Result::AllocationFailed)
+		{
+			// no draw holds a buffer between two draws: every buffer of the cloud goes
+			for (ccGLBufferSlot& slot : m_slots)
+			{
+				slot.release();
+			}
+			m_failure.setMark(s.markValues());
+			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind, s.pointCount)));
+			return Prepare::RebuildFailed;
+		}
+		if (result == ccGLBufferSlot::Result::UnmapFailed)
+		{
+			// the slot released its buffer; one warning for this cache object, until release()
+			if (m_failure.warningIsDue(UnmapCode, Values{}))
+			{
+				ccLog::Warning(Warning(m_cloud, QString("the driver lost the content of a buffer (%1); the next draw tries again").arg(KindName(kind))));
+			}
+			return Prepare::RebuildFailed;
+		}
+
+		if (stats)
+		{
+			CountBuild(*stats, kind, m_slots[i].byteCount());
+		}
+	}
+
+	return Prepare::Ready;
+}
