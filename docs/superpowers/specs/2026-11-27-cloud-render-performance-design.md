@@ -253,6 +253,8 @@
   - Gain: about 0 fps in full-draw frames (believed). No stall in a GL read (57.8 s of the trace).
   - It shares no file with steps 1 to 3. It can run at the same time as step 1.
   - Rule: if step 0 shows 10 % or more frame rate with auto-pick off, step 4 becomes step 1.
+  - **Step 0 result (owner, 2026-11-27, frame-rate test, same view, today's build):** auto-pick on 24 fps; off 32.5 fps (+35 %).
+    - The rule applies: #73 is now the first step. The belief "about 0 fps" above was wrong.
 - Step 5 — GPU memory budget (#71).
   - Gain on the owner's scene: none (the cloud fits). It prevents the slow path on small GPUs.
 - Tickets that share one change: #67, #65, #69 and #71 all use the cloud GPU cache of step 1.
