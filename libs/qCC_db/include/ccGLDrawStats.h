@@ -37,7 +37,7 @@ struct QCC_DB_LIB_API ccGLDrawStats
 	std::uint64_t pointsSent           = 0;
 	std::uint64_t blocksDrawn          = 0;
 	std::uint64_t blocksTotal          = 0;
-	std::uint64_t bytesBufferBuilds    = 0;
+	std::uint64_t bytesBufferBuilds    = 0; //!< bytes built in this paint, not bytes held (a failed prepare frees the buffers built before it)
 	std::uint64_t bytesStreamUploads   = 0;
 	std::uint64_t bytesIndexLists      = 0;
 	std::uint32_t buildsPosition       = 0;

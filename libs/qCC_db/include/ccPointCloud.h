@@ -974,12 +974,25 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	void releaseGLCache();
 
 	//! Sets whether clouds draw from their whole-cloud GPU caches (default: true)
-	/** No draw path reads it yet: the cached cloud draw (#67) is its first reader.
+	/** drawMeOnly reads it at each draw (the path choice).
 	 **/
 	static void SetGLCacheEnabled(bool state);
 
 	//! Returns whether clouds draw from their whole-cloud GPU caches
 	static bool IsGLCacheEnabled();
+
+	//! Draw path of a cloud
+	enum class DrawPath
+	{
+		Cached, //!< the whole-cloud GPU cache (ccPointCloudGLCache)
+		Old     //!< the per-block draw (VBOs of the cloud, buffers filled on each frame, or immediate mode)
+	};
+
+	//! Returns the path of the last 3D draw of drawMeOnly (Old before the first one)
+	DrawPath lastDrawPath() const
+	{
+		return m_lastDrawPath;
+	}
 
 	//! Removes the duplicate points and return the corresponding cloud (if any, or the same cloud if there's no duplicate point)
 	ccPointCloud* removeDuplicatePoints(double minDistanceBetweenPoints, ccProgressDialog* pDlg = nullptr);
@@ -1093,6 +1106,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Whole-cloud GPU buffers (null until the first call of glCache)
 	std::unique_ptr<ccPointCloudGLCache> m_glCache;
+
+	//! Path of the last 3D draw (see lastDrawPath)
+	DrawPath m_lastDrawPath = DrawPath::Old;
 
 	//! Touches the points, colors and normals stamps
 	void touchAllStamps();

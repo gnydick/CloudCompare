@@ -33,20 +33,6 @@ namespace
 		}
 		cloud.showColors(true);
 	}
-
-	//! Draws the cloud with the view rule asserted. Returns a null image when the rule fails or GL fails.
-	QImage RenderWithViewRule(GLTestHarness& h, ccPointCloud& cloud)
-	{
-		const QImage image = h.render(cloud);
-		ccBBox       box   = cloud.getBB_recursive(false, true);
-		const QString why  = CheckOrthoViewHoldsBox(h.lastView(), box);
-		if (!why.isEmpty())
-		{
-			qWarning("view rule: %s", qPrintable(why));
-			return {};
-		}
-		return image;
-	}
 } // namespace
 
 class TestCloudDrawStats : public QObject
@@ -54,6 +40,17 @@ class TestCloudDrawStats : public QObject
 	Q_OBJECT
 
   private Q_SLOTS:
+	// these tests count the old draw path: the whole-cloud GPU cache is off (#67)
+	void init()
+	{
+		ccPointCloud::SetGLCacheEnabled(false);
+	}
+
+	void cleanup()
+	{
+		ccPointCloud::SetGLCacheEnabled(true);
+	}
+
 	void oldPathFullDrawCounts_data()
 	{
 		QTest::addColumn<unsigned>("points");

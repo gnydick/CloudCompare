@@ -665,6 +665,7 @@ ccPointCloud* ccPointCloud::partialClone(const CCCoreLib::ReferenceCloud* select
 
 ccPointCloud::~ccPointCloud()
 {
+	// the whole-cloud GPU cache (m_glCache) frees its buffers when the member goes, with no GL call
 	clear();
 
 	if (m_lod)
@@ -710,6 +711,12 @@ void ccPointCloud::touchAllStamps()
 
 void ccPointCloud::setDisplay(ccGenericGLDisplay* win)
 {
+	if (win != m_currentDisplay)
+	{
+		// the whole-cloud GPU cache too (no GL call: the buffers go when their context is current again)
+		releaseGLCache();
+	}
+
 	if (m_currentDisplay && win != m_currentDisplay)
 	{
 		// be sure to release the VBOs before switching to another (or no) display!
@@ -2919,6 +2926,124 @@ static void DrawCloudPoints(QOpenGLFunctions* glFunc, ccGLDrawStats* stats, GLsi
 	}
 }
 
+//! The cache buffers that a display program reads (a mask of ccCloudBufferBit values)
+/** One source for the program and the buffers: the attribute flags of ccGLSL::BuildDisplayProgram.
+    Position always; the colors only when no SF is shown (the program then has no color flag).
+    The flags with no buffer (visibility, picking) give none: a cloud with a visibility table never draws from the cache.
+**/
+static unsigned CachedKindsOf(int programAttributes)
+{
+	unsigned kinds = ccCloudBufferBit(ccCloudBufferKind::Position);
+	if (programAttributes & ccGLSL::ATTR_NOR_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::NormalIndex);
+	}
+	if (programAttributes & ccGLSL::ATTR_SF_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::SF);
+	}
+	if (programAttributes & ccGLSL::ATTR_COL_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::Color);
+	}
+	return kinds;
+}
+
+//! The attribute array of the display program that reads the buffer of a kind, and the layout of one entry
+struct CachedAttribute
+{
+	GLuint     index;      //!< ccGLSL::ATTR_*_ARRAY
+	GLint      components; //!< values per entry
+	GLenum     type;       //!< type of a value
+	GLboolean  normalized; //!< whether GL maps the values to [0, 1]
+	GLsizei    entryBytes; //!< bytes per entry (the layout of ccPointCloudGLCache)
+};
+
+static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
+{
+	// the entry sizes come from the same types that the cache uploads (see its static_asserts)
+	switch (kind)
+	{
+	case ccCloudBufferKind::Position:
+		return {ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, static_cast<GLsizei>(sizeof(CCVector3))};
+	case ccCloudBufferKind::Color:
+		return {ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, static_cast<GLsizei>(sizeof(ccColor::Rgba))};
+	case ccCloudBufferKind::SF:
+		return {ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
+	case ccCloudBufferKind::NormalIndex:
+		return {ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
+	case ccCloudBufferKind::Count:
+		break;
+	}
+	assert(false);
+	return {ccGLSL::ATTR_POS_ARRAY, 0, GL_FLOAT, GL_FALSE, 0};
+}
+
+//! Draws a cloud from its whole-cloud GPU cache (the cached path). The program is bound by the caller.
+/** decimStep <= 1 (full draw): one pointer per attribute (stride 0) and one glDrawArrays of every point.
+    decimStep > 1 (decimated draw): per block of ccChunk::SIZE points, the pointers start at the block
+    with a stride of decimStep entries, and one glDrawArrays of floor(blockSize / decimStep) points:
+    the points of the old path, in its order.
+    On return: the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings are 0 and the arrays of 'kinds' are disabled.
+    \param kinds the buffers that the program reads (each one 'Ready' in the cache)
+**/
+static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, ccGLDrawStats* stats)
+{
+	const ccGLBindingReset bindingReset(glFunc);
+	if (pointCount == 0)
+	{
+		return;
+	}
+
+	const unsigned step       = std::max(decimStep, 1u);
+	const size_t   blockSize  = (step > 1 ? ccChunk::SIZE : static_cast<size_t>(pointCount));
+	const size_t   blockCount = (pointCount + blockSize - 1) / blockSize;
+	bool           bound      = true;
+
+	for (size_t b = 0; b < blockCount && bound; ++b)
+	{
+		const size_t start = b * blockSize;
+		const size_t size  = std::min(blockSize, static_cast<size_t>(pointCount) - start);
+
+		for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
+		{
+			const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
+			if (!(kinds & ccCloudBufferBit(kind)))
+			{
+				continue;
+			}
+			// 'prepare' returned Ready for these kinds: each buffer exists (a failed bind draws nothing)
+			if (!cache.bind(kind))
+			{
+				bound = false;
+				break;
+			}
+			const CachedAttribute a = CachedAttributeOf(kind);
+			glFunc->glEnableVertexAttribArray(a.index);
+			glFunc->glVertexAttribPointer(a.index,
+			                              a.components,
+			                              a.type,
+			                              a.normalized,
+			                              step > 1 ? static_cast<GLsizei>(step) * a.entryBytes : 0,
+			                              reinterpret_cast<const void*>(start * static_cast<size_t>(a.entryBytes)));
+		}
+
+		if (bound)
+		{
+			DrawCloudPoints(glFunc, stats, static_cast<GLsizei>(size / step)); // equivalent to floor
+		}
+	}
+
+	for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
+	{
+		const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
+		if (kinds & ccCloudBufferBit(kind))
+		{
+			glFunc->glDisableVertexAttribArray(CachedAttributeOf(kind).index);
+		}
+	}
+}
+
 void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t chunkIndex, unsigned decimStep, bool useVBOs, bool useProg /*=false*/)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
@@ -3757,10 +3882,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		// by default, we'll try to use a composite GLSL program (if possible)
 		QSharedPointer<QOpenGLShaderProgram> prog;
+		int                                  attributes = ccGLSL::ATTR_POS_FLAG; // ccGLSL::ATTR_POS_FLAG == 0
 		if ((false == s_normalLUTTextureFailed)
 		    && (false == s_globalVBOCreationFailed))
 		{
-			int attributes = ccGLSL::ATTR_POS_FLAG; // ccGLSL::ATTR_POS_FLAG == 0
 			if (glParams.showNorms)
 			{
 				attributes |= ccGLSL::ATTR_NOR_FLAG;
@@ -3850,6 +3975,29 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		bool displayDone = false;
 		bool useProgram  = (nullptr != prog);
+
+		// path choice (#67): after the program build, before the first buffer bind of the draw.
+		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
+		const unsigned cachedKinds = CachedKindsOf(attributes);
+		const bool     candidate   = IsGLCacheEnabled()
+		                       && context.useVBOs
+		                       && useProgram
+		                       && !visTableEnabled
+		                       && !toDisplay.indexMap
+		                       && size() <= ccGLBufferSlot::MaxEntryCount;
+		const bool cachedDraw = candidate && glCache().prepare(glFunc, cachedKinds, context.drawStats) == ccCloudCachePrepare::Ready;
+		m_lastDrawPath        = cachedDraw ? DrawPath::Cached : DrawPath::Old;
+		// the cache and the VBOs of the cloud never hold buffers at the same time
+		if (cachedDraw)
+		{
+			releaseVBOs();
+		}
+		else if (m_glCache && m_glCache->byteCount() != 0)
+		{
+			// leaving the cached path. With no buffer held there is nothing to release:
+			// a failed mark (allocation failure) then stays, so the next draws neither retry nor warn again
+			releaseGLCache();
+		}
 
 		if (!useProgram) // no program available
 		{
@@ -4092,7 +4240,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (!displayDone)
 		{
 			bool useVBOs = false;
-			if (context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
+			if (!cachedDraw && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
 			{
 				useVBOs = updateVBOs(context,
 				                     glParams,
@@ -4147,7 +4295,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				}
 			}
 
-			if (toDisplay.indexMap) // LoD display
+			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
+			{
+				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, context.drawStats);
+			}
+			else if (toDisplay.indexMap) // LoD display
 			{
 				unsigned s = toDisplay.startIndex;
 				while (s < toDisplay.endIndex)
@@ -6399,6 +6551,7 @@ void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)
 	if (win == m_currentDisplay)
 	{
 		releaseVBOs();
+		releaseGLCache();
 	}
 
 	// call parent's method

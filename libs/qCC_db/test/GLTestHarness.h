@@ -116,6 +116,22 @@ class GLTestHarness
 	OrthoViewVolume                           m_lastView;
 };
 
+//! Draws an entity (GLTestHarness::render) and checks the view rule on the view of that render
+/** The box of the rule is the box that 'render' fits: the box of the enabled entities of the tree.
+    \return the image, or a null image when GL fails or the rule does not hold (the reason goes to qWarning)
+**/
+inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
+{
+	const QImage  image = h.render(entity);
+	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), entity.getBB_recursive(false, true));
+	if (!why.isEmpty())
+	{
+		qWarning("view rule: %s", qPrintable(why));
+		return {};
+	}
+	return image;
+}
+
 //! Two harnesses, for the tests of GL objects that change context or outlive one
 /** Shared setup of the share-group tests and of the tests that delete with no context.
     Both harnesses are on the heap, so a test can destroy one before the objects it built

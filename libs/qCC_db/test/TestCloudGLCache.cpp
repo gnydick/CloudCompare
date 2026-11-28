@@ -295,6 +295,7 @@ void TestCloudGLCache::harnessResetsLastView()
 	QVERIFY(cloud);
 	h.render(*cloud);
 	QVERIFY(h.lastView().valid);
+	QCOMPARE(CheckOrthoViewHoldsBox(h.lastView(), cloud->getOwnBB()), QString());
 
 	// an entity with no box draws nothing: the view of the previous render is not reported again
 	ccPointCloud empty("empty");

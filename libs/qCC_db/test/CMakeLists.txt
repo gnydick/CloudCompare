@@ -337,3 +337,21 @@ target_link_libraries( TestCloudGLCache
 )
 
 add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
+
+# Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudCachedDraw
+    TestCloudCachedDraw.cpp
+    CachedDrawTestHelpers.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )

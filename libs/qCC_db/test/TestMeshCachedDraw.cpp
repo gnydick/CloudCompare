@@ -151,6 +151,7 @@ void TestMeshCachedDraw::cleanup()
 {
 	ccLog::RegisterInstance(nullptr);
 	ccGenericMesh::SetGLCacheEnabled(false);
+	ccPointCloud::SetGLCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -648,6 +649,8 @@ void TestMeshCachedDraw::cloudVBODrawWorksAfterCachedDraw()
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 
 	// the vertex cloud is visible, with its own display state (the scalar field) and its own VBOs
+	// (the old cloud path: the whole-cloud GPU cache of #67 is off, else the cloud holds no VBO)
+	ccPointCloud::SetGLCacheEnabled(false);
 	grid.mesh->setDisplay_recursive(&display);
 	ctx.display = &display;
 	QVERIFY(ctx.useVBOs);

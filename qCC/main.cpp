@@ -36,6 +36,7 @@
 #include <ccIncludeGL.h>
 #include <ccLog.h>
 #include <ccNormalVectors.h>
+#include <ccPointCloud.h>
 
 // qCC_glWindow
 #include <ccGLWindowInterface.h>
@@ -106,6 +107,7 @@ int main(int argc, char** argv)
 	// Value 0 turns a change off. Every task that adds a switch adds its line to this list.
 	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line ("[DrawStats]") in the console
 	//   CC_ASYNC_AUTOPICK=0         auto-pick of the pivot reads the depth synchronously (as before #73)
+	//   CC_CLOUD_GL_CACHE=0         point clouds draw without their whole-cloud GPU cache (as before #67)
 	if (qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS") == QLatin1String("1"))
 	{
 		ccGLDrawStats::SetEnabled(true);
@@ -113,6 +115,10 @@ int main(int argc, char** argv)
 	if (qEnvironmentVariable("CC_ASYNC_AUTOPICK") == QLatin1String("0"))
 	{
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+	}
+	if (qEnvironmentVariable("CC_CLOUD_GL_CACHE") == QLatin1String("0"))
+	{
+		ccPointCloud::SetGLCacheEnabled(false);
 	}
 
 	// Convert the input arguments to QString before the application is initialized

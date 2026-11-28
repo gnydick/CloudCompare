@@ -20,6 +20,7 @@
 #include "../include/ccGenericMesh.h"
 #include "../include/ccHObject.h"
 #include "../include/ccHObjectCaster.h"
+#include "../include/ccPointCloud.h"
 
 unsigned ccReleaseMeshGLCaches(ccHObject* root)
 {
@@ -28,17 +29,24 @@ unsigned ccReleaseMeshGLCaches(ccHObject* root)
 		return 0;
 	}
 
-	ccHObject::Container meshes;
-	if (root->isKindOf(CC_TYPES::MESH))
-	{
-		meshes.push_back(root);
-	}
-	root->filterChildren(meshes, true, CC_TYPES::MESH, false);
+	// one walk of the tree: every object, 'root' included
+	ccHObject::Container objects;
+	objects.push_back(root);
+	root->filterChildren(objects, true, CC_TYPES::OBJECT, false);
 
-	for (ccHObject* object : meshes)
+	unsigned meshCount = 0;
+	for (ccHObject* object : objects)
 	{
-		ccHObjectCaster::ToGenericMesh(object)->releaseGLCache();
+		if (object->isKindOf(CC_TYPES::MESH))
+		{
+			ccHObjectCaster::ToGenericMesh(object)->releaseGLCache();
+			++meshCount;
+		}
+		else if (object->isA(CC_TYPES::POINT_CLOUD))
+		{
+			ccHObjectCaster::ToPointCloud(object)->releaseGLCache();
+		}
 	}
 
-	return static_cast<unsigned>(meshes.size());
+	return meshCount;
 }
