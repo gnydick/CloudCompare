@@ -19,6 +19,7 @@
 
 // Local
 #include "ccColorBasedEntityPicking.h"
+#include "ccGLDecimStep.h"
 #include "ccMaterial.h"
 
 // Qt
@@ -194,7 +195,7 @@ struct ccGLDrawContext
 	    , moreLODPointsAvailable(false)
 	    , higherLODLevelsAvailable(false)
 	    , cameraMoving(false)
-	    , movingCloudPointCount(50000000)
+	    , movingCloudPointCount(ccGLDefaultMovingCloudPointCount)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)
 	    , sfColorScaleToDisplay(nullptr)

@@ -31,3 +31,9 @@ inline unsigned ccGLDecimStepExact(unsigned count, unsigned maxPoints)
 	const std::uint64_t step    = (static_cast<std::uint64_t>(count) + divisor - 1) / divisor;
 	return static_cast<unsigned>(std::max<std::uint64_t>(step, 1));
 }
+
+//! Default of the most points one frame of a moving cloud draws (the "Points drawn while moving" setting)
+/** Measured on the owner's scene (414.7M points, #65, 2026-11-28): drawing every point while moving
+    takes 6.8 ms, under the 10 ms goal. 400M is the largest round count at or below that measured draw.
+**/
+constexpr unsigned ccGLDefaultMovingCloudPointCount = 400000000;

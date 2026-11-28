@@ -22,6 +22,7 @@
 
 // qCC_db
 #include <ccBasicTypes.h>
+#include <ccGLDecimStep.h>
 #include <ccGLMemoryBudget.h>
 
 // System
@@ -109,7 +110,7 @@ void ccGui::ParamStruct::reset()
 	minLoDCloudSize        = 50000000;
 	useVBOs                = true;
 	cloudGPUBudgetBytes    = 0;
-	movingCloudPointCount  = 50000000;
+	movingCloudPointCount  = ccGLDefaultMovingCloudPointCount;
 	displayCross           = true;
 	displayCrossOnTop      = false;
 	pickingCursorShape     = Qt::CrossCursor;
@@ -172,8 +173,8 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
 	{
 		bool          ok    = false;
-		const quint64 count = settings.value("movingCloudPointCount", 50000000).toULongLong(&ok);
-		movingCloudPointCount = ok ? ClampMovingCloudPointCount(count) : 50000000;
+		const quint64 count = settings.value("movingCloudPointCount", ccGLDefaultMovingCloudPointCount).toULongLong(&ok);
+		movingCloudPointCount = ok ? ClampMovingCloudPointCount(count) : ccGLDefaultMovingCloudPointCount;
 	}
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	displayCrossOnTop       = settings.value("crossOnTop", false).toBool();

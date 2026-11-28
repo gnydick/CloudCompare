@@ -130,7 +130,7 @@ class TestDisplaySettingsDlg : public QObject
 
 	void movingPointCountDefault()
 	{
-		QCOMPARE(ccGui::ParamStruct().movingCloudPointCount, 50000000u);
+		QCOMPARE(ccGui::ParamStruct().movingCloudPointCount, 400000000u);
 	}
 
 	void movingPointCountPersists()
@@ -198,7 +198,7 @@ class TestDisplaySettingsDlg : public QObject
 		QCOMPARE(loadWith(0), 100000u);
 		QCOMPARE(loadWith(5), 100000u);
 		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
-		QCOMPARE(loadWith(QString("garbage")), 50000000u);
+		QCOMPARE(loadWith(QString("garbage")), 400000000u);
 		QCOMPARE(loadWith(12000000), 12000000u);
 	}
 
