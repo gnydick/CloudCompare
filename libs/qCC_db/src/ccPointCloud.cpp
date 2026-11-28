@@ -3364,14 +3364,17 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 	assert(startIndex < indexMap.size() && stopIndex <= indexMap.size());
 	assert(cloud && glFunc);
 
-	PointCoordinateType* _points = s_pointBuffer;
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned         pointIndex = indexMap[j];
-		const CCVector3* P          = cloud->getPoint(pointIndex);
-		*(_points)++                = P->x;
-		*(_points)++                = P->y;
-		*(_points)++                = P->z;
+		ccGLScopedNsTimer    copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		PointCoordinateType* _points = s_pointBuffer;
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned         pointIndex = indexMap[j];
+			const CCVector3* P          = cloud->getPoint(pointIndex);
+			*(_points)++                = P->x;
+			*(_points)++                = P->y;
+			*(_points)++                = P->z;
+		}
 	}
 
 	if (useProg)
@@ -3379,7 +3382,10 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 		if (s_vboVertex.isCreated())
 		{
 			s_vboVertex.bind();
-			StreamUpload(stats, s_vboVertex, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboVertex, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_POS_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, 0, nullptr);
 			s_vboVertex.release();
@@ -3414,15 +3420,21 @@ static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTab
 	}
 
 	// with the program, we don't decode normals in a dedicated static array, we just re-order the indexes
-	float* _visibilityBuffer = reinterpret_cast<float*>(s_visibilityBuffer);
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned pointIndex  = indexMap[j];
-		*_visibilityBuffer++ = static_cast<float>(m_pointsVisibility[pointIndex]);
+		ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		float*            _visibilityBuffer = reinterpret_cast<float*>(s_visibilityBuffer);
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned pointIndex  = indexMap[j];
+			*_visibilityBuffer++ = static_cast<float>(m_pointsVisibility[pointIndex]);
+		}
 	}
 
 	s_vboVisib.bind();
-	StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+	{
+		ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+		StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+	}
 	glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_VIS_ARRAY);
 	glFunc->glVertexAttribPointer(ccGLSL::ATTR_VIS_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 	s_vboVisib.release();
@@ -3445,15 +3457,21 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 		if (s_vboNormals.isCreated())
 		{
 			// with the program, we don't decode normals in a dedicated static array, we just re-order the indexes
-			float* _normalIndexes = reinterpret_cast<float*>(s_normalBuffer);
-			for (unsigned j = startIndex; j < stopIndex; j++)
 			{
-				unsigned pointIndex = indexMap[j];
-				*_normalIndexes++   = static_cast<float>(normals[pointIndex]);
+				ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+				float*            _normalIndexes = reinterpret_cast<float*>(s_normalBuffer);
+				for (unsigned j = startIndex; j < stopIndex; j++)
+				{
+					unsigned pointIndex = indexMap[j];
+					*_normalIndexes++   = static_cast<float>(normals[pointIndex]);
+				}
 			}
 
 			s_vboNormals.bind();
-			StreamUpload(stats, s_vboNormals, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboNormals, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_NOR_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboNormals.release();
@@ -3470,14 +3488,17 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 		assert(compressedNormals);
 
 		// we must decode normals in a dedicated static array
-		PointCoordinateType* _normals = s_normalBuffer;
-		for (unsigned j = startIndex; j < stopIndex; j++)
 		{
-			unsigned         pointIndex = indexMap[j];
-			const CCVector3& N          = compressedNormals->getNormal(normals[pointIndex]);
-			*(_normals)++               = N.x;
-			*(_normals)++               = N.y;
-			*(_normals)++               = N.z;
+			ccGLScopedNsTimer    copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+			PointCoordinateType* _normals = s_normalBuffer;
+			for (unsigned j = startIndex; j < stopIndex; j++)
+			{
+				unsigned         pointIndex = indexMap[j];
+				const CCVector3& N          = compressedNormals->getNormal(normals[pointIndex]);
+				*(_normals)++               = N.x;
+				*(_normals)++               = N.y;
+				*(_normals)++               = N.z;
+			}
 		}
 		// standard OpenGL copy
 		glFunc->glNormalPointer(GL_COORD_TYPE, 0, s_normalBuffer);
@@ -3498,15 +3519,18 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 	assert(sizeof(ColorCompType) == 1);
 
 	// we must re-order colors in a dedicated static array
-	ColorCompType* _rgba = s_rgbBuffer4ub;
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned             pointIndex = indexMap[j];
-		const ccColor::Rgba& col        = colors[pointIndex];
-		*(_rgba)++                      = col.r;
-		*(_rgba)++                      = col.g;
-		*(_rgba)++                      = col.b;
-		*(_rgba)++                      = col.a;
+		ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		ColorCompType*    _rgba = s_rgbBuffer4ub;
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned             pointIndex = indexMap[j];
+			const ccColor::Rgba& col        = colors[pointIndex];
+			*(_rgba)++                      = col.r;
+			*(_rgba)++                      = col.g;
+			*(_rgba)++                      = col.b;
+			*(_rgba)++                      = col.a;
+		}
 	}
 
 	if (useProg)
@@ -3515,7 +3539,10 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 		{
 			// we must re-order colors in a dedicated static array
 			s_vboColor.bind();
-			StreamUpload(stats, s_vboColor, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboColor, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_COL_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
 			s_vboColor.release();
@@ -3549,15 +3576,21 @@ static void glLODChunkSFPointer(const ccScalarField& sf,
 		if (s_vboSF.isCreated())
 		{
 			// with the program, we don't convert SF values to color, we just re-order them
-			float* _sfValues = reinterpret_cast<float*>(s_rgbBuffer4ub);
-			for (unsigned j = startIndex; j < stopIndex; j++)
 			{
-				unsigned pointIndex = indexMap[j];
-				*_sfValues++        = sf.data()[pointIndex];
+				ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+				float*            _sfValues = reinterpret_cast<float*>(s_rgbBuffer4ub);
+				for (unsigned j = startIndex; j < stopIndex; j++)
+				{
+					unsigned pointIndex = indexMap[j];
+					*_sfValues++        = sf.data()[pointIndex];
+				}
 			}
 
 			s_vboSF.bind();
-			StreamUpload(stats, s_vboSF, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboSF, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_SF_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboSF.release();
@@ -3572,17 +3605,20 @@ static void glLODChunkSFPointer(const ccScalarField& sf,
 		assert(sizeof(ColorCompType) == 1);
 
 		// we must re-order and convert SF values to RGB colors in a dedicated static array
-		ColorCompType* _sfColors = s_rgbBuffer4ub;
-		for (unsigned j = startIndex; j < stopIndex; j++)
 		{
-			unsigned pointIndex = indexMap[j];
-			// convert the scalar value to a RGB color
-			const ccColor::Rgb* col = sf.getColor(sf.getValue(pointIndex));
-			assert(col);
-			*_sfColors++ = col->r;
-			*_sfColors++ = col->g;
-			*_sfColors++ = col->b;
-			*_sfColors++ = ccColor::MAX;
+			ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+			ColorCompType*    _sfColors = s_rgbBuffer4ub;
+			for (unsigned j = startIndex; j < stopIndex; j++)
+			{
+				unsigned pointIndex = indexMap[j];
+				// convert the scalar value to a RGB color
+				const ccColor::Rgb* col = sf.getColor(sf.getValue(pointIndex));
+				assert(col);
+				*_sfColors++ = col->r;
+				*_sfColors++ = col->g;
+				*_sfColors++ = col->b;
+				*_sfColors++ = ccColor::MAX;
+			}
 		}
 		// standard OpenGL copy
 		glFunc->glColorPointer(4, GL_UNSIGNED_BYTE, 0, s_rgbBuffer4ub);
@@ -3753,13 +3789,16 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 							Frustum frustum(camera.modelViewMat, camera.projectionMat);
 
 							// first time: we flag the cells visibility and count the number of visible points
-							m_lod->flagVisibility(frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes);
+							m_lod->flagVisibility(frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
 						}
 
 						unsigned remainingPointsAtThisLevel = 0;
 						toDisplay.startIndex                = 0;
 						toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
-						toDisplay.indexMap                  = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+						{
+							ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
+							toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+						}
 						if (toDisplay.count == 0)
 						{
 							// nothing to draw at this level
@@ -4346,7 +4385,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 						glLODChunkColorPointer<QOpenGLFunctions_2_1>(*m_rgbaColors, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 
-					DrawCloudPoints(glFunc, context.drawStats, count);
+					{
+						ccGLScopedNsTimer drawTimer(context.drawStats, &ccGLDrawStats::lodDrawNs);
+						DrawCloudPoints(glFunc, context.drawStats, count);
+					}
 
 					if (useProgram)
 					{

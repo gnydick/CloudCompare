@@ -21,6 +21,7 @@
 #include "qCC_db.h"
 
 // Qt
+#include <QElapsedTimer>
 #include <QString>
 
 // System
@@ -75,6 +76,38 @@ struct QCC_DB_LIB_API ccGLDrawStats
 	static void SetEnabled(bool enabled);
 	//! Whether the statistics are on
 	static bool IsEnabled();
+};
+
+//! Adds the time of its scope to a time field of a record (ns)
+/** Without a record (null) it reads no clock: the draw path pays nothing when the statistics are off.
+    Wrap the work only, never the test that decides whether the work runs.
+**/
+class ccGLScopedNsTimer
+{
+  public:
+	ccGLScopedNsTimer(ccGLDrawStats* stats, std::int64_t ccGLDrawStats::*field)
+	    : m_total(stats ? &(stats->*field) : nullptr)
+	{
+		if (m_total)
+		{
+			m_timer.start();
+		}
+	}
+
+	~ccGLScopedNsTimer()
+	{
+		if (m_total)
+		{
+			*m_total += m_timer.nsecsElapsed();
+		}
+	}
+
+	ccGLScopedNsTimer(const ccGLScopedNsTimer&)            = delete;
+	ccGLScopedNsTimer& operator=(const ccGLScopedNsTimer&) = delete;
+
+  private:
+	std::int64_t* m_total;
+	QElapsedTimer m_timer;
 };
 
 // A member declared outside CC_GL_DRAW_STATS_FIELDS would be missing from the log line: the size of the struct

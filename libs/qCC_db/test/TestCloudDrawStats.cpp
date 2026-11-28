@@ -5,6 +5,7 @@
 
 // Local
 #include "GLTestHarness.h"
+#include "StubDisplay.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -134,6 +135,84 @@ class TestCloudDrawStats : public QObject
 		QVERIFY(GLTestHarness::DrawnFraction(without) > 0.0);
 		QVERIFY(without == with);
 		QCOMPARE(stats.cloudDrawCalls, std::uint64_t(2));
+	}
+
+	//! The LOD pass timers (#65): set by an LOD pass, zero in a full draw
+	void lodPassTimersAreSet()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		StubDisplay  display;
+		ccPointCloud cloud("lodCloud");
+		BuildColoredCloud(cloud, 1200000); // above one LOD pass (1,048,576 points): level 1 has points left
+		cloud.setDisplay(&display);
+
+		CC_DRAW_CONTEXT& context  = h.context();
+		context.display           = &display;
+		context.minLODPointCount  = 1000;
+		context.drawingFlags     |= CC_LOD_ACTIVATED;
+		context.currentLODLevel   = 0;
+
+		// the draw starts the LOD build (as in the application); paint until the structure is ready
+		// (never initLOD here: a second call on a built structure starts the build again, #93)
+		QVERIFY2(QTest::qWaitFor([&]()
+		                         {
+			                         const QImage image = h.render(cloud);
+			                         return !image.isNull() && cloud.hasUsableLOD(); },
+		                         30000),
+		         "the LOD structure is not ready");
+
+		// level 0: the visibility is flagged and the first index map is built
+		ccGLDrawStats level0;
+		context.drawStats = &level0;
+		const QImage image0 = RenderWithViewRule(h, cloud);
+		context.drawStats = nullptr;
+		QVERIFY2(!image0.isNull(), "view rule or GL failed");
+		QVERIFY(GLTestHarness::DrawnFraction(image0) > 0.0);
+		QVERIFY2(level0.lodPasses >= 1, "the draw took no LOD pass");
+		QCOMPARE(level0.lodLevel, std::uint32_t(0));
+		QVERIFY(level0.lodResetNs > 0);
+		QVERIFY(level0.lodVisibilityNs > 0);
+		QVERIFY(level0.lodIndexMapNs > 0);
+		QVERIFY(level0.lodCopyNs > 0);
+		QVERIFY(level0.lodUploadNs > 0);
+		QVERIFY(level0.lodDrawNs > 0);
+
+		// level 1: the visibility flags of level 0 are kept, so no reset and no visibility test
+		context.currentLODLevel = 1;
+		ccGLDrawStats level1;
+		context.drawStats = &level1;
+		const QImage image1 = RenderWithViewRule(h, cloud);
+		context.drawStats = nullptr;
+		QVERIFY(!image1.isNull());
+		QVERIFY2(level1.lodPasses >= 1, "the draw took no LOD pass at level 1");
+		QCOMPARE(level1.lodResetNs, std::int64_t(0));
+		QCOMPARE(level1.lodVisibilityNs, std::int64_t(0));
+		QVERIFY(level1.lodIndexMapNs > 0);
+		QVERIFY(level1.lodCopyNs > 0);
+
+		// positive control: with LOD off the same cloud takes a full draw, and every LOD field is 0
+		context.currentLODLevel = 0;
+		context.drawingFlags   &= ~CC_LOD_ACTIVATED;
+		ccGLDrawStats full;
+		context.drawStats = &full;
+		const QImage imageFull = RenderWithViewRule(h, cloud);
+		context.drawStats = nullptr;
+		QVERIFY(!imageFull.isNull());
+		QVERIFY(full.cloudDrawCalls > 0);
+		QCOMPARE(full.lodPasses, std::uint64_t(0));
+		QCOMPARE(full.lodResetNs, std::int64_t(0));
+		QCOMPARE(full.lodVisibilityNs, std::int64_t(0));
+		QCOMPARE(full.lodIndexMapNs, std::int64_t(0));
+		QCOMPARE(full.lodCopyNs, std::int64_t(0));
+		QCOMPARE(full.lodUploadNs, std::int64_t(0));
+		QCOMPARE(full.lodDrawNs, std::int64_t(0));
+
+		context.display = nullptr;
+		cloud.setDisplay(nullptr);
 	}
 
 	void viewRuleCheckCanFail()
