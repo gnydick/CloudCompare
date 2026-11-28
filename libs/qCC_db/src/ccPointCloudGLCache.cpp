@@ -62,6 +62,7 @@ namespace
 	constexpr int UnknownKindCode  = 4;
 	constexpr int UnmapCode        = 5;
 	constexpr int BindCode         = 6;
+	constexpr int BoxTableCode     = 7;
 
 	const char* KindName(Kind kind)
 	{
@@ -250,23 +251,33 @@ void ccPointCloudGLCache::releaseBuffers()
 	m_boxes.clear();
 }
 
-void ccPointCloudGLCache::buildBoxes(std::size_t pointCount)
+void ccPointCloudGLCache::buildBoxes(const Sources& s)
 {
 	m_boxes.clear();
 	// a draw range cannot name every point of a cloud above the GL range: no table, so no culling
-	if (pointCount == 0 || !ccBlockBoxes::RangesFit(pointCount))
+	if (s.pointCount == 0 || !ccBlockBoxes::RangesFit(s.pointCount))
 	{
 		return;
 	}
 	try
 	{
-		ccBlockBoxes::Compute(m_cloud.getPoint(0), pointCount, ccChunk::SIZE, m_boxes, ccParallel::Mode::Parallel);
+		if (ccGLBufferTestHooks::failNextBoxTable)
+		{
+			ccGLBufferTestHooks::failNextBoxTable = false;
+			throw std::bad_alloc();
+		}
+		ccBlockBoxes::Compute(m_cloud.getPoint(0), s.pointCount, ccChunk::SIZE, m_boxes, ccParallel::Mode::Parallel);
 		++m_boxRebuilds;
 	}
 	catch (const std::bad_alloc&)
 	{
 		// 'Compute' leaves its output untouched on a failure; the table stays empty and the cloud draws all its blocks
 		m_boxes.clear();
+		if (m_failure.warningIsDue(BoxTableCode, Values{s.points, s.pointCount, 0, 0, 0, 0}))
+		{
+			ccLog::Warning(QString("[Cloud GPU cache] Cloud '%1' draws all its points with no view test: not enough memory for its block boxes (until its points change)")
+			                   .arg(m_cloud.getName()));
+		}
 	}
 }
 
@@ -422,7 +433,7 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 		if (kind == Kind::Position)
 		{
 			// the same frame as the build of the buffer, from the same points
-			buildBoxes(s.pointCount);
+			buildBoxes(s);
 		}
 
 		if (stats)

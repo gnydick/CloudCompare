@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <cassert>
 
+bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;

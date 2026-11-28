@@ -16,10 +16,15 @@
 
 #include "ccBlockBoxes.h"
 
+// Qt
+#include <QOpenGLFunctions_2_1>
+
 // System
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
+#include <new>
 
 namespace ccBlockBoxes
 {
@@ -135,5 +140,124 @@ namespace ccBlockBoxes
 				ranges.push_back({static_cast<GLint>(begin), static_cast<GLsizei>(end - begin)});
 			}
 		}
+	}
+
+	std::optional<double> LargestPointSize(const PointSizeState& state)
+	{
+		if (state.programPointSize)
+		{
+			return std::nullopt;
+		}
+		const bool defaultAttenuation = (state.attenuation[0] == 1.0f && state.attenuation[1] == 0.0f && state.attenuation[2] == 0.0f);
+		double     largest            = std::max(static_cast<double>(state.size), static_cast<double>(state.sizeMin));
+		if (!defaultAttenuation)
+		{
+			largest = std::max(largest, static_cast<double>(state.sizeMax));
+			if (!std::isfinite(static_cast<double>(state.sizeMax)))
+			{
+				return std::nullopt;
+			}
+		}
+		if (!std::isfinite(static_cast<double>(state.size)) || !std::isfinite(static_cast<double>(state.sizeMin)) || !std::isfinite(largest))
+		{
+			return std::nullopt;
+		}
+		return largest;
+	}
+
+	std::optional<ViewTest> ViewTest::Make(const double projection[16], const double modelView[16], const int viewport[4], const PointSizeState& points)
+	{
+		const std::optional<double> largest = LargestPointSize(points);
+		if (!largest || viewport[2] <= 0 || viewport[3] <= 0)
+		{
+			return std::nullopt;
+		}
+
+		ViewTest test;
+		// column-major product projection * modelView
+		for (int c = 0; c < 4; ++c)
+		{
+			for (int r = 0; r < 4; ++r)
+			{
+				double s = 0.0;
+				for (int k = 0; k < 4; ++k)
+				{
+					s += projection[k * 4 + r] * modelView[c * 4 + k];
+				}
+				test.m_mvp[c * 4 + r] = s;
+			}
+		}
+		// (largest / 2 + 1) pixels; one pixel is 2 / size in NDC
+		const double pixels = *largest / 2.0 + 1.0;
+		test.m_marginX      = pixels * 2.0 / viewport[2];
+		test.m_marginY      = pixels * 2.0 / viewport[3];
+		return test;
+	}
+
+	std::optional<ViewTest> ViewTest::FromGL(QOpenGLFunctions_2_1* gl)
+	{
+		GLint    viewport[4] = {0, 0, 0, 0};
+		GLdouble projection[16];
+		GLdouble modelView[16];
+		gl->glGetIntegerv(GL_VIEWPORT, viewport);
+		gl->glGetDoublev(GL_PROJECTION_MATRIX, projection);
+		gl->glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
+
+		PointSizeState points;
+		gl->glGetFloatv(GL_POINT_SIZE, &points.size);
+		gl->glGetFloatv(GL_POINT_SIZE_MIN, &points.sizeMin);
+		gl->glGetFloatv(GL_POINT_SIZE_MAX, &points.sizeMax);
+		gl->glGetFloatv(GL_POINT_DISTANCE_ATTENUATION, points.attenuation);
+		points.programPointSize = (gl->glIsEnabled(GL_VERTEX_PROGRAM_POINT_SIZE) == GL_TRUE);
+
+		const int view[4] = {viewport[0], viewport[1], viewport[2], viewport[3]};
+		return Make(projection, modelView, view, points);
+	}
+
+	Selection Selection::All(std::size_t blockCount)
+	{
+		Selection s;
+		s.m_blockCount = blockCount;
+		s.m_drawnCount = blockCount;
+		return s;
+	}
+
+	Selection Selection::InView(const std::vector<Box>& boxes, std::size_t blockCount, const ViewTest& test)
+	{
+		if (boxes.size() != blockCount)
+		{
+			return All(blockCount);
+		}
+		Selection s;
+		try
+		{
+			s.m_visible.resize(blockCount);
+		}
+		catch (const std::bad_alloc&)
+		{
+			return All(blockCount);
+		}
+		s.m_blockCount = blockCount;
+		for (std::size_t b = 0; b < blockCount; ++b)
+		{
+			const bool visible = test.mayBeVisible(boxes[b]);
+			s.m_visible[b]     = visible ? 1 : 0;
+			s.m_drawnCount += visible ? 1 : 0;
+		}
+		return s;
+	}
+
+	void Selection::ranges(std::size_t blockSize, std::size_t total, std::vector<Range>& out) const
+	{
+		if (m_visible.empty())
+		{
+			out.clear();
+			if (m_blockCount != 0 && total != 0 && RangesFit(total))
+			{
+				out.push_back({0, static_cast<GLsizei>(total)});
+			}
+			return;
+		}
+		MergeVisible(m_visible, blockSize, total, out);
 	}
 } // namespace ccBlockBoxes

@@ -987,6 +987,14 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Returns whether clouds draw from their whole-cloud GPU caches
 	static bool IsGLCacheEnabled();
 
+	//! Sets whether the cached full and decimated draws skip the blocks of ccChunk::SIZE points that are outside the view (default: true)
+	/** Read at each cached draw. Off: every block is drawn (as before #69). The LOD passes never skip blocks.
+	 **/
+	static void SetBlockCullingEnabled(bool state);
+
+	//! Returns whether the cached draws skip the blocks outside the view
+	static bool IsBlockCullingEnabled();
+
 	//! Draw path of a cloud
 	enum class DrawPath
 	{

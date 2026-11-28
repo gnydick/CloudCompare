@@ -57,6 +57,8 @@
 #include <algorithm>
 #include <cassert>
 #include <memory>
+#include <new>
+#include <optional>
 #include <queue>
 
 static const char s_deviationSFName[] = "Deviation";
@@ -2905,8 +2907,9 @@ static PointCoordinateType s_normalBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 
 static ColorCompType       s_rgbBuffer4ub[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 4];
 static float               s_visibilityBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS];
 
-// Every stream upload of the old draw path goes through StreamUpload, and every cloud draw call through DrawCloudPoints:
-// they are the only places that count into the draw statistics ('stats' null: nothing is counted).
+// Every stream upload of the old draw path goes through StreamUpload, and every cloud draw call through CountCloudDraw
+// (DrawCloudPoints and DrawCloudRanges call it): they are the only places that count into the draw statistics
+// ('stats' null: nothing is counted).
 static void StreamUpload(ccGLDrawStats* stats, QOpenGLBuffer& buffer, const void* data, int bytes)
 {
 	buffer.write(0, data, bytes);
@@ -2916,15 +2919,62 @@ static void StreamUpload(ccGLDrawStats* stats, QOpenGLBuffer& buffer, const void
 	}
 }
 
+static void CountCloudDraw(ccGLDrawStats* stats, std::uint64_t points)
+{
+	if (stats)
+	{
+		stats->cloudDrawCalls += 1;
+		stats->pointsSent += points;
+	}
+}
+
 template <class QOpenGLFunctions>
 static void DrawCloudPoints(QOpenGLFunctions* glFunc, ccGLDrawStats* stats, GLsizei count)
 {
 	glFunc->glDrawArrays(GL_POINTS, 0, count);
-	if (stats)
+	CountCloudDraw(stats, static_cast<std::uint64_t>(count));
+}
+
+//! The draw ranges of one glMultiDrawArrays, in the two arrays that it reads
+struct CloudDrawRanges
+{
+	std::vector<GLint>   firsts;
+	std::vector<GLsizei> counts;
+	std::uint64_t        points = 0;
+
+	//! The ranges of the drawn blocks of a selection, in block order
+	/** \return false on std::bad_alloc (then the ranges are empty) **/
+	bool build(const ccBlockBoxes::Selection& selection, size_t total)
 	{
-		stats->cloudDrawCalls += 1;
-		stats->pointsSent += static_cast<std::uint64_t>(count);
+		try
+		{
+			std::vector<ccBlockBoxes::Range> ranges;
+			selection.ranges(ccChunk::SIZE, total, ranges);
+			firsts.resize(ranges.size());
+			counts.resize(ranges.size());
+			for (size_t i = 0; i < ranges.size(); ++i)
+			{
+				firsts[i] = ranges[i].first;
+				counts[i] = ranges[i].count;
+				points += static_cast<std::uint64_t>(ranges[i].count);
+			}
+			return true;
+		}
+		catch (const std::bad_alloc&)
+		{
+			firsts.clear();
+			counts.clear();
+			points = 0;
+			return false;
+		}
 	}
+};
+
+//! One glMultiDrawArrays of the ranges (in their order)
+static void DrawCloudRanges(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, const CloudDrawRanges& ranges)
+{
+	glFunc->glMultiDrawArrays(GL_POINTS, ranges.firsts.data(), ranges.counts.data(), static_cast<GLsizei>(ranges.firsts.size()));
+	CountCloudDraw(stats, ranges.points);
 }
 
 //! The cache buffers that a display program reads (a mask of ccCloudBufferBit values)
@@ -2980,83 +3030,72 @@ static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
 	return {ccGLSL::ATTR_POS_ARRAY, 0, GL_FLOAT, GL_FALSE, 0};
 }
 
-//! Counts the blocks of a cached draw (blocksTotal) and those that the view test keeps (blocksDrawn). No block is skipped (#69).
-/** One source of the two counts for the full and the decimated draw.
-    A block is a range of ccChunk::SIZE points, as in the box table of the cache.
-    Without a table that matches the point count (no table: its build failed, or the cloud is too large), every block counts as kept.
-    The view test uses the matrices that GL holds now (they include the GL transformation of the entity),
-    and a margin of half the point size, in NDC (the point size in pixels over the viewport size).
-    \param pointSizeSetting the point size of the cloud, 0 for the one that GL holds
+//! The blocks that a cached draw sends (#69): those whose box the view test of the draw keeps
+/** One source for the draw and for its counts. A block is a range of ccChunk::SIZE points, as in the box table of the cache.
+    Every block is sent when culling is off (ccPointCloud::SetBlockCullingEnabled), when the table does not match the point count
+    (no table: its build failed, or the cloud is too large), and when no view test exists (ccBlockBoxes::ViewTest: no viewport,
+    or a largest point size that is not known).
+    The view test reads the matrices that GL holds now (they include the GL transformation of the entity, and the picking view
+    in picking mode), the viewport, and the point state of the draw.
 **/
-static void CountBlocksInView(QOpenGLFunctions_2_1* glFunc, const std::vector<ccBlockBoxes::Box>& boxes, size_t pointCount, unsigned pointSizeSetting, ccGLDrawStats& stats)
+static ccBlockBoxes::Selection SelectBlocks(QOpenGLFunctions_2_1* glFunc, const std::vector<ccBlockBoxes::Box>& boxes, size_t blockCount)
 {
-	const std::uint64_t total = (static_cast<std::uint64_t>(pointCount) + ccChunk::SIZE - 1) / ccChunk::SIZE;
-	stats.blocksTotal += total;
-
-	GLint viewport[4] = {0, 0, 0, 0};
-	glFunc->glGetIntegerv(GL_VIEWPORT, viewport);
-	if (boxes.size() != total || viewport[2] <= 0 || viewport[3] <= 0)
+	if (!ccPointCloud::IsBlockCullingEnabled())
 	{
-		stats.blocksDrawn += total;
-		return;
+		return ccBlockBoxes::Selection::All(blockCount);
 	}
-
-	GLdouble projection[16];
-	GLdouble modelView[16];
-	glFunc->glGetDoublev(GL_PROJECTION_MATRIX, projection);
-	glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
-	const ccGLMatrixd mvp = ccGLMatrixd(projection) * ccGLMatrixd(modelView);
-
-	GLfloat pointSize = static_cast<GLfloat>(pointSizeSetting);
-	if (pointSizeSetting == 0)
+	const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::FromGL(glFunc);
+	if (!test)
 	{
-		glFunc->glGetFloatv(GL_POINT_SIZE, &pointSize);
+		return ccBlockBoxes::Selection::All(blockCount);
 	}
-	// half the point size in pixels is pointSize / 2; one pixel is 2 / size in NDC
-	const double marginX = static_cast<double>(pointSize) / viewport[2];
-	const double marginY = static_cast<double>(pointSize) / viewport[3];
-
-	for (const ccBlockBoxes::Box& box : boxes)
-	{
-		if (ccBlockBoxes::MayBeVisible(box, mvp.data(), marginX, marginY))
-		{
-			++stats.blocksDrawn;
-		}
-	}
+	return ccBlockBoxes::Selection::InView(boxes, blockCount, *test);
 }
 
 //! Draws a cloud from its whole-cloud GPU cache (the cached path). The program is bound by the caller.
-/** decimStep <= 1 (full draw): one pointer per attribute (stride 0) and one glDrawArrays of every point.
-    decimStep > 1 (decimated draw): per block of ccChunk::SIZE points, the pointers start at the block
+/** Only the blocks of SelectBlocks are sent, in cloud order.
+    decimStep <= 1 (full draw): one pointer per attribute (stride 0); one glDrawArrays of every point when every block is sent,
+    else one glMultiDrawArrays of the merged ranges of the sent blocks.
+    decimStep > 1 (decimated draw): per sent block of ccChunk::SIZE points, the pointers start at the block
     with a stride of decimStep entries, and one glDrawArrays of floor(blockSize / decimStep) points:
     the points of the old path, in its order.
+    No block sent: no draw call.
     On return: the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings are 0 and the arrays of 'kinds' are disabled.
-    It also counts the blocks (CountBlocksInView) when 'stats' is set: it draws every block still.
+    With 'stats': blocksTotal and blocksDrawn count the blocks of the draw and those sent.
     \param kinds the buffers that the program reads (each one 'Ready' in the cache)
-    \param pointSizeSetting the point size of the cloud, 0 for the one that GL holds
 **/
-static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, unsigned pointSizeSetting, ccGLDrawStats* stats)
+static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, ccGLDrawStats* stats)
 {
 	const ccGLBindingReset bindingReset(glFunc);
 	if (pointCount == 0)
 	{
 		return;
 	}
-	if (stats)
-	{
-		CountBlocksInView(glFunc, cache.blockBoxes(), pointCount, pointSizeSetting, *stats);
-	}
 
 	const unsigned step       = std::max(decimStep, 1u);
-	const size_t   blockSize  = (step > 1 ? ccChunk::SIZE : static_cast<size_t>(pointCount));
-	const size_t   blockCount = (pointCount + blockSize - 1) / blockSize;
-	bool           bound      = true;
+	const size_t   blockCount = (static_cast<size_t>(pointCount) + ccChunk::SIZE - 1) / ccChunk::SIZE;
+	ccBlockBoxes::Selection selection = SelectBlocks(glFunc, cache.blockBoxes(), blockCount);
 
-	for (size_t b = 0; b < blockCount && bound; ++b)
+	// full draw of part of the blocks: the ranges of one multi-draw (no memory for them: every block, in one draw)
+	CloudDrawRanges ranges;
+	if (step == 1 && !selection.drawsAll() && !ranges.build(selection, pointCount))
 	{
-		const size_t start = b * blockSize;
-		const size_t size  = std::min(blockSize, static_cast<size_t>(pointCount) - start);
+		selection = ccBlockBoxes::Selection::All(blockCount);
+	}
 
+	if (stats)
+	{
+		stats->blocksTotal += blockCount;
+		stats->blocksDrawn += selection.drawnCount();
+	}
+	if (selection.drawnCount() == 0)
+	{
+		return;
+	}
+
+	// the attribute pointers of every kind, from the entry 'start'
+	auto bindAt = [&](size_t start)
+	{
 		for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
 		{
 			const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
@@ -3067,8 +3106,7 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 			// 'prepare' returned Ready for these kinds: each buffer exists (a failed bind warns once and draws nothing)
 			if (!cache.bindForDraw(kind))
 			{
-				bound = false;
-				break;
+				return false;
 			}
 			const CachedAttribute a = CachedAttributeOf(kind);
 			glFunc->glEnableVertexAttribArray(a.index);
@@ -3079,9 +3117,37 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 			                              step > 1 ? static_cast<GLsizei>(step) * a.entryBytes : 0,
 			                              reinterpret_cast<const void*>(start * static_cast<size_t>(a.entryBytes)));
 		}
+		return true;
+	};
 
-		if (bound)
+	if (step == 1)
+	{
+		if (bindAt(0))
 		{
+			if (selection.drawsAll())
+			{
+				DrawCloudPoints(glFunc, stats, static_cast<GLsizei>(pointCount));
+			}
+			else
+			{
+				DrawCloudRanges(glFunc, stats, ranges);
+			}
+		}
+	}
+	else
+	{
+		for (size_t b = 0; b < blockCount; ++b)
+		{
+			if (!selection.isDrawn(b))
+			{
+				continue;
+			}
+			const size_t start = b * ccChunk::SIZE;
+			const size_t size  = std::min(static_cast<size_t>(ccChunk::SIZE), static_cast<size_t>(pointCount) - start);
+			if (!bindAt(start))
+			{
+				break;
+			}
 			DrawCloudPoints(glFunc, stats, static_cast<GLsizei>(size / step)); // equivalent to floor
 		}
 	}
@@ -4390,7 +4456,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
 			{
-				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, m_pointSize, context.drawStats);
+				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, context.drawStats);
 			}
 			else if (toDisplay.indexMap) // LoD display
 			{
@@ -6597,6 +6663,19 @@ void ccPointCloud::SetGLCacheEnabled(bool state)
 bool ccPointCloud::IsGLCacheEnabled()
 {
 	return s_cloudGLCacheEnabled;
+}
+
+// Whether the cached draws skip the blocks outside the view
+static bool s_cloudBlockCullingEnabled = true;
+
+void ccPointCloud::SetBlockCullingEnabled(bool state)
+{
+	s_cloudBlockCullingEnabled = state;
+}
+
+bool ccPointCloud::IsBlockCullingEnabled()
+{
+	return s_cloudBlockCullingEnabled;
 }
 
 ccPointCloudGLCache& ccPointCloud::glCache()

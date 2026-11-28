@@ -73,7 +73,7 @@ enum class ccCloudCachePrepare
 
     The cache also holds the box table of the position buffer: one box per block of ccChunk::SIZE points.
     The table is built by the 'prepare' that builds the Position buffer, so it has the points stamp of that buffer.
-    It is cleared with the buffers. It is empty when its build failed (std::bad_alloc) or when the cloud has more
+    It is cleared with the buffers. It is empty when its build failed (std::bad_alloc: one warning per points stamp) or when the cloud has more
     points than a draw range can name (ccBlockBoxes::RangesFit): an empty table means "no culling, draw all".
 
     The cloud must outlive the cache object (the cloud owns it: ccPointCloud::glCache).
@@ -152,7 +152,8 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! The slot of a kind (nullptr for a kind out of range)
 	const ccGLBufferSlot* slotOf(ccCloudBufferKind kind) const;
 	//! Builds the box table of the points that the Position buffer was just built from (an empty table on a failure)
-	void buildBoxes(std::size_t pointCount);
+	/** A std::bad_alloc gives one warning per points stamp (the cloud draws every block until its points change). **/
+	void buildBoxes(const Sources& sources);
 
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;

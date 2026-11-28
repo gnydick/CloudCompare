@@ -21,6 +21,7 @@
 #include <ccGLBufferSlot.h>
 #include <ccGenericMesh.h>
 #include <ccHObject.h>
+#include <ccLog.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccSubMesh.h>
@@ -129,6 +130,34 @@ namespace CachedDrawTestHelpers
 			++ctx.minLODPointCount;
 		}
 	}
+
+	//! Counts the warnings whose text starts with a given prefix, while it lives (it is the ccLog instance then)
+	class WarningCounter : public ccLog
+	{
+	  public:
+		explicit WarningCounter(const QString& prefix)
+		    : m_prefix(prefix)
+		{
+			ccLog::RegisterInstance(this);
+		}
+		~WarningCounter() override
+		{
+			ccLog::RegisterInstance(nullptr);
+		}
+
+		void logMessage(const Message& message) override
+		{
+			if ((message.level & 7) == LOG_WARNING && message.text.startsWith(m_prefix))
+			{
+				++count;
+			}
+		}
+
+		int count = 0;
+
+	  private:
+		QString m_prefix;
+	};
 
 	//! Gives the sub-mesh the display state that 'applyMode' gave to its parent
 	/** The clip planes and the GL transformation of the parent are not copied.

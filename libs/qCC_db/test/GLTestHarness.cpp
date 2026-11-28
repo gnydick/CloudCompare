@@ -364,20 +364,14 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 	else if (box.isValid())
 	{
 		// orthographic view on the box, with a margin of 5% on each side
-		const CCVector3 minCorner = box.minCorner();
-		const CCVector3 maxCorner = box.maxCorner();
-		const double    marginX   = std::max(0.05 * (static_cast<double>(maxCorner.x) - minCorner.x), 1.0e-3);
-		const double    marginY   = std::max(0.05 * (static_cast<double>(maxCorner.y) - minCorner.y), 1.0e-3);
-		const double    marginZ   = std::max(0.05 * (static_cast<double>(maxCorner.z) - minCorner.z), 1.0e-3);
+		const OrthoViewVolume view = OrthoFitVolume(box);
 		m_gl->glMatrixMode(GL_PROJECTION);
-		m_gl->glOrtho(minCorner.x - marginX, maxCorner.x + marginX,
-		              minCorner.y - marginY, maxCorner.y + marginY,
-		              -(maxCorner.z + marginZ), -(minCorner.z - marginZ));
+		m_gl->glOrtho(view.minCorner.x, view.maxCorner.x,
+		              view.minCorner.y, view.maxCorner.y,
+		              -view.maxCorner.z, -view.minCorner.z);
 		m_gl->glMatrixMode(GL_MODELVIEW);
 
-		m_lastView.minCorner = CCVector3d(minCorner.x - marginX, minCorner.y - marginY, minCorner.z - marginZ);
-		m_lastView.maxCorner = CCVector3d(maxCorner.x + marginX, maxCorner.y + marginY, maxCorner.z + marginZ);
-		m_lastView.valid     = true;
+		m_lastView = view;
 
 		entity.draw(m_drawContext);
 	}

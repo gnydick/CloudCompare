@@ -27,6 +27,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <random>
 
 namespace
@@ -352,6 +353,138 @@ class TestBlockBoxes : public QObject
 		ccBlockBoxes::MergeVisible(visible, fits, fits, ranges);
 		QCOMPARE(ranges.size(), std::size_t(1));
 		QCOMPARE(ranges[0].count, std::numeric_limits<GLsizei>::max());
+	}
+
+	void largestPointSize_data()
+	{
+		QTest::addColumn<float>("size");
+		QTest::addColumn<float>("sizeMin");
+		QTest::addColumn<float>("sizeMax");
+		QTest::addColumn<float>("attenuationA");
+		QTest::addColumn<bool>("programPointSize");
+		QTest::addColumn<bool>("known");
+		QTest::addColumn<double>("largest");
+		QTest::newRow("size 10") << 10.0f << 0.0f << 63.0f << 1.0f << false << true << 10.0;
+		QTest::newRow("size below the min") << 1.0f << 4.0f << 63.0f << 1.0f << false << true << 4.0;
+		QTest::newRow("attenuation: the max") << 1.0f << 0.0f << 63.0f << 0.01f << false << true << 63.0;
+		QTest::newRow("attenuation, size above the max") << 80.0f << 0.0f << 63.0f << 0.01f << false << true << 80.0;
+		QTest::newRow("program point size: unknown") << 1.0f << 0.0f << 63.0f << 1.0f << true << false << 0.0;
+		QTest::newRow("size not finite: unknown") << std::numeric_limits<float>::infinity() << 0.0f << 63.0f << 1.0f << false << false << 0.0;
+		QTest::newRow("max not finite with attenuation: unknown") << 1.0f << 0.0f << std::numeric_limits<float>::quiet_NaN() << 0.5f << false << false << 0.0;
+	}
+
+	void largestPointSize()
+	{
+		QFETCH(float, size);
+		QFETCH(float, sizeMin);
+		QFETCH(float, sizeMax);
+		QFETCH(float, attenuationA);
+		QFETCH(bool, programPointSize);
+		QFETCH(bool, known);
+		QFETCH(double, largest);
+
+		ccBlockBoxes::PointSizeState state;
+		state.size             = size;
+		state.sizeMin          = sizeMin;
+		state.sizeMax          = sizeMax;
+		state.attenuation[0]   = attenuationA;
+		state.programPointSize = programPointSize;
+		const std::optional<double> got = ccBlockBoxes::LargestPointSize(state);
+		QCOMPARE(got.has_value(), known);
+		if (known)
+		{
+			QCOMPARE(*got, largest);
+		}
+	}
+
+	void viewTestMarginHoldsTheLargestPoint()
+	{
+		double identity[16];
+		Translate(0, 0, 0, identity);
+		const int                    viewport[4] = {0, 0, 200, 100};
+		ccBlockBoxes::PointSizeState state;
+		state.size = 10.0f;
+
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::Make(identity, identity, viewport, state);
+		QVERIFY(test);
+		// half the size plus one pixel (rounding of the width and of the centre), in NDC: (10 / 2 + 1) * 2 / 200
+		QCOMPARE(test->marginX(), 6.0 * 2.0 / 200.0);
+		QCOMPARE(test->marginY(), 6.0 * 2.0 / 100.0);
+
+		// a point 5.9 pixels beyond the right edge is kept, one 6.1 pixels beyond is not
+		const float in  = static_cast<float>(1.0 + 5.9 * 2.0 / 200.0);
+		const float out = static_cast<float>(1.0 + 6.1 * 2.0 / 200.0);
+		QVERIFY(test->mayBeVisible(ccBlockBoxes::Box{{in, 0, 0}, {in, 0, 0}}));
+		QVERIFY(!test->mayBeVisible(ccBlockBoxes::Box{{out, 0, 0}, {out, 0, 0}}));
+	}
+
+	void viewTestUsesProjectionTimesModelView()
+	{
+		double projection[16];
+		double modelView[16];
+		Ortho(-1, 1, -1, 1, -1, 1, projection);
+		Translate(100, 0, 0, modelView);
+		const int                    viewport[4] = {0, 0, 256, 256};
+		const ccBlockBoxes::PointSizeState state;
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::Make(projection, modelView, viewport, state);
+		QVERIFY(test);
+		QVERIFY(test->mayBeVisible(ccBlockBoxes::Box{{-100, 0, 0}, {-100, 0, 0}}));
+		QVERIFY(!test->mayBeVisible(ccBlockBoxes::Box{{0, 0, 0}, {0, 0, 0}}));
+	}
+
+	void viewTestNeedsAViewportAndAKnownSize()
+	{
+		double identity[16];
+		Translate(0, 0, 0, identity);
+		ccBlockBoxes::PointSizeState state;
+		const int                    empty[4] = {0, 0, 0, 256};
+		QVERIFY(!ccBlockBoxes::ViewTest::Make(identity, identity, empty, state));
+		const int viewport[4] = {0, 0, 256, 256};
+		QVERIFY(ccBlockBoxes::ViewTest::Make(identity, identity, viewport, state)); // positive control
+		state.programPointSize = true;
+		QVERIFY(!ccBlockBoxes::ViewTest::Make(identity, identity, viewport, state));
+	}
+
+	void selectionKeepsTheBlocksInView()
+	{
+		double identity[16];
+		Translate(0, 0, 0, identity);
+		const int                    viewport[4] = {0, 0, 256, 256};
+		const ccBlockBoxes::PointSizeState state;
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::Make(identity, identity, viewport, state);
+		QVERIFY(test);
+
+		const std::vector<ccBlockBoxes::Box> boxes = {
+		    {{0, 0, 0}, {0, 0, 0}}, // in
+		    {{5, 0, 0}, {5, 0, 0}}, // out
+		    {{0.5f, 0, 0}, {0.5f, 0, 0}}, // in
+		};
+		const ccBlockBoxes::Selection s = ccBlockBoxes::Selection::InView(boxes, 3, *test);
+		QCOMPARE(s.blockCount(), std::size_t(3));
+		QCOMPARE(s.drawnCount(), std::size_t(2));
+		QVERIFY(!s.drawsAll());
+		QVERIFY(s.isDrawn(0));
+		QVERIFY(!s.isDrawn(1));
+		QVERIFY(s.isDrawn(2));
+
+		std::vector<ccBlockBoxes::Range> ranges;
+		s.ranges(100, 250, ranges);
+		QCOMPARE(ranges.size(), std::size_t(2));
+		QCOMPARE(ranges[1].first, GLint(200));
+		QCOMPARE(ranges[1].count, GLsizei(50));
+
+		// a table that does not hold one box per block: every block
+		const ccBlockBoxes::Selection mismatch = ccBlockBoxes::Selection::InView(boxes, 4, *test);
+		QVERIFY(mismatch.drawsAll());
+		QCOMPARE(mismatch.drawnCount(), std::size_t(4));
+
+		const ccBlockBoxes::Selection all = ccBlockBoxes::Selection::All(5);
+		QVERIFY(all.drawsAll());
+		QCOMPARE(all.drawnCount(), std::size_t(5));
+		QVERIFY(all.isDrawn(4));
+		all.ranges(100, 450, ranges);
+		QCOMPARE(ranges.size(), std::size_t(1));
+		QCOMPARE(ranges[0].count, GLsizei(450));
 	}
 };
 

@@ -35,29 +35,22 @@
 #include <algorithm>
 #include <cmath>
 
-//! Checks the view rule on a 3D view. Empty string: the rule holds; else the reason.
-/** 1. The pivot is the centre of the bounding box of the displayed objects.
-    2. The 8 corners of that box project inside the viewport, between the near and the far planes.
-    'Window' is a 3D view (ccGLWindowInterface): a template, because qCC_db does not know the window library.
+//! Checks the view rule on a camera (matrices and viewport) and its pivot. Empty string: the rule holds; else the reason.
+/** The body of CheckViewHoldsObjects, for a view that has no window (a test that builds its own matrices).
     'outOfView' (optional) is true when only condition 2 fails.
 **/
-template <class Window>
-QString CheckViewHoldsObjects(Window& win, bool* outOfView = nullptr)
+inline QString CheckCameraHoldsBox(const ccGLCameraParameters& camera, const CCVector3d& pivot, const ccBBox& box, bool* outOfView = nullptr)
 {
 	if (outOfView)
 	{
 		*outOfView = false;
 	}
-
-	ccBBox box;
-	win.getVisibleObjectsBB(box);
 	if (!box.isValid())
 	{
 		return QStringLiteral("no displayed object");
 	}
 
 	const CCVector3d center    = box.getCenter();
-	const CCVector3d pivot     = win.getViewportParameters().getPivotPoint();
 	const double     tolerance = 1.0e-6 * std::max(1.0, static_cast<double>(box.getDiagNorm()));
 	if ((pivot - center).norm() > tolerance)
 	{
@@ -70,8 +63,6 @@ QString CheckViewHoldsObjects(Window& win, bool* outOfView = nullptr)
 		    .arg(center.z);
 	}
 
-	ccGLCameraParameters camera;
-	win.getGLCameraParameters(camera);
 	const CCVector3 corners[2] = {box.minCorner(), box.maxCorner()};
 	for (int i = 0; i < 8; ++i)
 	{
@@ -101,6 +92,22 @@ QString CheckViewHoldsObjects(Window& win, bool* outOfView = nullptr)
 		}
 	}
 	return {};
+}
+
+//! Checks the view rule on a 3D view. Empty string: the rule holds; else the reason.
+/** 1. The pivot is the centre of the bounding box of the displayed objects.
+    2. The 8 corners of that box project inside the viewport, between the near and the far planes.
+    'Window' is a 3D view (ccGLWindowInterface): a template, because qCC_db does not know the window library.
+    'outOfView' (optional) is true when only condition 2 fails.
+**/
+template <class Window>
+QString CheckViewHoldsObjects(Window& win, bool* outOfView = nullptr)
+{
+	ccBBox box;
+	win.getVisibleObjectsBB(box);
+	ccGLCameraParameters camera;
+	win.getGLCameraParameters(camera);
+	return CheckCameraHoldsBox(camera, win.getViewportParameters().getPivotPoint(), box, outOfView);
 }
 
 //! Applies the view rule: pivot at the box centre of the displayed objects, zoom out until they are all in view
@@ -157,6 +164,85 @@ inline OrthoViewVolume ZoomedTowardPivot(const OrthoViewVolume& view, double fac
 	zoomed.maxCorner.x = center.x + half.x * factor;
 	zoomed.minCorner.y = center.y - half.y * factor;
 	zoomed.maxCorner.y = center.y + half.y * factor;
+	return zoomed;
+}
+
+//! The fit view of a box: the box with a margin of 5 % of its extent on each side (at least 1e-3), looking down -Z
+/** The one source of the fit view: GLTestHarness::render uses it, and a test that fits a box the harness does not see
+    (the box of an entity with a GL transformation) uses it too.
+**/
+inline OrthoViewVolume OrthoFitVolume(const ccBBox& box)
+{
+	OrthoViewVolume view;
+	if (!box.isValid())
+	{
+		return view;
+	}
+	const CCVector3 minCorner = box.minCorner();
+	const CCVector3 maxCorner = box.maxCorner();
+	const double    marginX   = std::max(0.05 * (static_cast<double>(maxCorner.x) - minCorner.x), 1.0e-3);
+	const double    marginY   = std::max(0.05 * (static_cast<double>(maxCorner.y) - minCorner.y), 1.0e-3);
+	const double    marginZ   = std::max(0.05 * (static_cast<double>(maxCorner.z) - minCorner.z), 1.0e-3);
+	view.minCorner            = CCVector3d(minCorner.x - marginX, minCorner.y - marginY, minCorner.z - marginZ);
+	view.maxCorner            = CCVector3d(maxCorner.x + marginX, maxCorner.y + marginY, maxCorner.z + marginZ);
+	view.valid                = true;
+	return view;
+}
+
+//! A perspective view: the camera on the +Z side of the pivot, looking down -Z at it, with a square field of view
+struct PerspectiveView
+{
+	CCVector3d pivot{0, 0, 0};
+	double     distance = 1.0; //!< from the camera to the pivot
+	double     tanHalf  = 1.0; //!< tangent of half the field of view
+	double     zNear    = 0.1;
+	double     zFar     = 10.0;
+
+	ccGLMatrixd projection() const
+	{
+		return ccGL::Frustum(-zNear * tanHalf, zNear * tanHalf, -zNear * tanHalf, zNear * tanHalf, zNear, zFar);
+	}
+
+	ccGLMatrixd modelView() const
+	{
+		ccGLMatrixd m;
+		m.setTranslation(CCVector3d(-pivot.x, -pivot.y, -pivot.z - distance));
+		return m;
+	}
+
+	//! The camera of this view, for CheckCameraHoldsBox
+	ccGLCameraParameters camera(int viewportSize) const
+	{
+		ccGLCameraParameters c;
+		c.projectionMat = projection();
+		c.modelViewMat  = modelView();
+		c.viewport[2]   = viewportSize;
+		c.viewport[3]   = viewportSize;
+		c.perspective   = true;
+		return c;
+	}
+};
+
+//! The perspective fit view of a box: pivot at the box centre, the camera 3 box diagonals away, the field of view holds the box with 10 % to spare
+inline PerspectiveView PerspectiveFitView(const ccBBox& box)
+{
+	PerspectiveView  view;
+	const CCVector3d half(box.getDiagVec().x / 2.0, box.getDiagVec().y / 2.0, box.getDiagVec().z / 2.0);
+	const double     diag = std::max(static_cast<double>(box.getDiagNorm()), 1.0e-3);
+	view.pivot            = box.getCenter();
+	view.distance         = 3.0 * diag;
+	const double front    = view.distance - half.z; // distance from the camera to the nearest face
+	view.tanHalf          = 1.1 * std::max(half.x, half.y) / front;
+	view.zNear            = 0.5 * front;
+	view.zFar             = view.distance + half.z + diag;
+	return view;
+}
+
+//! The perspective view zoomed in toward the pivot: the camera and the pivot are kept, the field of view is scaled by 'factor' (0 < factor <= 1)
+inline PerspectiveView ZoomedTowardPivot(const PerspectiveView& view, double factor)
+{
+	PerspectiveView zoomed = view;
+	zoomed.tanHalf         = view.tanHalf * factor;
 	return zoomed;
 }
 

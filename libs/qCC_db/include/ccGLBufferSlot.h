@@ -159,9 +159,11 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	unsigned                   m_rebuildCount;
 };
 
-//! Failure injection for the tests of ccGLBufferSlot (GL thread only)
+//! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)
 struct QCC_DB_LIB_API ccGLBufferTestHooks
 {
+	//! The next build of the box table of a cloud cache fails as with std::bad_alloc, then the flag resets
+	static bool failNextBoxTable;
 	//! The next upload() or rebuild() returns AllocationFailed, then the flag resets
 	static bool failNextAllocation;
 	//! The next rebuild() returns UnmapFailed, then the flag resets

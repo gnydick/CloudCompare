@@ -108,6 +108,7 @@ int main(int argc, char** argv)
 	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line ("[DrawStats]") in the console
 	//   CC_ASYNC_AUTOPICK=0         auto-pick of the pivot reads the depth synchronously (as before #73)
 	//   CC_CLOUD_GL_CACHE=0         point clouds draw without their whole-cloud GPU cache (as before #67)
+	//   CC_CLOUD_CULLING=0          cached cloud draws send every block, also those outside the view (as before #69)
 	if (qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS") == QLatin1String("1"))
 	{
 		ccGLDrawStats::SetEnabled(true);
@@ -119,6 +120,10 @@ int main(int argc, char** argv)
 	if (qEnvironmentVariable("CC_CLOUD_GL_CACHE") == QLatin1String("0"))
 	{
 		ccPointCloud::SetGLCacheEnabled(false);
+	}
+	if (qEnvironmentVariable("CC_CLOUD_CULLING") == QLatin1String("0"))
+	{
+		ccPointCloud::SetBlockCullingEnabled(false);
 	}
 
 	// Convert the input arguments to QString before the application is initialized
