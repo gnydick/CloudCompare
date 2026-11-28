@@ -3816,6 +3816,40 @@ struct MovingLevel0
 	Frustum       frustum;  //!< camera frustum of the frame
 };
 
+//! Index map of the decimated pass of a cloud that is not resident on the GPU (#71): every d-th point of 'count'
+/** d = ccGLDecimStepExact(count, ccGLNotResidentCloudPointCount): at most ccGLNotResidentCloudPointCount indexes.
+    The CPU copies the indexed points into the stream buffers, one LOD-size pass at a time, as an LOD pass does.
+    One map for the process (GUI thread), kept for the next frame of the same point count.
+    \return nullptr when the map cannot be allocated (the frame then draws nothing)
+**/
+static LODIndexSet* NotResidentIndexMap(unsigned count)
+{
+	static LODIndexSet s_map;
+	static unsigned    s_count = 0;
+
+	const unsigned    step    = ccGLDecimStepExact(count, ccGLNotResidentCloudPointCount);
+	const std::size_t indexes = (static_cast<std::size_t>(count) + step - 1) / step;
+	if (s_count != count || s_map.size() != indexes)
+	{
+		try
+		{
+			s_map.resize(indexes);
+		}
+		catch (const std::bad_alloc&)
+		{
+			s_map.clear();
+			s_count = 0;
+			return nullptr;
+		}
+		for (std::size_t i = 0; i < indexes; ++i)
+		{
+			s_map[i] = static_cast<unsigned>(i * step);
+		}
+		s_count = count;
+	}
+	return &s_map;
+}
+
 void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
 	if (m_points.empty())
@@ -3887,10 +3921,27 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 	// L.O.D. display
 	DisplayDesc toDisplay(0, size());
 
+	// the camera frustum of this draw, from the matrices that GL holds (level 0 of an LOD pass flags the visible cells with it)
+	auto currentFrustum = [&]()
+	{
+		// get the current viewport and OpenGL matrices
+		ccGLCameraParameters camera;
+		context.display->getGLCameraParameters(camera);
+		// replace the viewport and matrices by the real ones
+		glFunc->glGetIntegerv(GL_VIEWPORT, camera.viewport);
+		glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
+		glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
+		return Frustum(camera.modelViewMat, camera.projectionMat);
+	};
+
+	// whether an LOD pass ran in this draw (it may give no point: then the index map is null)
+	bool lodPassDone = false;
+
 	// today's LOD pass (a ready LOD structure): with 'level0Frustum' (level 0), the visibility of the cells first;
 	// then the index map of the current level, and whether the cycle goes on
 	auto lodPass = [&](unsigned char maxLevel, const Frustum* level0Frustum)
 	{
+		lodPassDone = true;
 		if (level0Frustum)
 		{
 			// first time: we flag the cells visibility and count the number of visible points
@@ -3963,15 +4014,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					{
 						if (context.currentLODLevel == 0)
 						{
-							// get the current viewport and OpenGL matrices
-							ccGLCameraParameters camera;
-							context.display->getGLCameraParameters(camera);
-							// replace the viewport and matrices by the real ones
-							glFunc->glGetIntegerv(GL_VIEWPORT, camera.viewport);
-							glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
-							glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
 							// camera frustum
-							const Frustum frustum(camera.modelViewMat, camera.projectionMat);
+							const Frustum frustum = currentFrustum();
 
 							if (context.cameraMoving)
 							{
@@ -4181,6 +4225,12 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
 		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
 		const unsigned cachedKinds = CachedKindsOf(attributes);
+		// the budget generation (#71) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
+		// after a fall of the limit, a cloud that the budget refuses releases its buffers here
+		if (m_glCache)
+		{
+			m_glCache->keepWithinBudget();
+		}
 		const bool     candidate   = IsGLCacheEnabled()
 		                       && context.useVBOs
 		                       && useProgram
@@ -4219,9 +4269,63 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			// buffers, and the next moving frame draws from them with no build.
 			m_glCache->releaseBuffers();
 		}
+
+		// a cloud above the LOD minimum that is not resident (#71): a refused reserve or a GL allocation failure of its cache
+		// (the failed mark), or VBOs that failed. It never streams all its points in one frame, except for entity picking.
+		const bool notResident = !cachedDraw
+		                         && size() > context.minLODPointCount
+		                         && ((candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
+		bool       notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
+		if (notResident)
+		{
+			// no whole-cloud GPU memory outside the budget: no VBOs of the cloud (a FAILED state holds none, and stays)
+			if (m_vboManager.state == vboSet::INITIALIZED)
+			{
+				releaseVBOs();
+			}
+			if (!entityPickingMode && !lodPassDone)
+			{
+				const bool lodReady = m_useLODRendering
+				                      && hasUsableLOD()
+				                      && !m_lod->isBroken()
+				                      && !m_lod->isUnderConstruction()
+				                      && m_lod->maxLevel() != 0;
+				if (lodReady && context.stereoPassIndex == 0)
+				{
+					// every frame is an LOD pass, also with the camera still, with "decimate cloud on move" off
+					// and in the frame-rate test
+					if (context.currentLODLevel == 0)
+					{
+						const Frustum frustum = currentFrustum();
+						lodPass(m_lod->maxLevel(), &frustum);
+					}
+					else
+					{
+						lodPass(m_lod->maxLevel(), nullptr);
+					}
+				}
+				else
+				{
+					// no LOD structure ready: one pass of every d-th point, copied and uploaded alone
+					toDisplay.startIndex  = 0;
+					toDisplay.indexMap    = NotResidentIndexMap(size());
+					toDisplay.count       = toDisplay.indexMap ? static_cast<unsigned>(toDisplay.indexMap->size()) : 0;
+					toDisplay.endIndex    = toDisplay.count;
+					notResidentDecimation = (toDisplay.indexMap != nullptr);
+				}
+			}
+			// an index map draws each of its points once
+			toDisplay.decimStep = 1;
+		}
+		// a not-resident cloud with no index map (an LOD pass with no visible point, or no memory for the map) draws nothing,
+		// except for entity picking (one full pass through the stream buffers)
+		if (notResident && !entityPickingMode && !toDisplay.indexMap)
+		{
+			displayDone = true;
+		}
 		m_lastDrawPath = cachedDraw ? DrawPath::Cached : DrawPath::Old;
 
-		if (!useProgram) // no program available
+		if (!useProgram && !displayDone) // no program available
 		{
 			if (glParams.showNorms)
 			{
@@ -4462,7 +4566,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (!displayDone)
 		{
 			bool useVBOs = false;
-			if (!cachedDraw && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
+			if (!cachedDraw && !notResident && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
 			{
 				useVBOs = updateVBOs(context,
 				                     glParams,
@@ -4521,9 +4625,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			{
 				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, context.drawStats);
 			}
-			else if (toDisplay.indexMap) // LoD display
+			else if (toDisplay.indexMap) // LoD display (or the decimated pass of a not-resident cloud, through the same copies)
 			{
-				if (context.drawStats)
+				if (context.drawStats && !notResidentDecimation)
 				{
 					++context.drawStats->lodPasses;
 					context.drawStats->lodLevel = context.currentLODLevel;

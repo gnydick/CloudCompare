@@ -37,3 +37,9 @@ inline unsigned ccGLDecimStepExact(unsigned count, unsigned maxPoints)
     takes 6.8 ms, under the 10 ms goal. 400M is the largest round count at or below that measured draw.
 **/
 constexpr unsigned ccGLDefaultMovingCloudPointCount = 400000000;
+
+//! Most points of the decimated pass of a cloud that is not resident on the GPU (#71): 4 LOD passes of 1,048,576 points
+/** Such a cloud draws every d-th point, d = ccGLDecimStepExact(size, ccGLNotResidentCloudPointCount),
+    copied by the CPU and uploaded alone through the stream buffers.
+**/
+constexpr unsigned ccGLNotResidentCloudPointCount = 4u * 1048576u;

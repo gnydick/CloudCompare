@@ -18,6 +18,7 @@
 // it needs about 10 GiB of RAM and 4.3 GiB of video memory, and a few seconds to fill the cloud.
 
 // qCC_db
+#include <ccGLMemoryBudget.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
@@ -34,6 +35,7 @@
 
 // System
 #include <cstdint>
+#include <limits>
 #include <memory>
 
 namespace
@@ -119,6 +121,9 @@ void TestCloudLargeBuffer::largePositionBufferDrawsLastBlock()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
+
+	// the 4.3 GiB buffer is above the default GPU memory budget (2 GiB, #71): this test measures the buffer, not the budget
+	ccCloudGLMemoryBudget().setLimit(std::numeric_limits<std::uint64_t>::max());
 
 	// the reference: the square alone, drawn from the cache
 	ccPointCloud::SetGLCacheEnabled(true);

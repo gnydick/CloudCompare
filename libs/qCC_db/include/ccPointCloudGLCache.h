@@ -22,11 +22,13 @@
 #include "ccBlockBoxes.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLMemoryBudget.h"
 #include "qCC_db.h"
 
 // System
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 class QOpenGLFunctions_2_1;
@@ -59,7 +61,8 @@ enum class ccCloudCachePrepare
 	Ready,             //!< every asked buffer is built and fresh
 	SourceCheckFailed, //!< a source of an asked kind is missing or holds less than one entry per point, or the mask has an unknown bit: nothing was built; no mark
 	RebuildFailed,     //!< a build failed in this call (an allocation failure also sets the failed mark)
-	Marked             //!< the failed mark is set: nothing was tried
+	Marked,            //!< the failed mark is set: nothing was tried
+	BudgetRefused      //!< the GPU memory budget refused the bytes of the cloud in this call: nothing was built, every buffer is released, the failed mark is set
 };
 
 //! Whole-cloud GPU buffers of one ccPointCloud: one buffer per kind, for all its points
@@ -76,6 +79,17 @@ enum class ccCloudCachePrepare
     It is cleared with the buffers. It is empty when its build failed (std::bad_alloc: one warning per points stamp) or when the cloud has more
     points than a draw range can name (ccBlockBoxes::RangesFit): an empty table means "no culling, draw all".
 
+    GPU memory budget (#71): the cache holds a reservation of ccCloudGLMemoryBudget(). Outside 'prepare' it holds
+    exactly byteCount() bytes. A 'prepare' that builds reserves first the bytes at the peak of its builds:
+    the bytes held after it, plus the old copy of each stale buffer that it builds again (that copy lives until its new one is built).
+    A refused reserve builds nothing, releases every buffer and sets the failed mark: the cloud is resident
+    with all its points or with none ("not resident"). One log line per mark names the cloud, the bytes asked,
+    the budget and the bytes in use.
+    A mark of the budget clears when a stamp value differs (as every mark), and when the budget has room for
+    the bytes of the cloud (another holder released, or the limit rose): the next 'prepare' tries again.
+    When the budget generation differs from the one of the last reserve (the limit fell), keepWithinBudget()
+    gives the bytes back and takes them again: refused, the buffers go and the mark is set.
+
     The cloud must outlive the cache object (the cloud owns it: ccPointCloud::glCache).
 **/
 class QCC_DB_LIB_API ccPointCloudGLCache
@@ -88,7 +102,8 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	ccPointCloudGLCache& operator=(const ccPointCloudGLCache&) = delete;
 
 	//! Makes the asked buffers fresh. Leaves the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings at 0, on every path.
-	/** Order: the change stamps (read before any source), the failed mark, the source checks, then the build of each stale buffer.
+	/** Order: keepWithinBudget(), the change stamps (read before any source), the failed mark, the source checks,
+	    the reserve of the bytes at the peak of the builds (refused: BudgetRefused), then the build of each stale buffer.
 	    A failed check builds no buffer at all, and warns once per value of the short source's stamp and the point count.
 	    An allocation failure releases every buffer, sets the failed mark with the values
 	    {points, colors, normals, displayed SF, point count}, and warns once. Later calls return Marked until one value differs.
@@ -115,6 +130,24 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	    \return false if the buffer cannot be bound (the draw then draws nothing)
 	**/
 	bool bindForDraw(ccCloudBufferKind kind);
+
+	//! Whether the failed mark holds for the current values (the cloud is not resident). No GL call.
+	/** A mark of the budget that the budget now has room for is cleared here, as in 'prepare'.
+	 **/
+	bool hasFailedMark();
+
+	//! The check of the budget generation: after a fall of the limit, gives the bytes back and takes them again
+	/** Refused: releases every buffer, sets the failed mark and logs the line of the mark. No GL call.
+	    A draw calls it on each frame, also on a frame that does not call 'prepare' (an LOD pass).
+	    \return false when the cloud is not resident after it
+	**/
+	bool keepWithinBudget();
+
+	//! Bytes reserved in the budget (byteCount() outside 'prepare')
+	std::uint64_t reservedBytes() const
+	{
+		return m_reservation.bytes();
+	}
 
 	//! Releases every buffer, clears the failed mark and the memory of the warnings. No GL call.
 	void release();
@@ -147,6 +180,15 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	Sources readSources() const;
 	//! The failed mark and the source checks, in the order of 'prepare' (with its warnings). Ready: a build may start.
 	ccCloudCachePrepare checks(const Sources& sources, unsigned kindBits);
+	//! The failed mark for the current values; a mark of the budget is cleared when the budget has room for the cloud
+	bool markHolds(const Sources& sources);
+	//! Releases every buffer, sets the failed mark of the budget and logs its line
+	/** \param retryBytes the bytes that a build from no buffer needs (the room that clears the mark)
+	    \param askedBytes the bytes that were asked (logged)
+	**/
+	void refuseByBudget(const Sources& sources, std::uint64_t retryBytes, std::uint64_t askedBytes);
+	//! Makes the reservation byteCount() (the end of every 'prepare' that reserved)
+	void settleReservation();
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& sources);
 	//! The slot of a kind (nullptr for a kind out of range)
@@ -158,6 +200,10 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
+	//! The bytes of the buffers in the budget (given back by releaseBuffers and by the destructor)
+	ccGLMemoryReservation m_reservation;
+	//! Bytes that clear a mark of the budget when the budget has that room (0: no mark of the budget)
+	std::uint64_t m_refusedBytes = 0;
 	std::vector<ccBlockBoxes::Box> m_boxes; //!< empty whenever the Position buffer does not exist
 	unsigned                       m_boxRebuilds = 0;
 };

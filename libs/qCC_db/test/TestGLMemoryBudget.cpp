@@ -125,6 +125,63 @@ class TestGLMemoryBudget : public QObject
 		QVERIFY(budget.reserve(500));
 	}
 
+	void roomIsLimitMinusInUse()
+	{
+		ccGLMemoryBudget budget;
+		budget.setLimit(1000);
+		QCOMPARE(budget.room(), std::uint64_t(1000));
+		QVERIFY(budget.reserve(300));
+		QCOMPARE(budget.room(), std::uint64_t(700));
+		budget.setLimit(200); // in use above the limit: no room, no wrap
+		QCOMPARE(budget.room(), std::uint64_t(0));
+	}
+
+	void reservationHoldsItsBytes()
+	{
+		ccGLMemoryBudget budget;
+		budget.setLimit(1000);
+		{
+			ccGLMemoryReservation r(budget);
+			QCOMPARE(r.bytes(), std::uint64_t(0));
+			QVERIFY(r.resize(600));
+			QCOMPARE(budget.inUse(), std::uint64_t(600));
+			// a refused growth changes nothing
+			QVERIFY(!r.resize(1001));
+			QCOMPARE(r.bytes(), std::uint64_t(600));
+			QCOMPARE(budget.inUse(), std::uint64_t(600));
+			// a shrink gives the difference back
+			QVERIFY(r.resize(100));
+			QCOMPARE(budget.inUse(), std::uint64_t(100));
+			r.clear();
+			QCOMPARE(budget.inUse(), std::uint64_t(0));
+			QVERIFY(r.resize(400));
+		}
+		// the destructor gives the bytes back
+		QCOMPARE(budget.inUse(), std::uint64_t(0));
+	}
+
+	void reservationRenewAfterLimitFell()
+	{
+		ccGLMemoryBudget      budget;
+		ccGLMemoryReservation a(budget);
+		ccGLMemoryReservation b(budget);
+		budget.setLimit(1000);
+		QVERIFY(a.resize(500));
+		QVERIFY(b.resize(500));
+		QVERIFY(!a.generationChanged()); // positive control: no fall yet
+
+		budget.setLimit(600); // fits one of them
+		QVERIFY(a.generationChanged());
+		QVERIFY(b.generationChanged());
+		QVERIFY(!a.renew()); // b still holds its bytes: a is refused and holds none
+		QCOMPARE(a.bytes(), std::uint64_t(0));
+		QVERIFY(!a.generationChanged());
+		QVERIFY(b.renew());
+		QCOMPARE(b.bytes(), std::uint64_t(500));
+		QCOMPARE(budget.inUse(), std::uint64_t(500));
+		QVERIFY(!b.generationChanged());
+	}
+
 	void processBudgetIsOneObject()
 	{
 		QCOMPARE(&ccCloudGLMemoryBudget(), &ccCloudGLMemoryBudget());

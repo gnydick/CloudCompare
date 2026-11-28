@@ -22,6 +22,7 @@
 #include "../include/ccAdvancedTypes.h"
 #include "../include/ccChunk.h"
 #include "../include/ccGLDrawStats.h"
+#include "../include/ccGLMemoryBudget.h"
 #include "../include/ccLog.h"
 #include "../include/ccMeshBufferFill.h"
 #include "../include/ccPointCloud.h"
@@ -183,10 +184,12 @@ struct ccPointCloudGLCache::Sources
 
 ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
     : m_cloud(cloud)
+    , m_reservation(ccCloudGLMemoryBudget())
 {
 }
 
-// the slots free their buffers through QOpenGLBuffer: no GL call is made here
+// the slots free their buffers through QOpenGLBuffer: no GL call is made here.
+// The reservation gives its bytes back in its own destructor.
 ccPointCloudGLCache::~ccPointCloudGLCache() = default;
 
 ccPointCloudGLCache::Sources ccPointCloudGLCache::readSources() const
@@ -239,6 +242,7 @@ void ccPointCloudGLCache::release()
 {
 	releaseBuffers();
 	m_failure.clear();
+	m_refusedBytes = 0;
 }
 
 void ccPointCloudGLCache::releaseBuffers()
@@ -249,6 +253,73 @@ void ccPointCloudGLCache::releaseBuffers()
 	}
 	// the table belongs to the Position buffer: it goes with it
 	m_boxes.clear();
+	// no buffer, no byte of the budget
+	m_reservation.clear();
+}
+
+bool ccPointCloudGLCache::markHolds(const Sources& s)
+{
+	if (!m_failure.isMarked(s.markValues()))
+	{
+		// no mark, or a mark that a change of a value cleared
+		m_refusedBytes = 0;
+		return false;
+	}
+	// a mark of the budget: the next build tries again when the budget has room for the cloud
+	// (another holder released its bytes, or the limit rose; a rise does not change the generation)
+	if (m_refusedBytes != 0 && m_reservation.budget().room() >= m_refusedBytes)
+	{
+		m_failure.clearMark();
+		m_refusedBytes = 0;
+		return false;
+	}
+	return true;
+}
+
+bool ccPointCloudGLCache::hasFailedMark()
+{
+	return markHolds(readSources());
+}
+
+void ccPointCloudGLCache::refuseByBudget(const Sources& s, std::uint64_t retryBytes, std::uint64_t askedBytes)
+{
+	// resident with all its points or with none
+	releaseBuffers();
+	m_failure.setMark(s.markValues());
+	m_refusedBytes                = retryBytes;
+	const ccGLMemoryBudget& budget = m_reservation.budget();
+	ccLog::Warning(QString("[Cloud GPU cache] Cloud '%1' is not resident on the GPU: it asks for %2 bytes, the budget is %3 bytes, %4 bytes in use (it draws fewer points)")
+	                   .arg(m_cloud.getName())
+	                   .arg(askedBytes)
+	                   .arg(budget.limit())
+	                   .arg(budget.inUse()));
+}
+
+bool ccPointCloudGLCache::keepWithinBudget()
+{
+	if (!m_reservation.generationChanged())
+	{
+		return true;
+	}
+	// the limit fell: the bytes go back, then each holder takes them again; the first ones keep their buffers
+	const std::uint64_t held = m_reservation.bytes();
+	if (m_reservation.renew())
+	{
+		return true;
+	}
+	refuseByBudget(readSources(), held, held);
+	return false;
+}
+
+void ccPointCloudGLCache::settleReservation()
+{
+	// a shrink: the reservation of 'prepare' covered the peak of its builds, so byteCount() is at most that
+	if (!m_reservation.resize(byteCount()))
+	{
+		// unreachable while every build stays within the bytes reserved for it; all or none if it ever happens
+		assert(false);
+		releaseBuffers();
+	}
 }
 
 void ccPointCloudGLCache::buildBoxes(const Sources& s)
@@ -343,7 +414,7 @@ bool ccPointCloudGLCache::canTry(unsigned kindBits)
 
 ccCloudCachePrepare ccPointCloudGLCache::checks(const Sources& s, unsigned kindBits)
 {
-	if (m_failure.isMarked(s.markValues()))
+	if (markHolds(s))
 	{
 		return Prepare::Marked;
 	}
@@ -392,12 +463,56 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 	assert(gl);
 	const ccGLBindingReset bindingReset(gl);
 
+	if (!keepWithinBudget())
+	{
+		return Prepare::BudgetRefused;
+	}
+
 	const Sources  s       = readSources();
 	const Prepare checked = checks(s, kindBits);
 	if (checked != Prepare::Ready)
 	{
 		return checked;
 	}
+
+	// the budget, before any build: the bytes held after this call, plus the old copy of each stale buffer built again
+	// (its storage lives until the new one is built). 'askedBytes' alone is what a build from no buffer needs.
+	std::uint64_t askedBytes = 0;
+	std::uint64_t peakBytes  = 0;
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(i);
+		if (kindBits & ccCloudBufferBit(kind))
+		{
+			const std::uint64_t bytes = static_cast<std::uint64_t>(s.pointCount) * BytesPerEntry(kind);
+			askedBytes += bytes;
+			peakBytes += bytes;
+			if (!m_slots[i].isFresh(s.stamps(kind), s.pointCount))
+			{
+				peakBytes += m_slots[i].byteCount();
+			}
+		}
+		else
+		{
+			// a buffer that this draw does not ask for stays
+			peakBytes += m_slots[i].byteCount();
+		}
+	}
+	if (peakBytes > m_reservation.bytes() && !m_reservation.resize(peakBytes))
+	{
+		refuseByBudget(s, askedBytes, peakBytes);
+		return Prepare::BudgetRefused;
+	}
+
+	// every exit below leaves the reservation at the bytes held
+	struct Settle
+	{
+		ccPointCloudGLCache& cache;
+		~Settle()
+		{
+			cache.settleReservation();
+		}
+	} const settle{*this};
 
 	for (std::size_t i = 0; i < KindCount; ++i)
 	{
@@ -413,6 +528,7 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 			// no draw holds a buffer between two draws: every buffer of the cloud goes
 			releaseBuffers();
 			m_failure.setMark(s.markValues());
+			m_refusedBytes = 0; // a mark of the GL, not of the budget: room in the budget does not clear it
 			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind, s.pointCount)));
 			return Prepare::RebuildFailed;
 		}

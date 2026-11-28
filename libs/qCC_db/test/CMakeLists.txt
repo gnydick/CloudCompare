@@ -376,6 +376,25 @@ target_link_libraries( TestCloudLODCachedDraw
 
 add_test( NAME TestCloudLODCachedDraw COMMAND TestCloudLODCachedDraw )
 
+# Cloud residency through the GPU memory budget: bounded frames for a cloud that does not fit (#71; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudBudget
+    TestCloudBudget.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudBudget PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudBudget
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudBudget COMMAND TestCloudBudget )
+
 # Whole-cloud position buffer above 4 GiB (runs only with CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudLargeBuffer
     TestCloudLargeBuffer.cpp

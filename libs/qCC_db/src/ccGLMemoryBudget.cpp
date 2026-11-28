@@ -61,13 +61,62 @@ void ccGLMemoryBudget::setLimit(std::uint64_t bytes)
 
 bool ccGLMemoryBudget::reserve(std::uint64_t bytes)
 {
-	// 'm_inUse + bytes > m_limit' could wrap, and 'm_limit - m_inUse' wraps when inUse is above the limit
-	const std::uint64_t room = (m_inUse < m_limit) ? (m_limit - m_inUse) : 0;
-	if (bytes > room)
+	// 'm_inUse + bytes > m_limit' could wrap: room() never does
+	if (bytes > room())
 	{
 		return false;
 	}
 	m_inUse += bytes;
+	return true;
+}
+
+ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryBudget& budget)
+    : m_budget(budget)
+    , m_generation(budget.generation())
+{
+}
+
+ccGLMemoryReservation::~ccGLMemoryReservation()
+{
+	m_budget.release(m_bytes);
+}
+
+bool ccGLMemoryReservation::resize(std::uint64_t bytes)
+{
+	if (bytes > m_bytes)
+	{
+		if (!m_budget.reserve(bytes - m_bytes))
+		{
+			return false;
+		}
+	}
+	else
+	{
+		m_budget.release(m_bytes - bytes);
+	}
+	m_bytes      = bytes;
+	m_generation = m_budget.generation();
+	return true;
+}
+
+void ccGLMemoryReservation::clear()
+{
+	m_budget.release(m_bytes);
+	m_bytes      = 0;
+	m_generation = m_budget.generation();
+}
+
+bool ccGLMemoryReservation::renew()
+{
+	const std::uint64_t bytes = m_bytes;
+	m_budget.release(m_bytes);
+	m_bytes      = 0;
+	m_generation = m_budget.generation();
+	if (!m_budget.reserve(bytes))
+	{
+		return false;
+	}
+	m_bytes = bytes;
 	return true;
 }
 

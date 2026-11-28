@@ -64,6 +64,12 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 		return m_inUse;
 	}
 
+	//! Bytes that reserve() takes now: limit() - inUse(), or 0 when inUse() is at or above limit()
+	std::uint64_t room() const
+	{
+		return (m_inUse < m_limit) ? (m_limit - m_inUse) : 0;
+	}
+
 	//! Number of times the limit fell
 	std::uint64_t generation() const
 	{
@@ -74,6 +80,63 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 	std::uint64_t m_limit      = FallbackLimit;
 	std::uint64_t m_inUse      = 0;
 	std::uint64_t m_generation = 0;
+};
+
+//! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
+/** The holder changes its bytes only through resize() and renew(); the destructor gives them all back.
+    So the bytes taken from the budget by this object are always bytes(), and they go back exactly once.
+    It also keeps the budget generation() of its last successful change: generationChanged() tells
+    the holder that the limit fell since then.
+    The budget must outlive the reservation. GUI thread only, like the budget.
+**/
+class QCC_DB_LIB_API ccGLMemoryReservation
+{
+  public:
+	//! A reservation of 0 bytes
+	explicit ccGLMemoryReservation(ccGLMemoryBudget& budget);
+	//! Gives back bytes()
+	~ccGLMemoryReservation();
+
+	ccGLMemoryReservation(const ccGLMemoryReservation&)            = delete;
+	ccGLMemoryReservation& operator=(const ccGLMemoryReservation&) = delete;
+
+	//! Holds 'bytes': takes the difference from the budget, or gives it back
+	/** A growth that the budget refuses changes nothing and returns false. A shrink always succeeds.
+	    Each success stores the budget generation.
+	**/
+	[[nodiscard]] bool resize(std::uint64_t bytes);
+
+	//! Gives back every byte, then takes the same count again (after a fall of the limit)
+	/** Each other holder of the budget keeps its bytes meanwhile. The generation is stored in both cases.
+	    \return false when the budget refuses the bytes: the reservation then holds 0 bytes
+	**/
+	[[nodiscard]] bool renew();
+
+	//! Gives back every byte (the generation is stored)
+	void clear();
+
+	//! Bytes held
+	std::uint64_t bytes() const
+	{
+		return m_bytes;
+	}
+
+	//! Whether the budget limit fell since the last successful change
+	bool generationChanged() const
+	{
+		return m_budget.generation() != m_generation;
+	}
+
+	//! The budget of the reservation
+	const ccGLMemoryBudget& budget() const
+	{
+		return m_budget;
+	}
+
+  private:
+	ccGLMemoryBudget& m_budget;
+	std::uint64_t     m_bytes = 0;
+	std::uint64_t     m_generation;
 };
 
 //! The one budget of the process for cloud cache buffers

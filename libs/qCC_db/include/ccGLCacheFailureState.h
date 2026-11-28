@@ -50,6 +50,12 @@ class ccGLCacheFailureState
 		return m_marked;
 	}
 
+	//! Clears the mark only (the memory of the warnings stays)
+	inline void clearMark()
+	{
+		m_marked = false;
+	}
+
 	//! Whether a warning is due for this failure: true once per value of 'values', for each code
 	/** One entry is kept per code: two causes that fail in turn do not hide each other.
 	 **/
