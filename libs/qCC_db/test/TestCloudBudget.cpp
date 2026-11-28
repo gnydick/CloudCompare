@@ -572,6 +572,9 @@ void TestCloudBudget::reservationCoversBuildPeak()
 	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Old);
 	QVERIFY(!IsResident(*a.cloud));
 	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+	// the refused frame is a not-resident frame: no whole-cloud VBOs outside the budget, no full stream draw
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QVERIFY(stats.pointsSent <= std::uint64_t(ccGLNotResidentCloudPointCount));
 	// with no old copy left, the build fits: the next frame builds the cloud again
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
 	QCOMPARE(stats.bytesBufferBuilds, ResidentBytes(Count));

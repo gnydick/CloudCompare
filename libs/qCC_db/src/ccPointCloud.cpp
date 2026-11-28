@@ -4241,10 +4241,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// the checks of 'prepare' first (no build), then the VBOs go, then the build.
 		// A refused cloud (failed mark, short source) keeps its VBOs and calls no 'prepare'.
 		bool cachedDraw = false;
+		// the budget refused the cloud in this draw: not resident for this frame, even when the release of its buffers
+		// already made the room that clears the mark for the next frame
+		bool budgetRefused = false;
 		if (candidate && glCache().canTry(cachedKinds))
 		{
 			releaseVBOs();
-			cachedDraw = (m_glCache->prepare(glFunc, cachedKinds, context.drawStats) == ccCloudCachePrepare::Ready);
+			const ccCloudCachePrepare prepared = m_glCache->prepare(glFunc, cachedKinds, context.drawStats);
+			cachedDraw                         = (prepared == ccCloudCachePrepare::Ready);
+			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused);
 		}
 		if (movingLevel0)
 		{
@@ -4274,7 +4279,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// (the failed mark), or VBOs that failed. It never streams all its points in one frame, except for entity picking.
 		const bool notResident = !cachedDraw
 		                         && size() > context.minLODPointCount
-		                         && ((candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
+		                         && (budgetRefused || (candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
 		bool       notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
 		if (notResident)
 		{

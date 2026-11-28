@@ -301,7 +301,8 @@ bool ccPointCloudGLCache::keepWithinBudget()
 	{
 		return true;
 	}
-	// the limit fell: the bytes go back, then each holder takes them again; the first ones keep their buffers
+	// the limit fell: the bytes go back, then each holder takes them again while the others still hold theirs,
+	// so the first holders to draw are the ones refused, and the later ones keep their buffers
 	const std::uint64_t held = m_reservation.bytes();
 	if (m_reservation.renew())
 	{
