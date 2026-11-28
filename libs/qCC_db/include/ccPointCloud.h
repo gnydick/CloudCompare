@@ -965,6 +965,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Returns the VBOs size (if any)
 	size_t vboSize() const;
 
+	//! Number of releaseVBOs calls that freed built VBOs (for the tests and diagnostics)
+	unsigned vboReleaseCount() const
+	{
+		return m_vboReleaseCount;
+	}
+
 	//! Whole-cloud GPU buffers of this cloud (created on the first call; the cloud owns it)
 	ccPointCloudGLCache& glCache();
 
@@ -1109,6 +1115,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Path of the last 3D draw (see lastDrawPath)
 	DrawPath m_lastDrawPath = DrawPath::Old;
+
+	//! See vboReleaseCount
+	unsigned m_vboReleaseCount = 0;
 
 	//! Touches the points, colors and normals stamps
 	void touchAllStamps();

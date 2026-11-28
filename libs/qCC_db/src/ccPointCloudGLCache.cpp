@@ -59,6 +59,7 @@ namespace
 	constexpr int ShortSFCode      = 3;
 	constexpr int UnknownKindCode  = 4;
 	constexpr int UnmapCode        = 5;
+	constexpr int BindCode         = 6;
 
 	const char* KindName(Kind kind)
 	{
@@ -217,13 +218,32 @@ bool ccPointCloudGLCache::bind(ccCloudBufferKind kind)
 	return k < KindCount && m_slots[k].bind();
 }
 
+bool ccPointCloudGLCache::bindForDraw(ccCloudBufferKind kind)
+{
+	if (bind(kind))
+	{
+		return true;
+	}
+	assert(false);
+	if (m_failure.warningIsDue(BindCode, Values{}))
+	{
+		ccLog::Warning(QString("[Cloud GPU cache] Cloud '%1' draws nothing: the buffer (%2) cannot be bound").arg(m_cloud.getName(), KindName(kind)));
+	}
+	return false;
+}
+
 void ccPointCloudGLCache::release()
+{
+	releaseBuffers();
+	m_failure.clear();
+}
+
+void ccPointCloudGLCache::releaseBuffers()
 {
 	for (ccGLBufferSlot& slot : m_slots)
 	{
 		slot.release();
 	}
-	m_failure.clear();
 }
 
 std::size_t ccPointCloudGLCache::entryCount(ccCloudBufferKind kind) const
@@ -281,13 +301,13 @@ ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCl
 	return ccGLBufferSlot::Result::AllocationFailed;
 }
 
-ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats)
+bool ccPointCloudGLCache::canTry(unsigned kindBits)
 {
-	assert(gl);
-	const ccGLBindingReset bindingReset(gl);
+	return checks(readSources(), kindBits) == Prepare::Ready;
+}
 
-	const Sources s = readSources();
-
+ccCloudCachePrepare ccPointCloudGLCache::checks(const Sources& s, unsigned kindBits)
+{
 	if (m_failure.isMarked(s.markValues()))
 	{
 		return Prepare::Marked;
@@ -329,6 +349,21 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 		}
 	}
 
+	return Prepare::Ready;
+}
+
+ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats)
+{
+	assert(gl);
+	const ccGLBindingReset bindingReset(gl);
+
+	const Sources  s       = readSources();
+	const Prepare checked = checks(s, kindBits);
+	if (checked != Prepare::Ready)
+	{
+		return checked;
+	}
+
 	for (std::size_t i = 0; i < KindCount; ++i)
 	{
 		const Kind kind = static_cast<Kind>(i);
@@ -341,10 +376,7 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 		if (result == ccGLBufferSlot::Result::AllocationFailed)
 		{
 			// no draw holds a buffer between two draws: every buffer of the cloud goes
-			for (ccGLBufferSlot& slot : m_slots)
-			{
-				slot.release();
-			}
+			releaseBuffers();
 			m_failure.setMark(s.markValues());
 			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind, s.pointCount)));
 			return Prepare::RebuildFailed;

@@ -29,6 +29,7 @@
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
+std::function<void()> ccGLBufferTestHooks::onAllocate;
 
 ccGLBindingReset::~ccGLBindingReset()
 {
@@ -123,6 +124,11 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 {
 	const QOpenGLContextGroup* group = CurrentShareGroup();
 	assert(gl && group);
+
+	if (ccGLBufferTestHooks::onAllocate)
+	{
+		ccGLBufferTestHooks::onAllocate();
+	}
 
 	bool refused = (!gl || !group || entryCount > MaxEntryCount);
 	if (ccGLBufferTestHooks::failNextAllocation)

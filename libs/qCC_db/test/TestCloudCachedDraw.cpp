@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace
 {
@@ -345,6 +346,9 @@ class TestCloudCachedDraw : public QObject
 	void releaseThenRebuild_data();
 	void releaseThenRebuild();
 	void cacheAndVboSetNeverBothHold();
+	void enteringDrawFreesVBOsBeforeBuild();
+	void shortSourceDrawsWithoutIt();
+	void allocationFailureBuildsVBOsOnce();
 	void failureDrawsOldPath();
 	void destructorFreesBuffers();
 	void visibilityTableUsesOldPath();
@@ -354,6 +358,7 @@ void TestCloudCachedDraw::cleanup()
 {
 	ccPointCloud::SetGLCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
+	ccGLBufferTestHooks::onAllocate         = nullptr;
 }
 
 void TestCloudCachedDraw::imageCompareCanFail()
@@ -652,6 +657,129 @@ void TestCloudCachedDraw::cacheAndVboSetNeverBothHold()
 	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
 	QVERIFY(cloud->vboSize() > 0);
 	QCOMPARE(GLStateAfterDraw(h), QString());
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+void TestCloudCachedDraw::enteringDrawFreesVBOsBeforeBuild()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay                   display;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(70000);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::RGB));
+	cloud->setDisplay(&display);
+	h.context().display = &display;
+
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QVERIFY(cloud->vboSize() > 0); // positive control: the old path holds VBOs
+
+	// the size of the VBOs at the start of each buffer allocation of the cache
+	std::vector<std::size_t> vboSizeAtAllocation;
+	ccPointCloud*            observed   = cloud.get();
+	ccGLBufferTestHooks::onAllocate     = [&vboSizeAtAllocation, observed]() { vboSizeAtAllocation.push_back(observed->vboSize()); };
+	const QImage             cached     = Render(h, *cloud, true);
+	ccGLBufferTestHooks::onAllocate     = nullptr;
+
+	QVERIFY(!cached.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(vboSizeAtAllocation.size(), std::size_t(2)); // positions and colors
+	for (std::size_t size : vboSizeAtAllocation)
+	{
+		QCOMPARE(size, std::size_t(0));
+	}
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+void TestCloudCachedDraw::shortSourceDrawsWithoutIt()
+{
+	// getDrawingParameters drops a source with less entries than points: the draw never asks the cache for it,
+	// so the cloud stays on the cached path without that attribute, with no warning (the cache test
+	// TestCloudGLCache::shortSourceWarnsOnceOverFrames covers the refusal itself)
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned            Count = 70000;
+	StubDisplay                   display;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::SF));
+	cloud->setDisplay(&display);
+	h.context().display = &display;
+
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cloud->glCache().entryCount(Kind::SF), std::size_t(Count)); // positive control: the SF is shown
+
+	QVERIFY(cloud->getCurrentDisplayedScalarField()->resizeSafe(Count - 1));
+	WarningCounter warnings;
+	const QImage   old = Render(h, *cloud, false);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		const QImage cached = Render(h, *cloud, true);
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(DifferingPixels(cached, old), 0);
+	}
+	QCOMPARE(warnings.cacheWarnings, 0);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+void TestCloudCachedDraw::allocationFailureBuildsVBOsOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay                   display;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(70000);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::RGB));
+	cloud->setDisplay(&display);
+	h.context().display = &display;
+
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QVERIFY(cloud->vboSize() > 0);
+	const unsigned releases = cloud->vboReleaseCount();
+
+	// the entering draw frees the VBOs, then the build fails: the old path builds them again, once
+	WarningCounter warnings;
+	ccGLBufferTestHooks::failNextAllocation = true;
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QVERIFY(!ccGLBufferTestHooks::failNextAllocation);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+	QVERIFY(cloud->vboSize() > 0);
+	const unsigned positionBuilds = cloud->glCache().rebuildCount(Kind::Position);
+
+	// the failed mark stops every later try: no prepare build, no VBO release
+	int allocations                 = 0;
+	ccGLBufferTestHooks::onAllocate = [&allocations]() { ++allocations; };
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		ccGLDrawStats stats;
+		h.context().drawStats = &stats;
+		QVERIFY(!Render(h, *cloud, true).isNull());
+		h.context().drawStats = nullptr;
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+		QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
+	}
+	ccGLBufferTestHooks::onAllocate = nullptr;
+
+	QCOMPARE(allocations, 0);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Position), positionBuilds);
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+	QVERIFY(cloud->vboSize() > 0);
+	QCOMPARE(warnings.cacheWarnings, 1);
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;

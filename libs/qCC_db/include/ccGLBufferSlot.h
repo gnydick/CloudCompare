@@ -168,6 +168,8 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static bool failNextUnmap;
 	//! Number of glBufferSubData calls of the last upload() that returned Ok (written by upload(), never read by it)
 	static unsigned uploadSliceCount;
+	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)
+	static std::function<void()> onAllocate;
 };
 
 //! Sets the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings to 0 when it goes out of scope

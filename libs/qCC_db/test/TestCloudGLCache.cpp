@@ -211,6 +211,7 @@ class TestCloudGLCache : public QObject
 	void shortSourceFailsCheck_data();
 	void shortSourceFailsCheck();
 	void missingSourceFailsCheck();
+	void shortSourceWarnsOnceOverFrames();
 	void injectedAllocationFailureMarks();
 	void bindingsZeroAfterPrepare();
 	void releaseGLCacheReleases();
@@ -528,6 +529,39 @@ void TestCloudGLCache::missingSourceFailsCheck()
 	QVERIFY(!cache.bind(Kind::Count));
 	QCOMPARE(cache.entryCount(Kind::Count), std::size_t(0));
 	QCOMPARE(cache.rebuildCount(Kind::Count), 0u);
+}
+
+void TestCloudGLCache::shortSourceWarnsOnceOverFrames()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	ccPointCloudGLCache& cache = cloud->glCache();
+	const unsigned       kinds = ccCloudBufferBit(Kind::Position) | ccCloudBufferBit(Kind::Color);
+	QVERIFY(cache.canTry(kinds)); // positive control
+	QCOMPARE(cache.prepare(h.gl(), kinds, nullptr), Prepare::Ready);
+	QVERIFY(cache.byteCount() > 0);
+
+	// each frame of a draw that is refused: canTry, then releaseBuffers (as the draw leaves the cached path)
+	cloud->rgbaColors()->resize(PointCount - 1);
+	WarningCounter warnings;
+	h.doneCurrent(); // no GL call
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		QVERIFY(!cache.canTry(kinds));
+		cache.releaseBuffers();
+	}
+	QCOMPARE(warnings.cacheWarnings, 1);
+	QCOMPARE(cache.byteCount(), std::size_t(0));
+	QVERIFY(cache.canTry(ccCloudBufferBit(Kind::Position))); // the colors only are short
+
+	// release() clears the warning memory: the next refusal warns again
+	cache.release();
+	QVERIFY(!cache.canTry(kinds));
+	QCOMPARE(warnings.cacheWarnings, 2);
 }
 
 void TestCloudGLCache::injectedAllocationFailureMarks()

@@ -3012,8 +3012,8 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 			{
 				continue;
 			}
-			// 'prepare' returned Ready for these kinds: each buffer exists (a failed bind draws nothing)
-			if (!cache.bind(kind))
+			// 'prepare' returned Ready for these kinds: each buffer exists (a failed bind warns once and draws nothing)
+			if (!cache.bindForDraw(kind))
 			{
 				bound = false;
 				break;
@@ -3985,19 +3985,21 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		                       && !visTableEnabled
 		                       && !toDisplay.indexMap
 		                       && size() <= ccGLBufferSlot::MaxEntryCount;
-		const bool cachedDraw = candidate && glCache().prepare(glFunc, cachedKinds, context.drawStats) == ccCloudCachePrepare::Ready;
-		m_lastDrawPath        = cachedDraw ? DrawPath::Cached : DrawPath::Old;
-		// the cache and the VBOs of the cloud never hold buffers at the same time
-		if (cachedDraw)
+		// The cache and the VBOs of the cloud never hold buffers at the same time:
+		// the checks of 'prepare' first (no build), then the VBOs go, then the build.
+		// A refused cloud (failed mark, short source) keeps its VBOs and calls no 'prepare'.
+		bool cachedDraw = false;
+		if (candidate && glCache().canTry(cachedKinds))
 		{
 			releaseVBOs();
+			cachedDraw = (m_glCache->prepare(glFunc, cachedKinds, context.drawStats) == ccCloudCachePrepare::Ready);
 		}
-		else if (m_glCache && m_glCache->byteCount() != 0)
+		if (!cachedDraw && m_glCache)
 		{
-			// leaving the cached path. With no buffer held there is nothing to release:
-			// a failed mark (allocation failure) then stays, so the next draws neither retry nor warn again
-			releaseGLCache();
+			// leaving the cached path: the buffers go, the failed mark and the warning memory stay
+			m_glCache->releaseBuffers();
 		}
+		m_lastDrawPath = cachedDraw ? DrawPath::Cached : DrawPath::Old;
 
 		if (!useProgram) // no program available
 		{
@@ -6518,6 +6520,8 @@ void ccPointCloud::releaseVBOs()
 {
 	if (m_vboManager.state == vboSet::NEW)
 		return;
+
+	++m_vboReleaseCount;
 
 	if (m_currentDisplay)
 	{

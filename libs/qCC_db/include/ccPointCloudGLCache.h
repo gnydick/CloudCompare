@@ -91,13 +91,31 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	**/
 	ccCloudCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats);
 
+	//! Whether a 'prepare' of these kinds would try to build: the checks of 'prepare', with no build and no GL call
+	/** False when the failed mark holds for the current values, or when a source check fails.
+	    It warns as 'prepare' does (once per value), so it is not const: it writes the memory of the warnings.
+	    A draw calls it before it frees other buffers of the cloud, so a refused cloud keeps them.
+	**/
+	bool canTry(unsigned kindBits);
+
 	//! Binds the buffer of a kind (the caller resets the binding)
 	/** \return false if the buffer does not exist (also for ccCloudBufferKind::Count)
 	 **/
 	bool bind(ccCloudBufferKind kind);
 
+	//! Binds the buffer of a kind for a draw, after a 'prepare' that returned Ready for it
+	/** A failure there is a broken cache: it warns once (until release()) and asserts in debug builds.
+	    \return false if the buffer cannot be bound (the draw then draws nothing)
+	**/
+	bool bindForDraw(ccCloudBufferKind kind);
+
 	//! Releases every buffer, clears the failed mark and the memory of the warnings. No GL call.
 	void release();
+
+	//! Releases every buffer, and keeps the failed mark and the memory of the warnings. No GL call.
+	/** For a draw that leaves the cached path: a refused cloud neither tries again nor warns again.
+	 **/
+	void releaseBuffers();
 
 	//! Number of entries of the buffer of a kind (0 if it does not exist)
 	std::size_t entryCount(ccCloudBufferKind kind) const;
@@ -110,6 +128,8 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	struct Sources;
 	//! Reads every change stamp, then the sources and their sizes
 	Sources readSources() const;
+	//! The failed mark and the source checks, in the order of 'prepare' (with its warnings). Ready: a build may start.
+	ccCloudCachePrepare checks(const Sources& sources, unsigned kindBits);
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& sources);
 	//! The slot of a kind (nullptr for a kind out of range)
