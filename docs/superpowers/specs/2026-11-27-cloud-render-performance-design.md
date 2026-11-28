@@ -324,6 +324,13 @@
 - First task of step 2: measure the CPU split of an LOD pass with the timers.
   - Rule: if the copy and the upload are less than half of the pass, stop and report before more work. (designer's call)
 - The visibility reset, the visibility test and the index map stay as they are. Their cost has a follow-up ticket.
+- Result of the first task (owner, 2026-11-28, build d2f00744): copy + upload = 4.2 ms of a 49.2 ms moving frame. The rule stopped the work.
+- Owner decision, 2026-11-28, verbatim: "agree, skip 9 and do 10". The cached LOD pass above (Task 9) moves to #100.
+- Without Task 9, an LOD pass stays on the old path, and it keeps the cache buffers. (controller's call, shown to the owner on 2026-11-28)
+  - Today the old path drops the cache buffers. Each stop of the camera then drops the cache, and the next motion uploads it again (about 1 s).
+  - The memory effect is the one above: the cache stays in GPU memory in LOD mode, and the budget of step 5 limits it.
+  - The cache and the VBOs of the cloud still never hold buffers at the same time: an LOD pass builds no VBOs.
+  - Test: after a still LOD pass, the next moving frame builds no buffer (`buildsPosition == 0`).
 
 ### Frustum culling (step 3)
 - A block is a range of 65,536 points in cloud order (`ccChunk::SIZE`). The last block can be shorter.
