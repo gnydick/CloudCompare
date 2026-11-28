@@ -355,3 +355,20 @@ target_link_libraries( TestCloudCachedDraw
 )
 
 add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
+
+# Whole-cloud position buffer above 4 GiB (runs only with CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudLargeBuffer
+    TestCloudLargeBuffer.cpp
+    CachedDrawTestHelpers.h
+)
+
+set_target_properties( TestCloudLargeBuffer PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudLargeBuffer
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudLargeBuffer COMMAND TestCloudLargeBuffer )
