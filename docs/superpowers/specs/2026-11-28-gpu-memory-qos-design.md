@@ -77,7 +77,7 @@
 
 ### Settings and UI
 - Display settings: the total row is renamed "GPU memory budget" (from "GPU memory budget for clouds"); it keeps key `cloudGPUBudget` so existing settings carry over.
-- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per cloud or mesh, in priority order: place, name, VRAM in use, resident or from RAM; rows are dragged to reorder; the focus check box.
+- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per cloud or mesh in the open files, drawn or not (owner, 2026-11-29: "Everything should have a row if it's in the file, otherwise you couldn't change it's priority"), in priority order: place, name, VRAM in use, resident or from RAM; rows are dragged to reorder; the focus check box.
 - The panel is shown or hidden from the Display menu; its visibility persists.
 - A change applies at the next frame.
 
