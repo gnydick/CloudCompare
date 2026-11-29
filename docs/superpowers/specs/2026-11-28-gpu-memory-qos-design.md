@@ -62,6 +62,8 @@
 ### What counts
 - Cloud: the whole-cloud cache (Task 17), and the old `vboSet` of any cloud size (closes the gap of #112).
 - Mesh: `ccMeshVertexCache` and `ccMeshIndexCache` bytes.
+- A parent ccMesh and its sub-meshes are one object: one place in the list, one row in the panel; they stay in VRAM together or leave together. (Owner, 2026-11-28: "Part of parent".)
+- One object reserves once per draw, before any build, for all the caches of that draw; an eviction target is a whole object (every holder of its owner).
 - A refused cloud of any size draws without VBOs (client arrays from RAM); above `minLODPointCount` it keeps the bounded Task 17 path.
 - A refused mesh draws without its caches (the existing uncached mesh path).
 
