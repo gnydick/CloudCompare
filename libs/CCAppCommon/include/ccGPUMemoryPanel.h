@@ -1,0 +1,68 @@
+#pragma once
+// ##########################################################################
+// #                                                                        #
+// #                              CLOUDCOMPARE                              #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU General Public License as published by  #
+// #  the Free Software Foundation; version 2 or later of the License.      #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Local
+#include "CCAppCommon.h"
+
+// Qt
+#include <QWidget>
+
+// System
+#include <functional>
+
+class ccHObject;
+class QCheckBox;
+class QLabel;
+class QTimer;
+class QTreeWidget;
+
+//! The "GPU memory" panel (#112): the objects that hold GPU memory, in the order of the priority list
+/** One row per object (the holders of one owner ID are one row), sorted by rank.
+    A row can be dragged to another place: the new order of the rows becomes the ranks 1..n.
+**/
+class CCAPPCOMMON_LIB_API ccGPUMemoryPanel : public QWidget
+{
+	Q_OBJECT
+
+  public:
+	//! \param lookup gives the object of a unique ID (nullptr when it is gone: its row is skipped)
+	explicit ccGPUMemoryPanel(std::function<ccHObject*(unsigned uniqueID)> lookup, QWidget* parent = nullptr);
+
+	//! Rebuilds the rows from the residency (a timer calls it every 500 ms while the panel is visible)
+	void refresh();
+
+	//! Moves the row 'from' to the place 'to' (0-based), then applies the new order (what a drop does)
+	void moveRow(int from, int to);
+
+	//! Writes the ranks 1..n in the order of the rows and emits priorityChanged() once
+	void applyRowOrder();
+
+  Q_SIGNALS:
+	//! The order of the priority list or the focus setting changed: the views must redraw
+	void priorityChanged();
+
+  protected:
+	void showEvent(QShowEvent* event) override;
+	void hideEvent(QHideEvent* event) override;
+
+  private:
+	std::function<ccHObject*(unsigned)> m_lookup;
+	QLabel*                             m_header   = nullptr;
+	QTreeWidget*                        m_tree     = nullptr;
+	QCheckBox*                          m_focusBox = nullptr;
+	QTimer*                             m_timer    = nullptr;
+	bool                                m_dragging = false;
+};

@@ -85,6 +85,7 @@
 // CCAppCommon
 #include <ccCameraParamEditDlg.h>
 #include <ccDisplaySettingsDlg.h>
+#include <ccGPUMemoryPanel.h>
 #include <ccPickOneElementDlg.h>
 #include <ccStereoModeDlg.h>
 #include <ccTranslationManager.h>
@@ -289,6 +290,21 @@ MainWindow::MainWindow()
 		connect(m_ccRoot, &ccDBRoot::dbIsNotEmptyAnymore, this, [=]()
 		        { updateUIWithSelection(); updateMenus(); },
 		        Qt::QueuedConnection); // we don't call updateUI because there's no need to update the properties dialog
+	}
+
+	// GPU memory panel (#112): the priority list of the objects that hold GPU memory
+	{
+		auto* panel = new ccGPUMemoryPanel([this](unsigned id) -> ccHObject*
+		                                   { return (m_ccRoot && m_ccRoot->getRootEntity()) ? m_ccRoot->getRootEntity()->find(id) : nullptr; });
+		connect(panel, &ccGPUMemoryPanel::priorityChanged, this, [this]()
+		        { redrawAll(); });
+
+		QDockWidget* dock = new QDockWidget(tr("GPU memory"), this);
+		dock->setObjectName("DockableGPUMemory");
+		dock->setWidget(panel);
+		addDockWidget(Qt::LeftDockWidgetArea, dock);
+		dock->hide();
+		m_ui->menuDisplay->addAction(dock->toggleViewAction());
 	}
 
 	// MDI Area

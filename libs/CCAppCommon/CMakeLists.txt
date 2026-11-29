@@ -78,4 +78,20 @@ if( BUILD_TESTING )
 	)
 
 	add_test( NAME TestDisplaySettingsDlg COMMAND TestDisplaySettingsDlg )
+
+	# GPU memory panel: the priority list (#112)
+	add_executable( TestGPUMemoryPanel
+		test/TestGPUMemoryPanel.cpp
+	)
+
+	set_target_properties( TestGPUMemoryPanel PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestGPUMemoryPanel
+		PRIVATE
+			CCAppCommon
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestGPUMemoryPanel COMMAND TestGPUMemoryPanel )
 endif()
