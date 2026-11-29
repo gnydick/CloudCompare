@@ -58,6 +58,7 @@
 - An eviction target gives back all its buffers at its next draw (GUI thread, its own context), through the paths Task 17 already uses (`releaseBuffers`, the old `releaseVBOs`, the mesh cache `releaseAll`).
 - A hidden object that is a target gives back at once: it has no next draw. Its context is made current for the release, or the release waits for the next paint of its window (builder's choice; no destructor needs a current context).
 - An evicted object draws from RAM and retries when room returns (Task 17 retry rule).
+- A still view builds the GPU copy of a large (LOD) cloud when its place and the budget give it room (owner, 2026-11-29: "yes, build the GPU copy in a still view if it's in the priority and budget"). Today a still LOD frame never asks (`ccPointCloud.cpp` ~4045-4062, ~4650), so a raised cloud reaches VRAM only when the view moves. This changes the #65 design.
 
 ### What counts
 - Cloud: the whole-cloud cache (Task 17), and the old `vboSet` of any cloud size (closes the gap of #112).

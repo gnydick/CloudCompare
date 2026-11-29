@@ -30,12 +30,14 @@
 - Fork: gnydick/CloudCompare. Branch: `cloud-render-perf`.
 - Budget design already built: `docs/superpowers/specs/2026-11-28-gpu-memory-qos-design.md` (#112).
 - Every statement on the code: read in the code on 2026-11-29, not run.
-- Line numbers are of the branch on 2026-11-29. Paths are under `libs/qCC_db` unless a path says other.
+- Line numbers are of the branch at HEAD `b31a393b` on 2026-11-29. Paths are under `libs/qCC_db` unless a path says other.
+- The #112 panel fix is in HEAD. Plan on top of it. (controller's call)
+  - A refused family calls `releaseFamilyForSlowPath` (`ccGenericMesh.cpp:573-579`). 3a and 3b edit that branch.
 - Code of other projects is a reference only. No code is copied.
 
 ## Findings
-- F1. Hidden SF values already draw from the cache (commit `e9138226`, `src/ccGenericMesh.cpp:668-679`).
-  - Such a mesh uses `glBegin` only when the cached draw is not possible (`:371`, `:950-954`).
+- F1. Hidden SF values already draw from the cache (commit `e9138226`, `src/ccGenericMesh.cpp:676-687`).
+  - Such a mesh uses `glBegin` only when the cached draw is not possible (`:371`, `:955-963`).
 - F2. "Draw normals as lines" is a property of a point cloud, not of a mesh.
   - Draw: `src/ccPointCloud.cpp:4884-4887`, `:7564-7603`. UI: `qCC/db_tree/ccPropertiesTreeDelegate.cpp:636`.
   - For a mesh, the user sets it on the vertices cloud of the mesh.
@@ -46,6 +48,7 @@
 - F5. The residency cost per draw grows with the object count.
   - #116 "GPU memory list: per-draw cost grows with the number of meshes": 15.7 ms per frame at 4000 meshes.
 - F6. Material textures are GL objects outside the budget (`src/ccMaterial.cpp:201-225`, `:279-297`).
+  - The GL texture store is `ccMaterialDB::openGLTextures` (`include/ccMaterialDB.h:151-175`).
 
 ## Scope
 - In: techniques 3 to 7; the budget changes of the rulings (hidden gives way, unused kinds, textures).
@@ -65,7 +68,7 @@
 
 ### Budget rule
 - B1. Every new GPU buffer is a kind of a cache class. No buffer exists outside the caches.
-- B2. The draw reserves once for the family, before any build (`ccGenericMesh.cpp:707-716`). This stays.
+- B2. The draw reserves once for the family, before any build (`ccGenericMesh.cpp:715-724`). This stays.
 - B3. A refused or evicted family draws from RAM: the per-frame shader path, or `glBegin` for a filtered mesh.
 - B4. CPU tables (kept list, run table, block boxes) hold no GPU bytes. They are not in the budget.
 - B5. An optional buffer never evicts its own family (see technique 4).
@@ -84,6 +87,7 @@
 - M3. The program is `test/BenchMeshDraw.cpp`, extended per technique. It is run by hand.
 - M4. New counters go in `CC_GL_DRAW_STATS_FIELDS` (`include/ccGLDrawStats.h`). (controller's call)
   - `meshDrawCalls`, `trianglesSent`, `meshBlocksDrawn`, `meshBlocksTotal`, `meshRuns`.
+  - A `static_assert` guards the list (`ccGLDrawStats.h:35-58`, `:116`).
 
 ## Shared base: the draw sequence
 - Techniques 3, 4 and 5 all change which triangles one draw sends. One structure serves them.
@@ -98,7 +102,8 @@
   - the block boxes (technique 5).
 - The tables live in `ccMeshIndexCache`, beside `KeptList`. (controller's call)
 - Generic code goes in the shared homes: `ccMeshBufferFill` (fills), `ccBlockBoxes` (boxes, ranges).
-- One draw routine takes: the sequence, its runs, its visible block ranges. It replaces `DrawFromCaches` (`:839`).
+- One draw routine takes: the sequence, its runs, its visible block ranges. It replaces `DrawFromCaches` (`:847`).
+- Offsets of runs and block ranges count triangles. A wire kind scales them to its index entries per triangle. (controller's call)
 
 ## Budget changes
 ### B-1: cost per draw (#116)
@@ -108,12 +113,20 @@
 ### B-2: a hidden object gives way (owner: "Yes, give way")
 - Today: see F3.
 - Each holder gets a shown flag.
-  - `markDrawn` sets it.
-  - It clears when a paint of the holder's view ends and the holder did not draw in that paint.
-  - The claim code already detects that case (`include/ccGLMemoryResidency.h:57-60`).
+  - `markDrawn` sets it. It stores the view and the frame of the draw. (controller's call)
+  - It clears at the end of a paint of that view, when the holder did not draw in that paint.
+  - B-2 needs its own end-of-paint check. The claim check does not serve it.
+    - The claim check runs at the next `beginFrame` (`src/ccGLMemoryResidency.cpp:32`).
+    - It covers only holders with an open claim (`include/ccGLMemoryResidency.h:57-60`).
+  - A paint has two boundaries: `beginResidencyFrame` (`ccGLWindowInterface.cpp:5382`) and `endResidencyFrame` (`:5401`).
+    - Each runs once per paint, not once per eye.
+  - A holder of a view that never paints again clears after `ClaimExpiryFrames` frames, as claims do.
+  - A picking draw opens no residency frame. So it never clears the flag.
+  - Clouds get the flag too. They call `markDrawn` in `ccPointCloud::drawMeOnly`. (controller's call)
 - New order key: shown first, then focus, then rank. (controller's call on shown before focus)
   - Reason: VRAM of a hidden object draws nothing, also when the object is selected.
 - A hidden object is released only when a shown asker needs its room. It is not released at once.
+- A target whose view does not draw again releases at the end of that paint (`releaseRequested`, `ccGLWindowInterface.cpp:5413`).
 - A hidden object that is shown again asks by the normal rules. It rebuilds at that draw.
 - A mesh that is fully out of view still calls `markDrawn`. It counts as shown.
 - This closes the first left part of #29 "Mesh GPU cache: no buffer eviction for hidden meshes".
@@ -125,6 +138,9 @@
 
 ### B-3: unused buffer kinds (owner: "Only when needed")
 - Today: a cache keeps every kind it ever built (both layouts, wire, filtered kinds).
+- Scope: the mesh caches and `ccPointCloudGLCache`. (controller's call)
+  - Technique 7 needs `NormalVector` to be an unused kind.
+  - The legacy cloud VBO path (`m_vboManager`) is out.
 - An unused kind: no draw of the family asked for it in the last ended paint in which the family drew.
 - An unused kind stays in VRAM while the budget has room. No timer exists.
 - When an asker needs room, the order is:
@@ -145,7 +161,10 @@
 ### B-4: texture bytes (owner: "Count, never evict")
 - Today: see F6. A texture is made at the first `getTextureID` and kept in the material store.
 - One process holder counts the bytes of every material texture: width times height times 4. (controller's call)
-- It adds the bytes when a texture is made. It gives them back when the texture is released.
+- GL textures are one per file name, process-wide (`include/ccMaterialDB.h:151-175`). So the holder counts each file once.
+- The holder counts in `ccMaterialDB`, at five points. (controller's call)
+  - It adds the bytes at `addOpenGLTexture` (`:151`).
+  - It gives them back at `onFileChanged` (`:69`), `removeTexture` (`:147`), `removeOpenGLTexture` (`:159`) and `releaseAllOpenGLTextures` (`:171`).
 - This holder is pinned: its ask always succeeds, and it is never an eviction target.
 - After a texture is added, the budget trims buffers to the limit (`trimToLimit`), least important first.
 - Textures alone above the limit: every buffer object is evicted; one log line says so; textures stay.
@@ -162,8 +181,8 @@
 
 ### Today
 - A visibility table as large as the cloud sets `visibilityFiltering` (`ccGenericMesh.cpp:279`).
-- That flag refuses the cache (`:365`). The mesh then draws with `glBegin` (`:371`, `:1469`).
-- `glBegin` skips a triangle when one of its 3 vertices is not `POINT_VISIBLE` (`:1484-1493`).
+- That flag refuses the cache (`:365`). The mesh then draws with `glBegin` (`:371`, `:1477`).
+- `glBegin` skips a triangle when one of its 3 vertices is not `POINT_VISIBLE` (`:1492-1501`).
 - The visibility table has no change stamp (`include/ccGenericPointCloud.h:168-176`, `:303`).
 - The non-const getter gives a mutable reference. 12 call sites in the app use it.
 
@@ -181,7 +200,7 @@
 ### Chosen: A
 - New flag `filterHiddenVertices = visibilityFiltering`. It leaves `cacheRefused`.
 - `fallBackDisplay = cacheRefused || filterHiddenSF || filterHiddenVertices`. So a RAM draw still uses `glBegin`.
-- The kept test of one triangle, in the order of `glBegin` (`:1484-1508`):
+- The kept test of one triangle, in the order of `glBegin` (`:1492-1516`):
   - all 3 vertices are `POINT_VISIBLE`, when the vertex filter is on;
   - all 3 vertices have a colour in the SF, when the SF filter is on.
 - `ccMeshBufferFill::KeptTriangles` takes the two filters (`src/ccMeshBufferFill.cpp:457`).
@@ -189,7 +208,13 @@
 - New stamp `visibilityStamp` on `ccGenericPointCloud`. (controller's call)
   - Touched by `resetVisibilityArray`, `invertVisibilityArray`, `unallocateVisibilityArray`, the file load.
   - Touched by the non-const `getTheVisibilityArray()`: a non-const access counts as a write.
-  - The draw code reads the table through the const getter only. Else each frame rebuilds.
+  - Touched by `ccPointCloud::touchAllStamps` (for example `swapPoints`, `ccPointCloud.cpp:2847`) and by `ccGenericPointCloud::clear` (`ccGenericPointCloud.cpp:63`). (controller's call)
+  - `hidePointsByScalarValue` writes after `resetVisibilityArray` (`ccPointCloud.cpp:4921-4941`). That is covered: no draw runs between.
+  - Rule to build: every read of the table in a draw path goes through a const reference. Else each frame touches the stamp and rebuilds.
+  - Today these draw-path sites call the non-const getter:
+    - `ccGenericMesh.cpp:279` (the `ccPointCloud& vertices` argument) and `:983`;
+    - `ccSubMesh.cpp:215`;
+    - `ccPolyline.cpp:240` and `:980`.
 - A caller that keeps the reference and writes later sends no notice.
   - That case belongs to #23 "Find app and plugin code that edits clouds or SFs in place with no change notice".
   - The workaround is the Display menu item "Refresh GPU cache".
@@ -218,11 +243,11 @@
 ### Today
 - `uniqueMaterial` is true only when every triangle has one material index (`ccGenericMesh.cpp:188-217`, `:338`).
 - Materials or textures shown without `uniqueMaterial` refuse the cache (`:365-366`).
-- The cached draw applies one material and one texture for the whole mesh (`:1163-1179`).
-- `glBegin` changes the material and the texture when the index of a triangle changes (`:1539-1591`).
-  - An index below 0 applies the default material (`:1584-1587`).
-  - A texture ID of 0 disables `GL_TEXTURE_2D` (`:1563-1570`).
-- Blending is on in a normal draw (`:1065`). So the triangle order can change the picture.
+- The cached draw applies one material and one texture for the whole mesh (`:1171-1187`).
+- `glBegin` changes the material and the texture when the index of a triangle changes (`:1547-1599`).
+  - An index below 0 applies the default material (`:1592-1595`).
+  - A texture ID of 0 disables `GL_TEXTURE_2D` (`:1572-1579`).
+- Blending is on in a normal draw (`:1073`). So the triangle order can change the picture.
 - A sub-mesh takes `hasUniqueMaterial` from its parent (`src/ccSubMesh.cpp:382-387`).
 - The material index table has no change stamp. Its writers call `resetHasUniqueMaterial` (`src/ccMesh.cpp`).
 - Not measured: the textured `glBegin` picture against the textured shader picture with the light off.
@@ -244,10 +269,15 @@
   - Stamps: triangles, sub-mesh, the kept list stamps, and a new `materialIndexStamp` of `ccMesh`.
   - `resetHasUniqueMaterial()` touches the new stamp. (controller's call)
   - The builder adds the touch to the writers that do not call it (swap `ccMesh.cpp:1635`, removal `:2100`).
+  - The one outside writer is `PlyFilter.cpp:2004`. It calls `setTriangleMtlIndexesTable`, which calls `resetHasUniqueMaterial` (`ccMesh.cpp:2411`).
+  - So the touch there, with swap and removal, covers every writer.
 - A draw with materials or textures shown sends one draw call per run, in sequence order:
-  - a `ccMesh` in the expanded layout: `glDrawArrays(first, count)`;
-  - every other case: `glDrawElements` with an offset into the index buffer of the sequence.
-- Each run makes the state calls of the `glBegin` loop (`:1539-1591`), with the same arguments.
+  - the Full sequence of a `ccMesh` in the expanded layout, with no wire: `glDrawArrays(first, count)`;
+  - every other case: `glDrawElements` with an offset into the index buffer of the sequence. (controller's call)
+- Each run makes the state calls of the `glBegin` loop (`:1547-1599`).
+  - `applyGL` takes the arguments of today's cached call (`:1176`), not those of `glBegin` (`:1593`, `:1595`). (controller's call)
+  - Reason: the shader look is the reference. With the light on, the diffuse term changes the colour.
+  - Keep the texture bind and unbind rules of `glBegin`, and its default material for an index below 0.
 - A run with no valid texture uses the program without the texture attribute. (controller's call)
 - `uniqueMaterial` stays a flag. It is then the case of one run.
 - A sub-mesh uses the runs of its own sequence. A sub-mesh with one material has one run.
@@ -257,6 +287,7 @@
 - First task: measure the textured picture, `glBegin` against the shader, light off, one material.
   - Equal: R1 holds for textures.
   - Not equal: the builder stops. The controller asks the owner (see "Open for the owner").
+- Also draw an untextured mesh of 2 materials with the light off. It shows R1 for materials before the build. (controller's call)
 
 ### Budget
 - No new buffer kind. The run table is a CPU table (B4).
@@ -268,6 +299,7 @@
 - No GL: each writer of the material index table touches the stamp.
 - Flags: several materials no longer set `cacheRefused`.
 - GL: R1 and R2 for: 2 materials no texture; 2 textures; a triangle with index -1; a material with texture ID 0.
+  - R2 colour reference for several materials: draw each material's triangles as a single-material cached mesh, in sequence order, into one image. (controller's call)
 - GL: the same with wire, with a sub-mesh, with hidden vertices, with hidden SF values.
 - GL: a sub-mesh with one material of a parent with several is on the cached path.
 - GL: fresh picture: change the material of one triangle; the next frame shows it.
@@ -282,10 +314,10 @@
 - Ticket: to file (see "Tickets").
 
 ### Today
-- The cached path has no reduction while the view moves (`ccGenericMesh.cpp:526`).
+- The cached path has no reduction while the view moves (`ccGenericMesh.cpp:957`, `:580`).
 - The old reduction works only off the cache: `lodWanted` (`:256-259`), the step (`:273`).
-  - It draws points at the vertices of every N-th triangle (`:1396`, `:1467`). It drops textures and wire.
-- Clouds have "Points drawn while moving", default 400M (`include/ccGLDecimStep.h:40`).
+  - It draws points at the vertices of every N-th triangle (`:1404`, `:1475`). It drops textures and wire.
+- Clouds have "Points drawn while moving", default 400M (`include/ccGLDecimStep.h:39`).
   - Context: `cameraMoving`, `movingCloudPointCount` (`libs/qCC_glWindow/src/ccGLWindowInterface.cpp:1912-1913`).
   - Setting: `libs/qCC_glWindow/include/ccGuiParameters.h:106-111`; row: `displaySettingsDlg.ui:764-771`.
 
@@ -306,13 +338,17 @@
   - Context field `movingMeshTriangleCount`. #110 can set it later.
 - Default: the count that the owner's GPU draws in 10 ms. 100,000,000 until it is measured.
   - The constant sits beside `ccGLDefaultMovingCloudPointCount`.
-- Step: `N = ccGLDecimStepExact(sequence count, limit)` (`include/ccGLDecimStep.h:27`). N is per drawn mesh.
+- Step: `N = ccGLDecimStepExact(sequence count, limit)` (`include/ccGLDecimStep.h:28`). N is per drawn mesh.
 - `N == 1`: the draw is the full draw. No buffer is built.
 - `N > 1` and `cameraMoving`: the draw sends the Moving sequence.
 - New index kinds: `TrianglesIndexedMoving`, `TrianglesExpandedMoving`, `WireIndexedMoving`, `WireExpandedMoving`.
   - Stamps: those of the source sequence, and N.
 - The Moving sequence has its own run table and block boxes. So techniques 3 and 5 work while moving.
 - A still frame draws the Full or Kept sequence (R3).
+- Entity picking always uses Full or Kept, never Moving (R5). (controller's call)
+- "Decimate meshes on move" (`decimateMeshOnMove`) gates the cached Moving draw. (controller's call)
+  - Clouds work the same way (`decimateCloudOnMove`, `ccPointCloud.cpp:4006`; default high, like clouds).
+  - The count sets N only.
 - The old setting "decimate meshes over" keeps its meaning: meshes off the cache only.
 - Not solved here: a limit that changes each frame (#110) rebuilds the Moving kinds each frame.
 
@@ -336,13 +372,14 @@
 
 ### Measurement
 - The default: draw time against triangle count (1M to 200M) on the owner's GPU; pick the 10 ms count.
+  - Scene: one lit, RGB, indexed mesh; view T1; rules M1 and M2. (controller's call)
 - A 50M triangle mesh, moving, limit 10M against no limit: frame time and `trianglesSent`.
 
 ## Technique 5: frustum culling with spatial blocks (#19)
 - Ticket: #19 "Spatial blocks with frustum culling for very large meshes".
 
 ### Today
-- The cached draw sends the whole mesh in one call (`ccGenericMesh.cpp:839-889`).
+- The cached draw sends the whole mesh in one call (`ccGenericMesh.cpp:847-899`).
 - Clouds cull blocks of 65,536 points in cloud order (#69):
   - boxes, view test, range merge: `include/ccBlockBoxes.h`;
   - use: `SelectBlocks` and `DrawFromGLCache` (`src/ccPointCloud.cpp:3072-3125`).
@@ -369,7 +406,7 @@
 - `ccBlockBoxes` gets a triangle variant of `Compute` and a view test with a pixel margin. (controller's call)
   - Margin: 1 pixel for triangles; half the line width plus 1 pixel for wire.
 - The draw sends the visible ranges only:
-  - `glMultiDrawArrays` for a `ccMesh` in the expanded layout;
+  - `glMultiDrawArrays` for the Full sequence of a `ccMesh` in the expanded layout, with no wire;
   - `glMultiDrawElements` for every other case.
 - With materials: the ranges are cut at the run borders. The order stays the sequence order.
 - No visible block: no draw call.
@@ -400,7 +437,7 @@
 ### Today
 - Each mesh has its own vertex cache and index cache (`ccMesh.cpp:1552-1559`, `ccGenericMesh.cpp:389-396`).
 - Each cached draw does: flags, residency calls, checks, one reserve, state push, program bind, one draw call.
-  - Residency calls: `ccGenericMesh.cpp:564-586`. Reserve: `:707-716`.
+  - Residency calls: `ccGenericMesh.cpp:565-594`. Reserve: `:715-724`.
 - A primitive such as `ccPlane` is a `ccMesh`. So it has its own caches.
 - Believed, not measured: 30,000 planes make about 90,000 buffer objects and 30,000 draw calls.
 - Measured: see F5.
@@ -420,11 +457,14 @@
 - Stage 6a: make each mesh cheaper (approach A).
   - B-1 (#116) is done before this stage.
   - Skip state calls that the last mesh already made (program, material), where the result is equal.
+    - Each mesh draw pushes and pops the GL attributes. Skip only calls outside the push and pop (the program bind).
+    - Keep a call when skipping it changes a pixel. (controller's call)
   - A mesh whose box is out of view makes no draw call (technique 5, one block).
   - A counter of live GL buffers, for the test of #59.
 - Stage 6a measurement: 30,000 planes, view by T1, still and moving.
   - Values: frame time, draw calls, buffer objects, reserved bytes; cache on and off; the panel open and closed.
 - Gate: a frame of that scene above 10 ms after 6a.
+  - Gate configuration: cache on, panel closed, still and moving. The gate fails when either median is above 10 ms. (controller's call)
 - Stage 6b (only when the gate fails): the batch (approach C).
   - The batch is per window. A small mesh adds itself in its draw. The window draws the batches after the scene.
   - A state group: program attributes, material, light, stipple, no texture, opaque. (controller's call)
@@ -479,12 +519,18 @@
 - Step 2 (performance): the GPU draw.
   - New cloud kind `NormalVector`: 3 floats per point, filled from the compressed normals in parallel.
   - Stamp: the normals stamp of the cloud (`include/ccPointCloud.h:203-207`).
+  - `normalsHaveChanged` decompresses the normals and touches `m_normalsStamp` (`include/ccPointCloud.h:180-185`).
+  - So RAM lines and GPU lines get the same change notice.
+  - `touchAllStamps` touches `m_normalsStamp` with no `decompressNormals`. Then the GPU lines are fresh and the RAM lines are not. (controller's call)
+    - The equality tests change normals through `normalsHaveChanged`.
+    - A follow-up ticket covers the stale RAM copy (see "Tickets").
   - When the cloud is on its cached path and both kinds are ready: the program reads `Position` and `NormalVector`.
   - Else: today's RAM draw. Without the geometry shader: today's CPU loop.
   - The lines draw every point, with no culling and no stride. (controller's call)
 - The vertices cloud of a mesh is a cloud. It uses this path with no special case.
   - It must be enabled for its lines to draw, as today. Its points then draw from the same `Position` buffer.
-- Left to the builder: whether the RAM copy `m_decompressedNormals` is freed while the kind is resident.
+- Keep the RAM copy `m_decompressedNormals` while the kind is resident. (controller's call)
+  - A refused or evicted cloud then draws its lines from RAM with no rebuild.
 
 ### Budget
 - `NormalVector` is a kind of the cloud cache. It is in the reserve of the cloud (all-or-none).
@@ -541,6 +587,7 @@
 - To file: "Mesh GPU cache: fewer triangles while moving, with a display setting" (technique 4).
 - To file: "GPU memory budget: a hidden object gives way to a visible object" (B-2).
 - To file: "GPU memory budget: count material textures, never evict them" (B-4).
+- To file: "Point cloud: decompressed normals stay stale after touchAllStamps" (technique 7, follow-up).
 - To file, only if measured slow: "GPU memory panel: 30,000 rows".
 - To file, only if the share of skipped blocks is poor: "Mesh culling: sort triangles by space".
 - Update #7 "Mesh GPU cache: meshes with hidden vertices still use the slow path": the picture rule R2.
