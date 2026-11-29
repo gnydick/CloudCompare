@@ -77,7 +77,10 @@
 
 ### Settings and UI
 - Display settings: the total row is renamed "GPU memory budget" (from "GPU memory budget for clouds"); it keeps key `cloudGPUBudget` so existing settings carry over.
-- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per cloud or mesh in the open files, drawn or not (owner, 2026-11-29: "Everything should have a row if it's in the file, otherwise you couldn't change it's priority"), in priority order: place, name, VRAM in use, resident or from RAM; rows are dragged to reorder; the focus check box.
+- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per cloud or mesh in the open files, drawn or not (owner, 2026-11-29: "Everything should have a row if it's in the file, otherwise you couldn't change it's priority"), in priority order: place, name, VRAM in use, state; rows are dragged to reorder; the focus check box.
+- The state column shows only "VRAM" or "RAM": where the object's data is drawn from (owner, 2026-11-29: "One column, VRAM vs RAM. Optional column for debugging that has the reason").
+- An optional "Reason" column, hidden by default, says why a RAM object is not in VRAM: "Over budget" (refused or evicted), "GPU error" (the driver allocation failed), "GPU copy off", "Not drawn" (hidden or not painted yet). (Value names: controller's call.)
+- The reason column is shown or hidden from the header's right-click menu; its visibility persists. (Controller's call.)
 - The panel is shown or hidden from the Display menu; its visibility persists.
 - A change applies at the next frame.
 
