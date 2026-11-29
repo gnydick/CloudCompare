@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** One GPU memory budget covers every cloud and mesh buffer; each object has a priority High / Normal / Low; a main-screen panel shows and edits it.
+**Goal:** One GPU memory budget covers every cloud and mesh buffer; each object has its own place in one priority list; a main-screen panel shows the list and reorders it.
 
 **Architecture:**
 - A generic class `ccGLMemoryResidency` (libs/qCC_db) holds the budget and a list of holders (rank = priority, then last drawn frame).
@@ -15,12 +15,13 @@
 
 ## Global Constraints
 - Ticket: #112 (GPU memory budget: small clouds that do not fit still use video memory outside the budget). Name it in every commit.
-- Priority levels: High, Normal (default), Low. Eviction order: Low, then Normal, then High; least recently drawn first within a level.
+- **Owner change 2026-11-28 ("don't allow matching priorities" → "Ordered list"):** from Task 2b on, each object has a unique rank in one ordered list (smaller = more important); eviction goes from the largest rank; draw order never decides. Tasks 1-2 were built with levels; Task 2b converts them. In Tasks 3-7, read "High" as "placed above" and "Low" as "placed below"; `ccGLPriority` means the rank of Task 2b.
+- (Tasks 1-2 only) Priority levels: High, Normal (default), Low. Eviction order: Low, then Normal, then High; least recently drawn first within a level.
 - A holder drawn in the current frame is never an eviction target.
 - A reserve that names targets takes no bytes in that frame; the asker retries at its next draw.
 - No rebuild in the frame of an eviction or a priority change: freeing memory only releases buffers.
 - All-or-none residency per object (#71 ruling). An object without its buffers draws from RAM and never disappears.
-- Metadata key of the priority: `gpuPriority` (int 0 = Low, 1 = Normal, 2 = High). Any other value reads as Normal.
+- Metadata key of the rank (from Task 2b): `gpuRank` (qlonglong). Missing or not an integer → the object gets the bottom place at its first draw. (`gpuPriority` of Tasks 1-2 is removed in Task 2b.)
 - Focus on selection: key `gpuFocusSelection`, group `OpenGL`, default off.
 - The budget setting keeps key `cloudGPUBudget`; its label becomes "GPU memory budget".
 - Panel title: "GPU memory". Shown or hidden from the Display menu; its visibility persists.
@@ -31,10 +32,10 @@
 - The agent never spawns agents.
 
 ## Review Focus
-1. Two visible Normal objects that fit alone but not together: residency stays stable, no eviction every frame. Pinned in Task 1 (`noThrashBetweenTwoVisibleHolders`).
+1. Two visible objects that fit alone but not together: the one placed higher wins whatever the draw order, and it stays stable. Pinned in Task 2b (`drawOrderDoesNotPickWinner`).
 2. An object deleted while it holds bytes or is a target: the holder leaves the list, the bytes go back once. Pinned in Task 1 (`destroyedTargetLeavesList`).
 3. A total below one object's size: that object is refused; no other object is evicted for nothing. Pinned in Task 1 (`noTargetsWhenEvictionCannotMakeItFit`).
-4. A BIN file with a bad `gpuPriority` value (a string, 7, -1): reads as Normal. Pinned in Task 6 (`badPriorityReadsNormal`).
+4. A BIN file with a bad `gpuRank` value (a string, 2.5), or two loaded files with the same rank: the object gets the bottom place; no two objects share a rank. Pinned in Task 2b (`badRankGetsBottom`, `duplicateRankMovesLaterToBottom`).
 5. The total raised (or set back to Automatic) while objects draw from RAM: they come back with no user action. Pinned in Task 2 (`raisedLimitMakesRefusedCloudResident`).
 
 ---
@@ -142,6 +143,45 @@
 - [ ] **Step 4: Run** `ctest --preset win-release -R "TestCloudBudget|TestCloudGLCache|TestCloudCachedDraw|TestCloudLODCachedDraw|TestCloudLargeBuffer"` — all PASS.
 
 - [ ] **Step 5: Commit** `feat: cloud cache reserves by priority, eviction at the next draw (#112)`.
+
+---
+
+### Task 2b: one ordered priority list replaces the levels (owner change)
+
+**Model:** opus.
+
+**Files:**
+- Modify: `libs/qCC_db/include/ccGLMemoryResidency.h`, `libs/qCC_db/src/ccGLMemoryResidency.cpp`, `libs/qCC_db/include/ccGLMemoryBudget.h`, `libs/qCC_db/src/ccGLMemoryBudget.cpp`
+- Modify: `libs/qCC_db/include/ccGLObjectPriority.h`, `libs/qCC_db/src/ccGLObjectPriority.cpp`, the cloud cache callers of Task 2
+- Test: `libs/qCC_db/test/TestGLMemoryResidency.cpp`, `libs/qCC_db/test/TestGLObjectPriority.cpp`, `libs/qCC_db/test/TestCloudBudget.cpp`
+
+**Interfaces:**
+- Consumes: Tasks 1-2.
+- Produces (replacing the levels):
+  - `ccGLPriority` is removed. A holder has `std::int64_t rank` (smaller = more important).
+  - `void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected);`
+  - Order key of a holder: (0 when focus is on and it is selected, else 1; then rank). Targets of an asker: resident holders with a larger key, largest first, until the growth fits; not enough → none.
+  - The drawn-now exclusion is removed from the target choice and from `trimToLimit` (spec: a target drawn earlier in the frame is still a target).
+  - `releaseUndrawn()` is renamed `releaseRequested()`: at the end of the paint it calls `onEvict` of every holder whose request is still open (Ruling 4 clears requests at `beginFrame`, so an open request must be served in its frame).
+  - `std::int64_t ccGLMemoryResidency::bottomRank() const;` one more than the largest rank seen by `markDrawn` or `noteRank`, 1 when none.
+  - `bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const;` true when a holder of another owner with a smaller ownerId has that rank.
+  - `HolderInfo`: `rank` and `focused` replace `priority` and `effective`.
+  - In `ccGLObjectPriority.h` (replacing `ccGLPriorityOf` / `ccSetGLPriority`):
+    - `QCC_DB_LIB_API std::int64_t ccGLRankOf(ccHObject& object, ccGLMemoryResidency& residency);` reads metadata `gpuRank`; missing, not an integer, or `rankTakenByOther` → writes and returns `bottomRank()`.
+    - `QCC_DB_LIB_API void ccGLMoveToTop(ccHObject& object, ccGLMemoryResidency& residency);` (smallest rank seen minus 1) and `ccGLMoveToBottom(...)` (`bottomRank()`).
+    - `QCC_DB_LIB_API void ccGLSetRankOrder(const std::vector<ccHObject*>& ordered);` writes ranks 1..n in that order.
+
+- [ ] **Step 1: Rewrite the level tests as rank tests in `TestGLMemoryResidency.cpp`**
+  - `largestRankIsEvictedFirst`, `askerNeverEvictsSmallerRank`, `noTargetsWhenEvictionCannotMakeItFit`, `lowerLimitTrimsByRank`, `reorderLetsRefusedHolderEvict`, `focusRaisesSelectedAboveAll` (a selected rank-5 holder with focus on evicts an unselected rank-1 holder).
+  - `drawOrderDoesNotPickWinner`: A rank 1, B rank 2, 60 bytes each, limit 100. For draw order A,B and for B,A, over 5 frames each holder releases on `evictRequested()` and asks when `canFit`; at the end A holds 60, B holds 0, in both orders.
+  - `targetDrawnEarlierInFrameIsStillTarget`: B (rank 2) drawn first in the frame, then A (rank 1) asks → B is a target; `releaseRequested()` releases B.
+  - Remove the drawn-now tests of Task 1's fix round (the rule is gone); remove `leastRecentlyDrawnFirstWithinLevel` and `noThrashBetweenTwoVisibleHolders`.
+- [ ] **Step 2: Rewrite `TestGLObjectPriority.cpp`:** `missingRankGetsBottom`; `badRankGetsBottom` (`"High"`, `2.5`); `duplicateRankMovesLaterToBottom` (two objects with rank 3, the larger unique ID gets `bottomRank()`); `moveToTopAndBottom`; `setRankOrderWritesOneToN`.
+- [ ] **Step 3: Rewrite the Task 2 GL tests in `TestCloudBudget.cpp`** with ranks instead of levels; add `placedHigherCloudWinsWhateverDrawOrder` (two clouds, both draw orders).
+- [ ] **Step 4: Run; expect FAIL** (compile errors are the RED for removed API).
+- [ ] **Step 5: Implement** the rank, the helpers and the cloud cache callers (`markDrawn(ccGLRankOf(*this, residency), isSelected())`).
+- [ ] **Step 6: Run** `ctest --preset win-release -R "TestGLMemoryResidency|TestGLObjectPriority|TestGLMemoryBudget|TestCloud"` — all PASS.
+- [ ] **Step 7: Commit** `feat: one ordered GPU priority list, no two objects tie (#112)`.
 
 ---
 
@@ -254,19 +294,19 @@
 **Model:** sonnet.
 
 **Files:**
-- (The helpers `ccGLPriorityOf` / `ccSetGLPriority` exist from Task 2.)
-- Modify: `qCC/db_tree/ccPropertiesTreeDelegate.h/.cpp` (new `OBJECT_GPU_PRIORITY` combo row "GPU priority" for clouds and meshes), `qCC/db_tree/ccDBRoot.cpp` (context menu "GPU priority" with three checkable actions)
-- Test: `libs/qCC_db/test/TestGLObjectPriority.cpp` (from Task 2)
+- (The rank helpers exist from Task 2b.)
+- Modify: `qCC/db_tree/ccDBRoot.cpp` (context menu of a cloud or mesh: "GPU priority" → "Move to top" / "Move to bottom"; no Properties row)
+- Test: `libs/qCC_db/test/TestGLObjectPriority.cpp` (from Task 2b)
 
 **Interfaces:**
-- Consumes: Task 1 (`ccGLPriority`), Task 2 (`ccGLPriorityOf`, `ccSetGLPriority`).
+- Consumes: Task 2b (`ccGLRankOf`, `ccGLMoveToTop`, `ccGLMoveToBottom`).
 
 - [ ] **Step 1: Write the failing test in `TestGLObjectPriority.cpp`**
-  - `priorityRoundTripsThroughBin`: a cloud and a mesh set High and Low, saved to a BIN in a `QTemporaryDir` and loaded back → the same levels.
+  - `rankRoundTripsThroughBin`: a cloud and a mesh with ranks 4 and 9, saved to a BIN in a `QTemporaryDir` and loaded back → the same ranks.
 
 - [ ] **Step 2: Run; expect FAIL or PASS** (metadata may already round-trip; a PASS is recorded in the report as a pin, not a defect).
 
-- [ ] **Step 3: Implement** the Properties row and the context menu (each calls `ccSetGLPriority` then redraws). Ruling: the row and the menu have no unit test; the panel test (Task 7) and the owner check cover the edit path.
+- [ ] **Step 3: Implement** the context menu (each action calls `ccGLMoveToTop` or `ccGLMoveToBottom` with `ccGLProcessMemoryResidency()`, then redraws). Ruling: the menu has no unit test; the panel test (Task 7) and the owner check cover the edit path.
 
 - [ ] **Step 4: Run** `ctest --preset win-release -R "TestGLObjectPriority|TestCloudBudget|TestMesh"` — all PASS; build the app target with no error.
 
@@ -284,18 +324,19 @@
 - Test: `libs/CCAppCommon/test/TestGPUMemoryPanel.cpp` (new), `libs/CCAppCommon/test/CMakeLists.txt`
 
 **Interfaces:**
-- Consumes: Task 1 (`snapshot()`), Task 5 (`gpuFocusSelection`), Task 6 (`ccGLPriorityOf`, `ccSetGLPriority`).
+- Consumes: Task 1 (`snapshot()`), Task 5 (`gpuFocusSelection`), Task 2b (`ccGLRankOf`, `ccGLSetRankOrder`, `HolderInfo::rank`).
 - Produces:
   - `class ccGPUMemoryPanel : public QWidget` with constructor `ccGPUMemoryPanel(std::function<ccHObject*(unsigned uniqueID)> lookup, QWidget* parent = nullptr);`
   - `void refresh();` rebuilds the rows from `snapshot()`; a `QTimer` calls it every 500 ms only while the panel is visible.
   - Signal `void priorityChanged();` (MainWindow connects it to a redraw of the views).
-  - Rows grouped by ownerId: columns "Object", "VRAM", "State" (`Resident` / `From RAM`), "Priority" (combo High / Normal / Low). Header line: total and bytes in use. The focus check box (objectName `gpuFocusSelectionCheckBox`).
+  - Rows grouped by ownerId, sorted by rank: columns "#" (places 1..n, no gaps), "Object", "VRAM", "State" (`Resident` / `From RAM`). A `QTreeWidget` with `QAbstractItemView::InternalMove` (flat rows, no nesting); a drop calls `ccGLSetRankOrder` with the new row order and emits `priorityChanged`. Header line: total and bytes in use. The focus check box (objectName `gpuFocusSelectionCheckBox`).
   - Visibility persists through the existing `saveState()` / `restoreState()` of the main window (the dock has an objectName).
 
 - [ ] **Step 1: Write the failing tests in `TestGPUMemoryPanel.cpp`** (no GL: reservations with `resize` on a local residency are enough; use `ccGLProcessMemoryResidency()` with the test's own holders and clear them in `cleanup`)
   - `listsOneRowPerObject`: two holders of one ownerId and one of another → 2 rows; VRAM is the sum.
   - `stateShowsFromRamForRefused`: a holder with `refusedBytes > 0` and 0 bytes → "From RAM".
-  - `editingPriorityWritesObject`: set the combo of a row to High → `ccGLPriorityOf(entity)==High` and `priorityChanged` emitted once.
+  - `rowsSortedByRank`: ranks 7, 2, 5 → rows in order 2, 5, 7 with places 1, 2, 3.
+  - `reorderWritesRanks`: move the last row to the top through the panel's reorder entry (the same function the drop calls) → ranks 1..n in the new order and `priorityChanged` emitted once.
   - `focusCheckBoxPersists`: toggle → `ccGui::Parameters().gpuFocusSelection` changes and is saved.
   - `unknownOwnerIsSkipped`: a lookup that returns nullptr → no row, no crash.
 
@@ -311,6 +352,6 @@
 
 ## Owner check (after Task 7)
 - Two large clouds and a large mesh; a small total.
-- Set one cloud High: it keeps full detail while rotating; the others draw from RAM.
+- Drag one cloud to place 1: it keeps full detail while rotating; the objects below it draw from RAM when memory is short.
 - Turn focus on; select the other cloud: the detail moves to it.
-- The panel shows the VRAM, the state and the priority of each object.
+- The panel shows the place, the VRAM and the state of each object.

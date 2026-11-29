@@ -12,16 +12,18 @@
 - "do #112 first"
 - "i would also like to add the option to display the percentage sliders on the main screen so real time prioritization can happen so people can focus where they need"
 - "Actually, bifurcating the priorities seems not as useful as per object, thoughts?" → controller proposal: levels High / Normal / Low per object, focus on selection, main-screen panel; owner: "Yes, that sounds good"
+- Side note (draw order picks the winner among equal levels) → owner: "don't allow matching priorities" → controller asked; owner chose "Ordered list": each object has its own place 1, 2, 3...; rows are dragged in the panel; a new object goes to the bottom; no two objects tie. This replaces the levels High / Normal / Low.
 - Superseded: the per-kind shares ("the GB per object type", "percentages by type", "they're a QoS", "with a minimum that can expand", "50/50 is fine").
 
 ## Goals
 - One total: Automatic (half the dedicated VRAM, else 2 GiB, as today) or a size in GiB.
-- Every object has a priority: High, Normal (default) or Low.
-- When memory is short, the app frees whole objects: Low first, then Normal, then High; least recently drawn first within a level.
+- Every object has its own place in one priority list (1 = most important). No two objects share a place.
+- A new object goes to the bottom of the list.
+- When memory is short, the app frees whole objects from the bottom of the list up. The draw order never decides.
 - Every GPU buffer of an object counts: the cloud cache, the old cloud `vboSet`, the mesh vertex and index caches.
 - An object that does not fit draws without its GPU buffers (from RAM), as Task 17 does for large clouds; it never disappears.
-- Focus on selection: when on, the selected objects count as High while they stay selected.
-- A main-screen panel lists the objects with their VRAM use and their priority, which the user can change there.
+- Focus on selection: when on, the selected objects rank above every other object (in their list order) while they stay selected.
+- A main-screen panel lists the objects in priority order with their VRAM use; the user drags rows to reorder.
 
 ## Non-goals
 - Frame-time limits and target fps: #110.
@@ -34,19 +36,22 @@
 - An object that disappears because it lost its GPU buffers.
 
 ## Approaches
-- **A (chosen): priority levels per object, eviction by level then least recently drawn.** Easy to use with many objects; exact enough to focus.
+- **A (chosen): one ordered priority list; eviction from the bottom.** No ties, so the winner is always the one the user put higher.
+- A0 (replaced 2026-11-28): levels High / Normal / Low, ties broken by least recently drawn. Dropped: between two visible objects of one level, the draw order picked the winner.
 - B: per-kind shares with guaranteed minimums. Dropped by the owner: kind shares cannot tell two large clouds apart.
 - C: a percentage or a number per object. Rejected: many sliders that must sum to 100 are hard to use.
 
 ## Design
 ### Accounting (generic, `libs/qCC_db`)
 - `ccGLMemoryBudget` stays the one total of the process (renamed in use from "clouds" to every object).
-- New generic class `ccGLMemoryResidency` beside it: a list of holders, each with a priority level, a last drawn frame and its bytes.
-- A reserve of N bytes by a holder of level P:
+- New generic class `ccGLMemoryResidency` beside it: a list of holders, each with a rank (an integer; smaller = more important), a selected flag and its bytes.
+- Holders of one object share its rank. Two objects never share a rank.
+- A reserve of N bytes by a holder of rank R:
   - fits the free room: taken;
-  - else: the class names eviction targets, holders of level below P, or of level P drawn less recently, in eviction order, until N fits; the bytes are not taken in that frame; the asker retries at its next draw;
+  - else: the class names eviction targets, resident holders of rank above R (less important), largest rank first, until N fits; the bytes are not taken in that frame; the asker retries at its next draw;
   - else (no such targets): refused; the asker draws from RAM.
-- A lower total, or a priority change that makes a resident holder rank below a refused one, names targets the same way.
+- A target drawn earlier in the same frame is still a target: it releases at its next draw (or at the end of the paint).
+- A lower total, or a reorder that puts a resident object below a refused one, names targets the same way.
 - `ccGLMemoryReservation` (Task 17) registers its holder with this class; the holder API stays the same.
 
 ### Eviction
@@ -60,22 +65,25 @@
 - A refused cloud of any size draws without VBOs (client arrays from RAM); above `minLODPointCount` it keeps the bounded Task 17 path.
 - A refused mesh draws without its caches (the existing uncached mesh path).
 
-### Priority and focus
-- The priority is a property of the object: Properties panel row "GPU priority" (High / Normal / Low), and the object's right-click menu.
-- It is saved with the object as metadata (key `gpuPriority`), so a BIN file keeps it. (Controller's call.)
+### Priority list and focus
+- The rank is a property of the object, saved as metadata (key `gpuRank`), so a BIN file keeps the order. (Controller's call.)
+- An object with no rank gets the bottom place at its first draw (one more than the largest rank in use).
+- Two objects with one rank (two files loaded): the one loaded later moves to the bottom. (Controller's call.)
+- The panel shows places 1, 2, 3... with no gaps; the stored ranks may have gaps.
+- The right-click menu of an object: "GPU priority" → "Move to top" / "Move to bottom". (Controller's call; the panel is the main editor.)
 - Focus on selection: one check box, in the panel and in Display settings; default off; persisted (key `gpuFocusSelection`, group `OpenGL`). (Controller's call.)
 
 ### Settings and UI
 - Display settings: the total row is renamed "GPU memory budget" (from "GPU memory budget for clouds"); it keeps key `cloudGPUBudget` so existing settings carry over.
-- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per object with GPU buffers or a refused reserve: name, VRAM in use, resident or from RAM, priority (editable); the focus check box.
+- Main-screen panel: a dock widget "GPU memory": the total and the bytes in use; one row per cloud or mesh, in priority order: place, name, VRAM in use, resident or from RAM; rows are dragged to reorder; the focus check box.
 - The panel is shown or hidden from the Display menu; its visibility persists.
 - A change applies at the next frame.
 
 ## Tests
-- Unit (no GL): eviction order (level, then least recently drawn); a High asker evicts Low and Normal but never another High drawn more recently; refused when no target; a lower total names targets; a priority change names targets; focus raises the selected holders.
+- Unit (no GL): eviction from the largest rank; an asker never evicts a smaller rank; draw order does not change the result; refused when no target; a lower total names targets; a reorder names targets; focus raises the selected holders above all others.
 - GL: a mesh refused by the budget draws uncached, same image as the uncached path; a small refused cloud has `vboSize() == 0` and `inUse() <= limit()`; an eviction target releases at its next draw and the asker builds after; a hidden target releases.
-- UI: the priority row and menu set the property; it saves and loads with a BIN file; the panel lists the objects and edits the priority; focus toggle persists.
-- Owner check: two large clouds and a large mesh, a small total; set one cloud High and see it keep full detail; select the other with focus on and see the detail move.
+- UI: the menu moves an object to the top or bottom; the rank saves and loads with a BIN file; a duplicate rank on load moves to the bottom; the panel lists in order and a drag reorders; focus toggle persists.
+- Owner check: two large clouds and a large mesh, a small total; drag one cloud to place 1 and see it keep full detail; select the other with focus on and see the detail move.
 
 ## Left to the builder
 - The panel layout and the Display menu text.
@@ -86,4 +94,5 @@
 - **Eviction target**: a resident object that must give back all its buffers for a higher-ranked one.
 - **All-or-none residency**: an object has all its GPU buffers or none (#71 ruling).
 - **Old `vboSet`**: the cloud's older per-chunk GPU buffers, used without the whole-cloud cache.
-- **Focus on selection**: selected objects rank as High while selected.
+- **Focus on selection**: selected objects rank above all others while selected.
+- **Rank**: the stored place of an object in the priority list; smaller is more important.
