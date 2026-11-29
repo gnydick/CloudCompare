@@ -116,7 +116,12 @@
   - `ccCloudCachePrepare::Evicting` (new value): targets are named; nothing built; the frame draws not resident.
   - `ccPointCloudGLCache::markDrawn(ccGLPriority priority, bool selected)` forwards to the reservation.
   - `bool ccPointCloudGLCache::evictIfRequested();` releases every buffer when the reservation has a request; returns true when it released. No GL call.
-  - Priority source in this task: `ccGLPriority::Normal` and `isSelected()` (Task 6 replaces Normal with the entity's priority through `ccGLPriorityOf`).
+  - Priority source in this task: `ccGLPriorityOf(*this)` and `isSelected()`.
+  - Create `libs/qCC_db/include/ccGLObjectPriority.h`, `libs/qCC_db/src/ccGLObjectPriority.cpp` (moved here from Task 6 by the pre-flight ruling: Tasks 2-4 need it to test High vs Low):
+    - `QCC_DB_LIB_API ccGLPriority ccGLPriorityOf(const ccHObject& object);` reads metadata `gpuPriority`; missing or bad → Normal.
+    - `QCC_DB_LIB_API void ccSetGLPriority(ccHObject& object, ccGLPriority priority);` writes the int; Normal removes the key (Ruling: a default object stays as before in its BIN file).
+
+- [ ] **Step 0: Write the failing tests in `libs/qCC_db/test/TestGLObjectPriority.cpp`** (new, no GL): `defaultIsNormal`; `setAndRead` for each level; `normalRemovesKey`; `badPriorityReadsNormal` with values `"High"`, `7`, `-1`, `2.5` → Normal. Implement the helpers; run `-R TestGLObjectPriority` → PASS.
 
 - [ ] **Step 1: Write the failing GL tests in `TestCloudBudget.cpp`** (view rule applies)
   - `higherPriorityCloudEvictsLowerAtItsNextDraw`: two clouds, each fits alone, not both. Draw A (Low), next frame draw B (High): B not resident in that frame, A has a request; next frame A draws not resident (`vboSize()==0`, cache bytes 0) and B builds and is resident.
@@ -249,26 +254,19 @@
 **Model:** sonnet.
 
 **Files:**
-- Create: `libs/qCC_db/include/ccGLObjectPriority.h`, `libs/qCC_db/src/ccGLObjectPriority.cpp`
-- Modify: `libs/qCC_db/src/ccPointCloud.cpp`, `libs/qCC_db/src/ccGenericMesh.cpp` (pass the entity's priority to `markDrawn`)
+- (The helpers `ccGLPriorityOf` / `ccSetGLPriority` exist from Task 2.)
 - Modify: `qCC/db_tree/ccPropertiesTreeDelegate.h/.cpp` (new `OBJECT_GPU_PRIORITY` combo row "GPU priority" for clouds and meshes), `qCC/db_tree/ccDBRoot.cpp` (context menu "GPU priority" with three checkable actions)
-- Test: `libs/qCC_db/test/TestGLObjectPriority.cpp` (new)
+- Test: `libs/qCC_db/test/TestGLObjectPriority.cpp` (from Task 2)
 
 **Interfaces:**
-- Consumes: Task 1 (`ccGLPriority`), Tasks 2-4 (`markDrawn`).
-- Produces:
-  - `QCC_DB_LIB_API ccGLPriority ccGLPriorityOf(const ccHObject& object);` reads metadata `gpuPriority`; missing or bad → Normal.
-  - `QCC_DB_LIB_API void ccSetGLPriority(ccHObject& object, ccGLPriority priority);` writes the int; Normal removes the key (Ruling: a default object stays as before in its BIN file).
-  - A sub-mesh draws its index cache with the sub-mesh's priority; the parent's vertex cache uses the parent's.
+- Consumes: Task 1 (`ccGLPriority`), Task 2 (`ccGLPriorityOf`, `ccSetGLPriority`).
 
-- [ ] **Step 1: Write the failing tests in `TestGLObjectPriority.cpp`**
-  - `defaultIsNormal`; `setAndRead` for each level; `normalRemovesKey`.
-  - `badPriorityReadsNormal`: values `"High"`, `7`, `-1`, `2.5` → Normal.
+- [ ] **Step 1: Write the failing test in `TestGLObjectPriority.cpp`**
   - `priorityRoundTripsThroughBin`: a cloud and a mesh set High and Low, saved to a BIN in a `QTemporaryDir` and loaded back → the same levels.
 
-- [ ] **Step 2: Run; expect FAIL.**
+- [ ] **Step 2: Run; expect FAIL or PASS** (metadata may already round-trip; a PASS is recorded in the report as a pin, not a defect).
 
-- [ ] **Step 3: Implement** the helpers, the `markDrawn` callers, the Properties row and the context menu (each calls `ccSetGLPriority` then redraws). Ruling: the row and the menu have no unit test; the panel test (Task 7) and the owner check cover the edit path.
+- [ ] **Step 3: Implement** the Properties row and the context menu (each calls `ccSetGLPriority` then redraws). Ruling: the row and the menu have no unit test; the panel test (Task 7) and the owner check cover the edit path.
 
 - [ ] **Step 4: Run** `ctest --preset win-release -R "TestGLObjectPriority|TestCloudBudget|TestMesh"` — all PASS; build the app target with no error.
 
