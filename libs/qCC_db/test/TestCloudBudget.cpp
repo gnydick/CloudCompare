@@ -167,17 +167,45 @@ namespace
 		ccGLProcessMemoryResidency().trimToLimit();
 	}
 
-	//! Whether the residency asks the cache of the cloud to give back its bytes
+	//! Whether the residency asks a holder of the cloud (its cache or its old VBOs) to give back its bytes
 	bool EvictRequested(const ccPointCloud& cloud)
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == cloud.getUniqueID())
+			if (row.ownerId == cloud.getUniqueID() && row.evictRequested)
 			{
-				return row.evictRequested;
+				return true;
 			}
 		}
 		return false;
+	}
+
+	//! Cloud size of the tests of the old VBOs: at or below MinLODPointCount (no bounded rule), over two chunks
+	constexpr unsigned SmallCount = 70000;
+
+	//! Bytes of the old VBOs (vboSet) of a cloud: per point, the position, the RGBA color and the normal index (a float)
+	/** Written from the buffer layout, not from the code under test. **/
+	std::uint64_t VBOBytes(unsigned count, bool withColors, bool withNormals)
+	{
+		return static_cast<std::uint64_t>(count) * (3 * sizeof(PointCoordinateType) + (withColors ? 4 : 0) + (withNormals ? sizeof(float) : 0));
+	}
+
+	//! Pixels of the image that differ from its corner pixel (the background: the cloud is centered)
+	int DrawnPixels(const QImage& image)
+	{
+		const QRgb background = image.pixel(0, 0);
+		int        drawn      = 0;
+		for (int y = 0; y < image.height(); ++y)
+		{
+			for (int x = 0; x < image.width(); ++x)
+			{
+				if (image.pixel(x, y) != background)
+				{
+					++drawn;
+				}
+			}
+		}
+		return drawn;
 	}
 
 	//! One frame of one cloud in its own display (the view rule asserted)
@@ -213,6 +241,12 @@ class TestCloudBudget : public QObject
 	void lowerLimitTrimsByRankNotByDrawOrder();
 	void placedHigherCloudWinsWhateverDrawOrder();
 	void growingHigherCloudTakesRoomOfLowerOnce();
+	void smallRefusedCloudHoldsNoVBOs();
+	void plannedVBOBytesMatchesBuild();
+	void vboReservationFollowsRelease();
+	void vboEvictedForHigherPriority();
+	void vboEvictionAtEndOfPaintNeedsContext();
+	void largeRefusedCloudWithoutCacheIsBounded();
 };
 
 void TestCloudBudget::init()
@@ -933,6 +967,232 @@ void TestCloudBudget::growingHigherCloudTakesRoomOfLowerOnce()
 			QVERIFY(Budget().inUse() <= Budget().limit());
 		}
 	}
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::smallRefusedCloudHoldsNoVBOs()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	TestCloud a;
+	QVERIFY(a.create(SmallCount));
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+
+	// below its VBO bytes: no VBO (no video memory outside the budget), and the cloud draws from RAM
+	Budget().setLimit(full - 1);
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		ccGLDrawStats stats;
+		NewFrame();
+		SetContext(h, a.display, false, true);
+		const QImage image = Frame(h, *a.cloud, stats);
+		QVERIFY2(!image.isNull(), "view rule or GL failed");
+		QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+		QVERIFY(Budget().inUse() <= Budget().limit());
+		QCOMPARE(Budget().inUse(), std::uint64_t(0));
+		QVERIFY(DrawnPixels(image) > 0);                       // it never disappears
+		QCOMPARE(stats.pointsSent, std::uint64_t(SmallCount)); // all its points, from RAM
+	}
+
+	// positive control: at its VBO bytes, the next draw builds them (no FAILED state was entered)
+	Budget().setLimit(full);
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(Budget().inUse(), full);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::plannedVBOBytesMatchesBuild()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	for (const bool colors : {true, false})
+	{
+		for (const bool normals : {true, false})
+		{
+			const QString what = QString("colors %1, normals %2").arg(colors).arg(normals);
+			TestCloud     a;
+			QVERIFY(a.create(SmallCount));
+			a.cloud->showColors(colors);
+			a.cloud->showNormals(normals);
+			const std::uint64_t expected = VBOBytes(SmallCount, colors, normals);
+			// a limit of exactly the bytes of the build: a planned size above them is refused,
+			// a build above the planned size cannot settle
+			Budget().setLimit(expected);
+			ccGLDrawStats stats;
+			NewFrame();
+			SetContext(h, a.display, false, true);
+			if (normals)
+			{
+				h.context().drawingFlags |= CC_LIGHT_ENABLED; // no normals without light
+			}
+			QVERIFY(!Frame(h, *a.cloud, stats).isNull());
+			QVERIFY2(std::uint64_t(a.cloud->vboSize()) == expected, qPrintable(what));
+			QVERIFY2(Budget().inUse() == expected, qPrintable(what)); // the reservation holds vboSize()
+		}
+	}
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboReservationFollowsRelease()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	TestCloud a;
+	QVERIFY(a.create(SmallCount));
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(Budget().inUse(), full);
+
+	// the release gives the bytes back: the budget holds what it holds with no VBO (no cache either)
+	a.cloud->releaseVBOs();
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+
+	// the next draw builds again and holds the bytes again
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(Budget().inUse(), full);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboEvictedForHigherPriority()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(SmallCount));
+	QVERIFY(b.create(SmallCount));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+	Budget().setLimit(full + full / 2); // each fits alone, not both
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+
+	// the higher cloud asks: the lower cloud is named; nothing is taken in this frame
+	NewFrame();
+	SetContext(h, b.display, false, true);
+	const QImage asking = Frame(h, *b.cloud, stats);
+	QVERIFY(!asking.isNull());
+	QVERIFY(DrawnPixels(asking) > 0); // from RAM
+	QCOMPARE(b.cloud->vboSize(), std::size_t(0));
+	QVERIFY(EvictRequested(*a.cloud));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full); // positive control: the target holds its VBOs until its draw
+	// the next draw of the target, in the frame of the request, gives back all its VBOs and builds nothing
+	SetContext(h, a.display, false, true);
+	const QImage evicted = Frame(h, *a.cloud, stats);
+	QVERIFY(!evicted.isNull());
+	QVERIFY(DrawnPixels(evicted) > 0); // from RAM: it never disappears
+	QVERIFY(!EvictRequested(*a.cloud));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+
+	// the next frame: the higher cloud builds; the lower cloud stays out (it cannot evict it)
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QCOMPARE(std::uint64_t(b.cloud->vboSize()), full);
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QVERIFY(!EvictRequested(*b.cloud));
+	QCOMPARE(Budget().inUse(), full);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboEvictionAtEndOfPaintNeedsContext()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(SmallCount));
+	QVERIFY(b.create(SmallCount));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+	Budget().setLimit(full + full / 2);
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	NewFrame();
+	QVERIFY(Draw(h, b, stats)); // the lower cloud, drawn earlier, is now a target
+	QVERIFY(EvictRequested(*a.cloud));
+
+	// the end of the paint with no current context: the VBOs need the context of the cloud, the request stays open
+	h.doneCurrent();
+	ccGLProcessMemoryResidency().releaseRequested();
+	h.makeCurrent();
+	QVERIFY(EvictRequested(*a.cloud));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+
+	// with the context current: the VBOs go
+	ccGLProcessMemoryResidency().releaseRequested();
+	QVERIFY(!EvictRequested(*a.cloud));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+
+	// the next paint: the higher cloud builds
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QCOMPARE(std::uint64_t(b.cloud->vboSize()), full);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::largeRefusedCloudWithoutCacheIsBounded()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	// above 4 x 1,048,576 points: the bounded pass (no LOD structure) sends every 2nd point
+	constexpr unsigned Large = 5000000;
+	TestCloud          a;
+	QVERIFY(a.create(Large));
+	const std::uint64_t full = VBOBytes(Large, true, false);
+	Budget().setLimit(full - 1);
+
+	// above the LOD minimum, a refusal of its VBOs makes the cloud not resident from its first draw: bounded, no VBO
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		ccGLDrawStats stats;
+		NewFrame();
+		SetContext(h, a.display, false, true); // no LOD flag: no LOD structure is built
+		const QImage image = Frame(h, *a.cloud, stats);
+		QVERIFY(!image.isNull());
+		QVERIFY(DrawnPixels(image) > 0);
+		QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+		QCOMPARE(Budget().inUse(), std::uint64_t(0));
+		QCOMPARE(stats.pointsSent, std::uint64_t((Large + 1) / 2));
+		QCOMPARE(stats.bytesStreamUploads, std::uint64_t((Large + 1) / 2) * (sizeof(CCVector3) + 4));
+	}
+
+	// positive control: at its VBO bytes, it is resident with all its points
+	Budget().setLimit(full);
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(stats.pointsSent, std::uint64_t(Large));
 	h.context().display = nullptr;
 }
 

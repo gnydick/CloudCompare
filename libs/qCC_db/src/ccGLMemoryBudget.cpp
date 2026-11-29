@@ -144,8 +144,7 @@ void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 
 ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 {
-	// a shrink, or a growth that fits the room left by the claims of more important askers
-	if ((bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this)) && resize(bytes))
+	if (fitsNow(bytes) && resize(bytes))
 	{
 		m_refusedBytes = 0;
 		m_claimTotal   = 0;
@@ -172,9 +171,15 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	return ccGLReserveResult::Evicting;
 }
 
+bool ccGLMemoryReservation::fitsNow(std::uint64_t bytes) const
+{
+	// a shrink, or a growth that fits the room left by the claims of more important askers
+	return bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this);
+}
+
 bool ccGLMemoryReservation::canFit(std::uint64_t bytes) const
 {
-	if (bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this))
+	if (fitsNow(bytes))
 	{
 		return true;
 	}

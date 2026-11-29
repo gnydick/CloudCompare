@@ -127,6 +127,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
 
+	//! Whether reserveFor(bytes) would be taken now: a shrink, or a growth within ccGLMemoryResidency::roomFor (no side effect)
+	bool fitsNow(std::uint64_t bytes) const;
+
 	//! Whether reserveFor(bytes) would not be refused now: the room fits, or enough targets exist (no side effect)
 	bool canFit(std::uint64_t bytes) const;
 

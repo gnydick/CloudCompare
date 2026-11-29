@@ -52,6 +52,7 @@
 // Qt
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QOpenGLContext>
 #include <QOpenGLShaderProgram>
 #include <QSettings>
 
@@ -83,6 +84,20 @@ static struct DrawNormalsShaderParameters
 
 // Default path to the shader files
 static QString s_shaderPath;
+
+//! Bytes that VBO::init allocates for the VBOs of a cloud: the sum over its ccChunk chunks (#112)
+/** Per point: the position, the RGBA color (withColors) and the normal index as a float (withNormals). **/
+static std::uint64_t PlannedVBOBytes(unsigned pointCount, bool withColors, bool withNormals)
+{
+	const std::uint64_t perPoint = sizeof(PointCoordinateType) * 3 + (withColors ? sizeof(ColorCompType) * 4 : 0) + (withNormals ? sizeof(float) : 0);
+	std::uint64_t       bytes    = 0;
+	const size_t        chunks   = ccChunk::Count(pointCount);
+	for (size_t chunkIndex = 0; chunkIndex < chunks; ++chunkIndex)
+	{
+		bytes += perPoint * ccChunk::Size(chunkIndex, chunks, pointCount);
+	}
+	return bytes;
+}
 
 //! Composite VBO structure
 class ccPointCloud::VBO
@@ -304,6 +319,7 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
     , m_currentDisplayedScalarField(nullptr)
     , m_currentDisplayedScalarFieldIndex(-1)
     , m_visibilityCheckEnabled(false)
+    , m_vboReservation(ccGLProcessMemoryResidency(), getUniqueID())
     , m_lod(nullptr)
     , m_fwfData(nullptr)
     , m_useLODRendering(true)
@@ -311,6 +327,18 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
 {
 	setName(name); // sadly we cannot use the ccGenericPointCloud constructor argument
 	showSF(false);
+
+	// a target drawn earlier in the frame gives back its VBOs at the end of the paint (#112).
+	// Their release needs the GL context of the cloud: with none current, the request stays open and the next draw
+	// of the cloud serves it
+	m_vboReservation.setOnEvict(
+	    [this]()
+	    {
+		    if (QOpenGLContext::currentContext())
+		    {
+			    releaseVBOs();
+		    }
+	    });
 }
 
 ccPointCloud* ccPointCloud::From(CCCoreLib::GenericCloud* cloud, const ccGenericPointCloud* sourceCloud /*=nullptr*/)
@@ -4242,10 +4270,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		bool budgetRefused = false;
 		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
 		// the draw first (the rank of the cloud), then an eviction request is served here
+		const std::int64_t gpuRank = ccGLRankOf(*this, ccGLProcessMemoryResidency());
 		if (m_glCache || candidate)
 		{
 			ccPointCloudGLCache& cache = glCache();
-			cache.markDrawn(ccGLRankOf(*this, ccGLProcessMemoryResidency()), isSelected());
+			cache.markDrawn(gpuRank, isSelected());
 			budgetRefused = cache.evictIfRequested();
 		}
 		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds))
@@ -4279,11 +4308,43 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			m_glCache->releaseBuffers();
 		}
 
+		// the old VBOs in the budget (#112), on every frame: the draw first (the rank of the cloud), then an eviction
+		// request is served here. A cloud that the budget refuses (its cache in this draw, or its VBOs) holds no VBO
+		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
+		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
+		m_vboReservation.markDrawn(gpuRank, isSelected());
+		bool vboRefused = budgetRefused;
+		if (m_vboReservation.evictRequested())
+		{
+			// all or none, and no rebuild in the frame of an eviction
+			releaseVBOs(); // drops the request
+			vboRefused = true;
+		}
+		else if (!cachedDraw
+		         && !vboRefused
+		         && context.useVBOs
+		         && !toDisplay.indexMap
+		         && !isColorOverridden()
+		         && m_vboManager.state != vboSet::FAILED)
+		{
+			const std::uint64_t plannedVBOBytes = PlannedVBOBytes(size(), glParams.showSF || glParams.showColors, glParams.showNorms);
+			if (!m_vboReservation.fitsNow(plannedVBOBytes))
+			{
+				// Evicting or Refused: nothing is taken (the bytes stay vboSize()); the VBOs held go (all or none).
+				// Not FAILED (it stays for GL allocation failures): the cloud tries again at its next draw
+				[[maybe_unused]] const ccGLReserveResult result = m_vboReservation.reserveFor(plannedVBOBytes);
+				assert(result != ccGLReserveResult::Taken);
+				releaseVBOs();
+				vboRefused = true;
+			}
+		}
+
 		// a cloud above the LOD minimum that is not resident (#71): a refused reserve or a GL allocation failure of its cache
-		// (the failed mark), or VBOs that failed. It never streams all its points in one frame, except for entity picking.
+		// (the failed mark), a refused VBO reserve (#112), or VBOs that failed. It never streams all its points in one frame,
+		// except for entity picking.
 		const bool notResident = !cachedDraw
 		                         && size() > context.minLODPointCount
-		                         && (budgetRefused || (candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
+		                         && (vboRefused || (candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
 		bool       notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
 		if (notResident)
 		{
@@ -4575,7 +4636,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (!displayDone)
 		{
 			bool useVBOs = false;
-			if (!cachedDraw && !notResident && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
+			if (!cachedDraw && !notResident && !vboRefused && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
 			{
 				useVBOs = updateVBOs(context,
 				                     glParams,
@@ -6650,6 +6711,29 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		}
 	}
 
+	// the GPU memory budget (#112): the bytes of the build are reserved before it
+	const std::uint64_t plannedBytes = PlannedVBOBytes(size(), glParams.showSF || glParams.showColors, glParams.showNorms);
+	if (m_vboReservation.reserveFor(plannedBytes) != ccGLReserveResult::Taken)
+	{
+		// no VBO is built and the VBOs held go (all or none); the draw uses client arrays from RAM.
+		// Not FAILED (it stays for GL allocation failures): the cloud tries again at its next draw
+		releaseVBOs();
+		return false;
+	}
+	// every exit below leaves the reservation at vboSize()
+	auto settleReservation = [this]()
+	{
+		// a shrink: the build holds at most the bytes reserved for it
+		if (!m_vboReservation.resize(m_vboManager.totalMemSizeBytes))
+		{
+			// unreachable while PlannedVBOBytes matches VBO::init; all or none if it ever happens
+			assert(false);
+			releaseVBOs();
+			return false;
+		}
+		return true;
+	};
+
 	// init VBOs
 	unsigned pointsInVBOs          = 0;
 	size_t   totalSizeBytesBefore  = m_vboManager.totalMemSizeBytes;
@@ -6793,6 +6877,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 					ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
 					m_vboManager.state = vboSet::FAILED;
 					m_vboManager.vbos.resize(0);
+					settleReservation();
 					return false;
 				}
 				break;
@@ -6820,7 +6905,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	m_vboManager.state       = vboSet::INITIALIZED;
 	m_vboManager.updateFlags = 0;
 
-	return true;
+	return settleReservation();
 }
 
 size_t ccPointCloud::vboSize() const
@@ -6873,6 +6958,9 @@ void ccPointCloud::releaseGLCache()
 
 void ccPointCloud::releaseVBOs()
 {
+	// no VBO, no byte of the budget (#112); drops an eviction request
+	m_vboReservation.clear();
+
 	if (m_vboManager.state == vboSet::NEW)
 		return;
 

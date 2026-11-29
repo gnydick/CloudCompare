@@ -20,6 +20,7 @@
 // Local
 #include "ccChangeStamp.h"
 #include "ccColorScale.h"
+#include "ccGLMemoryBudget.h"
 #include "ccNormalVectors.h"
 #include "ccScalarField.h"
 #include "ccWaveform.h"
@@ -1117,6 +1118,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Set of VBOs attached to this cloud
 	vboSet m_vboManager;
+
+	//! The bytes of the VBOs (m_vboManager) in the GPU memory budget (#112): always vboSize() outside updateVBOs
+	/** A holder of the process residency for this cloud (ownerId = getUniqueID()), beside the one of m_glCache.
+	    The cache and the VBOs never both hold buffers. A refused cloud holds no VBO and draws from RAM.
+	**/
+	ccGLMemoryReservation m_vboReservation;
 
 	//! Whole-cloud GPU buffers (null until the first call of glCache)
 	std::unique_ptr<ccPointCloudGLCache> m_glCache;
