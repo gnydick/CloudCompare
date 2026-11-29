@@ -14,8 +14,8 @@
 // #                                                                        #
 // ##########################################################################
 
-// Holder list of the GPU memory budget (ccGLMemoryResidency, #112): eviction order by priority level,
-// then least recently drawn. No GL: the holders only count bytes.
+// Holder list of the GPU memory budget (ccGLMemoryResidency, #112): one ordered list, eviction from the largest rank;
+// the draw order never decides. No GL: the holders only count bytes.
 
 // qCC_db
 #include <ccGLMemoryResidency.h>
@@ -44,9 +44,9 @@ namespace
 	}
 
 	//! Resident holder of 'bytes' (the budget must have room)
-	void MakeResident(ccGLMemoryReservation& r, std::uint64_t bytes, ccGLPriority priority)
+	void MakeResident(ccGLMemoryReservation& r, std::uint64_t bytes, std::int64_t rank)
 	{
-		r.markDrawn(priority, false);
+		r.markDrawn(rank, false);
 		QCOMPARE(r.reserveFor(bytes), ccGLReserveResult::Taken);
 	}
 } // namespace
@@ -62,60 +62,42 @@ class TestGLMemoryResidency : public QObject
 		residency.budget().setLimit(100);
 		ccGLMemoryReservation a(residency, 1);
 		residency.beginFrame();
-		a.markDrawn(ccGLPriority::Normal, false);
+		a.markDrawn(1, false);
 		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Taken);
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(60));
 		QCOMPARE(a.bytes(), std::uint64_t(60));
 	}
 
-	void lowerLevelIsEvictedFirst()
+	void largestRankIsEvictedFirst()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation l(residency, 1);
-		ccGLMemoryReservation n(residency, 2);
-		ccGLMemoryReservation h(residency, 3);
-		residency.beginFrame(); // frame 1
-		MakeResident(l, 40, ccGLPriority::Low);
-		MakeResident(n, 40, ccGLPriority::Normal);
-
-		residency.beginFrame(); // frame 2
-		h.markDrawn(ccGLPriority::High, false);
-		QCOMPARE(h.reserveFor(50), ccGLReserveResult::Evicting);
-		QVERIFY(l.evictRequested());
-		QVERIFY(!n.evictRequested()); // the Low holder alone makes room
-		QCOMPARE(residency.budget().inUse(), std::uint64_t(80)); // nothing taken
-		QCOMPARE(h.bytes(), std::uint64_t(0));
-	}
-
-	void leastRecentlyDrawnFirstWithinLevel()
-	{
-		ccGLMemoryResidency residency;
-		residency.budget().setLimit(100);
-		ccGLMemoryReservation older(residency, 1);
-		ccGLMemoryReservation newer(residency, 2);
+		ccGLMemoryReservation r2(residency, 1);
+		ccGLMemoryReservation r3(residency, 2);
 		ccGLMemoryReservation asker(residency, 3);
-		residency.beginFrame(); // frame 1
-		MakeResident(older, 40, ccGLPriority::Normal);
-		residency.beginFrame(); // frame 2
-		MakeResident(newer, 40, ccGLPriority::Normal);
+		residency.beginFrame();
+		MakeResident(r3, 40, 3); // registered and drawn after r2 would be: the rank decides, not the order
+		MakeResident(r2, 40, 2);
 
-		residency.beginFrame(); // frame 3
-		asker.markDrawn(ccGLPriority::Normal, false);
+		residency.beginFrame();
+		asker.markDrawn(1, false);
 		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Evicting);
-		QVERIFY(older.evictRequested());
-		QVERIFY(!newer.evictRequested());
+		QVERIFY(r3.evictRequested());
+		QVERIFY(!r2.evictRequested()); // the largest rank alone makes room
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(80)); // nothing taken
+		QCOMPARE(asker.bytes(), std::uint64_t(0));
 	}
 
-	void highNeverEvictsMoreRecentHigh()
+	void askerNeverEvictsSmallerRank()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
 		ccGLMemoryReservation resident(residency, 1);
 		ccGLMemoryReservation asker(residency, 2);
 		residency.beginFrame();
-		MakeResident(resident, 80, ccGLPriority::High); // drawn in the current frame
-		asker.markDrawn(ccGLPriority::High, false);
+		MakeResident(resident, 80, 1);
+		residency.beginFrame();
+		asker.markDrawn(2, false);
 		QVERIFY(!asker.canFit(50));
 		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Refused);
 		QVERIFY(!resident.evictRequested());
@@ -129,9 +111,9 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation low(residency, 1);
 		ccGLMemoryReservation high(residency, 2);
 		residency.beginFrame();
-		MakeResident(low, 30, ccGLPriority::Low);
+		MakeResident(low, 30, 5);
 		residency.beginFrame();
-		high.markDrawn(ccGLPriority::High, false);
+		high.markDrawn(1, false);
 		QVERIFY(!high.canFit(150));
 		QCOMPARE(high.reserveFor(150), ccGLReserveResult::Refused);
 		QVERIFY(!low.evictRequested()); // no eviction for nothing
@@ -145,9 +127,9 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation low(residency, 1);
 		ccGLMemoryReservation high(residency, 2);
 		residency.beginFrame();
-		MakeResident(low, 30, ccGLPriority::Low);
+		MakeResident(low, 30, 5);
 		residency.beginFrame();
-		high.markDrawn(ccGLPriority::High, false);
+		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(150), ccGLReserveResult::Refused);
 		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 2);
 		QVERIFY(row);
@@ -170,9 +152,9 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation low(residency, 1);
 		ccGLMemoryReservation high(residency, 2);
 		residency.beginFrame();
-		MakeResident(low, 80, ccGLPriority::Low);
+		MakeResident(low, 80, 5);
 		residency.beginFrame();
-		high.markDrawn(ccGLPriority::High, false);
+		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
 		// not resident in this frame: the panel shows it as drawn from RAM
 		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 2);
@@ -188,9 +170,9 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation low(residency, 1);
 		ccGLMemoryReservation high(residency, 2);
 		residency.beginFrame();
-		MakeResident(low, 80, ccGLPriority::Low);
+		MakeResident(low, 80, 5);
 		residency.beginFrame();
-		high.markDrawn(ccGLPriority::High, false);
+		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
 		QVERIFY(low.evictRequested()); // positive control: named in this frame
 		QVERIFY(Find(residency.snapshot(), 1)->evictRequested);
@@ -208,150 +190,161 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation low(residency, 1);
 		ccGLMemoryReservation high(residency, 2);
 		residency.beginFrame();
-		MakeResident(low, 40, ccGLPriority::Low);
-		MakeResident(high, 40, ccGLPriority::High);
+		MakeResident(high, 40, 1);
+		MakeResident(low, 40, 2);
 		residency.beginFrame();
+		low.markDrawn(2, false); // drawn in the current frame: still a target
 		residency.budget().setLimit(50);
 		residency.trimToLimit();
 		QVERIFY(low.evictRequested());
-		QVERIFY(!high.evictRequested()); // 80 - 40 <= 50: the Low holder is enough
+		QVERIFY(!high.evictRequested()); // 80 - 40 <= 50: the largest rank is enough
 	}
 
-	void reserveNeverTargetsHolderDrawnNow()
-	{
-		ccGLMemoryResidency residency;
-		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
-		residency.beginFrame();
-		MakeResident(low, 80, ccGLPriority::Low);
-
-		residency.beginFrame();
-		low.markDrawn(ccGLPriority::Low, false); // lower level, but drawn in the current frame
-		high.markDrawn(ccGLPriority::High, false);
-		QVERIFY(!high.canFit(50));
-		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Refused);
-		QVERIFY(!low.evictRequested());
-	}
-
-	void trimNeverTargetsHolderDrawnNow()
-	{
-		ccGLMemoryResidency residency;
-		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
-		residency.beginFrame();
-		MakeResident(low, 40, ccGLPriority::Low);
-		MakeResident(high, 40, ccGLPriority::High);
-
-		residency.beginFrame();
-		low.markDrawn(ccGLPriority::Low, false); // lowest rank, but drawn in the current frame
-		residency.budget().setLimit(50);
-		residency.trimToLimit();
-		QVERIFY(!low.evictRequested());
-		QVERIFY(high.evictRequested()); // the only holder not drawn now
-	}
-
-	void priorityChangeLetsRefusedHolderEvict()
+	void reorderLetsRefusedHolderEvict()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
 		ccGLMemoryReservation a(residency, 1);
 		ccGLMemoryReservation b(residency, 2);
 		residency.beginFrame();
-		MakeResident(a, 60, ccGLPriority::Normal);
-		b.markDrawn(ccGLPriority::Normal, false);
+		MakeResident(a, 60, 1);
+		b.markDrawn(2, false);
 		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
 
 		residency.beginFrame();
-		b.markDrawn(ccGLPriority::High, false);
+		b.markDrawn(0, false); // moved above a
 		QVERIFY(b.canFit(60));
 		QVERIFY(!a.evictRequested()); // canFit has no side effect
 		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Evicting);
 		QVERIFY(a.evictRequested());
 	}
 
-	void focusRaisesSelectedHolder()
+	void focusRaisesSelectedAboveAll()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
 		ccGLMemoryReservation b(residency, 1);
 		ccGLMemoryReservation a(residency, 2);
 		residency.beginFrame();
-		MakeResident(b, 80, ccGLPriority::High);
+		MakeResident(b, 80, 1);
 
 		residency.beginFrame();
 		QVERIFY(!residency.focusSelection());
-		a.markDrawn(ccGLPriority::Normal, true);
+		a.markDrawn(5, true);
 		QCOMPARE(a.reserveFor(50), ccGLReserveResult::Refused);
 		QVERIFY(!b.evictRequested());
 
 		residency.setFocusSelection(true);
 		QVERIFY(residency.focusSelection());
 		QCOMPARE(a.reserveFor(50), ccGLReserveResult::Evicting);
-		QVERIFY(b.evictRequested()); // same level, drawn less recently
+		QVERIFY(b.evictRequested()); // a selected rank 5 ranks above an unselected rank 1
 	}
 
-	void noThrashBetweenTwoVisibleHolders()
+	void drawOrderDoesNotPickWinner()
+	{
+		for (const bool aFirst : {true, false})
+		{
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation b(residency, 2);
+
+			// a draw of the holder: release when asked, ask when the bytes can fit
+			auto draw = [&](ccGLMemoryReservation& r, std::int64_t rank)
+			{
+				r.markDrawn(rank, false);
+				if (r.evictRequested())
+				{
+					r.clear();
+					return;
+				}
+				if (r.bytes() == 0 && r.canFit(60))
+				{
+					(void)r.reserveFor(60);
+				}
+			};
+
+			for (int frame = 0; frame < 5; ++frame)
+			{
+				residency.beginFrame();
+				if (aFirst)
+				{
+					draw(a, 1);
+					draw(b, 2);
+				}
+				else
+				{
+					draw(b, 2);
+					draw(a, 1);
+				}
+				// the end of the paint: the targets drawn earlier in the frame give back
+				for (ccGLMemoryReservation* r : {&a, &b})
+				{
+					if (r->evictRequested())
+					{
+						r->clear();
+					}
+				}
+			}
+			const char* order = aFirst ? "A drawn first" : "B drawn first";
+			QVERIFY2(a.bytes() == 60, order);
+			QVERIFY2(b.bytes() == 0, order);
+			QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+		}
+	}
+
+	void claimHoldsThroughNextFrameOnly()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
 		ccGLMemoryReservation a(residency, 1);
 		ccGLMemoryReservation b(residency, 2);
-		int                   evictions = 0;
+		residency.beginFrame();
+		MakeResident(b, 60, 2);
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Evicting);
+		b.clear(); // the target gives back
 
-		// a draw of the holder: release when asked, ask when the bytes can fit
-		auto draw = [&](ccGLMemoryReservation& r)
-		{
-			r.markDrawn(ccGLPriority::Normal, false);
-			if (r.evictRequested())
-			{
-				++evictions;
-				r.clear();
-				return;
-			}
-			if (r.bytes() == 0 && r.canFit(60))
-			{
-				(void)r.reserveFor(60);
-			}
-		};
+		// the next frame: the room is claimed by A, B cannot take it back
+		residency.beginFrame();
+		b.markDrawn(2, false);
+		QVERIFY(!b.canFit(60));
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+		QVERIFY(b.canFit(40)); // the room beyond the claim is free
 
-		for (int frame = 0; frame < 10; ++frame)
-		{
-			residency.beginFrame();
-			draw(a);
-			draw(b);
-		}
-		QVERIFY2(evictions <= 1, qPrintable(QString("%1 evictions").arg(evictions)));
-		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+		// A is no longer drawn (hidden): the claim ends after that frame
+		residency.beginFrame();
+		b.markDrawn(2, false);
+		QVERIFY(b.canFit(60));
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Taken);
 	}
 
-	void destroyedTargetLeavesList()
+	void targetDrawnEarlierInFrameIsStillTarget()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		auto                  target = std::make_unique<ccGLMemoryReservation>(residency, 1);
-		ccGLMemoryReservation asker(residency, 2);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		int                   calls = 0;
+		b.setOnEvict([&]() { ++calls; b.clear(); });
 		residency.beginFrame();
-		MakeResident(*target, 80, ccGLPriority::Low);
+		MakeResident(b, 60, 2);
 
 		residency.beginFrame();
-		asker.markDrawn(ccGLPriority::High, false);
-		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Evicting);
-		QVERIFY(target->evictRequested());
-
-		target.reset(); // deleted before its release
-		QCOMPARE(residency.budget().inUse(), std::uint64_t(0));
-		QVERIFY(!Find(residency.snapshot(), 1));
-		residency.releaseUndrawn(); // no dangling holder
+		b.markDrawn(2, false); // drawn first in the frame
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(b.evictRequested());
+		residency.releaseRequested();
+		QCOMPARE(calls, 1);
+		QCOMPARE(b.bytes(), std::uint64_t(0));
 
 		residency.beginFrame();
-		asker.markDrawn(ccGLPriority::High, false);
-		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Taken);
-		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Taken);
 	}
 
-	void releaseUndrawnCallsOnlyUndrawnTargets()
+	void releaseRequestedCallsOpenRequestsOnly()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
@@ -363,22 +356,74 @@ class TestGLMemoryResidency : public QObject
 		t1.setOnEvict([&]() { ++calls1; t1.clear(); });
 		t2.setOnEvict([&]() { ++calls2; t2.clear(); });
 		residency.beginFrame();
-		MakeResident(t1, 40, ccGLPriority::Low);
-		MakeResident(t2, 40, ccGLPriority::Low);
+		MakeResident(t1, 40, 4);
+		MakeResident(t2, 40, 5);
 
 		residency.beginFrame();
-		asker.markDrawn(ccGLPriority::High, false);
+		asker.markDrawn(1, false);
 		QCOMPARE(asker.reserveFor(100), ccGLReserveResult::Evicting);
 		QVERIFY(t1.evictRequested());
 		QVERIFY(t2.evictRequested());
 
-		t2.markDrawn(ccGLPriority::Low, false); // drawn this frame: it gives back at its own draw
-		residency.releaseUndrawn();
+		t2.clear(); // served at its own draw: the request is closed
+		residency.releaseRequested();
 		QCOMPARE(calls1, 1);
 		QCOMPARE(calls2, 0);
 		QVERIFY(!t1.evictRequested()); // clear drops the request
 		QCOMPARE(t1.bytes(), std::uint64_t(0));
-		QVERIFY(t2.evictRequested());
+	}
+
+	void destroyedTargetLeavesList()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		auto                  target = std::make_unique<ccGLMemoryReservation>(residency, 1);
+		ccGLMemoryReservation asker(residency, 2);
+		residency.beginFrame();
+		MakeResident(*target, 80, 5);
+
+		residency.beginFrame();
+		asker.markDrawn(1, false);
+		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Evicting);
+		QVERIFY(target->evictRequested());
+
+		target.reset(); // deleted before its release
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(0));
+		QVERIFY(!Find(residency.snapshot(), 1));
+		residency.releaseRequested(); // no dangling holder
+
+		residency.beginFrame();
+		asker.markDrawn(1, false);
+		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Taken);
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
+	}
+
+	void bottomAndTopFollowSeenRanks()
+	{
+		ccGLMemoryResidency residency;
+		QCOMPARE(residency.bottomRank(), std::int64_t(1));
+		QCOMPARE(residency.topRank(), std::int64_t(0));
+		ccGLMemoryReservation r(residency, 1);
+		r.markDrawn(7, false);
+		QCOMPARE(residency.bottomRank(), std::int64_t(8));
+		QCOMPARE(residency.topRank(), std::int64_t(6));
+		residency.noteRank(-3);
+		residency.noteRank(20);
+		QCOMPARE(residency.bottomRank(), std::int64_t(21));
+		QCOMPARE(residency.topRank(), std::int64_t(-4));
+	}
+
+	void rankTakenOnlyBySmallerOwner()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation small(residency, 10);
+		ccGLMemoryReservation large(residency, 20);
+		QVERIFY(!residency.rankTakenByOther(3, 20)); // no holder has a rank before its first draw
+		small.markDrawn(3, false);
+		large.markDrawn(3, false);
+		QVERIFY(residency.rankTakenByOther(3, 20));
+		QVERIFY(!residency.rankTakenByOther(3, 10)); // the smaller owner keeps it
+		QVERIFY(!residency.rankTakenByOther(4, 20));
 	}
 
 	void snapshotListsOwnerIds()
@@ -389,9 +434,9 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryReservation b(residency, 0x1'0000'0001ull);
 		residency.setFocusSelection(true);
 		residency.beginFrame();
-		a.markDrawn(ccGLPriority::Low, true);
+		a.markDrawn(3, true);
 		QCOMPARE(a.reserveFor(30), ccGLReserveResult::Taken);
-		b.markDrawn(ccGLPriority::Normal, false);
+		b.markDrawn(1, false);
 		QCOMPARE(b.reserveFor(20), ccGLReserveResult::Taken);
 
 		const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
@@ -401,12 +446,12 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(ra);
 		QVERIFY(rb);
 		QCOMPARE(ra->bytes, std::uint64_t(30));
-		QCOMPARE(ra->priority, ccGLPriority::Low);
-		QCOMPARE(ra->effective, ccGLPriority::High); // selected, focus on
+		QCOMPARE(ra->rank, std::int64_t(3));
+		QVERIFY(ra->focused); // selected, focus on
 		QVERIFY(!ra->evictRequested);
 		QCOMPARE(rb->bytes, std::uint64_t(20));
-		QCOMPARE(rb->priority, ccGLPriority::Normal);
-		QCOMPARE(rb->effective, ccGLPriority::Normal);
+		QCOMPARE(rb->rank, std::int64_t(1));
+		QVERIFY(!rb->focused);
 	}
 
 	void frameCounts()

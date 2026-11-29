@@ -24,32 +24,29 @@
 #include <cstdint>
 #include <vector>
 
-//! Priority level of a holder of GPU memory: the eviction order is Low, then Normal, then High
-enum class ccGLPriority : std::uint8_t
-{
-	Low    = 0,
-	Normal = 1,
-	High   = 2
-};
-
 //! Result of ccGLMemoryReservation::reserveFor
 enum class ccGLReserveResult
 {
 	Taken,    //!< the bytes are held
-	Evicting, //!< lower-ranked holders are eviction targets; nothing is taken, the asker retries at its next draw
+	Evicting, //!< less important holders are eviction targets; nothing is taken, the asker retries at its next draw
 	Refused   //!< eviction cannot make room; nothing is taken, no holder is a target
 };
 
 //! The budget of GPU memory and the list of its holders (#112). Generic: it knows nothing about clouds or meshes.
-/** Each ccGLMemoryReservation registers in one residency. The residency ranks the holders by
-    (effective priority, last drawn frame): a lower rank is evicted first.
-    The effective priority is High when focusSelection() is on and the holder is selected, else its priority.
+/** Each ccGLMemoryReservation registers in one residency. Each holder has a rank (smaller = more important),
+    given by ccGLMemoryReservation::markDrawn. The holders of one owner share its rank; two owners never share one
+    (the owner side keeps the ranks unique, see ccGLRankOf).
+    The order key of a holder is (0 when focusSelection() is on and the holder is selected, else 1; then its rank).
+    A larger key is less important. The draw order never decides.
 
-    Eviction targets of an asker: the resident holders (bytes > 0), not the asker, not drawn in the current
-    frame, of lower rank than the asker, lowest rank first, until room() plus their bytes covers the growth.
+    Eviction targets of an asker: the resident holders (bytes > 0) with a larger key than the asker,
+    largest key first, until room() plus their bytes covers the growth.
     When they cannot cover it, no holder is a target.
-    A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw, or through
-    releaseUndrawn() when it is not drawn.
+    A target drawn earlier in the frame is still a target.
+    An Evicting asker claims its growth through the next frame: the room left to a less important holder is
+    room() minus those claims (roomFor). So the freed room goes to the asker, whatever the draw order.
+    A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
+    or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
 
     The frames start at 1. GUI thread only, like the budget: the class has no lock.
     Every reservation must be destroyed before its residency.
@@ -63,10 +60,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::uint64_t ownerId;
 		std::uint64_t bytes;
 		std::uint64_t refusedBytes; //!< bytes of the last reserveFor that took nothing (Refused or Evicting; 0 after a Taken one)
-		ccGLPriority  priority;
-		ccGLPriority  effective;
+		std::int64_t  rank;         //!< the rank of the last markDrawn (RankUnset before the first one)
+		bool          focused;      //!< focus on selection is on and the holder is selected: it ranks above every other holder
 		bool          evictRequested;
 	};
+
+	//! Rank of a holder before its first markDrawn: the least important
+	static constexpr std::int64_t RankUnset = INT64_MAX;
 
 	ccGLMemoryResidency() = default;
 
@@ -85,7 +85,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! Starts a new frame (the frame counter grows by 1) and drops every eviction request
 	/** Each request is served in the frame that names it: by the later draw of the target in that frame,
-	    or by releaseUndrawn() at the end of the paint. So a stale request never makes a target release for nothing.
+	    or by releaseRequested() at the end of the paint. So a stale request never makes a target release for nothing.
 	**/
 	void beginFrame();
 
@@ -94,7 +94,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		return m_frame;
 	}
 
-	//! Whether the selected holders rank as High
+	//! Whether the selected holders rank above every other holder
 	void setFocusSelection(bool on)
 	{
 		m_focusSelection = on;
@@ -105,16 +105,31 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		return m_focusSelection;
 	}
 
-	//! Marks targets, lowest rank first, until inUse() minus the bytes of the targets is at most limit()
-	/** Holders drawn in the current frame are never marked. **/
+	//! Marks targets, largest key first, until inUse() minus the bytes of the targets is at most limit()
 	void trimToLimit();
 
-	//! Calls the release callback of each target not drawn in the current frame
-	/** A target without a callback is skipped. A callback may destroy reservations. **/
-	void releaseUndrawn();
+	//! Calls the release callback of each holder whose eviction request is still open (the end of the paint)
+	/** A holder without a callback is skipped. A callback may destroy reservations. **/
+	void releaseRequested();
+
+	//! Records a rank given to an owner (bottomRank() and topRank() count it)
+	void noteRank(std::int64_t rank);
+
+	//! One more than the largest rank seen by markDrawn or noteRank; 1 when none
+	std::int64_t bottomRank() const;
+
+	//! One less than the smallest rank seen by markDrawn or noteRank; 0 when none
+	std::int64_t topRank() const;
+
+	//! Whether a holder of another owner, with a smaller ownerId, has the rank 'rank'
+	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way. **/
+	bool rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const;
 
 	//! One row per registered holder
 	std::vector<HolderInfo> snapshot() const;
+
+	//! The room that a growth of 'holder' may take: room() minus the open claims of more important holders
+	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
 
   private:
 	friend class ccGLMemoryReservation;
@@ -122,19 +137,21 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void add(ccGLMemoryReservation* holder);
 	void remove(ccGLMemoryReservation* holder);
 
-	//! Whether the holder was drawn in the current frame
-	bool drawnNow(const ccGLMemoryReservation& holder) const;
-	ccGLPriority effective(const ccGLMemoryReservation& holder) const;
-	//! Whether 'a' ranks below 'b' (evicted first)
-	bool ranksBelow(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const;
+	//! Whether the holder ranks above every other holder (focus on and selected)
+	bool focused(const ccGLMemoryReservation& holder) const;
+	//! Whether 'a' is less important than 'b' (its order key is larger)
+	bool lessImportant(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const;
 
-	//! Targets of 'asker' for 'growth' bytes, lowest rank first; empty when they cannot cover the growth
+	//! Targets of 'asker' for 'growth' bytes, largest key first; empty when they cannot cover the growth
 	std::vector<ccGLMemoryReservation*> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
 
 	ccGLMemoryBudget                    m_budget;
 	std::vector<ccGLMemoryReservation*> m_holders;
 	std::uint64_t                       m_frame          = 1;
 	bool                                m_focusSelection = false;
+	bool                                m_rankSeen       = false;
+	std::int64_t                        m_smallestRank   = 0;
+	std::int64_t                        m_largestRank    = 0;
 };
 
 //! The one residency of the process: its budget covers every GPU buffer that the caches hold

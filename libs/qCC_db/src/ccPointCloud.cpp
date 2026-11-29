@@ -26,6 +26,7 @@
 #include "../include/ccGBLSensor.h"
 #include "../include/ccGLDecimStep.h"
 #include "../include/ccGLDrawStats.h"
+#include "../include/ccGLObjectPriority.h"
 #include "../include/ccGLSLHelper.h"
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericMesh.h"
@@ -4225,12 +4226,6 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
 		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
 		const unsigned cachedKinds = CachedKindsOf(attributes);
-		// the budget generation (#71) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
-		// after a fall of the limit, a cloud that the budget refuses releases its buffers here
-		if (m_glCache)
-		{
-			m_glCache->keepWithinBudget();
-		}
 		const bool     candidate   = IsGLCacheEnabled()
 		                       && context.useVBOs
 		                       && useProgram
@@ -4241,15 +4236,24 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// the checks of 'prepare' first (no build), then the VBOs go, then the build.
 		// A refused cloud (failed mark, short source) keeps its VBOs and calls no 'prepare'.
 		bool cachedDraw = false;
-		// the budget refused the cloud in this draw: not resident for this frame, even when the release of its buffers
+		// the budget refused the cloud in this draw, or the cloud gave back its buffers on a request of the residency,
+		// or it asked for an eviction: not resident for this frame, even when the release of its buffers
 		// already made the room that clears the mark for the next frame
 		bool budgetRefused = false;
-		if (candidate && glCache().canTry(cachedKinds))
+		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
+		// the draw first (the rank of the cloud), then an eviction request is served here
+		if (m_glCache || candidate)
+		{
+			ccPointCloudGLCache& cache = glCache();
+			cache.markDrawn(ccGLRankOf(*this, ccGLProcessMemoryResidency()), isSelected());
+			budgetRefused = cache.evictIfRequested();
+		}
+		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds))
 		{
 			releaseVBOs();
 			const ccCloudCachePrepare prepared = m_glCache->prepare(glFunc, cachedKinds, context.drawStats);
 			cachedDraw                         = (prepared == ccCloudCachePrepare::Ready);
-			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused);
+			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused || prepared == ccCloudCachePrepare::Evicting);
 		}
 		if (movingLevel0)
 		{

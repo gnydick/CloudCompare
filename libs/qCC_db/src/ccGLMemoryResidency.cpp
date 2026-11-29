@@ -38,45 +38,99 @@ void ccGLMemoryResidency::remove(ccGLMemoryReservation* holder)
 	m_holders.erase(std::remove(m_holders.begin(), m_holders.end(), holder), m_holders.end());
 }
 
-bool ccGLMemoryResidency::drawnNow(const ccGLMemoryReservation& holder) const
+bool ccGLMemoryResidency::focused(const ccGLMemoryReservation& holder) const
 {
-	return holder.m_lastDrawnFrame == m_frame;
+	return m_focusSelection && holder.m_selected;
 }
 
-ccGLPriority ccGLMemoryResidency::effective(const ccGLMemoryReservation& holder) const
+bool ccGLMemoryResidency::lessImportant(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const
 {
-	return (m_focusSelection && holder.m_selected) ? ccGLPriority::High : holder.m_priority;
-}
-
-bool ccGLMemoryResidency::ranksBelow(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const
-{
-	const ccGLPriority pa = effective(a);
-	const ccGLPriority pb = effective(b);
-	if (pa != pb)
+	const int fa = focused(a) ? 0 : 1;
+	const int fb = focused(b) ? 0 : 1;
+	if (fa != fb)
 	{
-		return pa < pb;
+		return fa > fb;
 	}
-	return a.m_lastDrawnFrame < b.m_lastDrawnFrame;
+	return a.m_rank > b.m_rank;
+}
+
+void ccGLMemoryResidency::noteRank(std::int64_t rank)
+{
+	if (!m_rankSeen)
+	{
+		m_rankSeen     = true;
+		m_smallestRank = rank;
+		m_largestRank  = rank;
+		return;
+	}
+	m_smallestRank = std::min(m_smallestRank, rank);
+	m_largestRank  = std::max(m_largestRank, rank);
+}
+
+std::int64_t ccGLMemoryResidency::bottomRank() const
+{
+	if (!m_rankSeen)
+	{
+		return 1;
+	}
+	return m_largestRank < INT64_MAX ? m_largestRank + 1 : INT64_MAX;
+}
+
+std::int64_t ccGLMemoryResidency::topRank() const
+{
+	if (!m_rankSeen)
+	{
+		return 0;
+	}
+	return m_smallestRank > INT64_MIN ? m_smallestRank - 1 : INT64_MIN;
+}
+
+bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
+{
+	for (const ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_ownerId < ownerId && h->m_ranked && h->m_rank == rank)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+std::uint64_t ccGLMemoryResidency::roomFor(const ccGLMemoryReservation& holder) const
+{
+	std::uint64_t room = m_budget.room();
+	for (const ccGLMemoryReservation* h : m_holders)
+	{
+		const bool open = h->m_claimBytes > 0 && h->m_claimFrame + 1 >= m_frame;
+		if (h != &holder && open && lessImportant(holder, *h))
+		{
+			room -= (h->m_claimBytes < room ? h->m_claimBytes : room);
+		}
+	}
+	return room;
 }
 
 std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const
 {
-	std::vector<ccGLMemoryReservation*> candidates;
-	for (ccGLMemoryReservation* h : m_holders)
-	{
-		if (h != &asker && h->m_bytes > 0 && !drawnNow(*h) && ranksBelow(*h, asker))
-		{
-			candidates.push_back(h);
-		}
-	}
-	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return ranksBelow(*a, *b); });
-
 	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
-	const std::uint64_t room = m_budget.room();
+	const std::uint64_t room = roomFor(asker);
 	if (growth <= room)
 	{
 		return {};
 	}
+
+	std::vector<ccGLMemoryReservation*> candidates;
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		if (h != &asker && h->m_bytes > 0 && lessImportant(*h, asker))
+		{
+			candidates.push_back(h);
+		}
+	}
+	// largest key first
+	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
+
 	const std::uint64_t missing = growth - room;
 	std::uint64_t       freed   = 0;
 	for (std::size_t i = 0; i < candidates.size(); ++i)
@@ -109,12 +163,13 @@ void ccGLMemoryResidency::trimToLimit()
 		{
 			freed += h->m_bytes;
 		}
-		else if (!drawnNow(*h))
+		else
 		{
 			candidates.push_back(h);
 		}
 	}
-	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return ranksBelow(*a, *b); });
+	// largest key first
+	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
 
 	for (ccGLMemoryReservation* h : candidates)
 	{
@@ -127,13 +182,13 @@ void ccGLMemoryResidency::trimToLimit()
 	}
 }
 
-void ccGLMemoryResidency::releaseUndrawn()
+void ccGLMemoryResidency::releaseRequested()
 {
 	// a copy: a callback may destroy reservations (each one leaves m_holders)
 	std::vector<ccGLMemoryReservation*> targets;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		if (h->m_evictRequested && !drawnNow(*h) && h->m_onEvict)
+		if (h->m_evictRequested && h->m_onEvict)
 		{
 			targets.push_back(h);
 		}
@@ -154,7 +209,7 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	rows.reserve(m_holders.size());
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_priority, effective(*h), h->m_evictRequested});
+		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested});
 	}
 	return rows;
 }

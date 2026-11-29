@@ -84,7 +84,6 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 };
 
 class ccGLMemoryResidency;
-enum class ccGLPriority : std::uint8_t;
 enum class ccGLReserveResult;
 
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
@@ -94,7 +93,7 @@ enum class ccGLReserveResult;
     the holder that the limit fell since then.
 
     The reservation is a holder of a ccGLMemoryResidency (#112): the constructor registers it,
-    the destructor deregisters it. The residency ranks the holders (priority level, then last drawn frame)
+    the destructor deregisters it. The residency orders the holders (focus on selection, then rank)
     and names eviction targets (evictRequested()).
     The residency must outlive the reservation. GUI thread only, like the budget.
 **/
@@ -115,12 +114,14 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	[[nodiscard]] bool resize(std::uint64_t bytes);
 
-	//! Stores the current frame of the residency, the priority and the selected flag
-	void markDrawn(ccGLPriority priority, bool selected);
+	//! Stores the rank (smaller = more important) and the selected flag of a draw; the residency notes the rank
+	void markDrawn(std::int64_t rank, bool selected);
 
 	//! Holds 'bytes' through the rank rule of the residency
-	/** Taken: the bytes are held (a shrink is always taken).
-	    Evicting: the growth does not fit the room; lower-ranked holders are now eviction targets; nothing is taken.
+	/** Taken: the bytes are held (a shrink is always taken). A growth must fit ccGLMemoryResidency::roomFor.
+	    Evicting: the growth does not fit the room; less important holders are now eviction targets; nothing is taken
+	    (the bytes are recorded as refused: the holder is not resident in this frame).
+	    The growth is claimed through the next frame: less important holders cannot take the room that the targets free.
 	    Refused: the targets cannot make room; nothing is taken and no holder is a target.
 	**/
 	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
@@ -137,7 +138,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Gives back every byte and drops the eviction request (the generation is stored)
 	void clear();
 
-	//! The owner's release of all its buffers, called by ccGLMemoryResidency::releaseUndrawn
+	//! The owner's release of all its buffers, called by ccGLMemoryResidency::releaseRequested
 	/** It needs no GL call, or the caller's context is current. A holder with none is skipped. **/
 	void setOnEvict(std::function<void()> release);
 
@@ -164,8 +165,10 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uint64_t         m_bytes          = 0;
 	std::uint64_t         m_generation     = 0;
 	std::uint64_t         m_refusedBytes   = 0;
-	std::uint64_t         m_lastDrawnFrame = 0; //!< 0: never drawn (the frames of the residency start at 1)
-	ccGLPriority          m_priority;
+	std::int64_t          m_rank           = INT64_MAX; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
+	bool                  m_ranked         = false;     //!< a markDrawn gave the rank
+	std::uint64_t         m_claimBytes     = 0;         //!< growth of the last Evicting reserveFor (0: no claim)
+	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve: the claim holds in it and in the next frame
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
 	std::function<void()> m_onEvict;

@@ -80,7 +80,6 @@ ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, std
     : m_residency(residency)
     , m_ownerId(ownerId)
     , m_generation(residency.budget().generation())
-    , m_priority(ccGLPriority::Normal)
 {
 	m_residency.add(this);
 }
@@ -135,25 +134,28 @@ void ccGLMemoryReservation::clear()
 	setBytes(0); // drops the eviction request
 }
 
-void ccGLMemoryReservation::markDrawn(ccGLPriority priority, bool selected)
+void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 {
-	m_lastDrawnFrame = m_residency.frame();
-	m_priority       = priority;
-	m_selected       = selected;
+	m_rank     = rank;
+	m_ranked   = true;
+	m_selected = selected;
+	m_residency.noteRank(rank);
 }
 
 ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 {
-	if (resize(bytes))
+	// a shrink, or a growth that fits the room left by the claims of more important askers
+	if ((bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this)) && resize(bytes))
 	{
-		// a shrink, or a growth that fits the room
 		m_refusedBytes = 0;
+		m_claimBytes   = 0;
 		return ccGLReserveResult::Taken;
 	}
 	const std::vector<ccGLMemoryReservation*> targets = m_residency.targetsFor(*this, bytes - m_bytes);
 	if (targets.empty())
 	{
 		m_refusedBytes = bytes;
+		m_claimBytes   = 0;
 		return ccGLReserveResult::Refused;
 	}
 	for (ccGLMemoryReservation* t : targets)
@@ -162,12 +164,15 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	}
 	// not resident in this frame either: it draws from RAM until a later reserve is taken
 	m_refusedBytes = bytes;
+	// the room that the targets free is kept for this holder through the next frame
+	m_claimBytes = bytes - m_bytes;
+	m_claimFrame = m_residency.frame();
 	return ccGLReserveResult::Evicting;
 }
 
 bool ccGLMemoryReservation::canFit(std::uint64_t bytes) const
 {
-	if (bytes <= m_bytes || bytes - m_bytes <= m_residency.budget().room())
+	if (bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this))
 	{
 		return true;
 	}

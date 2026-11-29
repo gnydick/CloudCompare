@@ -186,6 +186,8 @@ ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
     : m_cloud(cloud)
     , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
+	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
+	m_reservation.setOnEvict([this]() { evictIfRequested(); });
 }
 
 // the slots free their buffers through QOpenGLBuffer: no GL call is made here.
@@ -265,9 +267,9 @@ bool ccPointCloudGLCache::markHolds(const Sources& s)
 		m_refusedBytes = 0;
 		return false;
 	}
-	// a mark of the budget: the next build tries again when the budget has room for the cloud
-	// (another holder released its bytes, or the limit rose; a rise does not change the generation)
-	if (m_refusedBytes != 0 && m_reservation.budget().room() >= m_refusedBytes)
+	// a mark of the budget: the next build tries again when the reservation can fit the cloud
+	// (another holder released its bytes, the limit rose, or a lower-ranked holder can be evicted)
+	if (m_refusedBytes != 0 && m_reservation.canFit(m_refusedBytes))
 	{
 		m_failure.clearMark();
 		m_refusedBytes = 0;
@@ -295,22 +297,18 @@ void ccPointCloudGLCache::refuseByBudget(const Sources& s, std::uint64_t retryBy
 	                   .arg(budget.inUse()));
 }
 
-bool ccPointCloudGLCache::keepWithinBudget()
+bool ccPointCloudGLCache::evictIfRequested()
 {
-	if (!m_reservation.generationChanged())
+	if (!m_reservation.evictRequested())
 	{
-		return true;
+		return false;
 	}
-	// the limit fell: the bytes go back, then each holder takes them again while the others still hold theirs,
-	// so the first holders to draw are the ones refused, and the later ones keep their buffers
+	// all or none: every buffer goes; the cloud tries again when its bytes can fit
 	const std::uint64_t held = m_reservation.bytes();
-	m_reservation.clear();
-	if (m_reservation.resize(held))
-	{
-		return true;
-	}
-	refuseByBudget(readSources(), held, held);
-	return false;
+	releaseBuffers(); // drops the request
+	m_failure.setMark(readSources().markValues());
+	m_refusedBytes = held;
+	return true;
 }
 
 void ccPointCloudGLCache::settleReservation()
@@ -465,11 +463,6 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 	assert(gl);
 	const ccGLBindingReset bindingReset(gl);
 
-	if (!keepWithinBudget())
-	{
-		return Prepare::BudgetRefused;
-	}
-
 	const Sources  s       = readSources();
 	const Prepare checked = checks(s, kindBits);
 	if (checked != Prepare::Ready)
@@ -500,10 +493,21 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 			peakBytes += m_slots[i].byteCount();
 		}
 	}
-	if (peakBytes > m_reservation.bytes() && !m_reservation.resize(peakBytes))
+	if (peakBytes > m_reservation.bytes())
 	{
-		refuseByBudget(s, askedBytes, peakBytes);
-		return Prepare::BudgetRefused;
+		switch (m_reservation.reserveFor(peakBytes))
+		{
+		case ccGLReserveResult::Taken:
+			break;
+		case ccGLReserveResult::Evicting:
+			// the targets give back their bytes in this frame: no build now (no rebuild in the frame of an eviction),
+			// no buffer either (all or none), no mark: the next draw tries again
+			releaseBuffers();
+			return Prepare::Evicting;
+		case ccGLReserveResult::Refused:
+			refuseByBudget(s, askedBytes, peakBytes);
+			return Prepare::BudgetRefused;
+		}
 	}
 
 	// every exit below leaves the reservation at the bytes held

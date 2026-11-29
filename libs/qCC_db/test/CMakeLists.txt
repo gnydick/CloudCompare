@@ -504,3 +504,18 @@ target_link_libraries( TestGLMemoryResidency
 )
 
 add_test( NAME TestGLMemoryResidency COMMAND TestGLMemoryResidency )
+
+# GPU priority of an object: metadata 'gpuPriority', bad values read as Normal (#112; no GL)
+add_executable( TestGLObjectPriority
+    TestGLObjectPriority.cpp
+)
+
+set_target_properties( TestGLObjectPriority PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLObjectPriority
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLObjectPriority COMMAND TestGLObjectPriority )

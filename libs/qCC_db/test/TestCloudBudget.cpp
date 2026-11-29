@@ -23,6 +23,7 @@
 #include <ccGLDecimStep.h>
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
+#include <ccGLObjectPriority.h>
 #include <ccLog.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
@@ -152,6 +153,39 @@ namespace
 	{
 		return cloud.glCache().byteCount() > 0;
 	}
+
+	//! Starts a frame of the residency (the window does it per paint from Task 5 on)
+	void NewFrame()
+	{
+		ccGLProcessMemoryResidency().beginFrame();
+	}
+
+	//! A lower limit, then the trim that names the targets (the window does it per paint from Task 5 on)
+	void LowerLimit(std::uint64_t bytes)
+	{
+		Budget().setLimit(bytes);
+		ccGLProcessMemoryResidency().trimToLimit();
+	}
+
+	//! Whether the residency asks the cache of the cloud to give back its bytes
+	bool EvictRequested(const ccPointCloud& cloud)
+	{
+		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+		{
+			if (row.ownerId == cloud.getUniqueID())
+			{
+				return row.evictRequested;
+			}
+		}
+		return false;
+	}
+
+	//! One frame of one cloud in its own display (the view rule asserted)
+	bool Draw(GLTestHarness& h, TestCloud& c, ccGLDrawStats& stats)
+	{
+		SetContext(h, c.display, false, true);
+		return !Frame(h, *c.cloud, stats).isNull();
+	}
 } // namespace
 
 class TestCloudBudget : public QObject
@@ -173,6 +207,11 @@ class TestCloudBudget : public QObject
 	void lowerLimitReleasesCloudOnStillLODPass();
 	void reservationCoversBuildPeak();
 	void cacheAllocationFailureIsBounded();
+	void higherPriorityCloudEvictsLowerAtItsNextDraw();
+	void evictionFrameBuildsNothing();
+	void raisedLimitMakesRefusedCloudResident();
+	void lowerLimitTrimsByRankNotByDrawOrder();
+	void placedHigherCloudWinsWhateverDrawOrder();
 };
 
 void TestCloudBudget::init()
@@ -250,7 +289,9 @@ void TestCloudBudget::notResidentLODSendsBoundedPoints()
 	                                   WaitMs);
 	QVERIFY2(ready, "the LOD structure is not ready");
 
-	Budget().setLimit(1);
+	// the waits drew the cloud resident: the lower limit names it, and its next draw releases it
+	NewFrame();
+	LowerLimit(1);
 	// LOD on, "decimate cloud on move" on; "decimate cloud on move" off; no LOD flag (the frame-rate test)
 	const bool cases[3][2] = {{true, true}, {true, false}, {false, false}};
 	for (const auto& c : cases)
@@ -355,6 +396,8 @@ void TestCloudBudget::secondCloudFitsAndMatches()
 	TestCloud          b;
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(CountB));
+	// A above B: the second cloud cannot evict the first one (#112), it only fits or is refused
+	ccGLSetRankOrder({a.cloud.get(), b.cloud.get()});
 
 	// the budget-off image of the second cloud
 	SetContext(h, b.display, false, true);
@@ -466,9 +509,12 @@ void TestCloudBudget::lowerLimitReleasesCloud()
 	TestCloud b;
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(Count));
+	// B above A: the less important cloud is the one drawn first (the draw order never decides)
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()});
 
 	auto frame = [&](ccGLDrawStats& sa, ccGLDrawStats& sb)
 	{
+		NewFrame();
 		SetContext(h, a.display, false, true);
 		const bool okA = !Frame(h, *a.cloud, sa).isNull();
 		SetContext(h, b.display, false, true);
@@ -483,22 +529,30 @@ void TestCloudBudget::lowerLimitReleasesCloud()
 	QCOMPARE(Budget().inUse(), 2 * ResidentBytes(Count));
 
 	// a lower limit that fits one cloud: the next frame has one resident cloud and one bounded cloud
-	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2);
-	QVERIFY(frame(sa, sb));
-	QCOMPARE(int(IsResident(*a.cloud)) + int(IsResident(*b.cloud)), 1);
+	// (the trim at the start of that frame names the target)
+	NewFrame();
+	LowerLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2);
+	SetContext(h, a.display, false, true);
+	QVERIFY(!Frame(h, *a.cloud, sa).isNull());
+	SetContext(h, b.display, false, true);
+	QVERIFY(!Frame(h, *b.cloud, sb).isNull());
+	QVERIFY(IsResident(*b.cloud)); // the cloud placed higher keeps its buffers
+	QVERIFY(!IsResident(*a.cloud));
+	QCOMPARE(sb.bytesBufferBuilds, std::uint64_t(0));
 	QVERIFY(Budget().inUse() <= Budget().limit());
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
-	ccPointCloud&        bounded      = IsResident(*a.cloud) ? *b.cloud : *a.cloud;
-	const ccGLDrawStats& boundedStats = IsResident(*a.cloud) ? sb : sa;
+	ccPointCloud&        bounded      = *a.cloud;
+	const ccGLDrawStats& boundedStats = sa;
 	QCOMPARE(bounded.lastDrawPath(), DrawPath::Old);
 	QVERIFY(bounded.glCache().hasFailedMark());
 	QVERIFY(boundedStats.pointsSent <= std::uint64_t(ccGLNotResidentCloudPointCount));
 	QCOMPARE(bounded.vboSize(), std::size_t(0));
 
-	// the frame after is stable: nothing builds
+	// the frame after is stable: nothing builds, the same cloud stays resident
 	QVERIFY(frame(sa, sb));
 	QCOMPARE(sa.bytesBufferBuilds + sb.bytesBufferBuilds, std::uint64_t(0));
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
+	QVERIFY(IsResident(*b.cloud));
 	h.context().display = nullptr;
 }
 
@@ -529,7 +583,8 @@ void TestCloudBudget::lowerLimitReleasesCloudOnStillLODPass()
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
 
 	// the limit falls below the cloud, the camera stays still: the next LOD pass releases the cloud
-	Budget().setLimit(ResidentBytes(Count) - 1);
+	NewFrame();
+	LowerLimit(ResidentBytes(Count) - 1);
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
 	QVERIFY(stats.lodPasses >= 1);
 	QVERIFY(!IsResident(*a.cloud));
@@ -605,6 +660,214 @@ void TestCloudBudget::cacheAllocationFailureIsBounded()
 	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
 	QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
 
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::higherPriorityCloudEvictsLowerAtItsNextDraw()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(Count));
+	QVERIFY(b.create(Count));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QVERIFY(IsResident(*a.cloud));
+
+	// the higher cloud asks: the lower cloud is named; nothing is taken in this frame
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QVERIFY(!IsResident(*b.cloud));
+	QCOMPARE(b.cloud->lastDrawPath(), DrawPath::Old);
+	QVERIFY(EvictRequested(*a.cloud));
+	QVERIFY(IsResident(*a.cloud)); // positive control: the target holds its buffers until its draw
+	// the next draw of the target, in the frame of the request (Ruling 4), gives back all its buffers
+	QVERIFY(Draw(h, a, stats));
+	QVERIFY(!EvictRequested(*a.cloud));
+	QCOMPARE(a.cloud->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Old);
+	QVERIFY(stats.pointsSent <= std::uint64_t(ccGLNotResidentCloudPointCount));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+
+	// the next frame: the higher cloud builds and is resident; the lower cloud stays out (it cannot evict it)
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QCOMPARE(stats.bytesBufferBuilds, ResidentBytes(Count));
+	QCOMPARE(b.cloud->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(IsResident(*b.cloud));
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
+	QVERIFY(!IsResident(*a.cloud));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::evictionFrameBuildsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(Count));
+	QVERIFY(b.create(Count));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2);
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QVERIFY(IsResident(*a.cloud));
+
+	NewFrame();
+	ResidencyLog log;
+	QVERIFY(Draw(h, b, stats));
+	QVERIFY(EvictRequested(*a.cloud)); // the frame of the Evicting result
+	QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
+	QCOMPARE(stats.buildsPosition, 0u);
+	QCOMPARE(stats.buildsColor, 0u);
+	QCOMPARE(b.cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 0u);
+	QCOMPARE(b.cloud->glCache().rebuildCount(ccCloudBufferKind::Color), 0u);
+	QCOMPARE(b.cloud->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(b.cloud->vboSize(), std::size_t(0)); // not resident: no whole-cloud VBOs either
+	QVERIFY(stats.pointsSent <= std::uint64_t(ccGLNotResidentCloudPointCount));
+	QCOMPARE(log.lines.size(), 0); // an Evicting result logs nothing
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::raisedLimitMakesRefusedCloudResident()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	TestCloud a;
+	QVERIFY(a.create(Count));
+
+	Budget().setLimit(ResidentBytes(Count) - 1);
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QVERIFY(a.cloud->glCache().hasFailedMark());
+	// positive control: a later frame with no change stays refused
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
+	QVERIFY(!IsResident(*a.cloud));
+
+	// the limit rises (as when it goes back to Automatic): the next draw is resident with no other change
+	Budget().setLimit(ResidentBytes(Count));
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(stats.bytesBufferBuilds, ResidentBytes(Count));
+	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(IsResident(*a.cloud));
+	QVERIFY(!a.cloud->glCache().hasFailedMark());
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::lowerLimitTrimsByRankNotByDrawOrder()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	for (const bool lowFirst : {true, false})
+	{
+		const char* order = lowFirst ? "lower drawn first" : "higher drawn first";
+		TestCloud   low;
+		TestCloud   high;
+		QVERIFY(low.create(Count));
+		QVERIFY(high.create(Count));
+		ccGLSetRankOrder({high.cloud.get(), low.cloud.get()});
+		Budget().setLimit(std::numeric_limits<std::uint64_t>::max());
+
+		ccGLDrawStats sl;
+		ccGLDrawStats sh;
+		auto          frame = [&]()
+		{
+			const bool first  = lowFirst ? Draw(h, low, sl) : Draw(h, high, sh);
+			const bool second = lowFirst ? Draw(h, high, sh) : Draw(h, low, sl);
+			return first && second;
+		};
+
+		NewFrame();
+		QVERIFY(frame());
+		QVERIFY2(IsResident(*low.cloud) && IsResident(*high.cloud), order);
+
+		// a limit that holds one cloud: after one frame the higher cloud stays resident, whatever the draw order
+		NewFrame();
+		LowerLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2);
+		QVERIFY(frame());
+		QVERIFY2(IsResident(*high.cloud), order);
+		QVERIFY2(!IsResident(*low.cloud), order);
+		QCOMPARE(low.cloud->vboSize(), std::size_t(0));
+		QCOMPARE(sh.bytesBufferBuilds, std::uint64_t(0)); // the higher cloud kept its buffers
+		QVERIFY(Budget().inUse() <= Budget().limit());
+
+		// the frame after is stable
+		NewFrame();
+		QVERIFY(frame());
+		QCOMPARE(sl.bytesBufferBuilds + sh.bytesBufferBuilds, std::uint64_t(0));
+		QVERIFY2(IsResident(*high.cloud), order);
+		QVERIFY2(!IsResident(*low.cloud), order);
+		QCOMPARE(Budget().inUse(), ResidentBytes(Count));
+	}
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::placedHigherCloudWinsWhateverDrawOrder()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	for (const bool lowerFirst : {true, false})
+	{
+		const char* order = lowerFirst ? "lower drawn first" : "higher drawn first";
+		TestCloud   lower;
+		TestCloud   higher;
+		QVERIFY(lower.create(Count));
+		QVERIFY(higher.create(Count));
+		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()});
+		Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
+
+		ccGLDrawStats sl;
+		ccGLDrawStats sh;
+		// one paint: the residency frame, both draws, then the release of the targets drawn earlier in the frame
+		auto paint = [&]()
+		{
+			NewFrame();
+			const bool first  = lowerFirst ? Draw(h, lower, sl) : Draw(h, higher, sh);
+			const bool second = lowerFirst ? Draw(h, higher, sh) : Draw(h, lower, sl);
+			ccGLProcessMemoryResidency().releaseRequested();
+			return first && second;
+		};
+
+		// the first paint: one cloud at most settles in (the lower one drawn first is released at the end of the paint)
+		QVERIFY(paint());
+		QVERIFY2(!IsResident(*lower.cloud), order);
+		QVERIFY(Budget().inUse() <= Budget().limit());
+
+		// from the second paint on: the higher cloud is resident, the lower one is not, whatever the draw order
+		for (int i = 0; i < 3; ++i)
+		{
+			QVERIFY(paint());
+			QVERIFY2(IsResident(*higher.cloud), order);
+			QVERIFY2(!IsResident(*lower.cloud), order);
+			QCOMPARE(lower.cloud->vboSize(), std::size_t(0));
+			QCOMPARE(Budget().inUse(), ResidentBytes(Count));
+			if (i > 0)
+			{
+				QCOMPARE(sl.bytesBufferBuilds + sh.bytesBufferBuilds, std::uint64_t(0)); // stable
+			}
+		}
+	}
 	h.context().display = nullptr;
 }
 
