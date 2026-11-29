@@ -179,6 +179,41 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!high.evictRequested()); // 80 - 40 <= 50: the Low holder is enough
 	}
 
+	void reserveNeverTargetsHolderDrawnNow()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		ccGLMemoryReservation high(residency, 2);
+		residency.beginFrame();
+		MakeResident(low, 80, ccGLPriority::Low);
+
+		residency.beginFrame();
+		low.markDrawn(ccGLPriority::Low, false); // lower level, but drawn in the current frame
+		high.markDrawn(ccGLPriority::High, false);
+		QVERIFY(!high.canFit(50));
+		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Refused);
+		QVERIFY(!low.evictRequested());
+	}
+
+	void trimNeverTargetsHolderDrawnNow()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		ccGLMemoryReservation high(residency, 2);
+		residency.beginFrame();
+		MakeResident(low, 40, ccGLPriority::Low);
+		MakeResident(high, 40, ccGLPriority::High);
+
+		residency.beginFrame();
+		low.markDrawn(ccGLPriority::Low, false); // lowest rank, but drawn in the current frame
+		residency.budget().setLimit(50);
+		residency.trimToLimit();
+		QVERIFY(!low.evictRequested());
+		QVERIFY(high.evictRequested()); // the only holder not drawn now
+	}
+
 	void priorityChangeLetsRefusedHolderEvict()
 	{
 		ccGLMemoryResidency residency;
