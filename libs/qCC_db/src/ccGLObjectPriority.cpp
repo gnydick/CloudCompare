@@ -27,6 +27,10 @@ namespace
 {
 	const QString RankKey = QStringLiteral("gpuRank");
 
+	//! The largest magnitude of a good rank: a rank at the int64 limits would stop bottomRank() or topRank() there,
+	//! and the next new objects would tie (#112 M8). Only a hand-made file holds such a rank.
+	constexpr qlonglong RankBound = 1ll << 62;
+
 	//! Whether the value holds an integer type (a string or a double is not one, even when it converts)
 	bool IsInteger(const QVariant& value)
 	{
@@ -62,6 +66,7 @@ std::int64_t ccGLRankOf(ccHObject& object, ccGLMemoryResidency& residency)
 	// a ULongLong above the int64 range does not convert: it goes to the bottom too
 	const qlonglong rank = IsInteger(value) ? value.toLongLong(&ok) : 0;
 	if (ok && !(value.typeId() == QMetaType::ULongLong && value.toULongLong() > static_cast<qulonglong>(INT64_MAX))
+	    && rank >= -RankBound && rank <= RankBound
 	    && !residency.rankTakenByOther(rank, object.getUniqueID()))
 	{
 		residency.noteRank(rank);

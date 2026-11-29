@@ -140,6 +140,29 @@ class TestGLObjectPriority : public QObject
 		// not an integer type, even when it converts to a rank
 		QTest::newRow("string 2") << QVariant(QStringLiteral("2"));
 		QTest::newRow("2.0") << QVariant(2.0);
+		// outside +-2^62 (#112 M8): a rank at the limits would stop bottomRank() or topRank() there, and new objects would tie
+		QTest::newRow("INT64_MAX") << QVariant(static_cast<qlonglong>(INT64_MAX));
+		QTest::newRow("INT64_MIN") << QVariant(static_cast<qlonglong>(INT64_MIN));
+		QTest::newRow("2^62 + 1") << QVariant(static_cast<qlonglong>((1ll << 62) + 1));
+		QTest::newRow("-2^62 - 1") << QVariant(static_cast<qlonglong>(-(1ll << 62) - 1));
+	}
+
+	// the limits themselves are good ranks (#112 M8 positive control)
+	void rankAtLimitIsKept_data()
+	{
+		QTest::addColumn<qlonglong>("rank");
+		QTest::newRow("2^62") << static_cast<qlonglong>(1ll << 62);
+		QTest::newRow("-2^62") << static_cast<qlonglong>(-(1ll << 62));
+	}
+
+	void rankAtLimitIsKept()
+	{
+		QFETCH(qlonglong, rank);
+		ccGLMemoryResidency residency;
+		residency.noteRank(9);
+		ccHObject object("object");
+		object.setMetaData(RankKey, QVariant(rank));
+		QCOMPARE(ccGLRankOf(object, residency), std::int64_t(rank));
 	}
 
 	void badRankGetsBottom()

@@ -27,7 +27,7 @@
 class ccHObject;
 
 //! The place of an object in the GPU priority list (#112): its metadata 'gpuRank' (smaller = more important)
-/** A missing key, a value that is not an integer type (a string, a double), or a rank that a holder of another
+/** A missing key, a value that is not an integer type (a string, a double), a rank outside +-2^62, or a rank that a holder of another
     object with a smaller unique ID already has (rankTakenByOther): the object goes to the bottom of the list.
     That rank (bottomRank()) is written to the metadata and noted in the residency. So no two objects tie.
 **/
