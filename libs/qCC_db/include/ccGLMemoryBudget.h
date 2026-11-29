@@ -121,7 +121,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	/** Taken: the bytes are held (a shrink is always taken). A growth must fit ccGLMemoryResidency::roomFor.
 	    Evicting: the growth does not fit the room; less important holders are now eviction targets; nothing is taken
 	    (the bytes are recorded as refused: the holder is not resident in this frame).
-	    The growth is claimed through the next frame: less important holders cannot take the room that the targets free.
+	    The bytes asked are claimed through the next frame: less important holders cannot take the part the holder
+	    does not hold (all of it after the holder releases every buffer).
 	    Refused: the targets cannot make room; nothing is taken and no holder is a target.
 	**/
 	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
@@ -167,7 +168,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uint64_t         m_refusedBytes   = 0;
 	std::int64_t          m_rank           = INT64_MAX; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
 	bool                  m_ranked         = false;     //!< a markDrawn gave the rank
-	std::uint64_t         m_claimBytes     = 0;         //!< growth of the last Evicting reserveFor (0: no claim)
+	std::uint64_t         m_claimTotal     = 0;         //!< bytes asked by the last Evicting reserveFor (0: no claim)
 	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve: the claim holds in it and in the next frame
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;

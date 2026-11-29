@@ -319,6 +319,54 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Taken);
 	}
 
+	void claimCoversFullBytesWhenAskerReleases()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		residency.beginFrame();
+		MakeResident(a, 40, 1);
+		MakeResident(b, 50, 2);
+
+		// A grows from 40 to 70: B is the target; A then gives back all it holds (all or none)
+		residency.beginFrame();
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(70), ccGLReserveResult::Evicting);
+		QVERIFY(b.evictRequested());
+		a.clear();
+		b.clear();
+
+		// the next frame, B draws first: the claim is the 70 bytes A needs now, not the 30 of its growth
+		residency.beginFrame();
+		b.markDrawn(2, false);
+		QVERIFY(!b.canFit(50));
+		QCOMPARE(b.reserveFor(50), ccGLReserveResult::Refused);
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(70), ccGLReserveResult::Taken);
+	}
+
+	void claimCountsBytesAskerStillHolds()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation c(residency, 3);
+		residency.beginFrame();
+		MakeResident(a, 40, 1);
+		MakeResident(b, 50, 2);
+
+		// A grows from 40 to 70 and keeps its 40: the claim left open is the 30 it still needs
+		residency.beginFrame();
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(70), ccGLReserveResult::Evicting);
+		b.clear();
+		c.markDrawn(3, false);
+		QVERIFY(c.canFit(30)); // 100 - 40 held - 30 claimed
+		QVERIFY(!c.canFit(31));
+	}
+
 	void targetDrawnEarlierInFrameIsStillTarget()
 	{
 		ccGLMemoryResidency residency;

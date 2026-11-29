@@ -148,14 +148,14 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	if ((bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this)) && resize(bytes))
 	{
 		m_refusedBytes = 0;
-		m_claimBytes   = 0;
+		m_claimTotal   = 0;
 		return ccGLReserveResult::Taken;
 	}
 	const std::vector<ccGLMemoryReservation*> targets = m_residency.targetsFor(*this, bytes - m_bytes);
 	if (targets.empty())
 	{
 		m_refusedBytes = bytes;
-		m_claimBytes   = 0;
+		m_claimTotal   = 0;
 		return ccGLReserveResult::Refused;
 	}
 	for (ccGLMemoryReservation* t : targets)
@@ -164,8 +164,10 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	}
 	// not resident in this frame either: it draws from RAM until a later reserve is taken
 	m_refusedBytes = bytes;
-	// the room that the targets free is kept for this holder through the next frame
-	m_claimBytes = bytes - m_bytes;
+	// the room that the targets free is kept for this holder through the next frame.
+	// The claim is the total asked: what stays open is what the holder still lacks (all of it when it then releases
+	// every buffer, as an all-or-none owner does)
+	m_claimTotal = bytes;
 	m_claimFrame = m_residency.frame();
 	return ccGLReserveResult::Evicting;
 }

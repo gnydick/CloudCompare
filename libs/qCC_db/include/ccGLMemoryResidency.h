@@ -43,8 +43,9 @@ enum class ccGLReserveResult
     largest key first, until room() plus their bytes covers the growth.
     When they cannot cover it, no holder is a target.
     A target drawn earlier in the frame is still a target.
-    An Evicting asker claims its growth through the next frame: the room left to a less important holder is
-    room() minus those claims (roomFor). So the freed room goes to the asker, whatever the draw order.
+    An Evicting asker claims the bytes it asked through the next frame. The open part of a claim is the bytes asked
+    minus the bytes the asker holds now (all of them when it released every buffer). The room left to a less important
+    holder is room() minus those open parts (roomFor). So the freed room goes to the asker, whatever the draw order.
     A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
     or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
 
@@ -128,7 +129,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! One row per registered holder
 	std::vector<HolderInfo> snapshot() const;
 
-	//! The room that a growth of 'holder' may take: room() minus the open claims of more important holders
+	//! The room that a growth of 'holder' may take: room() minus the open part of the claims of more important holders
 	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
 
   private:

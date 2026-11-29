@@ -212,6 +212,7 @@ class TestCloudBudget : public QObject
 	void raisedLimitMakesRefusedCloudResident();
 	void lowerLimitTrimsByRankNotByDrawOrder();
 	void placedHigherCloudWinsWhateverDrawOrder();
+	void growingHigherCloudTakesRoomOfLowerOnce();
 };
 
 void TestCloudBudget::init()
@@ -866,6 +867,70 @@ void TestCloudBudget::placedHigherCloudWinsWhateverDrawOrder()
 			{
 				QCOMPARE(sl.bytesBufferBuilds + sh.bytesBufferBuilds, std::uint64_t(0)); // stable
 			}
+		}
+	}
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::growingHigherCloudTakesRoomOfLowerOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	constexpr unsigned  CountLower    = 200000;
+	const std::uint64_t higherPoints  = std::uint64_t(Count) * sizeof(CCVector3); // positions only
+	const std::uint64_t higherFull    = ResidentBytes(Count);                     // positions and colors
+	const std::uint64_t lowerFull     = ResidentBytes(CountLower);
+	const std::uint64_t limit         = higherPoints + lowerFull + (higherFull - higherPoints) / 2;
+	QVERIFY(higherPoints + lowerFull <= limit); // both fit before the growth
+	QVERIFY(higherFull + lowerFull > limit);    // not after it
+	QVERIFY(lowerFull <= limit - (higherFull - higherPoints)); // the room left beside the growth alone fits the lower cloud
+
+	for (const bool lowerFirst : {true, false})
+	{
+		const char* order = lowerFirst ? "lower drawn first" : "higher drawn first";
+		TestCloud   lower;
+		TestCloud   higher;
+		QVERIFY(lower.create(CountLower));
+		QVERIFY(higher.create(Count));
+		higher.cloud->showColors(false);
+		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()});
+		Budget().setLimit(limit);
+
+		ccGLDrawStats sl;
+		ccGLDrawStats sh;
+		auto          paint = [&]()
+		{
+			NewFrame();
+			const bool first  = lowerFirst ? Draw(h, lower, sl) : Draw(h, higher, sh);
+			const bool second = lowerFirst ? Draw(h, higher, sh) : Draw(h, lower, sl);
+			ccGLProcessMemoryResidency().releaseRequested();
+			return first && second;
+		};
+
+		QVERIFY(paint());
+		QVERIFY2(IsResident(*lower.cloud) && IsResident(*higher.cloud), order);
+		QCOMPARE(std::uint64_t(higher.cloud->glCache().byteCount()), higherPoints);
+
+		// the higher cloud grows (its colors are shown): the paint of the growth evicts the lower cloud, builds nothing
+		higher.cloud->showColors(true);
+		QVERIFY(paint());
+		QVERIFY2(!IsResident(*lower.cloud), order);
+		QCOMPARE(sh.bytesBufferBuilds, std::uint64_t(0));
+
+		// from the next paint on: the higher cloud is resident with its new size; the lower cloud never builds again
+		for (int i = 0; i < 4; ++i)
+		{
+			QVERIFY(paint());
+			QVERIFY2(IsResident(*higher.cloud), qPrintable(QString("%1, paint %2").arg(order).arg(i)));
+			QCOMPARE(std::uint64_t(higher.cloud->glCache().byteCount()), higherFull);
+			QVERIFY2(!IsResident(*lower.cloud), qPrintable(QString("%1, paint %2").arg(order).arg(i)));
+			QCOMPARE(sl.bytesBufferBuilds, std::uint64_t(0));
+			if (i > 0)
+			{
+				QCOMPARE(sh.bytesBufferBuilds, std::uint64_t(0)); // stable
+			}
+			QVERIFY(Budget().inUse() <= Budget().limit());
 		}
 	}
 	h.context().display = nullptr;

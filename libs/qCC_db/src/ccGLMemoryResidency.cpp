@@ -102,10 +102,11 @@ std::uint64_t ccGLMemoryResidency::roomFor(const ccGLMemoryReservation& holder) 
 	std::uint64_t room = m_budget.room();
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		const bool open = h->m_claimBytes > 0 && h->m_claimFrame + 1 >= m_frame;
-		if (h != &holder && open && lessImportant(holder, *h))
+		// the open part of a claim: the bytes that the claimant asked and does not hold now
+		const std::uint64_t open = (h->m_claimTotal > h->m_bytes && h->m_claimFrame + 1 >= m_frame) ? h->m_claimTotal - h->m_bytes : 0;
+		if (h != &holder && open > 0 && lessImportant(holder, *h))
 		{
-			room -= (h->m_claimBytes < room ? h->m_claimBytes : room);
+			room -= (open < room ? open : room);
 		}
 	}
 	return room;
