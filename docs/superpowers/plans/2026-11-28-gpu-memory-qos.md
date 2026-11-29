@@ -17,7 +17,7 @@
 - Ticket: #112 (GPU memory budget: small clouds that do not fit still use video memory outside the budget). Name it in every commit.
 - **Owner change 2026-11-28 ("don't allow matching priorities" → "Ordered list"):** from Task 2b on, each object has a unique rank in one ordered list (smaller = more important); eviction goes from the largest rank; draw order never decides. Tasks 1-2 were built with levels; Task 2b converts them. In Tasks 3-7, read "High" as "placed above" and "Low" as "placed below"; `ccGLPriority` means the rank of Task 2b.
 - (Tasks 1-2 only) Priority levels: High, Normal (default), Low. Eviction order: Low, then Normal, then High; least recently drawn first within a level.
-- A holder drawn in the current frame is never an eviction target.
+- (Tasks 1-2 only; removed by Task 2b) A holder drawn in the current frame is never an eviction target.
 - A reserve that names targets takes no bytes in that frame; the asker retries at its next draw.
 - No rebuild in the frame of an eviction or a priority change: freeing memory only releases buffers.
 - All-or-none residency per object (#71 ruling). An object without its buffers draws from RAM and never disappears.
