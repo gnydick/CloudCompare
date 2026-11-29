@@ -21,6 +21,9 @@
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_2_1>
 
+// System
+#include <cassert>
+
 namespace
 {
 	constexpr GLenum NvxDedicatedVidmem = 0x9047;
@@ -169,6 +172,64 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	m_claimTotal = bytes;
 	m_claimFrame = m_residency.frame();
 	return ccGLReserveResult::Evicting;
+}
+
+ccGLReserveResult ccGLMemoryReservation::reserveTogether(std::initializer_list<Ask> asks)
+{
+	if (asks.size() == 0)
+	{
+		return ccGLReserveResult::Taken;
+	}
+	ccGLMemoryReservation& first  = *asks.begin()->holder;
+	std::uint64_t          growth = 0;
+	std::uint64_t          total  = 0;
+	for (const Ask& ask : asks)
+	{
+		assert(&ask.holder->m_residency == &first.m_residency && ask.holder->m_ownerId == first.m_ownerId);
+		growth += (ask.bytes > ask.holder->m_bytes) ? ask.bytes - ask.holder->m_bytes : 0;
+		total += ask.bytes;
+	}
+
+	if (growth != 0)
+	{
+		const ccGLReserveResult result = first.reserveFor(first.m_bytes + growth);
+		if (result != ccGLReserveResult::Taken)
+		{
+			// the object releases every buffer: what it needs then is the total of the asks
+			first.m_refusedBytes = total;
+			if (result == ccGLReserveResult::Evicting)
+			{
+				first.m_claimTotal = total;
+			}
+			return result;
+		}
+	}
+
+	// the first holder took the growth of all: each other holder takes its part from it (the room is the bytes just freed)
+	for (const Ask& ask : asks)
+	{
+		ccGLMemoryReservation& h = *ask.holder;
+		if (&h == &first || ask.bytes <= h.m_bytes)
+		{
+			continue;
+		}
+		const std::uint64_t part  = ask.bytes - h.m_bytes;
+		const bool          moved = first.resize(first.m_bytes - part) && h.resize(ask.bytes);
+		// unreachable: the shrink of the first holder made exactly this room (else a later reserveFor of the holder asks for it)
+		assert(moved);
+		(void)moved;
+	}
+	// the shrinks, and the first holder at its own ask
+	for (const Ask& ask : asks)
+	{
+		if (ask.bytes < ask.holder->m_bytes)
+		{
+			const bool shrunk = ask.holder->resize(ask.bytes);
+			assert(shrunk);
+			(void)shrunk;
+		}
+	}
+	return ccGLReserveResult::Taken;
 }
 
 bool ccGLMemoryReservation::fitsNow(std::uint64_t bytes) const

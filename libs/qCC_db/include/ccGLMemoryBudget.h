@@ -22,6 +22,7 @@
 // System
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 
 class QOpenGLFunctions_2_1;
 
@@ -135,6 +136,22 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	    Refused: the targets cannot make room; nothing is taken and no holder is a target.
 	**/
 	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
+
+	//! One holder and the bytes it must hold, for reserveTogether
+	struct Ask
+	{
+		ccGLMemoryReservation* holder;
+		std::uint64_t          bytes;
+	};
+
+	//! One reserve for several holders of one object (#112: one object reserves once per draw)
+	/** The holders share the residency and the owner ID. The growth of all of them (each ask above its bytes())
+	    goes through the rank rule once, as the reserveFor of the first holder.
+	    Taken: each holder holds the bytes of its ask. Evicting or Refused: no holder changes, and the first holder
+	    records the total asked (its refused bytes, and for Evicting its claim): the bytes that the object needs after
+	    it releases every buffer (all or none).
+	**/
+	[[nodiscard]] static ccGLReserveResult reserveTogether(std::initializer_list<Ask> asks);
 
 	//! Whether reserveFor(bytes) would be taken now: a shrink, or a growth within ccGLMemoryResidency::roomFor (no side effect)
 	bool fitsNow(std::uint64_t bytes) const;

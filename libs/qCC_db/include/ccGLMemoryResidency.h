@@ -41,6 +41,8 @@ enum class ccGLReserveResult
 
     Eviction targets of an asker: the resident holders (bytes > 0) with a larger key than the asker,
     largest key first, until room() plus their bytes covers the growth.
+    A target is a whole object: with one holder, every holder of its owner ID that holds bytes is named,
+    and its bytes count (trimToLimit names whole objects too). The holders of the asker's own owner are never targets.
     When they cannot cover it, no holder is a target.
     A target drawn earlier in the frame is still a target.
     An Evicting asker claims the bytes it asked through the next frame. The open part of a claim is the bytes asked
@@ -108,6 +110,15 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! Marks targets, largest key first, until inUse() minus the bytes of the targets is at most limit()
 	void trimToLimit();
+
+	//! Bytes held by every holder of the owner
+	std::uint64_t bytesOf(std::uint64_t ownerId) const;
+
+	//! Names every holder of the owner that holds bytes as a target, then calls the release callback of each one now
+	/** For an owner that gives back all its buffers at once (all or none). A holder without a callback keeps its request.
+	    A callback may destroy reservations.
+	**/
+	void evictOwnerNow(std::uint64_t ownerId);
 
 	//! Calls the release callback of each holder whose eviction request is still open (the end of the paint)
 	/** A holder without a callback is skipped. A callback may destroy reservations. **/

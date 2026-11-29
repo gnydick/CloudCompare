@@ -38,6 +38,7 @@
 class QOpenGLFunctions_2_1;
 class ccGenericMesh;
 class ccMesh;
+class ccMeshIndexCache;
 
 //! Kinds of GL buffers of a mesh
 /** The Idx and Exp kinds are vertex attribute buffers (ccMeshVertexCache):
@@ -162,6 +163,10 @@ class ccMeshCacheCore
 	    \param build builds the slot of a kind from its plan: ccGLBufferSlot::Result(ccGLBufferSlot&, ccMeshBufferKind, const ccMeshBufferPlan&)
 	    The two callables are template parameters: a call allocates nothing.
 	**/
+	//! The bytes at the peak of the builds of a buildStale call with these kinds (no build, no GL call)
+	template <class PlanFn>
+	std::uint64_t peakBytes(unsigned kindBits, const PlanFn& plan) const;
+
 	template <class PlanFn, class BuildFn>
 	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
 
@@ -178,6 +183,9 @@ class ccMeshCacheCore
 	void releaseSlots();
 	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
 	void settleReservation();
+	//! The plans of the asked kinds (in 'plans'), and the bytes at the peak of their builds
+	template <class PlanFn>
+	std::uint64_t planAll(unsigned kindBits, const PlanFn& plan, std::array<ccMeshBufferPlan, SlotCount>& plans) const;
 
 	std::array<ccGLBufferSlot, SlotCount> m_slots;
 	//! Never built: see slot()
@@ -197,7 +205,9 @@ class ccMeshCacheCore
     The destructor and releaseAll() need no current context and never make one current.
 
     GPU memory budget (#112): the bytes of the buffers are a holder of ccGLProcessMemoryResidency() (see ccMeshCacheCore).
-    The holder belongs to the ccMesh: its rank and its ID, also when a sub-mesh draws.
+    A ccMesh and its sub-meshes are one object: every cache of the family uses the unique ID and the rank of the ccMesh.
+    A draw reserves once for the object (reserveForDraw), before any build. The vertex cache (one per family)
+    keeps the budget mark of the family: after a Refused reserve the family asks again only when its bytes can fit.
 
     The owner must outlive the cache object.
 **/
@@ -242,21 +252,54 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	void markDrawn(std::int64_t rank, bool selected);
 	//! Releases every buffer (releaseAll) when the residency asks the cache to give back its bytes. No GL call.
 	/** It is also the release callback of the reservation (ccGLMemoryResidency::releaseRequested).
+	    The budget mark of the family takes the bytes that the family held: the family asks again when they can fit,
+	    so no mesh of the family builds alone in a room that cannot hold the whole family.
 	    \return true when it released
 	**/
 	bool evictIfRequested();
 	//! Bytes reserved in the budget (the bytes of the built buffers, outside 'prepare')
 	std::uint64_t reservedBytes() const;
 
+	//! The checks of 'prepare' and the bytes at the peak of its builds, with no build and no GL call
+	/** \param peak the bytes that this cache holds during the builds of 'prepare' (set when the result is Ready)
+	    \return Ready, or the result of a failed check (as 'prepare': SourceCheckFailed or Marked)
+	**/
+	ccMeshCachePrepare peakBytes(unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, std::uint64_t& peak, QString& warning);
+
+	//! Whether the budget mark of the family holds: a Refused reserve or an eviction, whose bytes cannot fit yet
+	/** The mark clears here when the vertex holder can fit the bytes of the family that were refused (room, or lower targets).
+	    A draw asks it before any other work of the cached path: a refused family builds nothing.
+	**/
+	bool budgetMarkHolds();
+
+	//! One reserve for the draw of the family: this vertex cache at vertexPeak, the index cache of the draw at indexPeak
+	/** Taken: Ready, each cache holds its peak; its 'prepare' then asks nothing more.
+	    Evicting or Refused: BudgetRefused; every holder of the family gives back its bytes now (all or none).
+	    Refused also sets the budget mark (the bytes the family held plus the growth asked) and logs one line per episode
+	    in 'warning'. Evicting logs nothing.
+	**/
+	ccMeshCachePrepare reserveForDraw(ccMeshIndexCache& indexes, std::uint64_t vertexPeak, std::uint64_t indexPeak, QString& warning);
+
   private:
 	struct Sources;
 	//! Reads the sources and every change stamp (before any read of the source data)
 	Sources readSources() const;
+	//! The checks of 'prepare' (the failed mark, the kinds, the cloud, the sources): Ready when a build may start
+	ccMeshCachePrepare checks(const Sources& sources, unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, QString& warning);
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
 	ccMesh&                                m_owner;
 	ccMeshCacheCore<ccMeshBufferKind::IdxPosition, ccMeshVertexKindCount> m_core;
+	//! The index caches of the family note their release in the budget mark of the family (noteFamilyReleased)
+	friend class ccMeshIndexCache;
+	//! Raises the budget mark to the bytes the family held before a release by the residency
+	void noteFamilyReleased(std::uint64_t familyBytes);
+
+	//! The budget mark of the family: the bytes refused, or held before an eviction (0: no mark)
+	std::uint64_t m_budgetMark = 0;
+	//! Whether the refusal episode of the family has its log line (cleared by a Taken reserve)
+	bool m_budgetRefusalLogged = false;
 };
 
 //! Index buffers of one ccMesh or of one ccSubMesh
@@ -271,7 +314,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
     A kept list of 0 triangles gives empty slots (ccGLBufferSlot::makeEmpty): fresh, 0 entries, no GL buffer.
 
     The same rules as ccMeshVertexCache hold for the GL context and for the life of the owner.
-    GPU memory budget (#112): the holder belongs to the owner (the mesh or the sub-mesh): its rank and its ID.
+    GPU memory budget (#112): the holder belongs to the family of the owner: the unique ID and the rank of the ccMesh.
 **/
 class QCC_DB_LIB_API ccMeshIndexCache
 {
@@ -322,23 +365,35 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Releases every buffer and the kept list. Also clears the failed mark.
 	void releaseAll();
 
-	//! Sets the owner ID of the reservation: the current unique ID of the owner (the mesh or the sub-mesh)
+	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh of the family
 	void setOwnerId(std::uint64_t ownerId);
-	//! Stores a draw in the residency: the rank of the owner (smaller = more important) and the selected flag
+	//! Stores a draw in the residency: the rank of the ccMesh of the family (smaller = more important) and the selected flag
 	/** A draw of the owner calls it before evictIfRequested() and 'prepare'. **/
 	void markDrawn(std::int64_t rank, bool selected);
 	//! Releases every buffer and the kept list (releaseAll) when the residency asks the cache to give back its bytes. No GL call.
 	/** It is also the release callback of the reservation (ccGLMemoryResidency::releaseRequested).
+	    The vertex cache of the family (if it exists) notes the bytes that the family held (its budget mark).
 	    \return true when it released
 	**/
 	bool evictIfRequested();
 	//! Bytes reserved in the budget (the bytes of the built buffers, outside 'prepare')
 	std::uint64_t reservedBytes() const;
 
+	//! The checks of 'prepare' (with the kept list of the SF kinds) and the bytes at the peak of its builds, with no build and no GL call
+	/** \param peak the bytes that this cache holds during the builds of 'prepare' (set when the result is Ready)
+	    \return Ready, or the result of 'prepare' for a failed check or a failed kept list
+	**/
+	ccMeshCachePrepare peakBytes(unsigned kindBits, std::uint64_t& peak, QString& warning);
+
   private:
+	//! The vertex cache reserves the bytes of the family through the reservation of this cache (reserveForDraw)
+	friend class ccMeshVertexCache;
+
 	struct Sources;
 	//! Reads the owner's kind, its parent, the displayed SF and the change stamps (before any read of the triangles)
 	Sources readSources() const;
+	//! The checks of 'prepare' and the kept list of the SF kinds: Ready when a build may start
+	ccMeshCachePrepare checks(const Sources& sources, unsigned kindBits, QString& warning);
 	//! Computes the largest indexes again if a stamp differs from the stored ones
 	void updateMaxIndexes(const Sources& sources);
 	//! Makes the kept list again if a stamp differs from the stored ones (needs a displayed SF)

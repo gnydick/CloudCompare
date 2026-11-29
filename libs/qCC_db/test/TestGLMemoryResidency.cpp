@@ -509,6 +509,140 @@ class TestGLMemoryResidency : public QObject
 		residency.beginFrame();
 		QCOMPARE(residency.frame(), first + 1);
 	}
+
+	void targetIsWholeObject()
+	{
+		// a cloud's two holders (its cache and its old VBOs): one owner ID
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation cache(residency, 1);
+		ccGLMemoryReservation vbos(residency, 1);
+		ccGLMemoryReservation other(residency, 2);
+		ccGLMemoryReservation asker(residency, 3);
+		residency.beginFrame();
+		MakeResident(cache, 30, 5);
+		MakeResident(vbos, 30, 5);
+		MakeResident(other, 30, 4);
+
+		// 10 bytes are missing: one holder of owner 1 covers them, but the target is the whole object
+		residency.beginFrame();
+		asker.markDrawn(1, false);
+		QCOMPARE(asker.reserveFor(20), ccGLReserveResult::Evicting);
+		QVERIFY(cache.evictRequested());
+		QVERIFY(vbos.evictRequested());
+		QVERIFY(!other.evictRequested()); // the whole largest-rank object covers the growth
+	}
+
+	void trimNamesWholeObject()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation cache(residency, 1);
+		ccGLMemoryReservation vbos(residency, 1);
+		ccGLMemoryReservation other(residency, 2);
+		residency.beginFrame();
+		MakeResident(cache, 30, 5);
+		MakeResident(vbos, 30, 5);
+		MakeResident(other, 30, 1);
+
+		residency.budget().setLimit(80); // 10 bytes over
+		residency.trimToLimit();
+		QVERIFY(cache.evictRequested());
+		QVERIFY(vbos.evictRequested());
+		QVERIFY(!other.evictRequested());
+	}
+
+	void evictOwnerNowReleasesEveryHolder()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 1);
+		ccGLMemoryReservation other(residency, 2);
+		int                   calls = 0;
+		a.setOnEvict([&]() { ++calls; a.clear(); });
+		b.setOnEvict([&]() { ++calls; b.clear(); });
+		other.setOnEvict([&]() { ++calls; other.clear(); });
+		residency.beginFrame();
+		MakeResident(a, 20, 3);
+		MakeResident(b, 20, 3);
+		MakeResident(other, 20, 2);
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(40));
+
+		residency.evictOwnerNow(1);
+		QCOMPARE(calls, 2);
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(0));
+		QCOMPARE(other.bytes(), std::uint64_t(20));
+		QVERIFY(!other.evictRequested());
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(20));
+	}
+
+	void reserveTogetherTakesOnceForAll()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation v(residency, 1);
+		ccGLMemoryReservation i(residency, 1);
+		residency.beginFrame();
+		v.markDrawn(2, false);
+		i.markDrawn(2, false);
+		QCOMPARE(ccGLMemoryReservation::reserveTogether({{&v, 60}, {&i, 30}}), ccGLReserveResult::Taken);
+		QCOMPARE(v.bytes(), std::uint64_t(60));
+		QCOMPARE(i.bytes(), std::uint64_t(30));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+		// a growth of one and a shrink of the other
+		QCOMPARE(ccGLMemoryReservation::reserveTogether({{&v, 50}, {&i, 40}}), ccGLReserveResult::Taken);
+		QCOMPARE(v.bytes(), std::uint64_t(50));
+		QCOMPARE(i.bytes(), std::uint64_t(40));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+	}
+
+	void reserveTogetherRefusedTakesNothing()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation v(residency, 1);
+		ccGLMemoryReservation i(residency, 1);
+		residency.beginFrame();
+		MakeResident(high, 50, 1);
+		v.markDrawn(5, false);
+		i.markDrawn(5, false);
+		// each part fits the room (50) alone; the object does not
+		QCOMPARE(ccGLMemoryReservation::reserveTogether({{&v, 40}, {&i, 20}}), ccGLReserveResult::Refused);
+		QCOMPARE(v.bytes(), std::uint64_t(0));
+		QCOMPARE(i.bytes(), std::uint64_t(0));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
+		QVERIFY(!high.evictRequested());
+		QCOMPARE(Find(residency.snapshot(), 1)->refusedBytes, std::uint64_t(60)); // the first holder records the object
+	}
+
+	void reserveTogetherEvictingClaimsTotal()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 3);
+		ccGLMemoryReservation v(residency, 1);
+		ccGLMemoryReservation i(residency, 1);
+		ccGLMemoryReservation middle(residency, 4);
+		residency.beginFrame();
+		MakeResident(low, 60, 9);
+		MakeResident(i, 10, 2); // the object already holds a part
+		residency.beginFrame();
+		v.markDrawn(2, false);
+		i.markDrawn(2, false);
+		QCOMPARE(ccGLMemoryReservation::reserveTogether({{&v, 40}, {&i, 30}}), ccGLReserveResult::Evicting);
+		QVERIFY(low.evictRequested());
+		QCOMPARE(v.bytes(), std::uint64_t(0));
+		QCOMPARE(i.bytes(), std::uint64_t(10)); // nothing changed
+		// all or none: the object releases every buffer, and the target its own
+		i.clear();
+		low.clear();
+		// the claim is the whole object (70), not the growth (60): a less important asker gets the other 30 only
+		middle.markDrawn(4, false);
+		QVERIFY(!middle.fitsNow(31));
+		QVERIFY(middle.fitsNow(30));
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

@@ -121,10 +121,11 @@ std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMe
 		return {};
 	}
 
+	// the holders of the asker's own object are never its targets
 	std::vector<ccGLMemoryReservation*> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		if (h != &asker && h->m_bytes > 0 && lessImportant(*h, asker))
+		if (h->m_ownerId != asker.m_ownerId && h->m_bytes > 0 && lessImportant(*h, asker))
 		{
 			candidates.push_back(h);
 		}
@@ -132,15 +133,28 @@ std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMe
 	// largest key first
 	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
 
-	const std::uint64_t missing = growth - room;
-	std::uint64_t       freed   = 0;
-	for (std::size_t i = 0; i < candidates.size(); ++i)
+	// a target is a whole object: every holder of its owner that holds bytes
+	const std::uint64_t                 missing = growth - room;
+	std::uint64_t                       freed   = 0;
+	std::vector<ccGLMemoryReservation*> targets;
+	for (const ccGLMemoryReservation* c : candidates)
 	{
-		freed += candidates[i]->m_bytes;
+		if (std::find(targets.begin(), targets.end(), c) != targets.end())
+		{
+			// named with an earlier holder of its owner
+			continue;
+		}
+		for (ccGLMemoryReservation* h : m_holders)
+		{
+			if (h->m_ownerId == c->m_ownerId && h->m_bytes > 0)
+			{
+				targets.push_back(h);
+				freed += h->m_bytes;
+			}
+		}
 		if (freed >= missing)
 		{
-			candidates.resize(i + 1);
-			return candidates;
+			return targets;
 		}
 	}
 	return {};
@@ -172,14 +186,62 @@ void ccGLMemoryResidency::trimToLimit()
 	// largest key first
 	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
 
-	for (ccGLMemoryReservation* h : candidates)
+	for (const ccGLMemoryReservation* c : candidates)
 	{
 		if (inUse <= limit || inUse - limit <= freed)
 		{
 			return;
 		}
-		h->m_evictRequested = true;
-		freed += h->m_bytes;
+		if (c->m_evictRequested)
+		{
+			// named with an earlier holder of its owner
+			continue;
+		}
+		// a target is a whole object: every holder of its owner that holds bytes
+		const std::uint64_t ownerId = c->m_ownerId;
+		for (ccGLMemoryReservation* h : m_holders)
+		{
+			if (h->m_ownerId == ownerId && h->m_bytes > 0 && !h->m_evictRequested)
+			{
+				h->m_evictRequested = true;
+				freed += h->m_bytes;
+			}
+		}
+	}
+}
+
+std::uint64_t ccGLMemoryResidency::bytesOf(std::uint64_t ownerId) const
+{
+	std::uint64_t bytes = 0;
+	for (const ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_ownerId == ownerId)
+		{
+			bytes += h->m_bytes;
+		}
+	}
+	return bytes;
+}
+
+void ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
+{
+	// a copy: a callback may destroy reservations (each one leaves m_holders)
+	std::vector<ccGLMemoryReservation*> targets;
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_ownerId == ownerId && h->m_bytes > 0)
+		{
+			h->m_evictRequested = true;
+			targets.push_back(h);
+		}
+	}
+	for (ccGLMemoryReservation* h : targets)
+	{
+		// still registered, still a target, and with a callback (else the request waits for its draw)
+		if (std::find(m_holders.begin(), m_holders.end(), h) != m_holders.end() && h->m_evictRequested && h->m_onEvict)
+		{
+			h->m_onEvict();
+		}
 	}
 }
 

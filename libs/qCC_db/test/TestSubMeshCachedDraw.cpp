@@ -25,12 +25,15 @@
 #include <ccMeshBufferFill.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudGLCache.h>
 #include <ccSubMesh.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QImage>
@@ -110,6 +113,7 @@ class TestSubMeshCachedDraw : public QObject
 	void hiddenSFSubMesh_data();
 	void hiddenSFSubMesh();
 	void refusedSubMeshDrawsUncached();
+	void familyEvictedAsOne();
 };
 
 void TestSubMeshCachedDraw::init()
@@ -721,56 +725,140 @@ void TestSubMeshCachedDraw::refusedSubMeshDrawsUncached()
 	ccSubMesh& sub = *grid.sub;
 	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::RGB));
 	QCOMPARE(sub.cacheLayout(), Layout::Indexed);
-	ccGLSetRankOrder({grid.mesh.get(), &sub}); // the parent above the sub-mesh: the sub-mesh cannot evict it
 
 	ccGenericMesh::SetGLCacheEnabled(false);
-	const QImage ref = RenderWithViewRule(h, sub);
-	QVERIFY(!ref.isNull());
+	const QImage subRef = RenderWithViewRule(h, sub);
+	QVERIFY(!subRef.isNull());
 	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
-	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinSubMeshFraction);
+	QVERIFY(GLTestHarness::DrawnFraction(subRef) > MinSubMeshFraction);
+	const QImage parentRef = RenderWithViewRule(h, *grid.mesh);
+	QVERIFY(!parentRef.isNull());
 
 	// the parent is resident: its vertex cache and its index cache
+	const std::uint64_t base = budget.inUse();
 	ccGenericMesh::SetGLCacheEnabled(true);
-	QVERIFY(!RenderWithViewRule(h, *grid.mesh).isNull());
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(RenderWithViewRule(h, *grid.mesh) == parentRef);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	ccMeshVertexCache& vertexCache = *grid.mesh->vertexCacheForDraw();
-	const std::uint64_t vertexBytes = vertexCache.reservedBytes();
-	QVERIFY(vertexBytes > 0);
-	const std::vector<unsigned> vertexCounts = VertexRebuildCounts(*grid.mesh);
+	const std::uint64_t parentBytes = grid.mesh->vertexCacheForDraw()->reservedBytes() + grid.mesh->indexCache().reservedBytes();
+	QVERIFY(parentBytes > 0);
 
-	// room for every buffer of the sub-mesh but one byte: 3 indexes per triangle of the sub-mesh
+	// room for every buffer of the family but one byte: 3 indexes per triangle of the sub-mesh
 	const std::uint64_t subBytes = 3ull * sub.size() * sizeof(unsigned);
-	const std::uint64_t inUse0   = budget.inUse();
-	budget.setLimit(inUse0 + subBytes - 1);
+	budget.setLimit(base + parentBytes + subBytes - 1);
 
-	for (int frame = 0; frame < 2; ++frame)
+	// the sub-mesh asks: the family (the parent and its sub-meshes) is one object, refused as one
+	for (int frame = 0; frame < 3; ++frame)
 	{
 		ccGLProcessMemoryResidency().beginFrame();
 		const QImage image = RenderWithViewRule(h, sub);
 		QVERIFY(!image.isNull());
 		QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
-		if (image != ref)
+		if (image != subRef)
 		{
-			qWarning("%d of %d pixels differ", DifferingPixels(image, ref), ref.width() * ref.height());
+			qWarning("%d of %d pixels differ", DifferingPixels(image, subRef), subRef.width() * subRef.height());
 		}
-		QVERIFY(image == ref);
+		QVERIFY(image == subRef);
+		// the family leaves together: no cache of it holds a byte, and the sub-mesh built nothing
 		QCOMPARE(sub.indexCache().reservedBytes(), std::uint64_t(0));
-		// the parent's vertex cache is not released for the sub-mesh
-		QCOMPARE(vertexCache.reservedBytes(), vertexBytes);
+		QCOMPARE(Total(IndexRebuildCounts(sub)), 0u);
+		QCOMPARE(grid.mesh->vertexCacheForDraw()->reservedBytes(), std::uint64_t(0));
+		QCOMPARE(grid.mesh->indexCache().reservedBytes(), std::uint64_t(0));
+		QCOMPARE(budget.inUse(), base);
+
+		// the parent stays out with it, and builds nothing
+		const std::vector<unsigned> vertexCounts = VertexRebuildCounts(*grid.mesh);
+		const std::vector<unsigned> indexCounts  = IndexRebuildCounts(*grid.mesh);
+		QVERIFY(RenderWithViewRule(h, *grid.mesh) == parentRef);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 		QCOMPARE(VertexRebuildCounts(*grid.mesh), vertexCounts);
-		QCOMPARE(budget.inUse(), inUse0);
-		QVERIFY(budget.inUse() <= budget.limit());
+		QCOMPARE(IndexRebuildCounts(*grid.mesh), indexCounts);
+		QCOMPARE(budget.inUse(), base);
 	}
 	QVERIFY(!sub.indexCache().failed());
 
-	// positive control: with the exact bytes the sub-mesh draws from the caches, with the same image
-	budget.setLimit(inUse0 + subBytes);
+	// positive control: with the bytes of the whole family, both draw from the caches, with the same images
+	budget.setLimit(base + parentBytes + subBytes);
 	ccGLProcessMemoryResidency().beginFrame();
-	const QImage cached = RenderWithViewRule(h, sub);
+	QVERIFY(RenderWithViewRule(h, sub) == subRef);
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
-	QVERIFY(cached == ref);
+	QVERIFY(RenderWithViewRule(h, *grid.mesh) == parentRef);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(sub.indexCache().reservedBytes(), subBytes);
-	QCOMPARE(VertexRebuildCounts(*grid.mesh), vertexCounts);
+	QCOMPARE(budget.inUse(), budget.limit());
+}
+
+void TestSubMeshCachedDraw::familyEvictedAsOne()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// the display outlives the entities
+	StubDisplay        display;
+	ccGLMemoryBudget&  budget = ccGLProcessMemoryResidency().budget();
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	ccSubMesh& sub = *grid.sub;
+	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::RGB));
+
+	// a cloud with its colors shown, in the display of the meshes, placed above the family
+	constexpr unsigned                  CloudCount = 20000;
+	const std::unique_ptr<ccPointCloud> cloud      = CloudFixtures::MakeCloud(CloudCount);
+	QVERIFY(cloud);
+	cloud->showColors(true);
+	cloud->setDisplay(&display);
+	grid.mesh->setDisplay_recursive(&display);
+	sub.setDisplay(&display);
+	h.context().display = &display;
+	ccGLSetRankOrder({cloud.get(), grid.mesh.get()});
+
+	// the family is resident: the parent's vertex and index caches, the sub-mesh's index cache
+	ccGenericMesh::SetGLCacheEnabled(true);
+	const std::uint64_t base = budget.inUse();
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(!RenderWithViewRule(h, *grid.mesh).isNull());
+	QVERIFY(!RenderWithViewRule(h, sub).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t familyBytes = budget.inUse() - base;
+	QVERIFY(sub.indexCache().reservedBytes() > 0);
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), familyBytes);
+
+	// the cloud asks for one byte more than the room: any one cache of the family would cover it
+	const std::uint64_t cloudBytes = static_cast<std::uint64_t>(CloudCount) * (sizeof(CCVector3) + 4);
+	budget.setLimit(base + familyBytes + cloudBytes - 1);
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+	// every holder of the family is named
+	int named = 0;
+	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+	{
+		if (row.ownerId == grid.mesh->getUniqueID())
+		{
+			QVERIFY(row.evictRequested);
+			++named;
+		}
+	}
+	QCOMPARE(named, 3);
+	// the end of the paint: the whole family gives back its bytes
+	ccGLProcessMemoryResidency().releaseRequested();
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(budget.inUse(), base);
+
+	// the next frame: the cloud builds; the family stays out
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(static_cast<std::uint64_t>(cloud->glCache().byteCount()), cloudBytes);
+	QVERIFY(!RenderWithViewRule(h, sub).isNull());
+	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QVERIFY(budget.inUse() <= budget.limit());
+
+	h.context().display = nullptr;
+	cloud->setDisplay(nullptr);
+	sub.setDisplay(nullptr);
 }
 
 QTEST_MAIN(TestSubMeshCachedDraw)

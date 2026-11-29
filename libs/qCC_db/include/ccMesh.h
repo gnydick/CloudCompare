@@ -471,6 +471,12 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	 **/
 	ccMeshVertexCache* vertexCacheForDraw() override;
 
+	//! Returns the vertex cache of this mesh if it exists (no creation)
+	ccMeshVertexCache* existingVertexCache() const
+	{
+		return m_vertexCache.get();
+	}
+
 	//! Releases the index buffers and the vertex buffers of this mesh
 	/** Its sub-meshes build the vertex buffers again on their next draw.
 	 **/

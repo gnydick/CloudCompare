@@ -31,6 +31,7 @@
 #include <QOpenGLFunctions_2_1>
 
 // System
+#include <algorithm>
 #include <cassert>
 #include <limits>
 
@@ -245,17 +246,12 @@ void ccMeshCacheCore<First, SlotCount>::settleReservation()
 	}
 }
 
-// Defined here only: the two 'prepare' functions below are its callers.
 template <ccMeshBufferKind First, std::size_t SlotCount>
-template <class PlanFn, class BuildFn>
-ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning)
+template <class PlanFn>
+std::uint64_t ccMeshCacheCore<First, SlotCount>::planAll(unsigned kindBits, const PlanFn& plan, std::array<ccMeshBufferPlan, SlotCount>& plans) const
 {
-	assert((kindBits & ~heldKinds()) == 0);
-
-	// the plans of the asked kinds, and the budget before any build: the bytes held after this call,
-	// plus the old copy of each stale slot built again (its storage lives until the new one is built)
-	std::array<Plan, SlotCount> plans{};
-	std::uint64_t               peakBytes = 0;
+	// the bytes held after the builds, plus the old copy of each stale slot built again (its storage lives until the new one is built)
+	std::uint64_t peakBytes = 0;
 	for (std::size_t i = 0; i < SlotCount; ++i)
 	{
 		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
@@ -272,6 +268,29 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 			peakBytes += m_slots[i].byteCount();
 		}
 	}
+	return peakBytes;
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+template <class PlanFn>
+std::uint64_t ccMeshCacheCore<First, SlotCount>::peakBytes(unsigned kindBits, const PlanFn& plan) const
+{
+	assert((kindBits & ~heldKinds()) == 0);
+	std::array<Plan, SlotCount> plans{};
+	return planAll(kindBits, plan, plans);
+}
+
+// Defined here only: the two 'prepare' functions below are its callers.
+template <ccMeshBufferKind First, std::size_t SlotCount>
+template <class PlanFn, class BuildFn>
+ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning)
+{
+	assert((kindBits & ~heldKinds()) == 0);
+
+	// the plans of the asked kinds, and the budget before any build
+	// (a draw reserves the peak of the whole object first: then nothing is asked here)
+	std::array<Plan, SlotCount> plans{};
+	const std::uint64_t         peakBytes = planAll(kindBits, plan, plans);
 	if (peakBytes > m_reservation.bytes())
 	{
 		switch (m_reservation.reserveFor(peakBytes))
@@ -504,9 +523,17 @@ bool ccMeshVertexCache::evictIfRequested()
 	{
 		return false;
 	}
+	// what the family held, before this release
+	const std::uint64_t familyBytes = ccGLProcessMemoryResidency().bytesOf(m_owner.getUniqueID());
 	// all or none: every buffer goes (the release drops the request)
 	releaseAll();
+	noteFamilyReleased(familyBytes);
 	return true;
+}
+
+void ccMeshVertexCache::noteFamilyReleased(std::uint64_t familyBytes)
+{
+	m_budgetMark = std::max(m_budgetMark, familyBytes);
 }
 
 std::uint64_t ccMeshVertexCache::reservedBytes() const
@@ -566,14 +593,8 @@ ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccGLBu
 	return ccGLBufferSlot::Result::AllocationFailed;
 }
 
-ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, QString& warning)
+ccMeshCachePrepare ccMeshVertexCache::checks(const Sources& s, unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, QString& warning)
 {
-	warning.clear();
-	assert(gl);
-	const ccGLBindingReset bindingReset(gl);
-
-	const Sources s = readSources();
-
 	if (m_core.isMarked(s.markValues()))
 	{
 		return ccMeshCachePrepare::Marked;
@@ -634,6 +655,86 @@ ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned
 			warning = Warning(m_owner, CheckReason(check));
 		}
 		return ccMeshCachePrepare::SourceCheckFailed;
+	}
+
+	return ccMeshCachePrepare::Ready;
+}
+
+ccMeshCachePrepare ccMeshVertexCache::peakBytes(unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, std::uint64_t& peak, QString& warning)
+{
+	warning.clear();
+	const Sources            s       = readSources();
+	const ccMeshCachePrepare checked = checks(s, kindBits, parentMax, warning);
+	if (checked != ccMeshCachePrepare::Ready)
+	{
+		return checked;
+	}
+	peak = m_core.peakBytes(kindBits, [&s](Kind kind) { return s.plan(kind); });
+	return ccMeshCachePrepare::Ready;
+}
+
+bool ccMeshVertexCache::budgetMarkHolds()
+{
+	if (m_budgetMark == 0)
+	{
+		return false;
+	}
+	// the family tries again when its refused bytes can fit (another holder released, the limit rose, or lower targets exist)
+	if (m_core.reservation().canFit(m_budgetMark))
+	{
+		m_budgetMark = 0;
+		return false;
+	}
+	return true;
+}
+
+ccMeshCachePrepare ccMeshVertexCache::reserveForDraw(ccMeshIndexCache& indexes, std::uint64_t vertexPeak, std::uint64_t indexPeak, QString& warning)
+{
+	warning.clear();
+	ccGLMemoryReservation& vertexHolder = m_core.reservation();
+	ccGLMemoryReservation& indexHolder  = indexes.m_core.reservation();
+
+	// read before the reserve: what the family holds, and the growth of this draw
+	const std::uint64_t ownerId    = m_owner.getUniqueID();
+	const std::uint64_t familyHeld = ccGLProcessMemoryResidency().bytesOf(ownerId);
+	const std::uint64_t growth     = (vertexPeak > vertexHolder.bytes() ? vertexPeak - vertexHolder.bytes() : 0)
+	                             + (indexPeak > indexHolder.bytes() ? indexPeak - indexHolder.bytes() : 0);
+
+	const ccGLReserveResult result = ccGLMemoryReservation::reserveTogether({{&vertexHolder, vertexPeak}, {&indexHolder, indexPeak}});
+	if (result == ccGLReserveResult::Taken)
+	{
+		// the refusal episode, if any, is over
+		m_budgetRefusalLogged = false;
+		return ccMeshCachePrepare::Ready;
+	}
+
+	// all or none: every cache of the family gives back its bytes now; nothing is built in this frame
+	ccGLProcessMemoryResidency().evictOwnerNow(ownerId);
+	if (result == ccGLReserveResult::Refused)
+	{
+		m_budgetMark = std::max(m_budgetMark, familyHeld + growth);
+		if (!m_budgetRefusalLogged)
+		{
+			const ccGLMemoryBudget& budget = vertexHolder.budget();
+			warning                        = QString("[Mesh GPU cache] %1: %2 bytes refused (budget %3, %4 in use)").arg(m_owner.getName()).arg(m_budgetMark).arg(budget.limit()).arg(budget.inUse());
+			m_budgetRefusalLogged          = true;
+		}
+	}
+	// Evicting: no mark and no log line; the targets give back their bytes, the next draw asks again
+	return ccMeshCachePrepare::BudgetRefused;
+}
+
+ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, QString& warning)
+{
+	warning.clear();
+	assert(gl);
+	const ccGLBindingReset bindingReset(gl);
+
+	const Sources            s       = readSources();
+	const ccMeshCachePrepare checked = checks(s, kindBits, parentMax, warning);
+	if (checked != ccMeshCachePrepare::Ready)
+	{
+		return checked;
 	}
 
 	return m_core.buildStale(
@@ -860,8 +961,17 @@ bool ccMeshIndexCache::evictIfRequested()
 	{
 		return false;
 	}
+	// what the family held, before this release; the family's mark lives in the vertex cache of its ccMesh
+	const ccSubMesh*    sub         = dynamic_cast<const ccSubMesh*>(&m_owner);
+	const ccMesh*       familyMesh  = sub ? sub->getAssociatedMesh() : dynamic_cast<const ccMesh*>(&m_owner);
+	ccMeshVertexCache*  vertexCache = familyMesh ? familyMesh->existingVertexCache() : nullptr;
+	const std::uint64_t familyBytes = familyMesh ? ccGLProcessMemoryResidency().bytesOf(familyMesh->getUniqueID()) : 0;
 	// all or none: every buffer and the kept list go (the release drops the request)
 	releaseAll();
+	if (vertexCache)
+	{
+		vertexCache->noteFamilyReleased(familyBytes);
+	}
 	return true;
 }
 
@@ -935,14 +1045,8 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	return ccGLBufferSlot::Result::AllocationFailed;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits, QString& warning)
 {
-	warning.clear();
-	assert(gl);
-	const ccGLBindingReset bindingReset(gl);
-
-	const Sources s = readSources();
-
 	if (m_core.isMarked(s.markValues()))
 	{
 		return ccMeshCachePrepare::Marked;
@@ -1000,6 +1104,35 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 	if (withSF && !updateKeptList(s))
 	{
 		return m_core.allocationFailed(m_owner, s.markValues(), "not enough memory for the list of the shown triangles", warning);
+	}
+
+	return ccMeshCachePrepare::Ready;
+}
+
+ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, std::uint64_t& peak, QString& warning)
+{
+	warning.clear();
+	const Sources            s       = readSources();
+	const ccMeshCachePrepare checked = checks(s, kindBits, warning);
+	if (checked != ccMeshCachePrepare::Ready)
+	{
+		return checked;
+	}
+	peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept); });
+	return ccMeshCachePrepare::Ready;
+}
+
+ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, QString& warning)
+{
+	warning.clear();
+	assert(gl);
+	const ccGLBindingReset bindingReset(gl);
+
+	const Sources            s       = readSources();
+	const ccMeshCachePrepare checked = checks(s, kindBits, warning);
+	if (checked != ccMeshCachePrepare::Ready)
+	{
+		return checked;
 	}
 
 	return m_core.buildStale(
