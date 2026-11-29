@@ -20,9 +20,16 @@
 // qCC_db
 #include <ccGLObjectPriority.h>
 #include <ccHObject.h>
+#include <ccMesh.h>
+#include <ccPointCloud.h>
+
+// qCC_io
+#include <BinFilter.h>
+#include <FileIO.h>
 
 // Qt
 #include <QObject>
+#include <QTemporaryDir>
 #include <QTest>
 #include <QVariant>
 
@@ -36,6 +43,73 @@ class TestGLObjectPriority : public QObject
 	Q_OBJECT
 
   private slots:
+	void initTestCase()
+	{
+		FileIO::setWriterInfo("TestGLObjectPriority", "1.0"); // done by ccApplication in the real application
+	}
+
+	// the rank is metadata: a BIN file keeps it (pin: the metadata already round-trips)
+	void rankRoundTripsThroughBin()
+	{
+		ccGLMemoryResidency residency;
+
+		ccHObject group("group");
+		auto*     cloud = new ccPointCloud("cloud");
+		cloud->reserve(3);
+		cloud->addPoint(CCVector3(0, 0, 0));
+		cloud->addPoint(CCVector3(1, 0, 0));
+		cloud->addPoint(CCVector3(0, 1, 0));
+		auto* vertices = new ccPointCloud("vertices");
+		vertices->reserve(3);
+		vertices->addPoint(CCVector3(0, 0, 0));
+		vertices->addPoint(CCVector3(1, 0, 0));
+		vertices->addPoint(CCVector3(0, 1, 0));
+		vertices->setEnabled(false);
+		auto* mesh = new ccMesh(vertices);
+		mesh->addChild(vertices);
+		mesh->reserve(1);
+		mesh->addTriangle(0, 1, 2);
+		mesh->setName("mesh");
+		group.addChild(cloud);
+		group.addChild(mesh);
+		cloud->setMetaData(RankKey, QVariant(4));
+		mesh->setMetaData(RankKey, QVariant(9));
+
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		const QString filename = dir.filePath("ranks.bin");
+
+		BinFilter                    filter;
+		FileIOFilter::SaveParameters saveParams;
+		saveParams.alwaysDisplaySaveDialog = false;
+		QCOMPARE(filter.saveToFile(&group, filename, saveParams), CC_FERR_NO_ERROR);
+
+		ccHObject                    container;
+		FileIOFilter::LoadParameters loadParams;
+		CCVector3d                   shift(0, 0, 0);
+		bool                         shiftEnabled = false;
+		loadParams.alwaysDisplayLoadDialog        = false;
+		loadParams.shiftHandlingMode              = ccGlobalShiftManager::Mode::NO_DIALOG;
+		loadParams._coordinatesShiftEnabled       = &shiftEnabled;
+		loadParams._coordinatesShift              = &shift;
+		QCOMPARE(filter.loadFile(filename, container, loadParams), CC_FERR_NO_ERROR);
+
+		ccHObject::Container clouds;
+		container.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+		ccHObject::Container meshes;
+		container.filterChildren(meshes, true, CC_TYPES::MESH, true);
+		QCOMPARE(meshes.size(), static_cast<size_t>(1));
+		ccHObject* loadedCloud = nullptr;
+		for (ccHObject* c : clouds)
+		{
+			if (c->getName() == "cloud")
+				loadedCloud = c;
+		}
+		QVERIFY(loadedCloud != nullptr);
+		QCOMPARE(ccGLRankOf(*loadedCloud, residency), std::int64_t(4));
+		QCOMPARE(ccGLRankOf(*meshes.front(), residency), std::int64_t(9));
+	}
+
 	void missingRankGetsBottom()
 	{
 		ccGLMemoryResidency residency;

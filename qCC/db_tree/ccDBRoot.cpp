@@ -37,6 +37,7 @@
 #include <ccFacet.h>
 #include <ccFileUtils.h>
 #include <ccGBLSensor.h>
+#include <ccGLObjectPriority.h>
 #include <ccGenericPointCloud.h>
 #include <ccGenericPrimitive.h>
 #include <ccHObject.h>
@@ -49,6 +50,7 @@
 #include <ccPolyline.h>
 #include <ccProgressDialog.h>
 #include <ccScalarField.h>
+#include <ccSubMesh.h>
 
 // qCC_glWindow
 #include <ccGLWindowInterface.h>
@@ -71,6 +73,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <vector>
 
 static const int c_propViewLeftColumnWidth = 115;
 
@@ -288,6 +291,8 @@ ccDBRoot::ccDBRoot(ccCustomQTreeView* dbTreeWidget, QTreeView* propertiesTreeWid
 	m_alignCameraWithEntityReverse     = new QAction(tr("Align camera (reverse)"), this);
 	m_enableBubbleViewMode             = new QAction(tr("Bubble-view"), this);
 	m_editLabelScalarValue             = new QAction(tr("Edit scalar value"), this);
+	m_gpuMoveToTop                     = new QAction(tr("Move to top"), this);
+	m_gpuMoveToBottom                  = new QAction(tr("Move to bottom"), this);
 
 	m_contextMenuPos = QPoint(-1, -1);
 
@@ -314,6 +319,8 @@ ccDBRoot::ccDBRoot(ccCustomQTreeView* dbTreeWidget, QTreeView* propertiesTreeWid
 	connect(m_alignCameraWithEntityReverse, &QAction::triggered, this, &ccDBRoot::alignCameraWithEntityIndirect);
 	connect(m_enableBubbleViewMode, &QAction::triggered, this, &ccDBRoot::enableBubbleViewMode);
 	connect(m_editLabelScalarValue, &QAction::triggered, this, &ccDBRoot::editLabelScalarValue);
+	connect(m_gpuMoveToTop, &QAction::triggered, this, &ccDBRoot::moveSelectionToGPUTop);
+	connect(m_gpuMoveToBottom, &QAction::triggered, this, &ccDBRoot::moveSelectionToGPUBottom);
 
 	// other DB tree signals/slots connection
 	connect(m_dbTreeWidget->selectionModel(), &QItemSelectionModel::selectionChanged, this, &ccDBRoot::changeSelection);
@@ -2357,6 +2364,54 @@ void ccDBRoot::editLabelScalarValue()
 	}
 }
 
+//! The object that holds the GPU priority of a clicked object: clouds and meshes themselves, a sub-mesh through its parent mesh (#112)
+static ccHObject* GPUPriorityHolder(ccHObject* item)
+{
+	if (!item)
+		return nullptr;
+	if (item->isA(CC_TYPES::SUB_MESH))
+		return static_cast<ccSubMesh*>(item)->getAssociatedMesh();
+	if (item->isKindOf(CC_TYPES::POINT_CLOUD) || item->isKindOf(CC_TYPES::MESH))
+		return item;
+	return nullptr;
+}
+
+static void MoveSelectionInGPUPriority(QTreeView* view, bool toTop)
+{
+	std::vector<ccHObject*> holders;
+	for (const QModelIndex& index : view->selectionModel()->selectedIndexes())
+	{
+		ccHObject* holder = GPUPriorityHolder(static_cast<ccHObject*>(index.internalPointer()));
+		if (holder && std::find(holders.begin(), holders.end(), holder) == holders.end())
+			holders.push_back(holder);
+	}
+	if (holders.empty())
+		return;
+
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	// to keep the order of the selection at the top, the last one moves first
+	for (size_t i = 0; i < holders.size(); ++i)
+	{
+		ccHObject* holder = toTop ? holders[holders.size() - 1 - i] : holders[i];
+		if (toTop)
+			ccGLMoveToTop(*holder, residency);
+		else
+			ccGLMoveToBottom(*holder, residency);
+	}
+
+	MainWindow::RefreshAllGLWindow(false);
+}
+
+void ccDBRoot::moveSelectionToGPUTop()
+{
+	MoveSelectionInGPUPriority(m_dbTreeWidget, true);
+}
+
+void ccDBRoot::moveSelectionToGPUBottom()
+{
+	MoveSelectionInGPUPriority(m_dbTreeWidget, false);
+}
+
 void ccDBRoot::showContextMenu(const QPoint& menuPos)
 {
 	m_contextMenuPos = menuPos;
@@ -2382,6 +2437,7 @@ void ccDBRoot::showContextMenu(const QPoint& menuPos)
 			bool     hasExacltyOneGBLSenor   = false;
 			bool     hasExactlyOnePlane      = false;
 			bool     canEditLabelScalarValue = false;
+			bool     hasGPUPriorityHolder    = false;
 			unsigned planarEntityCount       = 0;
 			for (int i = 0; i < selCount; ++i)
 			{
@@ -2396,6 +2452,7 @@ void ccDBRoot::showContextMenu(const QPoint& menuPos)
 					hasMoreThanOneChild = true;
 				}
 				leafObject |= item->isLeaf();
+				hasGPUPriorityHolder |= (GPUPriorityHolder(item) != nullptr);
 				if (!item->isA(CC_TYPES::HIERARCHY_OBJECT))
 				{
 					toggleVisibility = true;
@@ -2474,6 +2531,13 @@ void ccDBRoot::showContextMenu(const QPoint& menuPos)
 			}
 			menu.addAction(m_toggleSelectedEntities3DName);
 			menu.addSeparator();
+			if (hasGPUPriorityHolder)
+			{
+				QMenu* gpuMenu = menu.addMenu(tr("GPU priority"));
+				gpuMenu->addAction(m_gpuMoveToTop);
+				gpuMenu->addAction(m_gpuMoveToBottom);
+				menu.addSeparator();
+			}
 			menu.addAction(m_deleteSelectedEntities);
 			if (selCount == 1 && hasMoreThanOneChild)
 			{
