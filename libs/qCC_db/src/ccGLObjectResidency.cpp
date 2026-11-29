@@ -24,15 +24,16 @@
 
 namespace
 {
-	void CollectPriorityObjects(ccHObject* object, std::vector<ccHObject*>& out)
+	void IndexObject(ccHObject* object, ccGLTreeIndex& out)
 	{
+		out.byId.emplace(object->getUniqueID(), object);
 		if (ccGLPriorityHolderOf(object) == object)
 		{
-			out.push_back(object);
+			out.priorityObjects.push_back(object);
 		}
 		for (unsigned i = 0; i < object->getChildrenNumber(); ++i)
 		{
-			CollectPriorityObjects(object->getChild(i), out);
+			IndexObject(object->getChild(i), out);
 		}
 	}
 } // namespace
@@ -54,12 +55,12 @@ ccHObject* ccGLPriorityHolderOf(ccHObject* object)
 	return nullptr;
 }
 
-std::vector<ccHObject*> ccGLPriorityObjectsOf(ccHObject* root)
+ccGLTreeIndex ccGLIndexTree(ccHObject* root)
 {
-	std::vector<ccHObject*> out;
+	ccGLTreeIndex out;
 	if (root)
 	{
-		CollectPriorityObjects(root, out);
+		IndexObject(root, out);
 	}
 	return out;
 }

@@ -21,6 +21,7 @@
 #include "qCC_db.h"
 
 // System
+#include <unordered_map>
 #include <vector>
 
 class ccHObject;
@@ -31,9 +32,17 @@ class ccHObject;
 **/
 QCC_DB_LIB_API ccHObject* ccGLPriorityHolderOf(ccHObject* object);
 
-//! The objects of the tree under 'root' (the root included) that hold a GPU priority: one per place in the list
-/** The objects for which ccGLPriorityHolderOf is the object itself, in the order of the tree. **/
-QCC_DB_LIB_API std::vector<ccHObject*> ccGLPriorityObjectsOf(ccHObject* root);
+//! One walk of a DB tree: its objects that hold a GPU priority, and every object by unique ID
+struct ccGLTreeIndex
+{
+	//! The objects for which ccGLPriorityHolderOf is the object itself, in the order of the tree: one per place in the list
+	std::vector<ccHObject*> priorityObjects;
+	//! Every object of the tree (the root included) by its unique ID
+	std::unordered_map<unsigned, ccHObject*> byId;
+};
+
+//! Indexes the tree under 'root' (the root included) in one walk; an empty index for nullptr
+QCC_DB_LIB_API ccGLTreeIndex ccGLIndexTree(ccHObject* root);
 
 //! Where the data of an object is drawn from (#112): VRAM, or RAM with the reason
 /** One value: a VRAM object has no reason, and a RAM object has exactly one. **/

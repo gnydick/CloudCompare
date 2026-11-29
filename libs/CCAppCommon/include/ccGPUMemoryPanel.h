@@ -31,7 +31,7 @@ class QTimer;
 class QTreeWidget;
 
 //! The "GPU memory" panel (#112): every cloud and mesh of the DB tree, in the order of the priority list
-/** One row per object that holds a GPU priority (ccGLPriorityObjectsOf: a sub-mesh is part of its parent), drawn or not,
+/** One row per object that holds a GPU priority (ccGLIndexTree: a sub-mesh is part of its parent), drawn or not,
     and one per other owner of the residency found in the tree; sorted by place.
     An object with no rank gets the bottom place when it is first listed (ccGLRankOf, as at its first draw).
     Columns: place, name, VRAM in use, state ("VRAM" or "RAM"), reason (why RAM; hidden by default, shown or hidden from
@@ -70,9 +70,6 @@ class CCAPPCOMMON_LIB_API ccGPUMemoryPanel : public QWidget
 	void hideEvent(QHideEvent* event) override;
 
   private:
-	//! The object of a unique ID in the tree (nullptr when it is gone)
-	ccHObject* lookup(unsigned uniqueID) const;
-
 	//! Shows or hides the reason column, and stores the choice
 	void setReasonShown(bool shown);
 
