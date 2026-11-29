@@ -730,13 +730,34 @@ void ccMeshVertexCache::releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes
 	releaseFamily(indexes);
 }
 
-void ccMeshVertexCache::releaseFamilyForSlowPath(ccMeshIndexCache& indexes)
+void ccMeshVertexCache::noteCachedDraw(unsigned memberId, std::uint64_t frame)
 {
-	// all or none: when the caches of the draw hold nothing, the family holds nothing (no scan of the residency)
+	m_lastCachedMember = memberId;
+	m_lastCachedFrame  = frame;
+}
+
+void ccMeshVertexCache::releaseFamilyForSlowPath(ccMeshIndexCache& indexes, unsigned memberId, std::uint64_t frame)
+{
+	const bool usedByOther = m_lastCachedMember != 0
+	                         && m_lastCachedMember != memberId
+	                         && frame - m_lastCachedFrame < ccGLMemoryResidency::ClaimExpiryFrames;
+	if (usedByOther)
+	{
+		// only the buffers of this member go (its index cache); the members on the cached path keep theirs
+		if (indexes.reservedBytes() != 0)
+		{
+			indexes.m_core.releaseSlots();
+		}
+		indexes.m_core.reservation().markNoFastPath();
+		return;
+	}
+	// no member uses the family's buffers. All or none: when the caches of the draw hold nothing, the family holds
+	// nothing (no scan of the residency)
 	if (reservedBytes() != 0 || indexes.reservedBytes() != 0)
 	{
 		releaseFamily(indexes);
 	}
+	m_lastCachedMember = 0;
 	m_core.reservation().markNoFastPath();
 	indexes.m_core.reservation().markNoFastPath();
 }

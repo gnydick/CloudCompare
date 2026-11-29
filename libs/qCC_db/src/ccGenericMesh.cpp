@@ -574,7 +574,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	{
 		// the per-frame path (materials, textures, visibility filtering, no shader...): no GPU buffer of the family is
 		// used, so none is held (all or none); the family builds again when it returns to the cached path
-		vertexCache->releaseFamilyForSlowPath(*indexes);
+		vertexCache->releaseFamilyForSlowPath(*indexes, getUniqueID(), residency.frame());
 		return false;
 	}
 	assert(!flags.lodEnabled && flags.decimStep == 1);
@@ -804,7 +804,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		draw.count     = static_cast<GLsizei>(expandedCount);
 	}
 
-	// step 5: the mesh is on the cached path for this frame
+	// step 5: the mesh is on the cached path for this frame (a slow member of the family then keeps the family's buffers)
+	vertexCache->noteCachedDraw(getUniqueID(), residency.frame());
 	return true;
 }
 

@@ -109,6 +109,7 @@ class TestSubMeshCachedDraw : public QObject
 	void parentShrinkUsesPerFramePath_data();
 	void parentShrinkUsesPerFramePath();
 	void multiMaterialSubMeshStaysOnFallback();
+	void slowSubMeshKeepsParentResident();
 	void switchOffUsesPerFramePath();
 	void hiddenSFSubMesh_data();
 	void hiddenSFSubMesh();
@@ -607,6 +608,53 @@ void TestSubMeshCachedDraw::multiMaterialSubMeshStaysOnFallback()
 	// the fallback path builds no GPU buffer
 	QCOMPARE(Total(IndexRebuildCounts(sub)), 0u);
 	QCOMPARE(Total(VertexRebuildCounts(*grid.mesh)), 0u);
+}
+
+//! A family with one slow member (#112 Task 8 fix round 2): the sub-mesh shows its materials (two in its triangles: the
+//! per-frame path), the parent hides them (the cached path). Over 10 paints the parent builds its buffers once, and the
+//! slow sub-mesh holds no byte; the sub-mesh draws first in each paint (it would release before the parent draws)
+void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	ccSubMesh& sub = *grid.sub;
+	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::Texture));
+	auto materials = std::make_shared<ccMaterialSet>("TestSubMeshCachedDraw.slowMember");
+	materials->addMaterial(ccMaterial::CShared(new ccMaterial("first")));
+	materials->addMaterial(ccMaterial::CShared(new ccMaterial("second")));
+	grid.mesh->setMaterialSet(materials);
+	grid.mesh->setTriangleMtlIndex(sub.getTriGlobalIndex(1), 1);
+	grid.mesh->showMaterials(false); // the parent only
+	QVERIFY(sub.materialsShown());
+	QVERIFY(!sub.hasUniqueMaterial());
+
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	residency.beginFrame();
+	Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached); // positive control: the parent is on the cached path
+	Render(h, sub, true);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback); // positive control: the sub-mesh is not
+	const unsigned parentBuilds = Total(VertexRebuildCounts(*grid.mesh)) + Total(IndexRebuildCounts(*grid.mesh));
+	QVERIFY(parentBuilds > 0u);
+	const std::uint64_t parentBytes = residency.bytesOf(grid.mesh->getUniqueID());
+	QVERIFY(parentBytes > 0);
+
+	for (int paint = 0; paint < 10; ++paint)
+	{
+		residency.beginFrame();
+		Render(h, sub, true);
+		QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
+		QCOMPARE(sub.indexCache().reservedBytes(), std::uint64_t(0));
+		Render(h, *grid.mesh, true);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	}
+	QCOMPARE(Total(VertexRebuildCounts(*grid.mesh)) + Total(IndexRebuildCounts(*grid.mesh)), parentBuilds);
+	QCOMPARE(residency.bytesOf(grid.mesh->getUniqueID()), parentBytes);
+	QCOMPARE(Total(IndexRebuildCounts(sub)), 0u);
 }
 
 void TestSubMeshCachedDraw::switchOffUsesPerFramePath()

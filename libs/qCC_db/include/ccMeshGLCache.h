@@ -287,12 +287,19 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	**/
 	void releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes);
 
-	//! A draw of the family on the per-frame path (no GPU buffer: materials, textures, visibility filtering, no shader...)
-	/** Every holder of the family gives back its bytes now, as releaseFamilyAfterBuildFailure (all or none; no rebuild in
-	    this frame; the family builds again when it returns to the cached path). Then the two caches of the draw note the
-	    outcome NoFastPath (ccGLMemoryReservation::markNoFastPath): the panel reason "No fast path" (#112).
+	//! A draw of one member of the family on the cached path: 'memberId' (its unique ID) at the residency frame 'frame'
+	void noteCachedDraw(unsigned memberId, std::uint64_t frame);
+
+	//! A draw of the member 'memberId' on the per-frame path (no GPU buffer: materials, textures, visibility filtering...)
+	/** The member draws from RAM and holds no byte of its own: its index cache ('indexes') gives back its buffers and
+	    notes the outcome NoFastPath (ccGLMemoryReservation::markNoFastPath, the panel reason "No fast path", #112).
+	    The vertex cache is shared by the family. Another member that drew on the cached path in the last
+	    ccGLMemoryResidency::ClaimExpiryFrames frames keeps it, and with it the residency of the members on the cached
+	    path (all or none for them; no rebuild at each frame for a family with one slow member, Task 8 fix round 2).
+	    Else no member uses it: every holder of the family gives back its bytes, as releaseFamilyAfterBuildFailure, and
+	    the vertex cache notes NoFastPath too. No rebuild in this frame; the family builds again on the cached path.
 	**/
-	void releaseFamilyForSlowPath(ccMeshIndexCache& indexes);
+	void releaseFamilyForSlowPath(ccMeshIndexCache& indexes, unsigned memberId, std::uint64_t frame);
 
   private:
 	//! The body of releaseFamilyAfterBuildFailure and releaseFamilyForSlowPath
@@ -315,6 +322,10 @@ class QCC_DB_LIB_API ccMeshVertexCache
 
 	//! The budget mark of the family: the bytes refused, or held before an eviction (0: no mark)
 	std::uint64_t m_budgetMark = 0;
+	//! The member that drew from this cache on the cached path last (0: none since the last release of the family)
+	unsigned m_lastCachedMember = 0;
+	//! The residency frame of that draw
+	std::uint64_t m_lastCachedFrame = 0;
 	//! Whether the refusal episode of the family has its log line (cleared by a Taken reserve)
 	bool m_budgetRefusalLogged = false;
 };

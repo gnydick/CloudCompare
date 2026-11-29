@@ -24,6 +24,7 @@
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
+#include <ccGLObjectResidency.h>
 #include <ccGenericMesh.h>
 #include <ccLog.h>
 #include <ccMaterial.h>
@@ -253,6 +254,7 @@ class TestCloudBudget : public QObject
 	void hiddenTargetReleasesAtOnce();
 	void largeRefusedCloudWithoutCacheIsBounded();
 	void changedUniqueIDKeepsRank();
+	void colorOverrideDrawIsNoFastPath();
 };
 
 void TestCloudBudget::init()
@@ -1332,6 +1334,50 @@ void TestCloudBudget::changedUniqueIDKeepsRank()
 		}
 	}
 	QCOMPARE(holders, 2); // no holder keeps the old ID
+	h.context().display = nullptr;
+}
+
+//! A cloud drawn with a colour override uses no GPU buffer (the old VBOs skip it; the whole-cloud cache is off): its
+//! reason is "No fast path" (#112 Task 8 fix round 1, test of round 2), not a budget or GL reason
+void TestCloudBudget::colorOverrideDrawIsNoFastPath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	const auto StateOf = [](ccPointCloud& cloud)
+	{
+		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
+		const auto                                                    it     = owners.find(cloud.getUniqueID());
+		return ccGLResidencyStateOf(cloud, it != owners.end() ? &it->second : nullptr, true);
+	};
+
+	// positive control: the same cloud with no override draws from its VBOs
+	TestCloud plain;
+	QVERIFY(plain.create(SmallCount));
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, plain, stats));
+	QVERIFY(plain.cloud->vboSize() > 0);
+	QCOMPARE(StateOf(*plain.cloud), ccGLResidencyState::Vram);
+
+	// the budget refuses it first (an older reason), then it draws with a colour override
+	TestCloud overridden;
+	QVERIFY(overridden.create(SmallCount));
+	const std::uint64_t limit = Budget().limit();
+	Budget().setLimit(Budget().inUse());
+	NewFrame();
+	QVERIFY(Draw(h, overridden, stats));
+	QCOMPARE(overridden.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(StateOf(*overridden.cloud), ccGLResidencyState::RamOverBudget); // positive control
+	Budget().setLimit(limit);
+	overridden.cloud->setTempColor(ccColor::Rgba(255, 0, 0, 255));
+	QVERIFY(overridden.cloud->isColorOverridden());
+	NewFrame();
+	QVERIFY(Draw(h, overridden, stats));
+	QCOMPARE(overridden.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(overridden.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(StateOf(*overridden.cloud), ccGLResidencyState::RamNoFastPath);
 	h.context().display = nullptr;
 }
 
