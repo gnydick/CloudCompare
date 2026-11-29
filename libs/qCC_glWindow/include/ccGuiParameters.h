@@ -88,11 +88,17 @@ class CCGLWINDOW_LIB_API ccGui
 		//! Whether to use VBOs for faster display
 		bool useVBOs;
 
-		//! GPU memory budget for the cache buffers of clouds, in bytes (0 = automatic)
+		//! GPU memory budget for the GPU buffers of every cloud and mesh, in bytes (0 = automatic)
 		/** Automatic = half of the dedicated video memory, else 2 GiB (see ccGLAutomaticBudget).
 		    ApplyCloudGPUBudget turns it into the limit of the process budget.
+		    The key stays "cloudGPUBudget" (#112), so the settings of older versions carry over.
 		**/
 		quint64 cloudGPUBudgetBytes;
+
+		//! Whether the selected objects rank above every other object in the GPU memory budget (#112)
+		/** Each 3D paint gives it to ccGLMemoryResidency::setFocusSelection. Key "gpuFocusSelection", default off.
+		**/
+		bool gpuFocusSelection;
 
 		//! Most points that one frame of a moving cloud draws, for clouds held on the GPU (#65)
 		/** Level 0 of such a cloud draws every Nth point while the camera moves, N = ceil(size / this).
@@ -176,8 +182,9 @@ class CCGLWINDOW_LIB_API ccGui
 	//! Sets GUI parameters
 	static void Set(const ParamStruct& params);
 
-	//! Sets the limit of the cloud GPU memory budget of the process from the setting
+	//! Sets the limit of the GPU memory budget of the process from the setting
 	/** Every 3D paint calls it, so a change applies at the next frame.
+	    After a lower limit, it names the eviction targets (ccGLMemoryResidency::trimToLimit, #112).
 	    Nothing stops other code from calling ccGLProcessMemoryResidency().budget().setLimit (shared helper, no type guard).
 	    \param settingBytes ParamStruct::cloudGPUBudgetBytes (0 = automatic)
 	    \param gl the GL functions of the current context. With nullptr, an automatic setting uses the

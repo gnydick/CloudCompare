@@ -13,7 +13,7 @@
 // #                                                                        #
 // ##########################################################################
 
-// Display settings: the GPU memory budget for clouds (#71)
+// Display settings: the GPU memory budget (#71, #112) and the focus on the selection (#112)
 // The dialog tests need no GL. The text of the automatic value needs a current context.
 // No image is drawn, so no view is set (view rule: draw tests only).
 
@@ -27,9 +27,11 @@
 #include <GLTestHarness.h>
 
 // Qt
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
 #include <QDoubleSpinBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -244,6 +246,75 @@ class TestDisplaySettingsDlg : public QObject
 		d.spin->setValue(0.1); // 0.1 GiB = 107374182.4 bytes
 		d.apply->click();
 		QCOMPARE(ccGui::Parameters().cloudGPUBudgetBytes, quint64(107374182));
+	}
+
+	void focusSelectionDefaultOff()
+	{
+		QCOMPARE(ccGui::ParamStruct().gpuFocusSelection, false);
+		ccGui::ParamStruct params;
+		params.gpuFocusSelection = true;
+		params.reset();
+		QCOMPARE(params.gpuFocusSelection, false);
+	}
+
+	void focusSelectionPersists()
+	{
+		ccGui::ParamStruct params;
+		params.gpuFocusSelection = true;
+		params.toPersistentSettings();
+
+		ccGui::ParamStruct loaded;
+		loaded.fromPersistentSettings();
+		QCOMPARE(loaded.gpuFocusSelection, true);
+
+		// the key is "gpuFocusSelection" in the group OpenGL
+		{
+			QSettings settings;
+			settings.beginGroup("OpenGL");
+			QCOMPARE(settings.value("gpuFocusSelection").toBool(), true);
+		}
+
+		// positive control: false is saved and loaded too
+		params.gpuFocusSelection = false;
+		params.toPersistentSettings();
+		loaded.fromPersistentSettings();
+		QCOMPARE(loaded.gpuFocusSelection, false);
+	}
+
+	void dialogAppliesFocusSelection()
+	{
+		Dialog     d;
+		QCheckBox* box = d.dlg.findChild<QCheckBox*>("gpuFocusSelectionCheckBox");
+		QVERIFY(box && d.apply);
+		QCOMPARE(box->text(), QString("Focus GPU memory on the selection"));
+		QVERIFY(!box->isChecked());
+
+		box->setChecked(true);
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().gpuFocusSelection, true);
+
+		box->setChecked(false);
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().gpuFocusSelection, false);
+	}
+
+	void dialogShowsStoredFocusSelection()
+	{
+		ccGui::ParamStruct params = ccGui::Parameters();
+		params.gpuFocusSelection  = true;
+		ccGui::Set(params);
+		Dialog     d;
+		QCheckBox* box = d.dlg.findChild<QCheckBox*>("gpuFocusSelectionCheckBox");
+		QVERIFY(box);
+		QVERIFY(box->isChecked());
+	}
+
+	void budgetLabelIsGeneric()
+	{
+		Dialog  d;
+		QLabel* label = d.dlg.findChild<QLabel*>("cloudGPUBudgetLabel");
+		QVERIFY(label);
+		QCOMPARE(label->text(), QString("GPU memory budget"));
 	}
 
 	void dialogNamesTheKnownAutomaticValue()

@@ -24,7 +24,9 @@
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
+#include <ccGenericMesh.h>
 #include <ccLog.h>
+#include <ccMaterial.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
@@ -38,6 +40,7 @@
 // Qt
 #include <QImage>
 #include <QObject>
+#include <QOpenGLContext>
 #include <QStringList>
 #include <QTest>
 
@@ -246,6 +249,8 @@ class TestCloudBudget : public QObject
 	void vboReservationFollowsRelease();
 	void vboEvictedForHigherPriority();
 	void vboEvictionAtEndOfPaintNeedsContext();
+	void vboTargetOfAnotherShareGroupWaitsForItsDraw();
+	void hiddenTargetReleasesAtOnce();
 	void largeRefusedCloudWithoutCacheIsBounded();
 	void changedUniqueIDKeepsRank();
 };
@@ -1156,6 +1161,91 @@ void TestCloudBudget::vboEvictionAtEndOfPaintNeedsContext()
 	NewFrame();
 	QVERIFY(Draw(h, b, stats));
 	QCOMPARE(std::uint64_t(b.cloud->vboSize()), full);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
+{
+	GLTestHarnessPair pair;
+	if (!pair.createFirst())
+		CC_GL_SKIP();
+	ccPointCloud::SetGLCacheEnabled(false);
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(SmallCount));
+	QVERIFY(b.create(SmallCount));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+	Budget().setLimit(full + full / 2);
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(*pair.first, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	NewFrame();
+	QVERIFY(Draw(*pair.first, b, stats)); // the lower cloud, drawn earlier, is now a target
+	QVERIFY(EvictRequested(*a.cloud));
+	pair.first->context().display = nullptr;
+
+	// the paint of another window whose context does not share with the cloud's: no context switch, no release there
+	// (the statics of the first group go first, as GLTestHarnessPair asks; nothing draws in the second harness)
+	ccGenericMesh::ReleaseOpenGLRessources();
+	ccMaterial::ReleaseTextures();
+	if (!pair.createSecond(GLTestHarnessPair::Sharing::NotShared))
+		CC_GL_SKIP();
+	QVERIFY(QOpenGLContext::currentContext()->shareGroup() != pair.first->context().qGLContext->shareGroup());
+	ccGLProcessMemoryResidency().releaseRequested();
+	QVERIFY(EvictRequested(*a.cloud)); // the request stays open for the next draw of the cloud
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+
+	// positive control: the end of a paint with the cloud's context current releases the VBOs
+	pair.first->makeCurrent();
+	ccGLProcessMemoryResidency().releaseRequested();
+	QVERIFY(!EvictRequested(*a.cloud));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+}
+
+void TestCloudBudget::hiddenTargetReleasesAtOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	TestCloud a;
+	TestCloud b;
+	QVERIFY(a.create(Count));
+	QVERIFY(b.create(Count));
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
+
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QVERIFY(IsResident(*a.cloud));
+
+	// A is hidden: it has no next draw
+	a.cloud->setVisible(false);
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QVERIFY(!IsResident(*b.cloud));
+	QVERIFY(EvictRequested(*a.cloud));
+	QVERIFY(IsResident(*a.cloud)); // positive control: nothing released before the end of the paint
+
+	// the end of the paint (the window calls it with its context current): A gives back every byte at once
+	ccGLProcessMemoryResidency().releaseRequested();
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(a.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(a.cloud->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QVERIFY(!EvictRequested(*a.cloud));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+
+	// the next frame: B builds and is resident
+	NewFrame();
+	QVERIFY(Draw(h, b, stats));
+	QCOMPARE(stats.bytesBufferBuilds, ResidentBytes(Count));
+	QCOMPARE(b.cloud->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(IsResident(*b.cloud));
+	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
 	h.context().display = nullptr;
 }
 

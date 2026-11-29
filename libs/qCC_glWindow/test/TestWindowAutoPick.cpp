@@ -47,6 +47,7 @@
 // System
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -459,6 +460,55 @@ class TestWindowAutoPick : public QObject
 
 		ccGui::Set(saved);
 		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
+	}
+
+	//! A 3D paint runs the frame hooks of the residency (#112): a new frame, the focus setting, the trim, the end-of-paint release
+	void paintRunsResidencyFrameHooks()
+	{
+		PREPARE_VIEW(view, Scene::CenterHit);
+
+		const ccGui::ParamStruct saved     = ccGui::Parameters();
+		ccGui::ParamStruct       params    = saved;
+		ccGLMemoryResidency&     residency = ccGLProcessMemoryResidency();
+
+		// each paint starts a frame and applies the focus setting
+		params.gpuFocusSelection = true;
+		ccGui::Set(params);
+		const std::uint64_t frameBefore = residency.frame();
+		QVERIFY(view.paintNow());
+		QVERIFY(residency.frame() > frameBefore);
+		QVERIFY(residency.focusSelection());
+		params.gpuFocusSelection = false;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow());
+		QVERIFY(!residency.focusSelection());
+
+		// a lower setting names the least important holder in the paint, and the end of the same paint releases it
+		constexpr std::uint64_t MiB   = 1ull << 20;
+		const std::uint64_t     scene = residency.budget().inUse();
+		int                     released = 0;
+		{
+			// no rank: the least important holder of the process
+			ccGLMemoryReservation holder(residency, std::numeric_limits<std::uint64_t>::max());
+			residency.budget().setLimit(scene + 2 * MiB);
+			QVERIFY(holder.resize(MiB));
+			holder.setOnEvict(
+			    [&]()
+			    {
+				    ++released;
+				    holder.clear();
+			    });
+
+			params.cloudGPUBudgetBytes = scene + MiB - 1; // one byte too few for the scene and the holder
+			ccGui::Set(params);
+			QVERIFY(view.paintNow());
+			QCOMPARE(released, 1);
+			QCOMPARE(holder.bytes(), std::uint64_t(0));
+			QCOMPARE(residency.budget().inUse(), scene); // positive control: the scene is not a target
+		}
+
+		ccGui::Set(saved);
+		residency.budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 
 	//! 20 paints: the paints start requests and never read the depth synchronously

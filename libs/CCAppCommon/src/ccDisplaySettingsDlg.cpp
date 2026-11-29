@@ -86,6 +86,8 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 	        { m_parameters.drawRoundedPoints = state; });
 	connect(m_ui->singleClickPickingCheckBox, &QCheckBox::toggled, this, [&](bool state)
 	        { m_parameters.singleClickPicking = state; });
+	connect(m_ui->gpuFocusSelectionCheckBox, &QCheckBox::toggled, this, [&](bool state)
+	        { m_parameters.gpuFocusSelection = state; });
 	connect(m_ui->autoDisplayNormalsCheckBox, &QCheckBox::toggled, this, [&](bool state)
 	        { m_options.normalsDisplayedByDefault = state; });
 	connect(m_ui->useNativeDialogsCheckBox, &QCheckBox::toggled, this, [&](bool state)
@@ -229,6 +231,7 @@ void ccDisplaySettingsDlg::refresh()
 		m_ui->drawRoundedPointsCheckBox->setChecked(m_parameters.drawRoundedPoints);
 		m_ui->maxCloudSizeDoubleSpinBox->setValue(m_parameters.minLoDCloudSize / 1000000.0);
 		m_ui->useVBOCheckBox->setChecked(m_parameters.useVBOs);
+		m_ui->gpuFocusSelectionCheckBox->setChecked(m_parameters.gpuFocusSelection);
 		refreshAutomaticBudgetText();
 		{
 			// the box shows one decimal: showing the value must not round the stored bytes

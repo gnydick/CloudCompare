@@ -72,7 +72,14 @@ void ccGui::ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl)
 	const quint64 limit = settingBytes != 0 ? settingBytes : s_knownAutomaticCloudGPUBudget;
 	if (limit != 0)
 	{
-		ccGLProcessMemoryResidency().budget().setLimit(limit);
+		ccGLMemoryResidency& residency  = ccGLProcessMemoryResidency();
+		const std::uint64_t  generation = residency.budget().generation();
+		residency.budget().setLimit(limit);
+		if (residency.budget().generation() != generation)
+		{
+			// a lower limit: the holders over it are named now, and give back at their next draw (or at the end of the paint)
+			residency.trimToLimit();
+		}
 	}
 }
 
@@ -110,6 +117,7 @@ void ccGui::ParamStruct::reset()
 	minLoDCloudSize        = 50000000;
 	useVBOs                = true;
 	cloudGPUBudgetBytes    = 0;
+	gpuFocusSelection      = false;
 	movingCloudPointCount  = ccGLDefaultMovingCloudPointCount;
 	displayCross           = true;
 	displayCrossOnTop      = false;
@@ -171,6 +179,7 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	minLoDCloudSize         = settings.value("minLoDCloudSize", 50000000).toUInt();
 	useVBOs                 = settings.value("useVBOs", true).toBool();
 	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
+	gpuFocusSelection       = settings.value("gpuFocusSelection", false).toBool();
 	{
 		bool          ok    = false;
 		const quint64 count = settings.value("movingCloudPointCount", ccGLDefaultMovingCloudPointCount).toULongLong(&ok);
@@ -221,6 +230,7 @@ void ccGui::ParamStruct::toPersistentSettings() const
 	settings.setValue("minLoDCloudSize", minLoDCloudSize);
 	settings.setValue("useVBOs", useVBOs);
 	settings.setValue("cloudGPUBudget", cloudGPUBudgetBytes);
+	settings.setValue("gpuFocusSelection", gpuFocusSelection);
 	settings.setValue("movingCloudPointCount", movingCloudPointCount);
 	settings.setValue("crossDisplayed", displayCross);
 	settings.setValue("crossOnTop", displayCrossOnTop);

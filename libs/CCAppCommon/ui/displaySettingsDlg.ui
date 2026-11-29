@@ -801,20 +801,20 @@
          <item row="6" column="0">
           <widget class="QLabel" name="cloudGPUBudgetLabel">
            <property name="text">
-            <string>GPU memory budget for clouds</string>
+            <string>GPU memory budget</string>
            </property>
           </widget>
          </item>
          <item row="6" column="1">
           <widget class="QDoubleSpinBox" name="cloudGPUBudgetDoubleSpinBox">
            <property name="toolTip">
-            <string>Video memory that the GPU buffers of point clouds may use. Clouds that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
            </property>
            <property name="statusTip">
-            <string>Video memory that the GPU buffers of point clouds may use. Clouds that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
            </property>
            <property name="whatsThis">
-            <string>Video memory that the GPU buffers of point clouds may use. Clouds that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
            </property>
            <property name="specialValueText">
             <string>Automatic</string>
@@ -1060,6 +1060,19 @@
          </property>
          <property name="checked">
           <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="gpuFocusSelectionCheckBox">
+         <property name="toolTip">
+          <string>The selected objects come first in the GPU memory budget while they stay selected</string>
+         </property>
+         <property name="statusTip">
+          <string>The selected objects come first in the GPU memory budget while they stay selected</string>
+         </property>
+         <property name="text">
+          <string>Focus GPU memory on the selection</string>
          </property>
         </widget>
        </item>

@@ -42,6 +42,7 @@
 class ccPolyline;
 class ccMesh;
 class QOpenGLBuffer;
+class QOpenGLContextGroup;
 class ccProgressDialog;
 class ccPointCloudLOD;
 class ccPointCloudGLCache;
@@ -1100,6 +1101,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		    , hasNormals(false)
 		    , totalMemSizeBytes(0)
 		    , updateFlags(0)
+		    , shareGroup(nullptr)
 		    , state(NEW)
 		{
 		}
@@ -1111,6 +1113,8 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		bool                  hasNormals;
 		size_t                totalMemSizeBytes;
 		int                   updateFlags;
+		//! The GL share group of the context that built the VBOs (compared only, never read through; #112)
+		const QOpenGLContextGroup* shareGroup;
 
 		//! Current state
 		STATES state;

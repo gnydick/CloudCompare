@@ -328,13 +328,14 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
 	setName(name); // sadly we cannot use the ccGenericPointCloud constructor argument
 	showSF(false);
 
-	// a target drawn earlier in the frame gives back its VBOs at the end of the paint (#112).
-	// Their release needs the GL context of the cloud: with none current, the request stays open and the next draw
-	// of the cloud serves it
+	// a target drawn earlier in the frame, or hidden, gives back its VBOs at the end of the paint (#112).
+	// Their release needs a current context of the share group that built them: the paint of another window
+	// (another group, or no current context) makes no context switch; the request stays open for the next draw of the cloud
 	m_vboReservation.setOnEvict(
 	    [this]()
 	    {
-		    if (QOpenGLContext::currentContext())
+		    const QOpenGLContext* current = QOpenGLContext::currentContext();
+		    if (current && (m_vboManager.state == vboSet::NEW || current->shareGroup() == m_vboManager.shareGroup))
 		    {
 			    releaseVBOs();
 		    }
@@ -6727,6 +6728,11 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		releaseVBOs();
 		return false;
 	}
+	// the group of the VBOs: the end-of-paint release needs a context of it (#112)
+	{
+		const QOpenGLContext* current = QOpenGLContext::currentContext();
+		m_vboManager.shareGroup       = current ? current->shareGroup() : nullptr;
+	}
 	// every exit below leaves the reservation at vboSize()
 	auto settleReservation = [this]()
 	{
@@ -6998,6 +7004,7 @@ void ccPointCloud::releaseVBOs()
 	m_vboManager.colorIsSF         = false;
 	m_vboManager.sourceSF          = nullptr;
 	m_vboManager.totalMemSizeBytes = 0;
+	m_vboManager.shareGroup        = nullptr;
 	m_vboManager.state             = vboSet::NEW;
 }
 
