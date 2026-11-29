@@ -101,6 +101,17 @@ ccGLMemoryReservation::~ccGLMemoryReservation()
 	}
 }
 
+void ccGLMemoryReservation::setOwnerId(std::uint64_t ownerId)
+{
+	if (!m_registered)
+	{
+		m_ownerId = ownerId;
+		return;
+	}
+	// the rank index of the residency follows the owner
+	m_residency.setOwnerOf(*this, ownerId);
+}
+
 void ccGLMemoryReservation::registerOnce()
 {
 	if (m_registered)

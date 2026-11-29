@@ -22,7 +22,9 @@
 
 // System
 #include <cstdint>
+#include <map>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 //! Result of ccGLMemoryReservation::reserveFor
@@ -162,7 +164,9 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void setRankOf(std::uint64_t ownerId, std::int64_t rank);
 
 	//! Whether a holder of another owner, with a smaller ownerId, has the rank 'rank'
-	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way. **/
+	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way.
+	    O(1) on average: an index from rank to owners (#112 Ruling 17), not a scan of the holders.
+	**/
 	bool rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const;
 
 	//! One row per registered holder
@@ -180,6 +184,12 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void remove(ccGLMemoryReservation* holder);
 	//! Stores the rank and the selected flag of a draw in the holder, and notes the rank
 	void markDrawn(ccGLMemoryReservation& holder, std::int64_t rank, bool selected);
+	//! Sets the owner ID of a registered holder (the rank index follows)
+	void setOwnerOf(ccGLMemoryReservation& holder, std::uint64_t ownerId);
+
+	//! The rank index: a ranked registered holder enters it under (its rank, its owner), and leaves it
+	void indexAddLocked(const ccGLMemoryReservation& holder);
+	void indexRemoveLocked(const ccGLMemoryReservation& holder);
 
 	// the bodies of the public functions, with m_mutex held
 	void          noteRankLocked(std::int64_t rank);
@@ -195,8 +205,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::vector<ccGLMemoryReservation*> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
 
 	ccGLMemoryBudget                    m_budget;
-	mutable std::mutex                  m_mutex; //!< guards m_holders and the seen ranks
+	mutable std::mutex                  m_mutex; //!< guards m_holders, m_rankOwners and the seen ranks
 	std::vector<ccGLMemoryReservation*> m_holders;
+	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
+	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
 	std::uint64_t                       m_frame          = 1;
 	std::uintptr_t                      m_view           = 0;
 	bool                                m_focusSelection = false;

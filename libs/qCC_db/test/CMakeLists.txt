@@ -552,3 +552,20 @@ target_link_libraries( TestGLResidencyThreads
 )
 
 add_test( NAME TestGLResidencyThreads COMMAND TestGLResidencyThreads )
+
+# Per-frame cost of the residency with 1000 objects: the draw-time calls of a cloud, timed (#112; no GL)
+add_executable( TestGLResidencyCost
+    TestGLResidencyCost.cpp
+)
+
+set_target_properties( TestGLResidencyCost PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyCost
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyCost COMMAND TestGLResidencyCost )
+# a timing: never in parallel with another test
+set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )

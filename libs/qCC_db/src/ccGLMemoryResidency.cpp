@@ -18,6 +18,7 @@
 
 // System
 #include <algorithm>
+#include <cassert>
 
 void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 {
@@ -45,12 +46,72 @@ void ccGLMemoryResidency::add(ccGLMemoryReservation* holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_holders.push_back(holder);
+	if (holder->m_ranked)
+	{
+		indexAddLocked(*holder);
+	}
 }
 
 void ccGLMemoryResidency::remove(ccGLMemoryReservation* holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	m_holders.erase(std::remove(m_holders.begin(), m_holders.end(), holder), m_holders.end());
+	const auto it = std::find(m_holders.begin(), m_holders.end(), holder);
+	if (it == m_holders.end())
+	{
+		return;
+	}
+	m_holders.erase(it);
+	if (holder->m_ranked)
+	{
+		indexRemoveLocked(*holder);
+	}
+}
+
+void ccGLMemoryResidency::indexAddLocked(const ccGLMemoryReservation& holder)
+{
+	++m_rankOwners[holder.m_rank][holder.m_ownerId];
+}
+
+void ccGLMemoryResidency::indexRemoveLocked(const ccGLMemoryReservation& holder)
+{
+	const auto byRank = m_rankOwners.find(holder.m_rank);
+	if (byRank == m_rankOwners.end())
+	{
+		assert(false);
+		return;
+	}
+	const auto byOwner = byRank->second.find(holder.m_ownerId);
+	if (byOwner == byRank->second.end())
+	{
+		assert(false);
+		return;
+	}
+	if (--byOwner->second == 0)
+	{
+		byRank->second.erase(byOwner);
+		if (byRank->second.empty())
+		{
+			m_rankOwners.erase(byRank);
+		}
+	}
+}
+
+void ccGLMemoryResidency::setOwnerOf(ccGLMemoryReservation& holder, std::uint64_t ownerId)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	if (holder.m_ownerId == ownerId)
+	{
+		return;
+	}
+	if (holder.m_ranked)
+	{
+		indexRemoveLocked(holder);
+	}
+	holder.m_ownerId = ownerId;
+	if (holder.m_ranked)
+	{
+		indexAddLocked(holder);
+	}
 }
 
 bool ccGLMemoryResidency::isRegisteredLocked(const ccGLMemoryReservation* holder) const
@@ -61,8 +122,16 @@ bool ccGLMemoryResidency::isRegisteredLocked(const ccGLMemoryReservation* holder
 void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t rank, bool selected)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	holder.m_rank     = rank;
-	holder.m_ranked   = true;
+	if (!holder.m_ranked || holder.m_rank != rank)
+	{
+		if (holder.m_ranked)
+		{
+			indexRemoveLocked(holder);
+		}
+		holder.m_rank   = rank;
+		holder.m_ranked = true;
+		indexAddLocked(holder);
+	}
 	holder.m_selected = selected;
 	if (holder.m_claimTotal != 0 && holder.m_claimFrame < m_frame)
 	{
@@ -132,10 +201,15 @@ void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		if (h->m_ownerId == ownerId)
+		if (h->m_ownerId == ownerId && !(h->m_ranked && h->m_rank == rank))
 		{
+			if (h->m_ranked)
+			{
+				indexRemoveLocked(*h);
+			}
 			h->m_rank   = rank;
 			h->m_ranked = true;
+			indexAddLocked(*h);
 		}
 	}
 	noteRankLocked(rank);
@@ -144,14 +218,9 @@ void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
 bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	for (const ccGLMemoryReservation* h : m_holders)
-	{
-		if (h->m_ownerId < ownerId && h->m_ranked && h->m_rank == rank)
-		{
-			return true;
-		}
-	}
-	return false;
+	// the owners of the rank, the smallest ID first
+	const auto byRank = m_rankOwners.find(rank);
+	return byRank != m_rankOwners.end() && !byRank->second.empty() && byRank->second.begin()->first < ownerId;
 }
 
 std::uint64_t ccGLMemoryResidency::roomFor(const ccGLMemoryReservation& holder) const

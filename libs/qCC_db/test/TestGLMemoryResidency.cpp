@@ -595,6 +595,45 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!residency.rankTakenByOther(4, 20));
 	}
 
+	//! The rank index (#112 Ruling 17) follows a new rank, a new owner ID, setRankOf and the destruction of a holder
+	void rankIndexFollowsHolders()
+	{
+		ccGLMemoryResidency residency;
+		auto                first  = std::make_unique<ccGLMemoryReservation>(residency, 10);
+		auto                second = std::make_unique<ccGLMemoryReservation>(residency, 10); // same object
+		first->markDrawn(3, false);
+		second->markDrawn(3, false);
+		QVERIFY(residency.rankTakenByOther(3, 20));
+
+		// one holder of the object leaves: the other still has the rank
+		second.reset();
+		QVERIFY(residency.rankTakenByOther(3, 20));
+
+		// a new owner ID (setUniqueID): the rank moves with it
+		first->setOwnerId(30);
+		QVERIFY(!residency.rankTakenByOther(3, 20));
+		QVERIFY(residency.rankTakenByOther(3, 40));
+
+		// a new rank at a draw
+		first->markDrawn(4, false);
+		QVERIFY(!residency.rankTakenByOther(3, 40));
+		QVERIFY(residency.rankTakenByOther(4, 40));
+
+		// a rank written by the owner side
+		residency.setRankOf(30, 7);
+		QVERIFY(!residency.rankTakenByOther(4, 40));
+		QVERIFY(residency.rankTakenByOther(7, 40));
+
+		// the last holder leaves
+		first.reset();
+		QVERIFY(!residency.rankTakenByOther(7, 40));
+
+		// a holder that never drew is not in the index
+		ccGLMemoryReservation idle(residency, 1);
+		idle.setOwnerId(2);
+		QVERIFY(!residency.rankTakenByOther(ccGLMemoryResidency::RankUnset, 40));
+	}
+
 	void snapshotListsOwnerIds()
 	{
 		ccGLMemoryResidency residency;
