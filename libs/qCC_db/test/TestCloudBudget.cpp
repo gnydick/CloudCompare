@@ -22,7 +22,7 @@
 #include <ccGLBufferSlot.h>
 #include <ccGLDecimStep.h>
 #include <ccGLDrawStats.h>
-#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 #include <ccLog.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
@@ -68,7 +68,7 @@ namespace
 	//! The process budget
 	ccGLMemoryBudget& Budget()
 	{
-		return ccCloudGLMemoryBudget();
+		return ccGLProcessMemoryResidency().budget();
 	}
 
 	//! Collects the texts of the residency log lines while it lives (it is the ccLog instance then)

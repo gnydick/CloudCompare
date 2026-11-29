@@ -37,6 +37,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccGLSLHelper.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGriddedTools.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccHObject.cpp

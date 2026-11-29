@@ -489,3 +489,18 @@ target_link_libraries( TestDecimStep
 )
 
 add_test( NAME TestDecimStep COMMAND TestDecimStep )
+
+# Holder list of the GPU memory budget: eviction by priority level, then least recently drawn (#112; no GL)
+add_executable( TestGLMemoryResidency
+    TestGLMemoryResidency.cpp
+)
+
+set_target_properties( TestGLMemoryResidency PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLMemoryResidency
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLMemoryResidency COMMAND TestGLMemoryResidency )

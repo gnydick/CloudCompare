@@ -24,7 +24,7 @@
 
 // qCC_db
 #include <ccGLDrawStats.h>
-#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 #include <ccPlane.h>
 
 // qCC_db tests
@@ -440,12 +440,12 @@ class TestWindowAutoPick : public QObject
 		params.cloudGPUBudgetBytes = 5ull << 30;
 		ccGui::Set(params);
 		QVERIFY(view.paintNow());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(5ull << 30));
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(5ull << 30));
 
 		params.cloudGPUBudgetBytes = 3ull << 30;
 		ccGui::Set(params);
 		QVERIFY(view.paintNow());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(3ull << 30));
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(3ull << 30));
 
 		// automatic: the value of the context of this view
 		params.cloudGPUBudgetBytes = 0;
@@ -454,11 +454,11 @@ class TestWindowAutoPick : public QObject
 		view.win->doMakeCurrent();
 		QOpenGLFunctions_2_1 viewGL;
 		QVERIFY(viewGL.initializeOpenGLFunctions());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), ccGLAutomaticBudget(&viewGL));
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), ccGLAutomaticBudget(&viewGL));
 		QVERIFY(ccGui::KnownAutomaticCloudGPUBudget() > 0);
 
 		ccGui::Set(saved);
-		ccCloudGLMemoryBudget().setLimit(ccGLMemoryBudget::FallbackLimit);
+		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 
 	//! 20 paints: the paints start requests and never read the depth synchronously

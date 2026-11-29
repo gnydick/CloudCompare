@@ -19,7 +19,7 @@
 // No image is drawn, so no view is set (view rule: draw tests only).
 
 // qCC_db
-#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 
 // Local
 #include "GLTestHarness.h"
@@ -138,10 +138,11 @@ class TestGLMemoryBudget : public QObject
 
 	void reservationHoldsItsBytes()
 	{
-		ccGLMemoryBudget budget;
+		ccGLMemoryResidency residency;
+		ccGLMemoryBudget&   budget = residency.budget();
 		budget.setLimit(1000);
 		{
-			ccGLMemoryReservation r(budget);
+			ccGLMemoryReservation r(residency, 1);
 			QCOMPARE(r.bytes(), std::uint64_t(0));
 			QVERIFY(r.resize(600));
 			QCOMPARE(budget.inUse(), std::uint64_t(600));
@@ -160,11 +161,12 @@ class TestGLMemoryBudget : public QObject
 		QCOMPARE(budget.inUse(), std::uint64_t(0));
 	}
 
-	void reservationRenewAfterLimitFell()
+	void reservationGenerationAfterLimitFell()
 	{
-		ccGLMemoryBudget      budget;
-		ccGLMemoryReservation a(budget);
-		ccGLMemoryReservation b(budget);
+		ccGLMemoryResidency   residency;
+		ccGLMemoryBudget&     budget = residency.budget();
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
 		budget.setLimit(1000);
 		QVERIFY(a.resize(500));
 		QVERIFY(b.resize(500));
@@ -173,18 +175,35 @@ class TestGLMemoryBudget : public QObject
 		budget.setLimit(600); // fits one of them
 		QVERIFY(a.generationChanged());
 		QVERIFY(b.generationChanged());
-		QVERIFY(!a.renew()); // b still holds its bytes: a is refused and holds none
-		QCOMPARE(a.bytes(), std::uint64_t(0));
+		// clear() stores the generation, then a refused resize keeps 0 bytes
+		a.clear();
 		QVERIFY(!a.generationChanged());
-		QVERIFY(b.renew());
+		QVERIFY(!a.resize(500)); // b still holds its bytes
+		QCOMPARE(a.bytes(), std::uint64_t(0));
+		QVERIFY(b.resize(500)); // the same count is no growth: it always succeeds and stores the generation
 		QCOMPARE(b.bytes(), std::uint64_t(500));
 		QCOMPARE(budget.inUse(), std::uint64_t(500));
 		QVERIFY(!b.generationChanged());
 	}
 
-	void processBudgetIsOneObject()
+	void destroyedReservationGivesBytesBackOnce()
 	{
-		QCOMPARE(&ccCloudGLMemoryBudget(), &ccCloudGLMemoryBudget());
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(1000);
+		{
+			ccGLMemoryReservation r(residency, 1);
+			QVERIFY(r.resize(300));
+			r.clear();
+			QVERIFY(r.resize(200));
+		}
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(0));
+		QVERIFY(residency.snapshot().empty());
+	}
+
+	void processResidencyIsOneObject()
+	{
+		QCOMPARE(&ccGLProcessMemoryResidency(), &ccGLProcessMemoryResidency());
+		QCOMPARE(&ccGLProcessMemoryResidency().budget(), &ccGLProcessMemoryResidency().budget());
 	}
 
 	void automaticBudgetIsPositive()

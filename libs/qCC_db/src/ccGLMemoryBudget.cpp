@@ -15,6 +15,7 @@
 // ##########################################################################
 
 #include "../include/ccGLMemoryBudget.h"
+#include "../include/ccGLMemoryResidency.h"
 
 // Qt
 #include <QOpenGLContext>
@@ -70,65 +71,110 @@ bool ccGLMemoryBudget::reserve(std::uint64_t bytes)
 	return true;
 }
 
-ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryBudget& budget)
-    : m_budget(budget)
-    , m_generation(budget.generation())
+void ccGLMemoryBudget::release(std::uint64_t bytes)
 {
+	m_inUse -= (bytes < m_inUse ? bytes : m_inUse);
+}
+
+ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId)
+    : m_residency(residency)
+    , m_ownerId(ownerId)
+    , m_generation(residency.budget().generation())
+    , m_priority(ccGLPriority::Normal)
+{
+	m_residency.add(this);
 }
 
 ccGLMemoryReservation::~ccGLMemoryReservation()
 {
-	m_budget.release(m_bytes);
+	m_residency.remove(this);
+	m_residency.budget().release(m_bytes);
+}
+
+const ccGLMemoryBudget& ccGLMemoryReservation::budget() const
+{
+	return m_residency.budget();
+}
+
+bool ccGLMemoryReservation::generationChanged() const
+{
+	return m_residency.budget().generation() != m_generation;
+}
+
+void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
+{
+	m_bytes      = bytes;
+	m_generation = m_residency.budget().generation();
+	if (m_bytes == 0)
+	{
+		m_evictRequested = false;
+	}
 }
 
 bool ccGLMemoryReservation::resize(std::uint64_t bytes)
 {
+	ccGLMemoryBudget& budget = m_residency.budget();
 	if (bytes > m_bytes)
 	{
-		if (!m_budget.reserve(bytes - m_bytes))
+		if (!budget.reserve(bytes - m_bytes))
 		{
 			return false;
 		}
 	}
 	else
 	{
-		m_budget.release(m_bytes - bytes);
+		budget.release(m_bytes - bytes);
 	}
-	m_bytes      = bytes;
-	m_generation = m_budget.generation();
+	setBytes(bytes);
 	return true;
 }
 
 void ccGLMemoryReservation::clear()
 {
-	m_budget.release(m_bytes);
-	m_bytes      = 0;
-	m_generation = m_budget.generation();
+	m_residency.budget().release(m_bytes);
+	setBytes(0); // drops the eviction request
 }
 
-bool ccGLMemoryReservation::renew()
+void ccGLMemoryReservation::markDrawn(ccGLPriority priority, bool selected)
 {
-	const std::uint64_t bytes = m_bytes;
-	m_budget.release(m_bytes);
-	m_bytes      = 0;
-	m_generation = m_budget.generation();
-	if (!m_budget.reserve(bytes))
+	m_lastDrawnFrame = m_residency.frame();
+	m_priority       = priority;
+	m_selected       = selected;
+}
+
+ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
+{
+	if (resize(bytes))
 	{
-		return false;
+		// a shrink, or a growth that fits the room
+		m_refusedBytes = 0;
+		return ccGLReserveResult::Taken;
 	}
-	m_bytes = bytes;
-	return true;
+	const std::vector<ccGLMemoryReservation*> targets = m_residency.targetsFor(*this, bytes - m_bytes);
+	if (targets.empty())
+	{
+		m_refusedBytes = bytes;
+		return ccGLReserveResult::Refused;
+	}
+	for (ccGLMemoryReservation* t : targets)
+	{
+		t->m_evictRequested = true;
+	}
+	return ccGLReserveResult::Evicting;
 }
 
-void ccGLMemoryBudget::release(std::uint64_t bytes)
+bool ccGLMemoryReservation::canFit(std::uint64_t bytes) const
 {
-	m_inUse -= (bytes < m_inUse ? bytes : m_inUse);
+	if (bytes <= m_bytes || bytes - m_bytes <= m_residency.budget().room())
+	{
+		return true;
+	}
+	return !m_residency.targetsFor(*this, bytes - m_bytes).empty();
 }
 
-ccGLMemoryBudget& ccCloudGLMemoryBudget()
+void ccGLMemoryReservation::setOnEvict(std::function<void()> release)
 {
-	static ccGLMemoryBudget budget;
-	return budget;
+	m_onEvict = std::move(release);
 }
 
 std::uint64_t ccGLAutomaticBudget(QOpenGLFunctions_2_1* gl)

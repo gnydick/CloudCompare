@@ -178,7 +178,7 @@ class CCGLWINDOW_LIB_API ccGui
 
 	//! Sets the limit of the cloud GPU memory budget of the process from the setting
 	/** Every 3D paint calls it, so a change applies at the next frame.
-	    Nothing stops other code from calling ccCloudGLMemoryBudget().setLimit (shared helper, no type guard).
+	    Nothing stops other code from calling ccGLProcessMemoryResidency().budget().setLimit (shared helper, no type guard).
 	    \param settingBytes ParamStruct::cloudGPUBudgetBytes (0 = automatic)
 	    \param gl the GL functions of the current context. With nullptr, an automatic setting uses the
 	              value of the first context (KnownAutomaticCloudGPUBudget), or leaves the limit as it is

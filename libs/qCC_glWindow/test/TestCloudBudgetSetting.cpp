@@ -21,7 +21,7 @@
 #include <ccGuiParameters.h>
 
 // qCC_db
-#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 
 // qCC_db tests
 #include <GLTestHarness.h>
@@ -39,14 +39,14 @@ class TestCloudBudgetSetting : public QObject
 	{
 		QCOMPARE(ccGui::KnownAutomaticCloudGPUBudget(), quint64(0));
 		// no context, so no automatic value: the limit does not move
-		const std::uint64_t before = ccCloudGLMemoryBudget().limit();
+		const std::uint64_t before = ccGLProcessMemoryResidency().budget().limit();
 		ccGui::ApplyCloudGPUBudget(0, nullptr);
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), before);
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), before);
 		QCOMPARE(ccGui::KnownAutomaticCloudGPUBudget(), quint64(0));
 		// an explicit setting needs no context
 		ccGui::ApplyCloudGPUBudget(3ull << 30, nullptr);
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(3ull << 30));
-		ccCloudGLMemoryBudget().setLimit(ccGLMemoryBudget::FallbackLimit);
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(3ull << 30));
+		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 
 	void settingSetsTheLimitAndZeroMeansAutomatic()
@@ -60,19 +60,19 @@ class TestCloudBudgetSetting : public QObject
 		QVERIFY(automatic > 0);
 
 		ccGui::ApplyCloudGPUBudget(4ull << 30, harness.gl());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(4ull << 30));
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(4ull << 30));
 
 		ccGui::ApplyCloudGPUBudget(0, harness.gl());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), automatic);
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), automatic);
 		QCOMPARE(ccGui::KnownAutomaticCloudGPUBudget(), quint64(automatic));
 
 		// a lower setting makes the generation grow: the holders look again
-		const std::uint64_t generation = ccCloudGLMemoryBudget().generation();
+		const std::uint64_t generation = ccGLProcessMemoryResidency().budget().generation();
 		ccGui::ApplyCloudGPUBudget(1ull << 20, harness.gl());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(1ull << 20));
-		QVERIFY(ccCloudGLMemoryBudget().generation() > generation);
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(1ull << 20));
+		QVERIFY(ccGLProcessMemoryResidency().budget().generation() > generation);
 
-		ccCloudGLMemoryBudget().setLimit(ccGLMemoryBudget::FallbackLimit);
+		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 
 	void automaticIsKeptForALaterCallWithoutContext()
@@ -83,13 +83,13 @@ class TestCloudBudgetSetting : public QObject
 			CC_GL_SKIP();
 		}
 		ccGui::ApplyCloudGPUBudget(0, harness.gl());
-		const std::uint64_t automatic = ccCloudGLMemoryBudget().limit();
+		const std::uint64_t automatic = ccGLProcessMemoryResidency().budget().limit();
 		ccGui::ApplyCloudGPUBudget(2ull << 30, harness.gl());
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), std::uint64_t(2ull << 30));
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), std::uint64_t(2ull << 30));
 		// automatic again with no context: the value kept from the first context
 		ccGui::ApplyCloudGPUBudget(0, nullptr);
-		QCOMPARE(ccCloudGLMemoryBudget().limit(), automatic);
-		ccCloudGLMemoryBudget().setLimit(ccGLMemoryBudget::FallbackLimit);
+		QCOMPARE(ccGLProcessMemoryResidency().budget().limit(), automatic);
+		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	}
 };
 

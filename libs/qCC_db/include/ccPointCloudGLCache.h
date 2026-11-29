@@ -79,7 +79,7 @@ enum class ccCloudCachePrepare
     It is cleared with the buffers. It is empty when its build failed (std::bad_alloc: one warning per points stamp) or when the cloud has more
     points than a draw range can name (ccBlockBoxes::RangesFit): an empty table means "no culling, draw all".
 
-    GPU memory budget (#71): the cache holds a reservation of ccCloudGLMemoryBudget(). Outside 'prepare' it holds
+    GPU memory budget (#71): the cache holds a reservation of ccGLProcessMemoryResidency(). Outside 'prepare' it holds
     exactly byteCount() bytes. A 'prepare' that builds reserves first the bytes at the peak of its builds:
     the bytes held after it, plus the old copy of each stale buffer that it builds again (that copy lives until its new one is built).
     A refused reserve builds nothing, releases every buffer and sets the failed mark: the cloud is resident

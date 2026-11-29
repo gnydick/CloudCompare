@@ -23,7 +23,7 @@
 // qCC_db
 #include <ccBasicTypes.h>
 #include <ccGLDecimStep.h>
-#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 
 // System
 #include <algorithm>
@@ -72,7 +72,7 @@ void ccGui::ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl)
 	const quint64 limit = settingBytes != 0 ? settingBytes : s_knownAutomaticCloudGPUBudget;
 	if (limit != 0)
 	{
-		ccCloudGLMemoryBudget().setLimit(limit);
+		ccGLProcessMemoryResidency().budget().setLimit(limit);
 	}
 }
 

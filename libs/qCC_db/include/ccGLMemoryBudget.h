@@ -21,6 +21,7 @@
 
 // System
 #include <cstdint>
+#include <functional>
 
 class QOpenGLFunctions_2_1;
 
@@ -82,38 +83,63 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 	std::uint64_t m_generation = 0;
 };
 
+class ccGLMemoryResidency;
+enum class ccGLPriority : std::uint8_t;
+enum class ccGLReserveResult;
+
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
-/** The holder changes its bytes only through resize() and renew(); the destructor gives them all back.
+/** The holder changes its bytes only through resize(), reserveFor() and clear(); the destructor gives them all back.
     So the bytes taken from the budget by this object are always bytes(), and they go back exactly once.
     It also keeps the budget generation() of its last successful change: generationChanged() tells
     the holder that the limit fell since then.
-    The budget must outlive the reservation. GUI thread only, like the budget.
+
+    The reservation is a holder of a ccGLMemoryResidency (#112): the constructor registers it,
+    the destructor deregisters it. The residency ranks the holders (priority level, then last drawn frame)
+    and names eviction targets (evictRequested()).
+    The residency must outlive the reservation. GUI thread only, like the budget.
 **/
 class QCC_DB_LIB_API ccGLMemoryReservation
 {
   public:
-	//! A reservation of 0 bytes
-	explicit ccGLMemoryReservation(ccGLMemoryBudget& budget);
-	//! Gives back bytes()
+	//! A reservation of 0 bytes, registered in 'residency' for the object 'ownerId'
+	explicit ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId);
+	//! Deregisters, then gives back bytes()
 	~ccGLMemoryReservation();
 
 	ccGLMemoryReservation(const ccGLMemoryReservation&)            = delete;
 	ccGLMemoryReservation& operator=(const ccGLMemoryReservation&) = delete;
 
-	//! Holds 'bytes': takes the difference from the budget, or gives it back
+	//! Holds 'bytes': takes the difference from the budget, or gives it back (no rank rule)
 	/** A growth that the budget refuses changes nothing and returns false. A shrink always succeeds.
 	    Each success stores the budget generation.
 	**/
 	[[nodiscard]] bool resize(std::uint64_t bytes);
 
-	//! Gives back every byte, then takes the same count again (after a fall of the limit)
-	/** Each other holder of the budget keeps its bytes meanwhile. The generation is stored in both cases.
-	    \return false when the budget refuses the bytes: the reservation then holds 0 bytes
-	**/
-	[[nodiscard]] bool renew();
+	//! Stores the current frame of the residency, the priority and the selected flag
+	void markDrawn(ccGLPriority priority, bool selected);
 
-	//! Gives back every byte (the generation is stored)
+	//! Holds 'bytes' through the rank rule of the residency
+	/** Taken: the bytes are held (a shrink is always taken).
+	    Evicting: the growth does not fit the room; lower-ranked holders are now eviction targets; nothing is taken.
+	    Refused: the targets cannot make room; nothing is taken and no holder is a target.
+	**/
+	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
+
+	//! Whether reserveFor(bytes) would not be refused now: the room fits, or enough targets exist (no side effect)
+	bool canFit(std::uint64_t bytes) const;
+
+	//! Whether the residency asks this holder to give back all its bytes
+	bool evictRequested() const
+	{
+		return m_evictRequested;
+	}
+
+	//! Gives back every byte and drops the eviction request (the generation is stored)
 	void clear();
+
+	//! The owner's release of all its buffers, called by ccGLMemoryResidency::releaseUndrawn
+	/** It needs no GL call, or the caller's context is current. A holder with none is skipped. **/
+	void setOnEvict(std::function<void()> release);
 
 	//! Bytes held
 	std::uint64_t bytes() const
@@ -122,25 +148,28 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	}
 
 	//! Whether the budget limit fell since the last successful change
-	bool generationChanged() const
-	{
-		return m_budget.generation() != m_generation;
-	}
+	bool generationChanged() const;
 
 	//! The budget of the reservation
-	const ccGLMemoryBudget& budget() const
-	{
-		return m_budget;
-	}
+	const ccGLMemoryBudget& budget() const;
 
   private:
-	ccGLMemoryBudget& m_budget;
-	std::uint64_t     m_bytes = 0;
-	std::uint64_t     m_generation;
-};
+	friend class ccGLMemoryResidency;
 
-//! The one budget of the process for cloud cache buffers
-QCC_DB_LIB_API ccGLMemoryBudget& ccCloudGLMemoryBudget();
+	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
+	void setBytes(std::uint64_t bytes);
+
+	ccGLMemoryResidency&  m_residency;
+	std::uint64_t         m_ownerId;
+	std::uint64_t         m_bytes          = 0;
+	std::uint64_t         m_generation     = 0;
+	std::uint64_t         m_refusedBytes   = 0;
+	std::uint64_t         m_lastDrawnFrame = 0; //!< 0: never drawn (the frames of the residency start at 1)
+	ccGLPriority          m_priority;
+	bool                  m_selected       = false;
+	bool                  m_evictRequested = false;
+	std::function<void()> m_onEvict;
+};
 
 //! The automatic limit: half of the dedicated video memory of the current context
 /** Order: half of GL_GPU_MEMORY_INFO_DEDICATED_VIDMEM_NVX (0x9047, KiB);

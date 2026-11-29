@@ -22,7 +22,7 @@
 #include "../include/ccAdvancedTypes.h"
 #include "../include/ccChunk.h"
 #include "../include/ccGLDrawStats.h"
-#include "../include/ccGLMemoryBudget.h"
+#include "../include/ccGLMemoryResidency.h"
 #include "../include/ccLog.h"
 #include "../include/ccMeshBufferFill.h"
 #include "../include/ccPointCloud.h"
@@ -184,7 +184,7 @@ struct ccPointCloudGLCache::Sources
 
 ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
     : m_cloud(cloud)
-    , m_reservation(ccCloudGLMemoryBudget())
+    , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
 }
 
@@ -304,7 +304,8 @@ bool ccPointCloudGLCache::keepWithinBudget()
 	// the limit fell: the bytes go back, then each holder takes them again while the others still hold theirs,
 	// so the first holders to draw are the ones refused, and the later ones keep their buffers
 	const std::uint64_t held = m_reservation.bytes();
-	if (m_reservation.renew())
+	m_reservation.clear();
+	if (m_reservation.resize(held))
 	{
 		return true;
 	}
