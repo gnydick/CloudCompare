@@ -1036,6 +1036,16 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Draws the main 3D layer
 	void draw3D(CC_DRAW_CONTEXT& context, RenderingParams& params);
 
+	//! Starts the frame of the GPU memory residency of this paint, at its first 3D pass only (#112)
+	/** A new frame of the residency for this view, the focus setting, then the limit from the setting.
+	    The second eye of a stereo paint is the same frame.
+	**/
+	void beginResidencyFrame(QOpenGLFunctions_2_1* glFunc);
+
+	//! Ends the frame that beginResidencyFrame started, after the last 3D pass of the paint (no effect when none started)
+	/** Each eviction target that no draw served gives back its buffers now (ccGLMemoryResidency::releaseRequested). **/
+	void endResidencyFrame();
+
 	//! Draws the foreground layer
 	/** 2D foreground objects / text
 	 **/
@@ -1574,6 +1584,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Whether seterovision mode is enabled or not
 	bool m_stereoModeEnabled;
+
+	//! Whether this paint started a frame of the GPU memory residency (beginResidencyFrame) that is not ended yet
+	bool m_residencyFrameOpen = false;
 
 	//! Former parent object (for exclusive full-screen display)
 	QWidget* m_formerParent;

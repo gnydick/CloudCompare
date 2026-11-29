@@ -19,10 +19,22 @@
 // System
 #include <algorithm>
 
-void ccGLMemoryResidency::beginFrame()
+void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
+	// the paint of frame m_frame (view m_view) ends: a claim made in an earlier paint of that view, whose asker did not
+	// draw in it (its draw would have ended or renewed the claim), ends. A claim of a view that never paints again
+	// ends after ClaimExpiryFrames
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_claimTotal != 0
+		    && ((h->m_claimView == m_view && h->m_claimFrame < m_frame) || m_frame - h->m_claimFrame + 1 >= ClaimExpiryFrames))
+		{
+			h->m_claimTotal = 0;
+		}
+	}
 	++m_frame;
+	m_view = view;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
 		h->m_evictRequested = false;
@@ -52,6 +64,11 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 	holder.m_rank     = rank;
 	holder.m_ranked   = true;
 	holder.m_selected = selected;
+	if (holder.m_claimTotal != 0 && holder.m_claimFrame < m_frame)
+	{
+		// the asker's own next draw: its claim ends here; its reserve in this draw takes the bytes or asks again
+		holder.m_claimTotal = 0;
+	}
 	noteRankLocked(rank);
 }
 
@@ -149,7 +166,7 @@ std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& ho
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
 		// the open part of a claim: the bytes that the claimant asked and does not hold now
-		const std::uint64_t open = (h->m_claimTotal > h->m_bytes && h->m_claimFrame + 1 >= m_frame) ? h->m_claimTotal - h->m_bytes : 0;
+		const std::uint64_t open = (h->m_claimTotal > h->m_bytes) ? h->m_claimTotal - h->m_bytes : 0;
 		if (h != &holder && open > 0 && lessImportant(holder, *h))
 		{
 			room -= (open < room ? open : room);

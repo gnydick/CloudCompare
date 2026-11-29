@@ -319,6 +319,127 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Taken);
 	}
 
+	//! Two views paint in turn (#112 Ruling 16): the paints of view B do not end a claim made in view A
+	void claimSurvivesPaintsOfOtherView()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, 2);
+
+		// A: L draws first and holds; H asks, L is the target and gives back at the end of the paint
+		residency.beginFrame(ViewA);
+		MakeResident(low, 60, 2);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(low.evictRequested());
+		low.clear();
+
+		for (int round = 0; round < 3; ++round)
+		{
+			residency.beginFrame(ViewB); // B draws neither holder
+			residency.beginFrame(ViewA);
+			low.markDrawn(2, false); // L draws first again
+			QVERIFY2(!low.canFit(60), qPrintable(QString("round %1").arg(round)));
+			if (round == 0)
+			{
+				QCOMPARE(low.reserveFor(60), ccGLReserveResult::Refused);
+			}
+			high.markDrawn(1, false);
+			QCOMPARE(high.reserveFor(60), ccGLReserveResult::Taken);
+			QCOMPARE(high.bytes(), std::uint64_t(60));
+			QCOMPARE(low.bytes(), std::uint64_t(0));
+		}
+	}
+
+	//! A paint of the asker's own view in which it does not draw ends its claim (an asker that stops drawing)
+	void claimEndsAfterPaintOfItsViewWithoutAsker()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, 2);
+		residency.beginFrame(ViewA);
+		MakeResident(low, 60, 2);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		low.clear();
+
+		residency.beginFrame(ViewB);
+		residency.beginFrame(ViewA); // H is hidden: it does not draw in this paint of A
+		low.markDrawn(2, false);
+		QVERIFY(!low.canFit(60)); // the claim holds until the end of this paint
+		residency.beginFrame(ViewA);
+		low.markDrawn(2, false);
+		QVERIFY(low.canFit(60));
+		QCOMPARE(low.reserveFor(60), ccGLReserveResult::Taken);
+	}
+
+	//! The asker's own next draw in a later frame ends its claim; its reserve then takes the bytes or asks again
+	void claimEndsAtAskersNextDraw()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, 2);
+		residency.beginFrame(ViewA);
+		MakeResident(low, 60, 2);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		low.clear();
+
+		// H draws in B and asks for nothing (it needs no buffer there): its claim ends
+		residency.beginFrame(ViewB);
+		high.markDrawn(1, false);
+		low.markDrawn(2, false);
+		QVERIFY(low.canFit(60));
+
+		// positive control: in the frame of the Evicting reserve, a second draw of H (the other stereo eye) keeps the claim
+		ccGLMemoryReservation other(residency, 3);
+		residency.beginFrame(ViewA);
+		MakeResident(other, 60, 3);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		other.clear();
+		high.markDrawn(1, false);
+		low.markDrawn(2, false);
+		QVERIFY(!low.canFit(60));
+	}
+
+	//! A claim of a view that never paints again ends after ClaimExpiryFrames frames
+	void claimExpiresAfterBound()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, 2);
+		residency.beginFrame(ViewA);
+		MakeResident(low, 60, 2);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		low.clear();
+		const std::uint64_t claimFrame = residency.frame();
+
+		// view A is closed: only B paints
+		while (residency.frame() < claimFrame + ccGLMemoryResidency::ClaimExpiryFrames - 1)
+		{
+			residency.beginFrame(ViewB);
+			low.markDrawn(2, false);
+			QVERIFY2(!low.canFit(60), qPrintable(QString("frame %1").arg(residency.frame() - claimFrame)));
+		}
+		residency.beginFrame(ViewB);
+		low.markDrawn(2, false);
+		QVERIFY(low.canFit(60));
+	}
+
 	void claimCoversFullBytesWhenAskerReleases()
 	{
 		ccGLMemoryResidency residency;

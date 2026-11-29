@@ -194,11 +194,12 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	}
 	// not resident in this frame either: it draws from RAM until a later reserve is taken
 	m_refusedBytes = bytes;
-	// the room that the targets free is kept for this holder through the next frame.
+	// the room that the targets free is kept for this holder until its next draw in a later frame (see the residency).
 	// The claim is the total asked: what stays open is what the holder still lacks (all of it when it then releases
 	// every buffer, as an all-or-none owner does)
 	m_claimTotal = bytes;
 	m_claimFrame = m_residency.frame();
+	m_claimView  = m_residency.view();
 	return ccGLReserveResult::Evicting;
 }
 

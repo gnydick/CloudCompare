@@ -114,3 +114,29 @@ target_link_libraries( TestWindowCloudLOD
 add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )
+
+# The frame of the GPU memory residency is one paint of one view: two views in turn, and stereo (#112)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The views are shown on the screen: the test needs real paints.
+add_executable( TestWindowGPUResidency
+    TestWindowGPUResidency.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowGPUResidency PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowGPUResidency
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowGPUResidency
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
+# windows on the screen: never in parallel with another test
+set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )

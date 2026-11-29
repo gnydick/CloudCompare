@@ -48,9 +48,14 @@ enum class ccGLReserveResult
     and its bytes count (trimToLimit names whole objects too). The holders of the asker's own owner are never targets.
     When they cannot cover it, no holder is a target.
     A target drawn earlier in the frame is still a target.
-    An Evicting asker claims the bytes it asked through the next frame. The open part of a claim is the bytes asked
-    minus the bytes the asker holds now (all of them when it released every buffer). The room left to a less important
-    holder is room() minus those open parts (roomFor). So the freed room goes to the asker, whatever the draw order.
+    An Evicting asker claims the bytes it asked. The open part of a claim is the bytes asked minus the bytes the asker
+    holds now (all of them when it released every buffer). The room left to a less important holder is room() minus
+    those open parts (roomFor). So the freed room goes to the asker, whatever the draw order, also when other views
+    paint between two paints of its view (#112 Ruling 16).
+    A claim ends at the asker's own next draw in a later frame: its markDrawn ends it, then its reserve takes the bytes
+    or asks again. Bounds for an asker that stops drawing: the claim also ends at the end of the next paint of the view
+    that made it (a paint of that view in which the asker did not draw), and at the latest ClaimExpiryFrames frames
+    after it was made (a view that never paints again).
     A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
     or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
 
@@ -77,6 +82,9 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! Rank of a holder before its first markDrawn: the least important
 	static constexpr std::int64_t RankUnset = INT64_MAX;
 
+	//! The longest life of a claim in frames (paints of any view): the bound for a claim made in a view that never paints again
+	static constexpr std::uint64_t ClaimExpiryFrames = 64;
+
 	ccGLMemoryResidency() = default;
 
 	ccGLMemoryResidency(const ccGLMemoryResidency&)            = delete;
@@ -92,15 +100,25 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		return m_budget;
 	}
 
-	//! Starts a new frame (the frame counter grows by 1) and drops every eviction request
-	/** Each request is served in the frame that names it: by the later draw of the target in that frame,
+	//! Starts a new frame: one paint of the view 'view' (the frame counter grows by 1); drops every eviction request
+	/** Call it once per paint that draws the 3D scene (not once per stereo eye). 'view' names the painting view
+	    (any value unique per view; 0 for a single caller).
+	    Each request is served in the frame that names it: by the later draw of the target in that frame,
 	    or by releaseRequested() at the end of the paint. So a stale request never makes a target release for nothing.
+	    The claims of the paint that ends are checked first: a claim made in an earlier paint of the same view,
+	    whose asker did not draw in this paint, ends; so does a claim of ClaimExpiryFrames frames or more.
 	**/
-	void beginFrame();
+	void beginFrame(std::uintptr_t view = 0);
 
 	std::uint64_t frame() const
 	{
 		return m_frame;
+	}
+
+	//! The view of the current frame (the argument of the last beginFrame)
+	std::uintptr_t view() const
+	{
+		return m_view;
 	}
 
 	//! Whether the selected holders rank above every other holder
@@ -180,6 +198,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	mutable std::mutex                  m_mutex; //!< guards m_holders and the seen ranks
 	std::vector<ccGLMemoryReservation*> m_holders;
 	std::uint64_t                       m_frame          = 1;
+	std::uintptr_t                      m_view           = 0;
 	bool                                m_focusSelection = false;
 	bool                                m_rankSeen       = false;
 	std::int64_t                        m_smallestRank   = 0;

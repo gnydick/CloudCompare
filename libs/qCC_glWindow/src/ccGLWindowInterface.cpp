@@ -5279,6 +5279,9 @@ void ccGLWindowInterface::doPaintGL()
 #endif
 	}
 
+	// the end of the paint (#112), after both eyes
+	endResidencyFrame();
+
 	swapGLBuffers();
 
 	if (CONTEXT.drawStats)
@@ -5368,6 +5371,39 @@ void ccGLWindowInterface::doPaintGL()
 #endif
 }
 
+void ccGLWindowInterface::beginResidencyFrame(QOpenGLFunctions_2_1* glFunc)
+{
+	if (m_residencyFrameOpen)
+	{
+		// the second eye of a stereo paint: the same frame (no rebuild in the frame of an eviction)
+		return;
+	}
+	m_residencyFrameOpen = true;
+
+	// a new frame of the residency for this view (the eviction requests still open are dropped), the focus setting,
+	// then the limit from the setting ("automatic" needs this context).
+	// A change of the setting applies at this frame; a lower limit names its eviction targets here
+	const ccGui::ParamStruct& params    = ccGui::Parameters();
+	ccGLMemoryResidency&      residency = ccGLProcessMemoryResidency();
+	residency.beginFrame(reinterpret_cast<std::uintptr_t>(this));
+	residency.setFocusSelection(params.gpuFocusSelection);
+	ccGui::ApplyCloudGPUBudget(params.cloudGPUBudgetBytes, glFunc);
+}
+
+void ccGLWindowInterface::endResidencyFrame()
+{
+	if (!m_residencyFrameOpen)
+	{
+		return;
+	}
+	m_residencyFrameOpen = false;
+
+	// each eviction target that no draw served gives back its buffers now (a hidden one, or one drawn before its asker).
+	// The context of this window is current; an owner whose buffers need another context keeps its request for its
+	// next draw (no context switch here)
+	ccGLProcessMemoryResidency().releaseRequested();
+}
+
 void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
 	ccQOpenGLFunctions* glFunc = functions();
@@ -5377,16 +5413,8 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		return;
 	}
 
-	// the GPU memory budget of every object (#112), once per paint: a new frame of the residency (the eviction requests
-	// still open are dropped), the focus setting, then the limit from the setting ("automatic" needs this context).
-	// A change of the setting applies at this frame; a lower limit names its eviction targets here
-	{
-		const ccGui::ParamStruct& params    = ccGui::Parameters();
-		ccGLMemoryResidency&      residency = ccGLProcessMemoryResidency();
-		residency.beginFrame();
-		residency.setFocusSelection(params.gpuFocusSelection);
-		ccGui::ApplyCloudGPUBudget(params.cloudGPUBudgetBytes, glFunc);
-	}
+	// the GPU memory budget of every object (#112): one frame per paint, not per stereo eye
+	beginResidencyFrame(glFunc);
 
 	glFunc->glPointSize(m_viewportParams.defaultPointSize);
 	glFunc->glLineWidth(m_viewportParams.defaultLineWidth);
@@ -5588,11 +5616,6 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 	{
 		Q_EMIT m_signalEmitter->drawing3D();
 	}
-
-	// the end of the paint (#112): each eviction target that no draw served gives back its buffers now (a hidden one,
-	// or one drawn before its asker). The context of this window is current; an owner whose buffers need another context
-	// keeps its request for its next draw (no context switch here)
-	ccGLProcessMemoryResidency().releaseRequested();
 
 	// reset context
 	CONTEXT.colorRampShader       = nullptr;
@@ -6480,6 +6503,9 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 		renderingParams.pass = RIGHT_RENDERING_PASS;
 		fullRenderingPass(CONTEXT, renderingParams);
 	}
+
+	// the end of this render (#112), after both eyes
+	endResidencyFrame();
 
 	// disable the FBO
 	logGLError("ccGLWindow::renderToFile/FBO stop");
