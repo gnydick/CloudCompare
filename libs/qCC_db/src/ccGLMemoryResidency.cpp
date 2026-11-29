@@ -292,6 +292,9 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 
 ccGLMemoryResidency& ccGLProcessMemoryResidency()
 {
-	static ccGLMemoryResidency residency;
-	return residency;
+	// never destroyed (#112): file-scope statics of qCC_db own meshes (a label marker, a clip box, a plane normal).
+	// They are built before the first call here, so a function-static residency would die before them, and their
+	// reservations would deregister from a destroyed list at exit. The leak is one object, freed by the process exit
+	static ccGLMemoryResidency* const residency = new ccGLMemoryResidency;
+	return *residency;
 }

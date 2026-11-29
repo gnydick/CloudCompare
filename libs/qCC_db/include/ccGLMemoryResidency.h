@@ -171,4 +171,5 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 };
 
 //! The one residency of the process: its budget covers every GPU buffer that the caches hold
+/** It is never destroyed, so a reservation destroyed at the exit of the program (a static mesh) finds it alive. **/
 QCC_DB_LIB_API ccGLMemoryResidency& ccGLProcessMemoryResidency();

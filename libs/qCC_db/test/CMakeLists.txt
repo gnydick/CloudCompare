@@ -520,3 +520,20 @@ target_link_libraries( TestGLObjectPriority
 )
 
 add_test( NAME TestGLObjectPriority COMMAND TestGLObjectPriority )
+
+# The process residency outlives the static meshes of qCC_db, destroyed at exit (#112)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+add_executable( TestGLResidencyExit
+    TestGLResidencyExit.cpp
+)
+
+set_target_properties( TestGLResidencyExit PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyExit
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyExit COMMAND TestGLResidencyExit )
