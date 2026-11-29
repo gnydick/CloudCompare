@@ -10,7 +10,10 @@
 - Many small meshes (#59): "Measure first": make each mesh cheaper, measure 30,000 small meshes, batch only if a frame takes more than 10 ms.
 - Budget: "Yes, give way": a hidden object gives its VRAM to a visible object of a worse rank.
 - "Triangles drawn while moving" default: "Measured count": the count the owner's GPU draws in 10 ms (100M until measured).
-- Lit picture rule for #7 and #9: open; owner asked "why would colors differ".
+- Lit picture rule for #7 and #9: owner asked "why would colors differ"; measured cause: the upstream light shader (`ccGLSLHelper.cpp:259-303`) differs from the built-in light (sun as a near point, colour times the whole light sum, both sides added); report `.superpowers/sdd/mesh-acceleration/lit-diagnosis.md`. Owner chose "Keep shader look": the #11 "Split check" applies (coverage equals `glBegin`; colours equal the shader).
+- #63 normals as lines: "Draw from GPU": draw the normal lines from GPU buffers, not only verify.
+- #29 unused buffer kinds (for example the wireframe index buffer after leaving wireframe): "Only when needed": they stay until the budget needs the room; the timed release is withdrawn.
+- Textures: "textures need to stay in vram always"; then "Count, never evict": texture bytes count in the budget total and are never eviction targets.
 
 ## Techniques (confirmed)
 1. GPU cache: done (#3).
