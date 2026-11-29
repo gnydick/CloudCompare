@@ -6,7 +6,13 @@
 - "shouldn't we keep the decimate setting just in case?" → controller: yes; the `glBegin` fallback stays for hidden SF values, no shader, and GPU errors. #7 and #9 no longer remove `decimateMeshBox` / `decimateMeshOnMove`.
 - "fewer triangles drawn while moving would be optional on the fast path, right?" → yes; "default high, like clouds".
 
-## Techniques (controller's list, waiting for the owner's confirmation)
+- List confirmed: "that list is complete, go".
+- Many small meshes (#59): "Measure first": make each mesh cheaper, measure 30,000 small meshes, batch only if a frame takes more than 10 ms.
+- Budget: "Yes, give way": a hidden object gives its VRAM to a visible object of a worse rank.
+- "Triangles drawn while moving" default: "Measured count": the count the owner's GPU draws in 10 ms (100M until measured).
+- Lit picture rule for #7 and #9: open; owner asked "why would colors differ".
+
+## Techniques (confirmed)
 1. GPU cache: done (#3).
 2. GPU memory budget and priority: done (#112).
 3. Every mesh on the cached path: #7 (hidden vertices), #9 (several materials or textures), hidden SF values (no ticket yet).
