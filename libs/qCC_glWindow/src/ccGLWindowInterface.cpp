@@ -962,6 +962,9 @@ void ccGLWindowInterface::refresh(bool only2D /*=false*/)
 
 void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/)
 {
+	// a change from outside the residency (a priority change, a selection, a camera move): a new count of settle paints
+	m_settlePaints = 0;
+
 	if (m_currentLODState.inProgress && resetLOD)
 	{
 		// reset current LOD cycle
@@ -970,6 +973,11 @@ void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/
 		stopLODCycle();
 	}
 
+	requestPaint(only2D);
+}
+
+void ccGLWindowInterface::requestPaint(bool only2D)
+{
 	if (!only2D)
 	{
 		// force the 3D layer to be redrawn
@@ -5401,7 +5409,17 @@ void ccGLWindowInterface::endResidencyFrame()
 	// each eviction target that no draw served gives back its buffers now (a hidden one, or one drawn before its asker).
 	// The context of this window is current; an owner whose buffers need another context keeps its request for its
 	// next draw (no context switch here)
-	ccGLProcessMemoryResidency().releaseRequested();
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	residency.releaseRequested();
+
+	// a priority change reaches its final residency with no input: the asker builds at the next paint of this view
+	if (residency.settlingIn(reinterpret_cast<std::uintptr_t>(this)) && m_settlePaints < MaxSettlePaints)
+	{
+		++m_settlePaints;
+		// after this paint (a request inside the paint would be lost when the paint ends); not redraw(): it resets the count
+		QTimer::singleShot(0, asQObject(), [this]()
+		                   { requestPaint(false); });
+	}
 }
 
 void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)

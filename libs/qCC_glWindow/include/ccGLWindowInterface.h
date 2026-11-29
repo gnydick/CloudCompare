@@ -1043,8 +1043,18 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	void beginResidencyFrame(QOpenGLFunctions_2_1* glFunc);
 
 	//! Ends the frame that beginResidencyFrame started, after the last 3D pass of the paint (no effect when none started)
-	/** Each eviction target that no draw served gives back its buffers now (ccGLMemoryResidency::releaseRequested). **/
+	/** Each eviction target that no draw served gives back its buffers now (ccGLMemoryResidency::releaseRequested).
+	    Then, while the residency has work left for this view (ccGLMemoryResidency::settlingIn: an eviction takes one
+	    paint, the build of the asker the next one), the view asks for one more 3D paint, with no input. At most
+	    MaxSettlePaints of them in a row; a redraw() starts a new count.
+	**/
 	void endResidencyFrame();
+
+	//! The most paints in a row that endResidencyFrame asks for (a bound for a residency that does not settle)
+	static constexpr int MaxSettlePaints = 8;
+
+	//! The end of redraw(): the 3D layer is out of date (unless only2D), and a paint is requested (no LOD reset, no new count)
+	void requestPaint(bool only2D);
 
 	//! Draws the foreground layer
 	/** 2D foreground objects / text
@@ -1587,6 +1597,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Whether this paint started a frame of the GPU memory residency (beginResidencyFrame) that is not ended yet
 	bool m_residencyFrameOpen = false;
+
+	//! The paints that endResidencyFrame asked for since the last redraw()
+	int m_settlePaints = 0;
 
 	//! Former parent object (for exclusive full-screen display)
 	QWidget* m_formerParent;

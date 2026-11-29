@@ -39,12 +39,15 @@
 
 // Qt
 #include <QApplication>
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 namespace
 {
@@ -115,6 +118,12 @@ namespace
 			win->deprecate3DLayer();
 			win->grabFramebuffer();
 			return m_spy->count() - count;
+		}
+
+		//! The draw3D calls so far (one per mono paint)
+		qsizetype paints() const
+		{
+			return m_spy->count();
 		}
 
 	  private:
@@ -222,6 +231,87 @@ class TestWindowGPUResidency : public QObject
 			}
 			QVERIFY(b.paintNow() > 0);
 		}
+	}
+
+	//! A priority change reaches its final residency with no input (#112 owner check: "slow to change"): the change
+	//! asks for one paint (redraw, as the panel and the menu do); the eviction takes that paint and the build the next,
+	//! which the view asks for itself; then it stops. Prints the time from the change to the final residency.
+	void priorityChangeSettlesWithoutInput()
+	{
+		std::unique_ptr<ccPointCloud> first  = GridCloud("first", 100, 2); // 20,000 points
+		std::unique_ptr<ccPointCloud> second = GridCloud("second", 100, 2);
+		QVERIFY(first && second);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccGLSetRankOrder({first.get(), second.get()}, residency); // first above second
+
+		View view(0);
+		view.add(first.get());
+		QVERIFY2(view.show(), "No 3D paint of the view");
+		{
+			// the scene is centred on the pivot and zoomed out to hold every object
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(view.paintNow() > 0);
+		const std::uint64_t cloudBytes = residency.bytesOf(first->getUniqueID());
+		QVERIFY2(cloudBytes > 0, "positive control: the cloud is not on the cached path");
+		const std::uint64_t others = residency.budget().inUse() - cloudBytes;
+
+		// room for one cloud and a half: only one of the two is resident
+		ccGui::ParamStruct params  = ccGui::Parameters();
+		params.cloudGPUBudgetBytes = others + cloudBytes + cloudBytes / 2;
+		ccGui::Set(params);
+		view.add(second.get());
+		{
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(100); // any paint that the view asks for
+		QVERIFY2(residency.bytesOf(first->getUniqueID()) == cloudBytes && residency.bytesOf(second->getUniqueID()) == 0,
+		         "positive control: the first cloud is resident, the second is not");
+
+		constexpr int        Changes = 5;
+		std::vector<qint64>  times;
+		for (int change = 0; change < Changes; ++change)
+		{
+			// raise the cloud that is not resident
+			ccPointCloud* raised  = (change % 2 == 0) ? second.get() : first.get();
+			ccPointCloud* lowered = (change % 2 == 0) ? first.get() : second.get();
+			ccGLSetRankOrder({raised, lowered}, residency);
+
+			const qsizetype before = view.paints();
+			QElapsedTimer   timer;
+			timer.start();
+			view.win->redraw(); // the one paint that the change asks for (MainWindow::redrawAll)
+			const bool reached = QTest::qWaitFor([&]()
+			                                     { return residency.bytesOf(raised->getUniqueID()) == cloudBytes
+				                                          && residency.bytesOf(lowered->getUniqueID()) == 0; },
+			                                     WaitMs);
+			const qint64 ms = timer.elapsed();
+			const QString state = QString("change %1: raised '%2' holds %3, lowered '%4' holds %5 after %6 ms and %7 paints")
+			                          .arg(change + 1)
+			                          .arg(raised->getName())
+			                          .arg(residency.bytesOf(raised->getUniqueID()))
+			                          .arg(lowered->getName())
+			                          .arg(residency.bytesOf(lowered->getUniqueID()))
+			                          .arg(ms)
+			                          .arg(view.paints() - before);
+			qInfo("%s", qPrintable(state));
+			QVERIFY2(reached, qPrintable("no final residency without input: " + state));
+			times.push_back(ms);
+
+			// then the view stops: the eviction paint and the build paint only
+			QTest::qWait(200);
+			QVERIFY2(view.paints() - before == 2, qPrintable(QString("paints after the change: %1 (%2)").arg(view.paints() - before).arg(state)));
+			QVERIFY(!residency.settlingIn(reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win))));
+		}
+		std::sort(times.begin(), times.end());
+		qInfo("priority change to final residency: median %lld ms of %d changes (min %lld, max %lld)",
+		      static_cast<long long>(times[times.size() / 2]),
+		      Changes,
+		      static_cast<long long>(times.front()),
+		      static_cast<long long>(times.back()));
 	}
 
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency
