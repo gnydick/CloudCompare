@@ -14,7 +14,8 @@
 // ##########################################################################
 
 // Level 0 of a cached cloud in a 3D view while the camera moves (#65): the moving frames are stride draws,
-// and the first frame after the camera stops is an LOD pass (lodPasses >= 1, owner ruling 12 of 2026-11-28).
+// and the first frame after the camera stops draws every point from the cache when the budget gives it room
+// (no LOD pass: lodPasses == 0; #112, owner 2026-11-29).
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 
 // qCC_glWindow
@@ -159,7 +160,7 @@ class TestWindowCloudLOD : public QObject
 		ccGLDrawStats::SetEnabled(false);
 	}
 
-	//! A mouse drag release, and the stop of the 3D mouse, end the stride frames: the next frame is an LOD pass
+	//! A mouse drag release, and the stop of the 3D mouse, end the stride frames: the next frame draws every point
 	void strideFrameEndsOnStop()
 	{
 		QVERIFY(m_win);
@@ -197,8 +198,8 @@ class TestWindowCloudLOD : public QObject
 		{
 			const TestWindow::Frame& next = m_win->frames[before];
 			QVERIFY(!next.mouseMoved);
-			QVERIFY2(next.stats.lodPasses >= 1, "the first frame after the release is not an LOD pass");
-			QCOMPARE(next.stats.lodLevel, std::uint32_t(0));
+			QCOMPARE(next.stats.lodPasses, std::uint64_t(0));
+			QVERIFY2(next.stats.pointsSent == m_cloud->size(), "the first frame after the release does not draw every point");
 		}
 		{
 			const QString why = CheckViewHoldsObjects(*m_win);
@@ -233,8 +234,8 @@ class TestWindowCloudLOD : public QObject
 		{
 			const TestWindow::Frame& next = m_win->frames[before];
 			QVERIFY(!next.mouseMoved);
-			QVERIFY2(next.stats.lodPasses >= 1, "the first frame after the 3D mouse stop is not an LOD pass");
-			QCOMPARE(next.stats.lodLevel, std::uint32_t(0));
+			QCOMPARE(next.stats.lodPasses, std::uint64_t(0));
+			QVERIFY2(next.stats.pointsSent == m_cloud->size(), "the first frame after the 3D mouse stop does not draw every point");
 		}
 	}
 };

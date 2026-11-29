@@ -240,8 +240,7 @@ class TestWindowGPUResidency : public QObject
 	//! Objects 'a' and 'b' fit one at a time. The change asks for one paint (redraw, as the panel and the menu do);
 	//! the eviction takes that paint and the build of the asker the next one, which the view asks for itself; then the
 	//! view stops. 'exactlyTwoPaints': the change takes exactly those two paints. Prints the time of each change.
-	//! 'stuckWhy' (not empty): the final residency is not reached today, for that reason (an expected failure)
-	void settleCase(const QString& label, ccHObject& a, ccHObject& b, const std::vector<ccPointCloud*>& lodClouds, bool exactlyTwoPaints, const char* stuckWhy = nullptr)
+	void settleCase(const QString& label, ccHObject& a, ccHObject& b, const std::vector<ccPointCloud*>& lodClouds, bool exactlyTwoPaints)
 	{
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 		ccGLSetRankOrder({&a, &b}, residency); // a above b
@@ -312,10 +311,6 @@ class TestWindowGPUResidency : public QObject
 			                          .arg(ms)
 			                          .arg(view.paints() - before);
 			qInfo("%s", qPrintable(state));
-			if (stuckWhy)
-			{
-				QEXPECT_FAIL("", stuckWhy, Abort);
-			}
 			QVERIFY2(reached, qPrintable("no final residency without input: " + state));
 			times.push_back(ms);
 			if (exactlyTwoPaints)
@@ -354,7 +349,7 @@ class TestWindowGPUResidency : public QObject
 		settleCase("a mesh of 20,000 triangles and a cloud of 20,000 points", *grid.mesh, *cloud, {}, true);
 	}
 
-	//! Two clouds above the LOD minimum: the still frames of the view are LOD passes
+	//! Two clouds above the LOD minimum: a still frame builds the cache of the raised cloud (#112, owner 2026-11-29)
 	void priorityChangeSettlesWithLODClouds()
 	{
 		ccGui::ParamStruct params = ccGui::Parameters();
@@ -363,15 +358,7 @@ class TestWindowGPUResidency : public QObject
 		std::unique_ptr<ccPointCloud> first  = GridCloud("lod first", 250, 8); // 500,000 points
 		std::unique_ptr<ccPointCloud> second = GridCloud("lod second", 250, 8);
 		QVERIFY(first && second);
-		// Known (Task 8 fix round 1): with the camera still, every frame of a cloud above the LOD minimum is an LOD pass
-		// (ccPointCloud::drawMeOnly, the still level 0): the cached path is not a candidate, so the raised cloud never asks
-		// and no claim opens. Reaching VRAM while still needs a build in a still LOD frame: a design question (#65 path)
-		settleCase("two LOD clouds of 500,000 points",
-		           *first,
-		           *second,
-		           {first.get(), second.get()},
-		           false,
-		           "a still LOD frame never asks for the cache (open design question)");
+		settleCase("two LOD clouds of 500,000 points", *first, *second, {first.get(), second.get()}, false);
 	}
 
 	//! The measure of fix round 1: a large mesh and a large cloud (default settings: no LOD below 50M points)

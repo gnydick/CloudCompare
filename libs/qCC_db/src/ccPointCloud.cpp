@@ -3836,14 +3836,16 @@ static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsig
 	return std::max(1u, std::min<unsigned>(step, static_cast<unsigned>(MaxStride) / (3 * sizeof(PointCoordinateType))));
 }
 
-//! A level-0 frame of an LOD cycle while the camera moves (#65): its LOD pass waits for the path choice
-/** The path choice draws the frame as a stride draw of the cache, or, when the cloud does not draw from the cache,
-    as today's LOD pass (the visibility in 'frustum', then the index map).
+//! A level-0 frame of an LOD cycle (#65, #112): its LOD pass waits for the path choice
+/** When the cloud draws from the cache, the path choice draws the frame from it: a stride draw while the camera moves,
+    the whole cloud when it is still (then the cycle ends for the cloud). Else the frame is today's LOD pass
+    (the visibility in 'frustum', then the index map).
 **/
-struct MovingLevel0
+struct DeferredLevel0
 {
-	unsigned char maxLevel; //!< max level of the LOD structure
-	Frustum       frustum;  //!< camera frustum of the frame
+	unsigned char maxLevel;     //!< max level of the LOD structure
+	Frustum       frustum;      //!< camera frustum of the frame
+	bool          cameraMoving; //!< the camera moves in this frame (context.cameraMoving)
 };
 
 //! Index map of the decimated pass of a cloud that is not resident on the GPU (#71): every d-th point of 'count'
@@ -4000,7 +4002,12 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
 		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 	};
-	std::optional<MovingLevel0> movingLevel0;
+	std::optional<DeferredLevel0> deferredLevel0;
+	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
+	{
+		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn the whole cloud yet
+		m_lodLevel0DrawnWhole = false;
+	}
 	if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
@@ -4044,18 +4051,14 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					{
 						if (context.currentLODLevel == 0)
 						{
-							// camera frustum
-							const Frustum frustum = currentFrustum();
-
-							if (context.cameraMoving)
-							{
-								// the path choice decides: a stride draw of the cache, or this LOD pass
-								movingLevel0 = MovingLevel0{maxLevel, frustum};
-							}
-							else
-							{
-								lodPass(maxLevel, &frustum);
-							}
+							// the path choice decides: a draw of the cache (a stride draw while the camera moves,
+							// the whole cloud when it is still), or today's LOD pass
+							deferredLevel0 = DeferredLevel0{maxLevel, currentFrustum(), context.cameraMoving};
+						}
+						else if (m_lodLevel0DrawnWhole)
+						{
+							// level 0 of this cycle drew every point from the cache: nothing more to draw
+							return;
 						}
 						else
 						{
@@ -4065,7 +4068,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				}
 			}
 
-			if (!toDisplay.indexMap && !movingLevel0)
+			if (!toDisplay.indexMap && !deferredLevel0)
 			{
 				// if we don't have a LoD map, we can only display points at level 0!
 				if (context.currentLODLevel != 0)
@@ -4269,7 +4272,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// or it asked for an eviction: not resident for this frame, even when the release of its buffers
 		// already made the room that clears the mark for the next frame
 		bool budgetRefused = false;
-		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
+		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (an LOD pass):
 		// the draw first (the rank of the cloud), then an eviction request is served here
 		// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
 		// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
@@ -4292,9 +4295,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			cachedDraw                         = (prepared == ccCloudCachePrepare::Ready);
 			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused || prepared == ccCloudCachePrepare::Evicting);
 		}
-		if (movingLevel0)
+		if (deferredLevel0)
 		{
-			if (cachedDraw)
+			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
 				// the cycle stays at level 0 until the camera stops
@@ -4302,10 +4305,19 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				context.moreLODPointsAvailable   = true;
 				context.higherLODLevelsAvailable = false;
 			}
+			else if (cachedDraw)
+			{
+				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work;
+				// the cycle ends for the cloud (its later levels draw nothing)
+				toDisplay.decimStep              = 1;
+				context.moreLODPointsAvailable   = false;
+				context.higherLODLevelsAvailable = false;
+				m_lodLevel0DrawnWhole            = true;
+			}
 			else
 			{
 				// not on the cached path: today's LOD pass
-				lodPass(movingLevel0->maxLevel, &movingLevel0->frustum);
+				lodPass(deferredLevel0->maxLevel, &deferredLevel0->frustum);
 			}
 		}
 		if (!cachedDraw && m_glCache && !toDisplay.indexMap)

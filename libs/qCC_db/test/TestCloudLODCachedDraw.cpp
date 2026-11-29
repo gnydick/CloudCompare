@@ -14,14 +14,17 @@
 // #                                                                        #
 // ##########################################################################
 
-// Level 0 of the LOD cycle of a cached cloud (#65): a stride-decimated draw of the GPU cache while the camera moves,
-// today's LOD pass (an index map, the old path) when it is still.
+// Level 0 of the LOD cycle of a cached cloud (#65): a stride-decimated draw of the GPU cache while the camera moves;
+// with the camera still, every point of the cache when the budget gives it room (#112, owner 2026-11-29), else
+// today's LOD pass (an index map, the old path).
 // An LOD pass is a draw with lodPasses >= 1 (owner ruling 12, 2026-11-28: bytesIndexLists stays for the cached LOD pass, #100).
 // Each image test asserts the view rule on each render (RenderWithViewRule).
 
 // qCC_db
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryBudget.h>
+#include <ccGLMemoryResidency.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
@@ -129,6 +132,28 @@ namespace
 		return image;
 	}
 
+	//! One frame at an LOD level above 0, with the camera still (the view rule asserted: null image when it fails)
+	QImage HigherLevelFrame(GLTestHarness& h, ccPointCloud& cloud, unsigned char level, ccGLDrawStats& stats)
+	{
+		CC_DRAW_CONTEXT& ctx         = h.context();
+		ctx.cameraMoving             = false;
+		ctx.currentLODLevel          = level;
+		ctx.moreLODPointsAvailable   = false;
+		ctx.higherLODLevelsAvailable = false;
+		stats                        = ccGLDrawStats{};
+		ctx.drawStats                = &stats;
+		const QImage image           = RenderWithViewRule(h, cloud);
+		ctx.drawStats                = nullptr;
+		ctx.currentLODLevel          = 0;
+		return image;
+	}
+
+	//! The process budget
+	ccGLMemoryBudget& Budget()
+	{
+		return ccGLProcessMemoryResidency().budget();
+	}
+
 	//! The stride clamp of the decimated draws: the largest step whose position stride is within GL_MAX_VERTEX_ATTRIB_STRIDE
 	unsigned StrideClamp(GLTestHarness& h)
 	{
@@ -149,7 +174,10 @@ class TestCloudLODCachedDraw : public QObject
 	void cleanup();
 
 	void movingLevel0IsStrideDraw();
-	void stillLevel0IsIndexPass();
+	void stillLevel0DrawsWholeCache();
+	void stillLevel0RefusedIsIndexPass();
+	void stillWholeCacheEndsCycle();
+	void stillLevel0AfterMovingKeepsCache();
 	void smallThresholdIsClamped();
 	void notCachedCloudKeepsOldLevel0();
 	void visibilityTableKeepsOldLevel0();
@@ -162,6 +190,7 @@ void TestCloudLODCachedDraw::cleanup()
 	ccPointCloud::SetGLCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
+	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 }
 
 void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
@@ -214,14 +243,14 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QCOMPARE(oldStats.pointsSent, moving.pointsSent);
 	QCOMPARE(DifferingPixels(image, oldDecimated), 0);
 
-	// positive control: the still frame of the same view is an LOD pass, so the checks above can fail
+	// positive control: the still frame of the same view with the cache switch off is an LOD pass, so the checks above can fail
 	ccGLDrawStats still;
-	QVERIFY(!Level0Frame(h, cloud, false, true, still).isNull());
+	QVERIFY(!Level0Frame(h, cloud, false, false, still).isNull());
 	QVERIFY(still.lodPasses >= 1);
 	QVERIFY(still.lodVisibilityNs > 0);
 }
 
-void TestCloudLODCachedDraw::stillLevel0IsIndexPass()
+void TestCloudLODCachedDraw::stillLevel0DrawsWholeCache()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -233,12 +262,164 @@ void TestCloudLODCachedDraw::stillLevel0IsIndexPass()
 	}
 	ccPointCloud& cloud = *lod.cloud;
 
-	// the old-path level 0: the cache switch off
-	ccGLDrawStats oldStats;
-	const QImage  old = Level0Frame(h, cloud, false, false, oldStats);
-	QVERIFY2(!old.isNull(), "view rule or GL failed");
-	QVERIFY(GLTestHarness::DrawnFraction(old) > 0.0);
-	QVERIFY(oldStats.lodPasses >= 1);
+	// the reference: a full draw of the old path (LOD off, the cache switch off)
+	ccPointCloud::SetGLCacheEnabled(false);
+	h.context().drawingFlags &= ~CC_LOD_ACTIVATED;
+	ccGLDrawStats fullStats;
+	h.context().drawStats = &fullStats;
+	const QImage full     = RenderWithViewRule(h, cloud);
+	h.context().drawStats = nullptr;
+	h.context().drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY2(!full.isNull(), "view rule or GL failed");
+	QCOMPARE(fullStats.pointsSent, std::uint64_t(Count));
+	cloud.releaseVBOs();
+	QCOMPARE(cloud.vboSize(), std::size_t(0));
+
+	// the camera is still and the budget has room: the cache is built in this frame and every point is drawn from it
+	ccGLDrawStats still;
+	const QImage  image = Level0Frame(h, cloud, false, true, still);
+	QVERIFY2(!image.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(still.buildsPosition, 1u);
+	QCOMPARE(still.pointsSent, std::uint64_t(Count));
+	QCOMPARE(still.blocksDrawn, BlockCount(Count));
+	// no octree work and no LOD pass
+	QCOMPARE(still.lodPasses, std::uint64_t(0));
+	QCOMPARE(still.lodVisibilityNs, std::int64_t(0));
+	QCOMPARE(still.lodIndexMapNs, std::int64_t(0));
+	QCOMPARE(still.bytesIndexLists, std::uint64_t(0));
+	QCOMPARE(still.bytesStreamUploads, std::uint64_t(0));
+	// the cycle ends: no more LOD pass for this cloud
+	QVERIFY(!h.context().moreLODPointsAvailable);
+	QVERIFY(!h.context().higherLODLevelsAvailable);
+	// the cache holds the bytes; the cache and the VBOs never both hold buffers
+	QVERIFY(cloud.glCache().byteCount() > 0);
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.getUniqueID()), static_cast<std::uint64_t>(cloud.glCache().byteCount()));
+	QCOMPARE(cloud.vboSize(), std::size_t(0));
+	// the same picture as the full draw of the old path
+	QCOMPARE(DifferingPixels(image, full), 0);
+
+	// the next still frame draws from the kept cache: no build
+	ccGLDrawStats next;
+	QVERIFY(!Level0Frame(h, cloud, false, true, next).isNull());
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(next.buildsPosition, 0u);
+	QCOMPARE(next.bytesBufferBuilds, std::uint64_t(0));
+	QCOMPARE(next.pointsSent, std::uint64_t(Count));
+}
+
+void TestCloudLODCachedDraw::stillLevel0RefusedIsIndexPass()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	LODCloud lod;
+	{
+		const QString why = lod.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& cloud = *lod.cloud;
+
+	// the budget is too small for the cache: the still frame is today's LOD pass (an index map), with no GPU bytes
+	Budget().setLimit(1);
+	ccGLDrawStats refused;
+	const QImage  image = Level0Frame(h, cloud, false, true, refused);
+	QVERIFY2(!image.isNull(), "view rule or GL failed");
+	QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
+	QVERIFY(refused.lodPasses >= 1);
+	QCOMPARE(refused.lodLevel, std::uint32_t(0));
+	QVERIFY(refused.lodVisibilityNs > 0);
+	QCOMPARE(refused.bytesBufferBuilds, std::uint64_t(0));
+	QCOMPARE(cloud.glCache().byteCount(), std::size_t(0));
+	QCOMPARE(cloud.vboSize(), std::size_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.getUniqueID()), std::uint64_t(0));
+
+	// the same picture as today's still LOD pass (the cache switch off)
+	ccGLDrawStats old;
+	const QImage  oldImage = Level0Frame(h, cloud, false, false, old);
+	QVERIFY(!oldImage.isNull());
+	QCOMPARE(refused.pointsSent, old.pointsSent);
+	QCOMPARE(DifferingPixels(image, oldImage), 0);
+
+	// positive control: with room in the budget, the same frame draws from the cache
+	// (the refused mark may hold the cloud back for a frame: a few frames at most)
+	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
+	ccGLDrawStats fits;
+	bool          cached = false;
+	for (int frame = 0; frame < 3 && !cached; ++frame)
+	{
+		QVERIFY(!Level0Frame(h, cloud, false, true, fits).isNull());
+		cached = (cloud.lastDrawPath() == DrawPath::Cached);
+	}
+	QVERIFY(cached);
+	QCOMPARE(fits.lodPasses, std::uint64_t(0));
+	QVERIFY(cloud.glCache().byteCount() > 0);
+}
+
+void TestCloudLODCachedDraw::stillWholeCacheEndsCycle()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// above one LOD pass (1,048,576 points): level 0 of an LOD pass does not show every point, so level 1 has points
+	constexpr unsigned BigCount = 1200000;
+	LODCloud           lod;
+	{
+		const QString why = lod.create(h, BigCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& cloud = *lod.cloud;
+
+	// positive control: with the cache switch off, the still level 0 is an LOD pass and level 1 draws more points
+	ccGLDrawStats oldLevel0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, oldLevel0).isNull());
+	QVERIFY(oldLevel0.lodPasses >= 1);
+	QVERIFY(h.context().moreLODPointsAvailable || h.context().higherLODLevelsAvailable);
+	ccGLDrawStats oldLevel1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, oldLevel1).isNull());
+	QVERIFY(oldLevel1.lodPasses >= 1);
+	QVERIFY(oldLevel1.pointsSent > 0);
+
+	// the cache switch on: level 0 draws every point from the cache and ends the cycle
+	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLDrawStats level0;
+	QVERIFY(!Level0Frame(h, cloud, false, true, level0).isNull());
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(level0.pointsSent, std::uint64_t(BigCount));
+	QCOMPARE(level0.lodPasses, std::uint64_t(0));
+	QVERIFY(!h.context().moreLODPointsAvailable);
+	QVERIFY(!h.context().higherLODLevelsAvailable);
+	const std::size_t bytes = cloud.glCache().byteCount();
+	QVERIFY(bytes > 0);
+
+	// a later level of the same cycle (another cloud of the view goes on) draws nothing more, and keeps the cache
+	ccGLDrawStats level1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, level1).isNull());
+	QCOMPARE(level1.pointsSent, std::uint64_t(0));
+	QCOMPARE(level1.lodPasses, std::uint64_t(0));
+	QCOMPARE(level1.lodIndexMapNs, std::int64_t(0));
+	QCOMPARE(cloud.glCache().byteCount(), bytes);
+	QCOMPARE(cloud.vboSize(), std::size_t(0));
+
+	// the next cycle starts again at level 0: every point from the kept cache
+	ccGLDrawStats nextLevel0;
+	QVERIFY(!Level0Frame(h, cloud, false, true, nextLevel0).isNull());
+	QCOMPARE(nextLevel0.pointsSent, std::uint64_t(BigCount));
+	QCOMPARE(nextLevel0.bytesBufferBuilds, std::uint64_t(0));
+}
+
+void TestCloudLODCachedDraw::stillLevel0AfterMovingKeepsCache()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	LODCloud lod;
+	{
+		const QString why = lod.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& cloud = *lod.cloud;
 
 	// a moving frame builds the cache
 	const unsigned builds = cloud.glCache().rebuildCount(Kind::Position);
@@ -248,17 +429,14 @@ void TestCloudLODCachedDraw::stillLevel0IsIndexPass()
 	QCOMPARE(first.buildsPosition, 1u);
 	QCOMPARE(cloud.glCache().rebuildCount(Kind::Position), builds + 1);
 
-	// the camera stops: today's LOD pass, the same image as the cache switch off
+	// the camera stops: every point from the kept cache, no build
 	ccGLDrawStats still;
-	const QImage  stillImage = Level0Frame(h, cloud, false, true, still);
-	QVERIFY(!stillImage.isNull());
-	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
-	QVERIFY(still.lodPasses >= 1);
-	QCOMPARE(still.lodLevel, std::uint32_t(0));
-	QVERIFY(still.lodVisibilityNs > 0);
-	QCOMPARE(DifferingPixels(stillImage, old), 0);
-	// an LOD pass keeps the cache buffers (ruling 10) and builds no VBO: never both
-	QVERIFY(cloud.glCache().byteCount() > 0);
+	QVERIFY(!Level0Frame(h, cloud, false, true, still).isNull());
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(still.pointsSent, std::uint64_t(Count));
+	QCOMPARE(still.lodPasses, std::uint64_t(0));
+	QCOMPARE(still.buildsPosition, 0u);
+	QCOMPARE(still.bytesBufferBuilds, std::uint64_t(0));
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
 
 	// the next moving frame draws from the kept cache: no build
@@ -385,9 +563,11 @@ void TestCloudLODCachedDraw::refusedCacheKeepsOldLevel0()
 	}
 	ccPointCloud& cloud = *lod.cloud;
 
+	// the reference: today's still LOD pass (the cache switch off; with it on, the still frame would build the cache)
 	ccGLDrawStats stillStats;
-	const QImage  still = Level0Frame(h, cloud, false, true, stillStats);
+	const QImage  still = Level0Frame(h, cloud, false, false, stillStats);
 	QVERIFY(!still.isNull());
+	QCOMPARE(cloud.glCache().byteCount(), std::size_t(0));
 	const bool stillMore   = h.context().moreLODPointsAvailable;
 	const bool stillHigher = h.context().higherLODLevelsAvailable;
 
@@ -420,9 +600,11 @@ void TestCloudLODCachedDraw::movingHigherLevelIsIndexPass()
 	}
 	ccPointCloud& cloud = *lod.cloud;
 
-	// level 0 still (flags the visibility), then level 1 with the camera moving: the rule is for level 0 only
+	// level 0 still as an LOD pass (the cache switch off: it flags the visibility), then level 1 with the camera moving
+	// and the cache switch on: the rule is for level 0 only
 	ccGLDrawStats level0;
-	QVERIFY(!Level0Frame(h, cloud, false, true, level0).isNull());
+	QVERIFY(!Level0Frame(h, cloud, false, false, level0).isNull());
+	ccPointCloud::SetGLCacheEnabled(true);
 	QVERIFY(h.context().moreLODPointsAvailable || h.context().higherLODLevelsAvailable);
 	CC_DRAW_CONTEXT& ctx = h.context();
 	ctx.cameraMoving     = true;

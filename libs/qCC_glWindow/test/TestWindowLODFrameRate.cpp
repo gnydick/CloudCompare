@@ -238,10 +238,16 @@ class TestWindowLODFrameRate : public QObject
 
 	void init()
 	{
+		ccPointCloud::SetGLCacheEnabled(true);
 		if (m_win)
 		{
 			m_win->setLODParameters(true);
 		}
+	}
+
+	void cleanup()
+	{
+		ccPointCloud::SetGLCacheEnabled(true);
 	}
 
 	void cleanupTestCase()
@@ -327,17 +333,32 @@ class TestWindowLODFrameRate : public QObject
 		}
 		QCOMPARE(m_win->lastResult()->moving.count(), moving.size());
 
-		// positive control: the still phase draws higher levels, so the level check can fail
-		std::uint32_t maxStillLevel = 0;
-		for (const TestWindow::Frame& frame : FramesOf(m_win->frames, Phase::Still))
+		// the still phase: the camera is still and the budget has room, so its first paint draws every point
+		// of the cache (#112, owner 2026-11-29)
+		const std::vector<TestWindow::Frame> still = FramesOf(m_win->frames, Phase::Still);
+		QVERIFY(!still.empty());
+		QVERIFY(!still.front().mouseMoved);
+		QCOMPARE(still.front().stats.lodPasses, std::uint64_t(0));
+		QCOMPARE(still.front().stats.pointsSent, std::uint64_t(m_cloud->size()));
+
+		// positive control: with the cache switch off, the moving frames are LOD passes, so the checks above can fail
+		ccPointCloud::SetGLCacheEnabled(false);
 		{
-			QVERIFY(!frame.mouseMoved);
-			maxStillLevel = std::max(maxStillLevel, frame.stats.lodLevel);
+			const QString why = runTest();
+			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
-		QVERIFY2(maxStillLevel > 0, "the still phase drew level 0 only");
+		bool movingLODPass = false;
+		for (const TestWindow::Frame& frame : FramesOf(m_win->frames, Phase::Moving))
+		{
+			movingLODPass = movingLODPass || (frame.stats.lodPasses > 0);
+		}
+		QVERIFY2(movingLODPass, "no moving frame is an LOD pass with the cache switch off");
 	}
 
 	//! The still phase ends when the LOD cycle reports the full picture
+	/** The cloud is cached and fits the budget: one paint of every point from the cache (#112, owner 2026-11-29).
+	    With the cache switch off: several LOD passes (the cloud is above one LOD pass).
+	**/
 	void lodTestReachesFullPicture()
 	{
 		QVERIFY(m_win);
@@ -345,13 +366,32 @@ class TestWindowLODFrameRate : public QObject
 			const QString why = runTest();
 			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
+		{
+			const ccLODFrameRateTestResult result = *m_win->lastResult();
+			qInfo("lodTestReachesFullPicture (cached): %s", qPrintable(result.toLogLine()));
+			QCOMPARE(result.outcome, Outcome::FullPicture);
+			QVERIFY(result.reachedStill);
+			QVERIFY2(result.stillPasses == 1, qPrintable(result.toLogLine()));
+			QVERIFY(result.stillNs > 0);
+			QVERIFY(result.toLogLine().contains("; still: full picture in "));
+			const std::vector<TestWindow::Frame> still = FramesOf(m_win->frames, Phase::Still);
+			QVERIFY(!still.empty());
+			QCOMPARE(still.front().stats.lodPasses, std::uint64_t(0));
+			QCOMPARE(still.front().stats.pointsSent, std::uint64_t(m_cloud->size()));
+		}
+
+		// the cache switch off: the LOD cycle of the still phase takes several passes
+		ccPointCloud::SetGLCacheEnabled(false);
+		{
+			const QString why = runTest();
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
 		const ccLODFrameRateTestResult result = *m_win->lastResult();
-		qInfo("lodTestReachesFullPicture: %s", qPrintable(result.toLogLine()));
+		qInfo("lodTestReachesFullPicture (cache off): %s", qPrintable(result.toLogLine()));
 		QCOMPARE(result.outcome, Outcome::FullPicture);
 		QVERIFY(result.reachedStill);
 		QVERIFY2(result.stillPasses >= 2, qPrintable(result.toLogLine()));
 		QVERIFY(result.stillNs > 0);
-		QVERIFY(result.toLogLine().contains("; still: full picture in "));
 
 		// the passes are the LOD paints of the still phase
 		unsigned stillLODPaints = 0;

@@ -614,15 +614,16 @@ void TestCloudBudget::lowerLimitReleasesCloudOnStillLODPass()
 	                                   WaitMs);
 	QVERIFY2(ready, "the LOD structure is not ready");
 
-	// a moving frame builds the cache; the still LOD passes keep it (they never call prepare)
+	// a moving frame builds the cache; a still level 0 draws every point from it (#112, owner 2026-11-29)
 	ccGLDrawStats stats;
 	h.context().cameraMoving = true;
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
 	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Cached);
 	h.context().cameraMoving = false;
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
-	QVERIFY(stats.lodPasses >= 1);
-	QVERIFY(IsResident(*a.cloud)); // positive control: a still LOD pass keeps the buffers
+	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(stats.lodPasses, std::uint64_t(0));
+	QVERIFY(IsResident(*a.cloud)); // positive control: the still frame keeps the buffers
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
 
 	// the limit falls below the cloud, the camera stays still: the next LOD pass releases the cloud
