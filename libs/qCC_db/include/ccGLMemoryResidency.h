@@ -133,6 +133,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! One less than the smallest rank seen by markDrawn or noteRank; 0 when none
 	std::int64_t topRank() const;
 
+	//! Gives the rank to every holder of the owner at once (as a markDrawn would) and notes it
+	/** So a rank written by the owner side (a reorder) is the rank that rankTakenByOther sees. **/
+	void setRankOf(std::uint64_t ownerId, std::int64_t rank);
+
 	//! Whether a holder of another owner, with a smaller ownerId, has the rank 'rank'
 	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way. **/
 	bool rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const;

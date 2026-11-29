@@ -1258,7 +1258,7 @@ void TestMeshCachedDraw::meshEvictedForHigherPriorityCloud()
 	cloud->setDisplay(&display);
 	grid.mesh->setDisplay_recursive(&display);
 	ctx.display = &display;
-	ccGLSetRankOrder({cloud.get(), grid.mesh.get()}); // the cloud above the mesh
+	ccGLSetRankOrder({cloud.get(), grid.mesh.get()}, ccGLProcessMemoryResidency()); // the cloud above the mesh
 
 	const QImage ref = RenderInView(h, *grid.mesh, false);
 	QVERIFY(!ref.isNull());
@@ -1380,7 +1380,7 @@ void TestMeshCachedDraw::meshIsEvictingAsker()
 		CC_GL_SKIP();
 	MeshAndCloud o;
 	QVERIFY(o.create(h));
-	ccGLSetRankOrder({o.grid.mesh.get(), o.cloud.get()}); // the mesh above the cloud
+	ccGLSetRankOrder({o.grid.mesh.get(), o.cloud.get()}, ccGLProcessMemoryResidency()); // the mesh above the cloud
 
 	// frame 1: the cloud is resident
 	const std::uint64_t inUse0 = Budget().inUse();
@@ -1560,11 +1560,11 @@ void TestMeshCachedDraw::placementWinsWhateverDrawOrder()
 	QVERIFY(o.create(h));
 	if (meshAbove)
 	{
-		ccGLSetRankOrder({o.grid.mesh.get(), o.cloud.get()});
+		ccGLSetRankOrder({o.grid.mesh.get(), o.cloud.get()}, ccGLProcessMemoryResidency());
 	}
 	else
 	{
-		ccGLSetRankOrder({o.cloud.get(), o.grid.mesh.get()});
+		ccGLSetRankOrder({o.cloud.get(), o.grid.mesh.get()}, ccGLProcessMemoryResidency());
 	}
 	const std::uint64_t inUse0 = Budget().inUse();
 	Budget().setLimit(inUse0 + o.meshBytes() + MeshAndCloud::CloudBytes() - 1); // each fits alone, not both

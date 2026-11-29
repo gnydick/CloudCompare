@@ -184,7 +184,7 @@ class TestGLObjectPriority : public QObject
 		ccHObject           a("a");
 		ccHObject           b("b");
 		ccHObject           c("c");
-		ccGLSetRankOrder({&a, &b, &c});
+		ccGLSetRankOrder({&a, &b, &c}, residency);
 		QCOMPARE(ccGLRankOf(a, residency), std::int64_t(1));
 		QCOMPARE(ccGLRankOf(b, residency), std::int64_t(2));
 		QCOMPARE(ccGLRankOf(c, residency), std::int64_t(3));
@@ -203,10 +203,71 @@ class TestGLObjectPriority : public QObject
 		ccHObject b("b");
 		ccHObject c("c");
 		a.setMetaData(RankKey, QVariant(40));
-		ccGLSetRankOrder({&c, &a, &b});
+		ccGLMemoryResidency residency;
+		ccGLSetRankOrder({&c, &a, &b}, residency);
 		QCOMPARE(c.getMetaData(RankKey).toLongLong(), 1ll);
 		QCOMPARE(a.getMetaData(RankKey).toLongLong(), 2ll);
 		QCOMPARE(b.getMetaData(RankKey).toLongLong(), 3ll);
+	}
+	void reorderRenewsRankOfHiddenHolder()
+	{
+		// a hidden object with a smaller ID still holds its last drawn rank 1 (#112 review I1)
+		ccGLMemoryResidency   residency;
+		ccHObject             a("a");
+		ccHObject             b("b");
+		ccGLMemoryReservation ra(residency, a.getUniqueID());
+		ccGLMemoryReservation rb(residency, b.getUniqueID());
+		ra.markDrawn(1, false);
+		rb.markDrawn(2, false);
+
+		ccGLSetRankOrder({&b, &a}, residency); // b to the top
+		QCOMPARE(ccGLRankOf(b, residency), std::int64_t(1));
+		QCOMPARE(b.getMetaData(RankKey).toLongLong(), 1ll);
+		QCOMPARE(ccGLRankOf(a, residency), std::int64_t(2));
+		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
+		{
+			QCOMPARE(row.rank, row.ownerId == b.getUniqueID() ? std::int64_t(1) : std::int64_t(2));
+		}
+	}
+
+	void reorderHoldsWhenHigherIdDrawsFirst()
+	{
+		ccGLMemoryResidency   residency;
+		ccHObject             a("a");
+		ccHObject             b("b");
+		ccHObject             c("c");
+		ccGLMemoryReservation ra(residency, a.getUniqueID());
+		ccGLMemoryReservation rb(residency, b.getUniqueID());
+		ccGLMemoryReservation rc(residency, c.getUniqueID());
+		ra.markDrawn(1, false);
+		rb.markDrawn(2, false);
+		rc.markDrawn(3, false);
+
+		ccGLSetRankOrder({&c, &b, &a}, residency);
+		// the largest ID draws first
+		rc.markDrawn(ccGLRankOf(c, residency), false);
+		rb.markDrawn(ccGLRankOf(b, residency), false);
+		ra.markDrawn(ccGLRankOf(a, residency), false);
+		QCOMPARE(c.getMetaData(RankKey).toLongLong(), 1ll);
+		QCOMPARE(b.getMetaData(RankKey).toLongLong(), 2ll);
+		QCOMPARE(a.getMetaData(RankKey).toLongLong(), 3ll);
+	}
+
+	void moveToTopRenewsHolderRank()
+	{
+		ccGLMemoryResidency   residency;
+		ccHObject             a("a");
+		ccHObject             b("b");
+		ccGLMemoryReservation ra(residency, a.getUniqueID());
+		ccGLMemoryReservation rb(residency, b.getUniqueID());
+		ra.markDrawn(5, false);
+		rb.markDrawn(6, false);
+		ccGLMoveToTop(b, residency); // rank 4
+		ccGLMoveToBottom(a, residency);
+		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
+		{
+			QCOMPARE(row.rank, row.ownerId == b.getUniqueID() ? std::int64_t(4) : std::int64_t(7));
+		}
 	}
 };
 

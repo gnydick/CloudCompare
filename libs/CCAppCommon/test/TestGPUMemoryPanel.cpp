@@ -28,6 +28,9 @@
 // Qt
 #include <QCheckBox>
 #include <QDir>
+#include <QDropEvent>
+#include <QMimeData>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -238,6 +241,75 @@ class TestGPUMemoryPanel : public QObject
 		ccGPUMemoryPanel panel(lookup());
 		QTreeWidget*     tree = panel.findChild<QTreeWidget*>("gpuMemoryTree");
 		QCOMPARE(tree->topLevelItemCount(), 0);
+	}
+	void refreshKeepsSelection()
+	{
+		ccHObject* a = newObject("a");
+		ccHObject* b = newObject("b");
+		ccHObject* c = newObject("c");
+		hold(a, MiB, 1);
+		hold(b, MiB, 2);
+		hold(c, MiB, 3);
+
+		ccGPUMemoryPanel panel(lookup());
+		QTreeWidget*     tree = panel.findChild<QTreeWidget*>("gpuMemoryTree");
+		tree->setCurrentItem(tree->topLevelItem(1));
+		QCOMPARE(tree->selectedItems().size(), 1);
+		QTreeWidgetItem* before = tree->topLevelItem(1);
+
+		panel.refresh();
+		QCOMPARE(tree->selectedItems().size(), 1);
+		QCOMPARE(tree->selectedItems().first()->text(1), QString("b"));
+		QCOMPARE(tree->currentItem()->text(1), QString("b"));
+		QCOMPARE(tree->topLevelItem(1), before); // the same row object: updated in place
+
+		// the selected row moves: it stays selected
+		b->setMetaData("gpuRank", QVariant(qlonglong(0)));
+		panel.refresh();
+		QCOMPARE(Column(*tree, 1), QStringList({"b", "a", "c"}));
+		QCOMPARE(tree->selectedItems().size(), 1);
+		QCOMPARE(tree->selectedItems().first()->text(1), QString("b"));
+	}
+
+	void refreshKeepsScroll()
+	{
+		for (int i = 0; i < 60; ++i)
+		{
+			hold(newObject(QString("o%1").arg(i)), MiB, i + 1);
+		}
+		ccGPUMemoryPanel panel(lookup());
+		panel.resize(300, 200);
+		panel.show();
+		QVERIFY(QTest::qWaitForWindowExposed(&panel));
+		QTreeWidget* tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
+		QScrollBar*  scroll = tree->verticalScrollBar();
+		QVERIFY(scroll->maximum() > 10);
+		const int value = scroll->maximum() / 2;
+		scroll->setValue(value);
+		QCOMPARE(scroll->value(), value);
+
+		panel.refresh();
+		QCOMPARE(scroll->value(), value);
+	}
+
+	void rejectedDropWritesNothing()
+	{
+		ccHObject* a = newObject("a");
+		ccHObject* b = newObject("b");
+		hold(a, MiB, 1);
+		hold(b, MiB, 2);
+		ccGPUMemoryPanel panel(lookup());
+		QSignalSpy       spy(&panel, &ccGPUMemoryPanel::priorityChanged);
+
+		// a drop that Qt rejects writes nothing and signals nothing
+		panel.finishDrop(false);
+		QCOMPARE(spy.count(), 0);
+		QVERIFY(!a->getMetaData("gpuRank").isValid());
+
+		// an accepted drop applies the row order once
+		panel.finishDrop(true);
+		QCOMPARE(spy.count(), 1);
+		QCOMPARE(a->getMetaData("gpuRank").toLongLong(), qlonglong(1));
 	}
 };
 

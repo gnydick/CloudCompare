@@ -47,6 +47,9 @@ class CCAPPCOMMON_LIB_API ccGPUMemoryPanel : public QWidget
 	//! Moves the row 'from' to the place 'to' (0-based), then applies the new order (what a drop does)
 	void moveRow(int from, int to);
 
+	//! The end of a drop on the list: applies the new row order only when Qt accepted the drop
+	void finishDrop(bool accepted);
+
 	//! Writes the ranks 1..n in the order of the rows and emits priorityChanged() once
 	void applyRowOrder();
 

@@ -811,7 +811,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	grid.mesh->setDisplay_recursive(&display);
 	sub.setDisplay(&display);
 	h.context().display = &display;
-	ccGLSetRankOrder({cloud.get(), grid.mesh.get()});
+	ccGLSetRankOrder({cloud.get(), grid.mesh.get()}, ccGLProcessMemoryResidency());
 
 	// the family is resident: the parent's vertex and index caches, the sub-mesh's index cache
 	ccGenericMesh::SetGLCacheEnabled(true);

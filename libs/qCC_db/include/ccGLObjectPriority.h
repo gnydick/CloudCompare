@@ -40,4 +40,5 @@ QCC_DB_LIB_API void ccGLMoveToTop(ccHObject& object, ccGLMemoryResidency& reside
 QCC_DB_LIB_API void ccGLMoveToBottom(ccHObject& object, ccGLMemoryResidency& residency);
 
 //! Writes the ranks 1..n in the order of 'ordered' (a null entry is skipped and takes no rank)
-QCC_DB_LIB_API void ccGLSetRankOrder(const std::vector<ccHObject*>& ordered);
+/** The holders of each object take the rank at once (ccGLMemoryResidency::setRankOf). **/
+QCC_DB_LIB_API void ccGLSetRankOrder(const std::vector<ccHObject*>& ordered, ccGLMemoryResidency& residency);

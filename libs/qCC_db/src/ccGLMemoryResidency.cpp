@@ -85,6 +85,19 @@ std::int64_t ccGLMemoryResidency::topRank() const
 	return m_smallestRank > INT64_MIN ? m_smallestRank - 1 : INT64_MIN;
 }
 
+void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
+{
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_ownerId == ownerId)
+		{
+			h->m_rank   = rank;
+			h->m_ranked = true;
+		}
+	}
+	noteRank(rank);
+}
+
 bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
 {
 	for (const ccGLMemoryReservation* h : m_holders)

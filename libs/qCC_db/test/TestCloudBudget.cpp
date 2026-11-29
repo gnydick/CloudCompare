@@ -438,7 +438,7 @@ void TestCloudBudget::secondCloudFitsAndMatches()
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(CountB));
 	// A above B: the second cloud cannot evict the first one (#112), it only fits or is refused
-	ccGLSetRankOrder({a.cloud.get(), b.cloud.get()});
+	ccGLSetRankOrder({a.cloud.get(), b.cloud.get()}, ccGLProcessMemoryResidency());
 
 	// the budget-off image of the second cloud
 	SetContext(h, b.display, false, true);
@@ -551,7 +551,7 @@ void TestCloudBudget::lowerLimitReleasesCloud()
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(Count));
 	// B above A: the less important cloud is the one drawn first (the draw order never decides)
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()});
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency());
 
 	auto frame = [&](ccGLDrawStats& sa, ccGLDrawStats& sb)
 	{
@@ -713,7 +713,7 @@ void TestCloudBudget::higherPriorityCloudEvictsLowerAtItsNextDraw()
 	TestCloud b;
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(Count));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
 
 	ccGLDrawStats stats;
@@ -760,7 +760,7 @@ void TestCloudBudget::evictionFrameBuildsNothing()
 	TestCloud b;
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(Count));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2);
 
 	ccGLDrawStats stats;
@@ -826,7 +826,7 @@ void TestCloudBudget::lowerLimitTrimsByRankNotByDrawOrder()
 		TestCloud   high;
 		QVERIFY(low.create(Count));
 		QVERIFY(high.create(Count));
-		ccGLSetRankOrder({high.cloud.get(), low.cloud.get()});
+		ccGLSetRankOrder({high.cloud.get(), low.cloud.get()}, ccGLProcessMemoryResidency());
 		Budget().setLimit(std::numeric_limits<std::uint64_t>::max());
 
 		ccGLDrawStats sl;
@@ -875,7 +875,7 @@ void TestCloudBudget::placedHigherCloudWinsWhateverDrawOrder()
 		TestCloud   higher;
 		QVERIFY(lower.create(Count));
 		QVERIFY(higher.create(Count));
-		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()});
+		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()}, ccGLProcessMemoryResidency());
 		Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
 
 		ccGLDrawStats sl;
@@ -934,7 +934,7 @@ void TestCloudBudget::growingHigherCloudTakesRoomOfLowerOnce()
 		QVERIFY(lower.create(CountLower));
 		QVERIFY(higher.create(Count));
 		higher.cloud->showColors(false);
-		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()});
+		ccGLSetRankOrder({higher.cloud.get(), lower.cloud.get()}, ccGLProcessMemoryResidency());
 		Budget().setLimit(limit);
 
 		ccGLDrawStats sl;
@@ -1085,7 +1085,7 @@ void TestCloudBudget::vboEvictedForHigherPriority()
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
 	QVERIFY(b.create(SmallCount));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
 	Budget().setLimit(full + full / 2); // each fits alone, not both
 
@@ -1133,7 +1133,7 @@ void TestCloudBudget::vboEvictionAtEndOfPaintNeedsContext()
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
 	QVERIFY(b.create(SmallCount));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
 	Budget().setLimit(full + full / 2);
 
@@ -1174,7 +1174,7 @@ void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
 	QVERIFY(b.create(SmallCount));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
 	Budget().setLimit(full + full / 2);
 
@@ -1215,7 +1215,7 @@ void TestCloudBudget::hiddenTargetReleasesAtOnce()
 	TestCloud b;
 	QVERIFY(a.create(Count));
 	QVERIFY(b.create(Count));
-	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}); // B above A
+	ccGLSetRankOrder({b.cloud.get(), a.cloud.get()}, ccGLProcessMemoryResidency()); // B above A
 	Budget().setLimit(ResidentBytes(Count) + ResidentBytes(Count) / 2); // each fits alone, not both
 
 	ccGLDrawStats stats;

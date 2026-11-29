@@ -51,7 +51,7 @@ namespace
 	void WriteRank(ccHObject& object, ccGLMemoryResidency& residency, std::int64_t rank)
 	{
 		object.setMetaData(RankKey, QVariant(static_cast<qlonglong>(rank)));
-		residency.noteRank(rank);
+		residency.setRankOf(object.getUniqueID(), rank);
 	}
 } // namespace
 
@@ -82,14 +82,14 @@ void ccGLMoveToBottom(ccHObject& object, ccGLMemoryResidency& residency)
 	WriteRank(object, residency, residency.bottomRank());
 }
 
-void ccGLSetRankOrder(const std::vector<ccHObject*>& ordered)
+void ccGLSetRankOrder(const std::vector<ccHObject*>& ordered, ccGLMemoryResidency& residency)
 {
 	qlonglong rank = 1;
 	for (ccHObject* object : ordered)
 	{
 		if (object)
 		{
-			object->setMetaData(RankKey, QVariant(rank));
+			WriteRank(*object, residency, rank);
 			++rank;
 		}
 	}
