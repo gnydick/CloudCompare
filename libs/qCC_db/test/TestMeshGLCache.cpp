@@ -17,6 +17,7 @@
 // qCC_db
 #include <ccColorScale.h>
 #include <ccGLBufferSlot.h>
+#include <ccGLMemoryResidency.h>
 #include <ccMesh.h>
 #include <ccMeshBufferFill.h>
 #include <ccMeshGLCache.h>
@@ -338,6 +339,7 @@ class TestMeshGLCache : public QObject
 	void sharedContextReusesBuffers();
 	void deleteWithNoCurrentContext();
 	void deleteAfterContextDestroyed();
+	void reservationMatchesBuiltSlots();
 };
 
 void TestMeshGLCache::cleanup()
@@ -1564,5 +1566,55 @@ void TestMeshGLCache::deleteAfterContextDestroyed()
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 }
 
+void TestMeshGLCache::reservationMatchesBuiltSlots()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const ccGLMemoryBudget& budget  = ccGLProcessMemoryResidency().budget();
+	const std::uint64_t     inUse0  = budget.inUse();
+	Caches                  c;
+	QVERIFY(c.make());
+	QCOMPARE(budget.inUse(), inUse0); // no build, no byte
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), warning), ccMeshCachePrepare::Ready);
+
+	// the planned bytes of the built slots, from the buffer layout
+	const std::uint64_t vertexCount   = c.grid.cloud->size();
+	const std::uint64_t triangleCount = c.grid.mesh->size();
+	const std::uint64_t subCount      = c.grid.sub->size();
+	const std::uint64_t vertexBytes   = vertexCount * (BytesPerEntry(Kind::IdxPosition) + BytesPerEntry(Kind::IdxRGBA));
+	const std::uint64_t meshBytes     = 3 * triangleCount * 4;
+	const std::uint64_t subBytes      = 6 * subCount * 4;
+	QVERIFY(vertexBytes != 0 && meshBytes != 0 && subBytes != 0);
+	QCOMPARE(c.vertex->reservedBytes(), vertexBytes);
+	QCOMPARE(c.meshIndex->reservedBytes(), meshBytes);
+	QCOMPARE(c.subIndex->reservedBytes(), subBytes);
+	QCOMPARE(budget.inUse(), inUse0 + vertexBytes + meshBytes + subBytes);
+
+	// a rebuild of a stale slot keeps the bytes of the built slots (the peak of the build is given back)
+	c.grid.cloud->pointsHaveChanged();
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.vertex->slot(Kind::IdxPosition).rebuildCount(), 2u);
+	QCOMPARE(c.vertex->reservedBytes(), vertexBytes);
+	// one more kind adds its bytes
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxVertexNormal), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.vertex->reservedBytes(), vertexBytes + vertexCount * BytesPerEntry(Kind::IdxVertexNormal));
+
+	// releaseAll gives every byte back
+	c.vertex->releaseAll();
+	c.meshIndex->releaseAll();
+	c.subIndex->releaseAll();
+	QCOMPARE(c.vertex->reservedBytes(), std::uint64_t(0));
+	QCOMPARE(c.meshIndex->reservedBytes(), std::uint64_t(0));
+	QCOMPARE(c.subIndex->reservedBytes(), std::uint64_t(0));
+	QCOMPARE(budget.inUse(), inUse0);
+}
+
 QTEST_MAIN(TestMeshGLCache)
 #include "TestMeshGLCache.moc"
+

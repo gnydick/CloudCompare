@@ -16,6 +16,8 @@
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLMemoryResidency.h>
+#include <ccGLObjectPriority.h>
 #include <ccGenericMesh.h>
 #include <ccMaterial.h>
 #include <ccMaterialSet.h>
@@ -36,6 +38,7 @@
 #include <QTest>
 
 // System
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <vector>
@@ -106,6 +109,7 @@ class TestSubMeshCachedDraw : public QObject
 	void switchOffUsesPerFramePath();
 	void hiddenSFSubMesh_data();
 	void hiddenSFSubMesh();
+	void refusedSubMeshDrawsUncached();
 };
 
 void TestSubMeshCachedDraw::init()
@@ -117,6 +121,7 @@ void TestSubMeshCachedDraw::init()
 
 void TestSubMeshCachedDraw::cleanup()
 {
+	ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	ccGenericMesh::SetGLCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
@@ -702,6 +707,70 @@ void TestSubMeshCachedDraw::hiddenSFSubMesh()
 		const QString parentFailure = LitSplitCheck(h, parentImg, parentRef, *grid.mesh, *grid.sf, apply);
 		QVERIFY2(parentFailure.isEmpty(), qPrintable("parent: " + parentFailure));
 	}
+}
+
+void TestSubMeshCachedDraw::refusedSubMeshDrawsUncached()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	ccGLMemoryBudget&  budget = ccGLProcessMemoryResidency().budget();
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	ccSubMesh& sub = *grid.sub;
+	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::RGB));
+	QCOMPARE(sub.cacheLayout(), Layout::Indexed);
+	ccGLSetRankOrder({grid.mesh.get(), &sub}); // the parent above the sub-mesh: the sub-mesh cannot evict it
+
+	ccGenericMesh::SetGLCacheEnabled(false);
+	const QImage ref = RenderWithViewRule(h, sub);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinSubMeshFraction);
+
+	// the parent is resident: its vertex cache and its index cache
+	ccGenericMesh::SetGLCacheEnabled(true);
+	QVERIFY(!RenderWithViewRule(h, *grid.mesh).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	ccMeshVertexCache& vertexCache = *grid.mesh->vertexCacheForDraw();
+	const std::uint64_t vertexBytes = vertexCache.reservedBytes();
+	QVERIFY(vertexBytes > 0);
+	const std::vector<unsigned> vertexCounts = VertexRebuildCounts(*grid.mesh);
+
+	// room for every buffer of the sub-mesh but one byte: 3 indexes per triangle of the sub-mesh
+	const std::uint64_t subBytes = 3ull * sub.size() * sizeof(unsigned);
+	const std::uint64_t inUse0   = budget.inUse();
+	budget.setLimit(inUse0 + subBytes - 1);
+
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		ccGLProcessMemoryResidency().beginFrame();
+		const QImage image = RenderWithViewRule(h, sub);
+		QVERIFY(!image.isNull());
+		QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
+		if (image != ref)
+		{
+			qWarning("%d of %d pixels differ", DifferingPixels(image, ref), ref.width() * ref.height());
+		}
+		QVERIFY(image == ref);
+		QCOMPARE(sub.indexCache().reservedBytes(), std::uint64_t(0));
+		// the parent's vertex cache is not released for the sub-mesh
+		QCOMPARE(vertexCache.reservedBytes(), vertexBytes);
+		QCOMPARE(VertexRebuildCounts(*grid.mesh), vertexCounts);
+		QCOMPARE(budget.inUse(), inUse0);
+		QVERIFY(budget.inUse() <= budget.limit());
+	}
+	QVERIFY(!sub.indexCache().failed());
+
+	// positive control: with the exact bytes the sub-mesh draws from the caches, with the same image
+	budget.setLimit(inUse0 + subBytes);
+	ccGLProcessMemoryResidency().beginFrame();
+	const QImage cached = RenderWithViewRule(h, sub);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	QVERIFY(cached == ref);
+	QCOMPARE(sub.indexCache().reservedBytes(), subBytes);
+	QCOMPARE(VertexRebuildCounts(*grid.mesh), vertexCounts);
 }
 
 QTEST_MAIN(TestSubMeshCachedDraw)

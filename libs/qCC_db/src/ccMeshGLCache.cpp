@@ -21,6 +21,7 @@
 // Local
 #include "../include/ccAdvancedTypes.h"
 #include "../include/ccColorScale.h"
+#include "../include/ccGLMemoryResidency.h"
 #include "../include/ccMesh.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
@@ -172,6 +173,12 @@ namespace
 // ---------------------------------------------------------------------------
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
+ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(std::uint64_t ownerId)
+    : m_reservation(ccGLProcessMemoryResidency(), ownerId)
+{
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
 unsigned ccMeshCacheCore<First, SlotCount>::heldKinds() const
 {
 	return ((1u << SlotCount) - 1u) << static_cast<unsigned>(First);
@@ -209,6 +216,8 @@ void ccMeshCacheCore<First, SlotCount>::releaseSlots()
 		slot.release();
 	}
 	m_spare.release();
+	// no buffer, no byte of the budget (also drops an eviction request)
+	m_reservation.clear();
 }
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
@@ -216,6 +225,24 @@ void ccMeshCacheCore<First, SlotCount>::releaseAll()
 {
 	releaseSlots();
 	m_failure.clear();
+	m_refusalLogged = false;
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+void ccMeshCacheCore<First, SlotCount>::settleReservation()
+{
+	std::uint64_t bytes = 0;
+	for (const ccGLBufferSlot& slot : m_slots)
+	{
+		bytes += slot.byteCount();
+	}
+	// a shrink: the reserve of buildStale covered the peak of its builds
+	if (!m_reservation.resize(bytes))
+	{
+		// unreachable while every build stays within the bytes reserved for it; all or none if it ever happens
+		assert(false);
+		releaseSlots();
+	}
 }
 
 // Defined here only: the two 'prepare' functions below are its callers.
@@ -225,6 +252,63 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 {
 	assert((kindBits & ~heldKinds()) == 0);
 
+	// the plans of the asked kinds, and the budget before any build: the bytes held after this call,
+	// plus the old copy of each stale slot built again (its storage lives until the new one is built)
+	std::array<Plan, SlotCount> plans{};
+	std::uint64_t               peakBytes = 0;
+	for (std::size_t i = 0; i < SlotCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
+		if (!(kindBits & ccMeshBufferBit(kind)))
+		{
+			// a slot that this call does not ask for stays
+			peakBytes += m_slots[i].byteCount();
+			continue;
+		}
+		plans[i] = plan(kind);
+		peakBytes += static_cast<std::uint64_t>(plans[i].entryCount) * plans[i].bytesPerEntry;
+		if (!m_slots[i].isFresh(plans[i].stamps, plans[i].entryCount))
+		{
+			peakBytes += m_slots[i].byteCount();
+		}
+	}
+	if (peakBytes > m_reservation.bytes())
+	{
+		switch (m_reservation.reserveFor(peakBytes))
+		{
+		case ccGLReserveResult::Taken:
+			// the refusal episode, if any, is over
+			m_refusalLogged = false;
+			break;
+		case ccGLReserveResult::Evicting:
+			// the targets give back their bytes in this frame: no build now, and no buffer either (all or none).
+			// No mark and no log line: the next draw asks again
+			releaseSlots();
+			return ccMeshCachePrepare::BudgetRefused;
+		case ccGLReserveResult::Refused:
+		{
+			releaseSlots();
+			if (!m_refusalLogged)
+			{
+				const ccGLMemoryBudget& budget = m_reservation.budget();
+				warning                        = QString("[Mesh GPU cache] %1: %2 bytes refused (budget %3, %4 in use)").arg(owner.getName()).arg(peakBytes).arg(budget.limit()).arg(budget.inUse());
+				m_refusalLogged                = true;
+			}
+			return ccMeshCachePrepare::BudgetRefused;
+		}
+		}
+	}
+
+	// every exit below leaves the reservation at the bytes of the built slots
+	struct Settle
+	{
+		ccMeshCacheCore& core;
+		~Settle()
+		{
+			core.settleReservation();
+		}
+	} const settle{*this};
+
 	for (std::size_t i = 0; i < SlotCount; ++i)
 	{
 		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
@@ -233,7 +317,7 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 			continue;
 		}
 
-		const Plan      kindPlan = plan(kind);
+		const Plan&     kindPlan = plans[i];
 		ccGLBufferSlot& target   = m_slots[i];
 		if (target.isFresh(kindPlan.stamps, kindPlan.entryCount))
 		{
@@ -356,7 +440,10 @@ struct ccMeshVertexCache::Sources
 
 ccMeshVertexCache::ccMeshVertexCache(ccMesh& owner)
     : m_owner(owner)
+    , m_core(owner.getUniqueID())
 {
+	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
+	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
 }
 
 // the slots free their buffers through QOpenGLBuffer: no GL call is made here
@@ -399,6 +486,32 @@ ccGLBufferSlot& ccMeshVertexCache::slot(ccMeshBufferKind kind)
 void ccMeshVertexCache::releaseAll()
 {
 	m_core.releaseAll();
+}
+
+void ccMeshVertexCache::setOwnerId(std::uint64_t ownerId)
+{
+	m_core.reservation().setOwnerId(ownerId);
+}
+
+void ccMeshVertexCache::markDrawn(std::int64_t rank, bool selected)
+{
+	m_core.reservation().markDrawn(rank, selected);
+}
+
+bool ccMeshVertexCache::evictIfRequested()
+{
+	if (!m_core.reservation().evictRequested())
+	{
+		return false;
+	}
+	// all or none: every buffer goes (the release drops the request)
+	releaseAll();
+	return true;
+}
+
+std::uint64_t ccMeshVertexCache::reservedBytes() const
+{
+	return m_core.reservation().bytes();
 }
 
 ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& s, const ccMeshBufferPlan& plan)
@@ -595,7 +708,10 @@ struct ccMeshIndexCache::Sources
 
 ccMeshIndexCache::ccMeshIndexCache(ccGenericMesh& owner)
     : m_owner(owner)
+    , m_core(owner.getUniqueID())
 {
+	// a target drawn earlier in the frame gives back at the end of the paint (no GL call)
+	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
 }
 
 ccMeshIndexCache::~ccMeshIndexCache() = default;
@@ -726,6 +842,32 @@ void ccMeshIndexCache::releaseAll()
 {
 	m_core.releaseAll();
 	m_kept = KeptList();
+}
+
+void ccMeshIndexCache::setOwnerId(std::uint64_t ownerId)
+{
+	m_core.reservation().setOwnerId(ownerId);
+}
+
+void ccMeshIndexCache::markDrawn(std::int64_t rank, bool selected)
+{
+	m_core.reservation().markDrawn(rank, selected);
+}
+
+bool ccMeshIndexCache::evictIfRequested()
+{
+	if (!m_core.reservation().evictRequested())
+	{
+		return false;
+	}
+	// all or none: every buffer and the kept list go (the release drops the request)
+	releaseAll();
+	return true;
+}
+
+std::uint64_t ccMeshIndexCache::reservedBytes() const
+{
+	return m_core.reservation().bytes();
 }
 
 ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& s, const ccMeshBufferPlan& plan)

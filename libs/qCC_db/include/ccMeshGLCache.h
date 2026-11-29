@@ -21,6 +21,7 @@
 // Local
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLMemoryBudget.h"
 #include "ccMeshBufferFill.h"
 #include "qCC_db.h"
 
@@ -85,8 +86,11 @@ enum class ccMeshCachePrepare
 	Ready,             //!< every asked buffer is built and fresh
 	SourceCheckFailed, //!< the request cannot be served from the sources (see below): nothing was built; no mark
 	RebuildFailed,     //!< a build failed in this call (an allocation failure also sets the failed mark)
-	Marked             //!< the failed mark is set: nothing was tried
+	Marked,            //!< the failed mark is set: nothing was tried
+	BudgetRefused      //!< the GPU memory budget gave no room in this call (#112): nothing was built, every slot of this cache object is released, no mark
 };
+// BudgetRefused: the reserve was Refused (one log line per refusal episode) or Evicting (no log line).
+// The next 'prepare' asks the budget again.
 // SourceCheckFailed: a source is too short, an index is out of range, the vertices are not a ccPointCloud,
 // or the mask asks for a buffer that this cache object does not hold.
 
@@ -102,6 +106,10 @@ struct ccMeshBufferPlan
 /** It holds SlotCount slots, for the kinds First to First + SlotCount - 1.
     The range is part of the type: a range that passes the end of the kinds does not compile.
     The member functions are defined in ccMeshGLCache.cpp, for the two caches. No other file can call them.
+
+    GPU memory budget (#112): the core holds a reservation of ccGLProcessMemoryResidency().
+    Outside buildStale its bytes are the byte counts of the built slots (each one entryCount * bytesPerEntry of its plan).
+    The slots change only in this class, and each change ends with the reservation set again.
 **/
 template <ccMeshBufferKind First, std::size_t SlotCount>
 class ccMeshCacheCore
@@ -111,6 +119,20 @@ class ccMeshCacheCore
 
   public:
 	using Values = ccGLCacheFailureState::Values;
+
+	//! A core with no buffer, registered in ccGLProcessMemoryResidency() for the object 'ownerId'
+	explicit ccMeshCacheCore(std::uint64_t ownerId);
+
+	//! The bytes of the built slots in the budget
+	ccGLMemoryReservation& reservation()
+	{
+		return m_reservation;
+	}
+
+	const ccGLMemoryReservation& reservation() const
+	{
+		return m_reservation;
+	}
 
 	//! Mask of the kinds that this object holds
 	unsigned heldKinds() const;
@@ -126,7 +148,13 @@ class ccMeshCacheCore
 	bool warningIsDue(int code, const Values& values);
 
 	//! Builds each asked slot that is not fresh
-	/** An allocation failure releases every slot, sets the mark with markValues, and gives a warning.
+	/** First the budget: when the bytes at the peak of the builds are more than the bytes held, it reserves them
+	    (ccGLMemoryReservation::reserveFor). The peak: the bytes held after the call, plus the old copy of each stale slot
+	    that it builds again (that copy lives until its new one is built). A reserve that is not Taken builds nothing,
+	    releases every slot and returns BudgetRefused (no mark). A Refused reserve gives one warning per refusal episode
+	    (until a reserve is Taken, or releaseAll()); an Evicting one gives none.
+	    Every exit after the reserve sets the reservation to the bytes of the built slots.
+	    An allocation failure releases every slot, sets the mark with markValues, and gives a warning.
 	    A failed unmap gives one warning until releaseAll(). Both return RebuildFailed.
 	    \param owner the mesh that the warning names
 	    \param kindBits the asked kinds (all held by this object)
@@ -142,17 +170,23 @@ class ccMeshCacheCore
 	 **/
 	ccMeshCachePrepare allocationFailed(const ccGenericMesh& owner, const Values& markValues, const QString& reason, QString& warning);
 
-	//! Releases every buffer. Also clears the failed mark and the memory of the warnings.
+	//! Releases every buffer and gives back its bytes. Also clears the failed mark, the memory of the warnings and the refusal episode.
 	void releaseAll();
 
   private:
-	//! Releases every buffer (the failed mark stays)
+	//! Releases every buffer and gives back its bytes (the failed mark stays)
 	void releaseSlots();
+	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
+	void settleReservation();
 
 	std::array<ccGLBufferSlot, SlotCount> m_slots;
 	//! Never built: see slot()
 	ccGLBufferSlot          m_spare;
 	ccGLCacheFailureState m_failure;
+	//! The bytes of the built slots in the budget (given back by releaseSlots and by the destructor)
+	ccGLMemoryReservation m_reservation;
+	//! Whether the refusal episode has its log line (cleared by a Taken reserve and by releaseAll)
+	bool m_refusalLogged = false;
 };
 
 //! Vertex attribute buffers of one ccMesh (the mesh and its sub-meshes draw from them)
@@ -161,6 +195,9 @@ class ccMeshCacheCore
 
     'prepare' needs a current GL context, on its thread. It logs nothing.
     The destructor and releaseAll() need no current context and never make one current.
+
+    GPU memory budget (#112): the bytes of the buffers are a holder of ccGLProcessMemoryResidency() (see ccMeshCacheCore).
+    The holder belongs to the ccMesh: its rank and its ID, also when a sub-mesh draws.
 
     The owner must outlive the cache object.
 **/
@@ -198,6 +235,19 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	//! Releases every buffer. Also clears the failed mark.
 	void releaseAll();
 
+	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh (see ccGLMemoryReservation::setOwnerId)
+	void setOwnerId(std::uint64_t ownerId);
+	//! Stores a draw in the residency: the rank of the ccMesh (smaller = more important) and the selected flag
+	/** A draw of the mesh or of one of its sub-meshes calls it before evictIfRequested() and 'prepare'. **/
+	void markDrawn(std::int64_t rank, bool selected);
+	//! Releases every buffer (releaseAll) when the residency asks the cache to give back its bytes. No GL call.
+	/** It is also the release callback of the reservation (ccGLMemoryResidency::releaseRequested).
+	    \return true when it released
+	**/
+	bool evictIfRequested();
+	//! Bytes reserved in the budget (the bytes of the built buffers, outside 'prepare')
+	std::uint64_t reservedBytes() const;
+
   private:
 	struct Sources;
 	//! Reads the sources and every change stamp (before any read of the source data)
@@ -221,6 +271,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
     A kept list of 0 triangles gives empty slots (ccGLBufferSlot::makeEmpty): fresh, 0 entries, no GL buffer.
 
     The same rules as ccMeshVertexCache hold for the GL context and for the life of the owner.
+    GPU memory budget (#112): the holder belongs to the owner (the mesh or the sub-mesh): its rank and its ID.
 **/
 class QCC_DB_LIB_API ccMeshIndexCache
 {
@@ -270,6 +321,19 @@ class QCC_DB_LIB_API ccMeshIndexCache
 
 	//! Releases every buffer and the kept list. Also clears the failed mark.
 	void releaseAll();
+
+	//! Sets the owner ID of the reservation: the current unique ID of the owner (the mesh or the sub-mesh)
+	void setOwnerId(std::uint64_t ownerId);
+	//! Stores a draw in the residency: the rank of the owner (smaller = more important) and the selected flag
+	/** A draw of the owner calls it before evictIfRequested() and 'prepare'. **/
+	void markDrawn(std::int64_t rank, bool selected);
+	//! Releases every buffer and the kept list (releaseAll) when the residency asks the cache to give back its bytes. No GL call.
+	/** It is also the release callback of the reservation (ccGLMemoryResidency::releaseRequested).
+	    \return true when it released
+	**/
+	bool evictIfRequested();
+	//! Bytes reserved in the budget (the bytes of the built buffers, outside 'prepare')
+	std::uint64_t reservedBytes() const;
 
   private:
 	struct Sources;

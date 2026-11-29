@@ -16,16 +16,20 @@
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLMemoryResidency.h>
+#include <ccGLObjectPriority.h>
 #include <ccGenericGLDisplay.h>
 #include <ccGenericMesh.h>
 #include <ccLog.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudGLCache.h>
 #include <ccScalarField.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -38,6 +42,8 @@
 #include <QTest>
 
 // System
+#include <cstdint>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -96,6 +102,52 @@ namespace
 	{
 		return mesh.indexCache().maxVertexIndex(maxIndex);
 	}
+
+	//! The process budget
+	ccGLMemoryBudget& Budget()
+	{
+		return ccGLProcessMemoryResidency().budget();
+	}
+
+	//! Draws one entity with the GPU caches switched on or off, the view rule asserted (null image when it fails)
+	QImage RenderInView(GLTestHarness& h, ccHObject& entity, bool cacheEnabled)
+	{
+		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		return RenderWithViewRule(h, entity);
+	}
+
+	//! Number of log lines of a refusal of the budget
+	int RefusalLines(const WarningCounter& counter)
+	{
+		int lines = 0;
+		for (const QString& text : counter.texts)
+		{
+			if (text.startsWith(QLatin1String(CacheWarningStart)) && text.contains(QLatin1String("bytes refused (budget")))
+			{
+				++lines;
+			}
+		}
+		return lines;
+	}
+
+	//! Bytes of both caches of a mesh in the budget
+	std::uint64_t MeshCacheBytes(ccMesh& mesh)
+	{
+		return mesh.vertexCacheForDraw()->reservedBytes() + mesh.indexCache().reservedBytes();
+	}
+
+	//! Whether the residency asks a holder of the object to give back its bytes
+	bool EvictRequested(const ccHObject& object)
+	{
+		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+		{
+			if (row.ownerId == object.getUniqueID() && row.evictRequested)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 } // namespace
 
 //! Cached draw of a mesh and the frame order, in an offscreen GL context
@@ -134,6 +186,8 @@ class TestMeshCachedDraw : public QObject
 	void hiddenSFPickingEqualsFallback_data();
 	void hiddenSFPickingEqualsFallback();
 	void hiddenSFMotionFrameEqualsStillFrame();
+	void refusedMeshDrawsUncachedSameImage();
+	void meshEvictedForHigherPriorityCloud();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -150,6 +204,7 @@ void TestMeshCachedDraw::init()
 void TestMeshCachedDraw::cleanup()
 {
 	ccLog::RegisterInstance(nullptr);
+	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	ccGenericMesh::SetGLCacheEnabled(false);
 	ccPointCloud::SetGLCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
@@ -1110,6 +1165,135 @@ void TestMeshCachedDraw::hiddenSFMotionFrameEqualsStillFrame()
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QVERIFY(!motionImage.isNull());
 	QVERIFY(motionImage == stillImage);
+}
+
+void TestMeshCachedDraw::refusedMeshDrawsUncachedSameImage()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const QImage ref = RenderInView(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	const double drawn = GLTestHarness::DrawnFraction(ref);
+	QVERIFY2(drawn > MinGridFraction, qPrintable(QString::number(drawn)));
+
+	// the bytes of the cached draw (RGB, indexed layout), from the buffer layout:
+	// 3 indexes per triangle; a position and an RGBA color per vertex
+	const std::uint64_t indexBytes  = 3ull * grid.mesh->size() * sizeof(unsigned);
+	const std::uint64_t vertexBytes = static_cast<std::uint64_t>(grid.cloud->size()) * (3 * sizeof(PointCoordinateType) + 4);
+	const std::uint64_t inUse0      = Budget().inUse();
+	// one byte below the mesh cache bytes: the index buffer fits, the vertex buffers do not
+	Budget().setLimit(inUse0 + indexBytes + vertexBytes - 1);
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = RenderInView(h, *grid.mesh, true);
+		QVERIFY(!image.isNull());
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+		if (image != ref)
+		{
+			qWarning("%d of %d pixels differ", DifferingPixels(image, ref), ref.width() * ref.height());
+		}
+		QVERIFY(image == ref);
+		// every slot of the refused mesh is released: nothing of it stays in the budget
+		QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
+		QCOMPARE(Budget().inUse(), inUse0);
+		QVERIFY(Budget().inUse() <= Budget().limit());
+	}
+	// one log line for the refusal episode, and no failed mark: the next draw asks again
+	QVERIFY2(RefusalLines(counter) == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY(!grid.mesh->vertexCacheForDraw()->failed());
+	QVERIFY(!grid.mesh->indexCache().failed());
+
+	// positive control: with the exact bytes the mesh is resident, with the same image
+	Budget().setLimit(inUse0 + indexBytes + vertexBytes);
+	const QImage cached = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(cached == ref);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), indexBytes + vertexBytes);
+	QCOMPARE(Budget().inUse(), Budget().limit());
+	QVERIFY2(RefusalLines(counter) == 1, qPrintable(counter.texts.join(" | ")));
+}
+
+void TestMeshCachedDraw::meshEvictedForHigherPriorityCloud()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// the display outlives the entities
+	StubDisplay display;
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+
+	// a cloud with its colors shown, in the display of the mesh (an entity draws only in its own display)
+	constexpr unsigned                  CloudCount = 20000;
+	const std::unique_ptr<ccPointCloud> cloud      = CloudFixtures::MakeCloud(CloudCount);
+	QVERIFY(cloud);
+	cloud->showColors(true);
+	cloud->setDisplay(&display);
+	grid.mesh->setDisplay_recursive(&display);
+	ctx.display = &display;
+	ccGLSetRankOrder({cloud.get(), grid.mesh.get()}); // the cloud above the mesh
+
+	const QImage ref = RenderInView(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinGridFraction);
+
+	// frame 1: the mesh is resident
+	const std::uint64_t inUse0 = Budget().inUse();
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(RenderInView(h, *grid.mesh, true) == ref);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t meshBytes = MeshCacheBytes(*grid.mesh);
+	QVERIFY(meshBytes > 0);
+	QCOMPARE(Budget().inUse(), inUse0 + meshBytes);
+	// the bytes of the resident cloud: a position and an RGBA color per point
+	const std::uint64_t cloudBytes = static_cast<std::uint64_t>(CloudCount) * (sizeof(CCVector3) + 4);
+	Budget().setLimit(inUse0 + meshBytes + cloudBytes - 1); // each fits alone, not both
+
+	// frame 2: the cloud asks; the mesh is named; nothing is taken in this frame
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+	QVERIFY(EvictRequested(*grid.mesh));
+	QCOMPARE(MeshCacheBytes(*grid.mesh), meshBytes); // positive control: the target holds its buffers until its draw
+	// the next draw of the mesh, in the frame of the request, gives back every buffer and draws uncached
+	const QImage evicted = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(evicted == ref);
+	QVERIFY(!EvictRequested(*grid.mesh));
+	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
+	QCOMPARE(Budget().inUse(), inUse0);
+
+	// frame 3: the cloud builds and is resident; the mesh draws uncached (it cannot evict the cloud)
+	ccGLProcessMemoryResidency().beginFrame();
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QCOMPARE(static_cast<std::uint64_t>(cloud->glCache().byteCount()), cloudBytes);
+	const QImage after = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QVERIFY(after == ref);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
+	QCOMPARE(static_cast<std::uint64_t>(cloud->glCache().byteCount()), cloudBytes);
+	QVERIFY(Budget().inUse() <= Budget().limit());
+
+	ctx.display = nullptr;
+	cloud->setDisplay(nullptr);
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

@@ -20,6 +20,8 @@
 // Local
 #include "../include/ccChunk.h"
 #include "../include/ccColorScalesManager.h"
+#include "../include/ccGLMemoryResidency.h"
+#include "../include/ccGLObjectPriority.h"
 #include "../include/ccGLSLHelper.h"
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericPointCloud.h"
@@ -530,6 +532,43 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		// no memory for a cache object: the mesh still draws on the per-frame path
 		return false;
 	}
+
+	// the GPU memory budget (#112): the draw first (the rank of each holder), then an eviction request is served here.
+	// The vertex cache belongs to the ccMesh (its rank and its ID, also when a sub-mesh draws);
+	// the index cache belongs to the mesh that draws. The holders follow the unique IDs (they can change: setUniqueID)
+	// before the ranks read them.
+	ccMesh* const vertexOwner = parentMesh ? parentMesh : dynamic_cast<ccMesh*>(this);
+	if (!vertexOwner)
+	{
+		// only a ccMesh and a sub-mesh have a vertex cache
+		assert(false);
+		return false;
+	}
+	const bool ownsVertex = (parentMesh == nullptr);
+	vertexCache->setOwnerId(vertexOwner->getUniqueID());
+	indexes->setOwnerId(getUniqueID());
+	ccGLMemoryResidency& residency  = ccGLProcessMemoryResidency();
+	const std::int64_t   vertexRank = ccGLRankOf(*vertexOwner, residency);
+	const std::int64_t   indexRank  = ownsVertex ? vertexRank : ccGLRankOf(*this, residency);
+	vertexCache->markDrawn(vertexRank, vertexOwner->isSelected() || isSelected());
+	indexes->markDrawn(indexRank, isSelected());
+	// all or none: the object gives back every buffer it draws from; no rebuild in the frame of an eviction.
+	// The parent's vertex cache is not released for the index cache of a sub-mesh.
+	const bool vertexEvicted = vertexCache->evictIfRequested();
+	const bool indexEvicted  = indexes->evictIfRequested();
+	if (vertexEvicted || indexEvicted)
+	{
+		if (vertexEvicted && indexes->reservedBytes() != 0)
+		{
+			indexes->releaseAll();
+		}
+		if (indexEvicted && ownsVertex && vertexCache->reservedBytes() != 0)
+		{
+			vertexCache->releaseAll();
+		}
+		return false;
+	}
+
 	// the mark of the parent's index cache is not read: it sends only the parent to the per-frame path
 	if (vertexCache->failed() || indexes->failed())
 	{
@@ -633,6 +672,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 	if (indexResult != ccMeshCachePrepare::Ready)
 	{
+		// BudgetRefused: 'prepare' released every slot of the index cache; the vertex cache stays
 		return false;
 	}
 	// the vertex number check of the vertex cache covers every triangle of its owner (for a sub-mesh: the parent)
@@ -640,6 +680,12 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
+	}
+	if (vertexResult == ccMeshCachePrepare::BudgetRefused)
+	{
+		// all or none: the index buffers of this draw go with the refused vertex buffers
+		indexes->releaseAll();
+		return false;
 	}
 	if (vertexResult != ccMeshCachePrepare::Ready)
 	{
