@@ -537,3 +537,18 @@ target_link_libraries( TestGLResidencyExit
 )
 
 add_test( NAME TestGLResidencyExit COMMAND TestGLResidencyExit )
+
+# Clouds made and deleted on a worker thread while the GUI thread reads the holder list (#112; no GL)
+add_executable( TestGLResidencyThreads
+    TestGLResidencyThreads.cpp
+)
+
+set_target_properties( TestGLResidencyThreads PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyThreads
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyThreads COMMAND TestGLResidencyThreads )

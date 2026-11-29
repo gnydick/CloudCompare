@@ -22,6 +22,7 @@
 
 // System
 #include <cstdint>
+#include <mutex>
 #include <vector>
 
 //! Result of ccGLMemoryReservation::reserveFor
@@ -33,7 +34,9 @@ enum class ccGLReserveResult
 };
 
 //! The budget of GPU memory and the list of its holders (#112). Generic: it knows nothing about clouds or meshes.
-/** Each ccGLMemoryReservation registers in one residency. Each holder has a rank (smaller = more important),
+/** Each ccGLMemoryReservation registers in one residency at its first use (markDrawn, resize, reserveFor: the first
+    draw of its object, on the GUI thread), not at its construction. So an object made and deleted on another thread,
+    and never drawn, touches no list (#112 Ruling 18). Each holder has a rank (smaller = more important),
     given by ccGLMemoryReservation::markDrawn. The holders of one owner share its rank; two owners never share one
     (the owner side keeps the ranks unique, see ccGLRankOf).
     The order key of a holder is (0 when focusSelection() is on and the holder is selected, else 1; then its rank).
@@ -51,7 +54,10 @@ enum class ccGLReserveResult
     A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
     or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
 
-    The frames start at 1. GUI thread only, like the budget: the class has no lock.
+    The frames start at 1. A mutex guards every operation on the holder list and the seen ranks (register, deregister,
+    the scans, snapshot()): a registered holder deleted on another thread leaves a whole list.
+    The budget, the bytes and the draw state of a holder stay GUI-thread only (all GL work is). The release callbacks
+    run with the mutex free (a callback may destroy reservations).
     Every reservation must be destroyed before its residency.
 **/
 class QCC_DB_LIB_API ccGLMemoryResidency
@@ -150,8 +156,17 @@ class QCC_DB_LIB_API ccGLMemoryResidency
   private:
 	friend class ccGLMemoryReservation;
 
+	//! Registers the holder (once: ccGLMemoryReservation calls it at its first use)
 	void add(ccGLMemoryReservation* holder);
+	//! Deregisters a registered holder
 	void remove(ccGLMemoryReservation* holder);
+	//! Stores the rank and the selected flag of a draw in the holder, and notes the rank
+	void markDrawn(ccGLMemoryReservation& holder, std::int64_t rank, bool selected);
+
+	// the bodies of the public functions, with m_mutex held
+	void          noteRankLocked(std::int64_t rank);
+	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder) const;
+	bool          isRegisteredLocked(const ccGLMemoryReservation* holder) const;
 
 	//! Whether the holder ranks above every other holder (focus on and selected)
 	bool focused(const ccGLMemoryReservation& holder) const;
@@ -162,6 +177,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::vector<ccGLMemoryReservation*> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
 
 	ccGLMemoryBudget                    m_budget;
+	mutable std::mutex                  m_mutex; //!< guards m_holders and the seen ranks
 	std::vector<ccGLMemoryReservation*> m_holders;
 	std::uint64_t                       m_frame          = 1;
 	bool                                m_focusSelection = false;

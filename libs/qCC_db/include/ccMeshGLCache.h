@@ -121,7 +121,7 @@ class ccMeshCacheCore
   public:
 	using Values = ccGLCacheFailureState::Values;
 
-	//! A core with no buffer, registered in ccGLProcessMemoryResidency() for the object 'ownerId'
+	//! A core with no buffer, a holder of ccGLProcessMemoryResidency() for the object 'ownerId' (it registers at its first draw)
 	explicit ccMeshCacheCore(std::uint64_t ownerId);
 
 	//! The bytes of the built slots in the budget

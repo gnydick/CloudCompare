@@ -93,17 +93,19 @@ enum class ccGLReserveResult;
     It also keeps the budget generation() of its last successful change: generationChanged() tells
     the holder that the limit fell since then.
 
-    The reservation is a holder of a ccGLMemoryResidency (#112): the constructor registers it,
-    the destructor deregisters it. The residency orders the holders (focus on selection, then rank)
+    The reservation is a holder of a ccGLMemoryResidency (#112): it registers at its first use (markDrawn, resize or
+    reserveFor: the first draw of its object, GUI thread), not in the constructor; the destructor deregisters it.
+    So the constructor and the destructor of a reservation never used touch nothing but its own members: an object
+    made and deleted on a worker thread is safe. The residency orders the holders (focus on selection, then rank)
     and names eviction targets (evictRequested()).
-    The residency must outlive the reservation. GUI thread only, like the budget.
+    The residency must outlive the reservation. Once used: GUI thread only, like the budget.
 **/
 class QCC_DB_LIB_API ccGLMemoryReservation
 {
   public:
-	//! A reservation of 0 bytes, registered in 'residency' for the object 'ownerId'
+	//! A reservation of 0 bytes for the object 'ownerId', of 'residency' (it registers at its first use)
 	explicit ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId);
-	//! Deregisters, then gives back bytes()
+	//! When registered: deregisters, then gives back bytes(). Else nothing.
 	~ccGLMemoryReservation();
 
 	ccGLMemoryReservation(const ccGLMemoryReservation&)            = delete;
@@ -190,6 +192,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
 	void setBytes(std::uint64_t bytes);
 
+	//! Registers in the residency at the first use (the generation is stored then)
+	void registerOnce();
+
 	ccGLMemoryResidency&  m_residency;
 	std::uint64_t         m_ownerId;
 	std::uint64_t         m_bytes          = 0;
@@ -201,6 +206,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve: the claim holds in it and in the next frame
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
+	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	std::function<void()> m_onEvict;
 };
 

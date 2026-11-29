@@ -82,15 +82,34 @@ void ccGLMemoryBudget::release(std::uint64_t bytes)
 ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId)
     : m_residency(residency)
     , m_ownerId(ownerId)
-    , m_generation(residency.budget().generation())
 {
-	m_residency.add(this);
+	// no registration here (#112 Ruling 18): an object made on a worker thread and never drawn touches no list
 }
 
 ccGLMemoryReservation::~ccGLMemoryReservation()
 {
+	if (!m_registered)
+	{
+		// never used: it holds no byte and is in no list
+		assert(m_bytes == 0);
+		return;
+	}
 	m_residency.remove(this);
-	m_residency.budget().release(m_bytes);
+	if (m_bytes != 0)
+	{
+		m_residency.budget().release(m_bytes);
+	}
+}
+
+void ccGLMemoryReservation::registerOnce()
+{
+	if (m_registered)
+	{
+		return;
+	}
+	m_registered = true;
+	m_generation = m_residency.budget().generation();
+	m_residency.add(this);
 }
 
 const ccGLMemoryBudget& ccGLMemoryReservation::budget() const
@@ -100,6 +119,10 @@ const ccGLMemoryBudget& ccGLMemoryReservation::budget() const
 
 bool ccGLMemoryReservation::generationChanged() const
 {
+	if (!m_registered)
+	{
+		return false; // no change of the budget was made yet
+	}
 	return m_residency.budget().generation() != m_generation;
 }
 
@@ -115,6 +138,7 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 
 bool ccGLMemoryReservation::resize(std::uint64_t bytes)
 {
+	registerOnce();
 	ccGLMemoryBudget& budget = m_residency.budget();
 	if (bytes > m_bytes)
 	{
@@ -133,20 +157,24 @@ bool ccGLMemoryReservation::resize(std::uint64_t bytes)
 
 void ccGLMemoryReservation::clear()
 {
+	if (!m_registered)
+	{
+		// never used: no byte, no request
+		return;
+	}
 	m_residency.budget().release(m_bytes);
 	setBytes(0); // drops the eviction request
 }
 
 void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 {
-	m_rank     = rank;
-	m_ranked   = true;
-	m_selected = selected;
-	m_residency.noteRank(rank);
+	registerOnce();
+	m_residency.markDrawn(*this, rank, selected);
 }
 
 ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 {
+	registerOnce();
 	if (fitsNow(bytes) && resize(bytes))
 	{
 		m_refusedBytes = 0;
