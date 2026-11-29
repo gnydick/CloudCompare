@@ -4002,6 +4002,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
 		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 	};
+	// a level-0 frame of an LOD cloud with no index map (the LOD structure is not ready, or the LOD pass found no point):
+	// fewer points meanwhile
+	auto level0WithoutIndexMap = [&]()
+	{
+		if (context.minLODPointCount && toDisplay.count > context.minLODPointCount)
+		{
+			toDisplay.decimStep = DecimStepFor(glFunc, toDisplay.count, context.minLODPointCount);
+		}
+	};
 	std::optional<DeferredLevel0> deferredLevel0;
 	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
 	{
@@ -4078,10 +4087,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 				// we wait for the LOD to be ready
 				// meanwhile we will display less points
-				if (context.minLODPointCount && toDisplay.count > context.minLODPointCount)
-				{
-					toDisplay.decimStep = DecimStepFor(glFunc, toDisplay.count, context.minLODPointCount);
-				}
+				level0WithoutIndexMap();
 			}
 		}
 	}
@@ -4307,17 +4313,21 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			}
 			else if (cachedDraw)
 			{
-				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work;
-				// the cycle ends for the cloud (its later levels draw nothing)
-				toDisplay.decimStep              = 1;
-				context.moreLODPointsAvailable   = false;
-				context.higherLODLevelsAvailable = false;
-				m_lodLevel0DrawnWhole            = true;
+				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work.
+				// The cycle ends for the cloud: its later levels draw nothing. The LOD flags stay as the other clouds
+				// of the frame set them (the window resets them once per paint): a false here would end their cycle
+				toDisplay.decimStep   = 1;
+				m_lodLevel0DrawnWhole = true;
 			}
 			else
 			{
 				// not on the cached path: today's LOD pass
 				lodPass(deferredLevel0->maxLevel, &deferredLevel0->frustum);
+				if (!deferredLevel0->cameraMoving && !toDisplay.indexMap)
+				{
+					// as today's still level 0 with no index map
+					level0WithoutIndexMap();
+				}
 			}
 		}
 		if (!cachedDraw && m_glCache && !toDisplay.indexMap)

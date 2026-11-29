@@ -25,6 +25,8 @@
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryBudget.h>
 #include <ccGLMemoryResidency.h>
+#include <ccGLObjectPriority.h>
+#include <ccHObject.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
@@ -101,8 +103,8 @@ namespace
 			{
 				return "the LOD structure is not ready";
 			}
-			// the draws of the wait built the cache (no index map yet: the decimated draw of the cache), and the
-			// still LOD passes since then kept it: each test starts with no cache buffer
+			// the draws of the wait built the cache (no index map yet: the decimated draw of the cache; then, with the
+			// LOD structure ready, the still level 0 draws every point from it): each test starts with no cache buffer
 			cloud->releaseGLCache();
 			return cloud->glCache().byteCount() == 0 ? QString() : QString("the cache buffers are not released");
 		}
@@ -117,7 +119,9 @@ namespace
 	};
 
 	//! One level-0 frame: the camera moving or still, the cache switch on or off (the view rule asserted: null image when it fails)
-	QImage Level0Frame(GLTestHarness& h, ccPointCloud& cloud, bool cameraMoving, bool cacheEnabled, ccGLDrawStats& stats)
+	/** As the window: the LOD flags are reset once per frame, before the draw of the scene ('scene': a cloud, or a group).
+	**/
+	QImage Level0Frame(GLTestHarness& h, ccHObject& scene, bool cameraMoving, bool cacheEnabled, ccGLDrawStats& stats)
 	{
 		CC_DRAW_CONTEXT& ctx = h.context();
 		ccPointCloud::SetGLCacheEnabled(cacheEnabled);
@@ -127,13 +131,13 @@ namespace
 		ctx.higherLODLevelsAvailable = false;
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
-		const QImage image           = RenderWithViewRule(h, cloud);
+		const QImage image           = RenderWithViewRule(h, scene);
 		ctx.drawStats                = nullptr;
 		return image;
 	}
 
 	//! One frame at an LOD level above 0, with the camera still (the view rule asserted: null image when it fails)
-	QImage HigherLevelFrame(GLTestHarness& h, ccPointCloud& cloud, unsigned char level, ccGLDrawStats& stats)
+	QImage HigherLevelFrame(GLTestHarness& h, ccHObject& scene, unsigned char level, ccGLDrawStats& stats)
 	{
 		CC_DRAW_CONTEXT& ctx         = h.context();
 		ctx.cameraMoving             = false;
@@ -142,7 +146,7 @@ namespace
 		ctx.higherLODLevelsAvailable = false;
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
-		const QImage image           = RenderWithViewRule(h, cloud);
+		const QImage image           = RenderWithViewRule(h, scene);
 		ctx.drawStats                = nullptr;
 		ctx.currentLODLevel          = 0;
 		return image;
@@ -178,6 +182,7 @@ class TestCloudLODCachedDraw : public QObject
 	void stillLevel0RefusedIsIndexPass();
 	void stillWholeCacheEndsCycle();
 	void stillLevel0AfterMovingKeepsCache();
+	void wholeCacheKeepsOtherCloudCycle();
 	void smallThresholdIsClamped();
 	void notCachedCloudKeepsOldLevel0();
 	void visibilityTableKeepsOldLevel0();
@@ -460,6 +465,72 @@ void TestCloudLODCachedDraw::stillLevel0AfterMovingKeepsCache()
 	QVERIFY(!Level0Frame(h, cloud, true, true, rebuilt).isNull());
 	QCOMPARE(rebuilt.buildsPosition, 1u);
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
+}
+
+void TestCloudLODCachedDraw::wholeCacheKeepsOtherCloudCycle()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// 'refused': above one LOD pass (1,048,576 points), so its level 1 has points; 'cached': the cloud of the tests
+	constexpr unsigned RefusedCount = 1200000;
+	LODCloud           refusedLod;
+	{
+		const QString why = refusedLod.create(h, RefusedCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	LODCloud cachedLod;
+	{
+		const QString why = cachedLod.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& refused = *refusedLod.cloud;
+	ccPointCloud& cached  = *cachedLod.cloud;
+
+	// one view: both clouds in the display of 'refused'; the scene draws 'refused' first, then 'cached'
+	cached.setDisplay(&refusedLod.display);
+	h.context().display = &refusedLod.display;
+	ccHObject scene("scene");
+	QVERIFY(scene.addChild(&refused, ccHObject::DP_NONE));
+	QVERIFY(scene.addChild(&cached, ccHObject::DP_NONE));
+	scene.setDisplay(&refusedLod.display);
+
+	// 'cached' above 'refused'; the budget holds 'cached' and half of 'refused': 'refused' cannot evict it
+	ccGLSetRankOrder({&cached, &refused}, ccGLProcessMemoryResidency());
+	const std::uint64_t cachedBytes  = static_cast<std::uint64_t>(Count) * (sizeof(CCVector3) + 4);
+	const std::uint64_t refusedBytes = static_cast<std::uint64_t>(RefusedCount) * (sizeof(CCVector3) + 4);
+	Budget().setLimit(cachedBytes + refusedBytes / 2);
+
+	// level 0, the camera still: 'refused' is an LOD pass, 'cached' draws every point from its cache
+	ccGLDrawStats level0;
+	QVERIFY2(!Level0Frame(h, scene, false, true, level0).isNull(), "view rule or GL failed");
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QVERIFY(cached.glCache().byteCount() > 0);
+	QCOMPARE(refused.lastDrawPath(), DrawPath::Old);
+	QCOMPARE(refused.glCache().byteCount(), std::size_t(0));
+	QVERIFY(level0.lodPasses >= 1);
+	// the cycle goes on for 'refused', although 'cached' drew last
+	QVERIFY2(h.context().moreLODPointsAvailable || h.context().higherLODLevelsAvailable,
+	         "the whole draw of 'cached' ended the LOD cycle of 'refused'");
+
+	// level 1: 'refused' draws more points; 'cached' draws nothing more and keeps its cache
+	const std::size_t cachedHeld = cached.glCache().byteCount();
+	ccGLDrawStats     level1;
+	QVERIFY(!HigherLevelFrame(h, scene, 1, level1).isNull());
+	QVERIFY(level1.lodPasses >= 1);
+	QCOMPARE(level1.lodLevel, std::uint32_t(1));
+	QVERIFY(level1.pointsSent > 0);
+	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
+
+	// positive control: 'cached' alone ends the cycle (the window resets the flags; no cloud sets them)
+	ccGLDrawStats alone;
+	QVERIFY(!Level0Frame(h, cached, false, true, alone).isNull());
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QVERIFY(!h.context().moreLODPointsAvailable);
+	QVERIFY(!h.context().higherLODLevelsAvailable);
+
+	scene.detachAllChildren();
+	cached.setDisplay(&cachedLod.display);
 }
 
 void TestCloudLODCachedDraw::smallThresholdIsClamped()
