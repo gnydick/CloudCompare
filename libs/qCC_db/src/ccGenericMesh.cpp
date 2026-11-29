@@ -717,6 +717,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// the builds: each cache holds its peak, so no 'prepare' asks the budget.
 	// Each 'prepare' leaves both buffer bindings at 0, also when it fails.
+	// A failed build of either cache: all or none, every holder of the family gives back its bytes (the failed mark stays).
 	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, warning);
 	if (!warning.isEmpty())
 	{
@@ -724,6 +725,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 	if (indexResult != ccMeshCachePrepare::Ready)
 	{
+		vertexCache->releaseFamilyAfterBuildFailure(*indexes);
 		return false;
 	}
 	const ccMeshCachePrepare vertexResult = vertexCache->prepare(glFunc, vertexBits, parentMax, warning);
@@ -733,6 +735,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 	if (vertexResult != ccMeshCachePrepare::Ready)
 	{
+		vertexCache->releaseFamilyAfterBuildFailure(*indexes);
 		return false;
 	}
 

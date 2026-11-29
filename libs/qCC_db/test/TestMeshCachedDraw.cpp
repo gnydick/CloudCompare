@@ -191,6 +191,9 @@ class TestMeshCachedDraw : public QObject
 	void meshIsEvictingAsker();
 	void placementWinsWhateverDrawOrder_data();
 	void placementWinsWhateverDrawOrder();
+	void indexBuildFailureReleasesFamily();
+	void vertexBuildFailureReleasesFamily();
+	void repeatedUnmapFailureReleasesFamilyWarnsOnce();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -212,6 +215,7 @@ void TestMeshCachedDraw::cleanup()
 	ccPointCloud::SetGLCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
+	ccGLBufferTestHooks::onAllocate         = nullptr;
 }
 
 void TestMeshCachedDraw::switchSetsAndReads()
@@ -1406,6 +1410,132 @@ void TestMeshCachedDraw::meshIsEvictingAsker()
 	QCOMPARE(o.cloud->glCache().byteCount(), std::size_t(0));
 	QVERIFY(Budget().inUse() <= Budget().limit());
 	h.context().display = nullptr;
+}
+
+namespace
+{
+	//! Which build of the cached draw fails, after a Taken reserve of the object
+	enum class FailingBuild
+	{
+		Index,  //!< the first build of the draw (the index cache builds first)
+		Vertex, //!< the first build of the vertex cache, after the index cache built
+	};
+
+	//! A build fails after the joint reserve was Taken: every cache of the object gives back its bytes (all or none, #71)
+	void CheckBuildFailureReleasesFamily(FailingBuild failing)
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+		grid.mesh->setName(QString());
+
+		const QImage ref = RenderInView(h, *grid.mesh, false);
+		QVERIFY(!ref.isNull());
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+		WarningCounter counter;
+		ccLog::RegisterInstance(&counter);
+
+		// the default limit takes the reserve of the object; then the build fails
+		const std::uint64_t inUse0   = Budget().inUse();
+		ccMeshIndexCache&   indexes  = grid.mesh->indexCache();
+		bool                injected = false;
+		if (failing == FailingBuild::Index)
+		{
+			ccGLBufferTestHooks::failNextAllocation = true;
+		}
+		else
+		{
+			// the first allocation after the index buffer holds its bytes is a vertex buffer: it fails
+			ccGLBufferTestHooks::onAllocate = [&indexes, &injected]() {
+				if (!injected && indexes.slot(Kind::TrianglesIndexed).byteCount() > 0)
+				{
+					injected                                = true;
+					ccGLBufferTestHooks::failNextAllocation = true;
+				}
+			};
+		}
+
+		for (int frame = 0; frame < 2; ++frame)
+		{
+			ccGLProcessMemoryResidency().beginFrame();
+			const QImage image = RenderInView(h, *grid.mesh, true);
+			QVERIFY(!image.isNull());
+			QVERIFY(!ccGLBufferTestHooks::failNextAllocation); // the failure was used by the first frame
+			// the mesh draws uncached, with the same image
+			QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+			QVERIFY(image == ref);
+			// every holder of the object holds 0 bytes, and the budget is back to its value before the draw
+			QCOMPARE(grid.mesh->vertexCacheForDraw()->reservedBytes(), std::uint64_t(0));
+			QCOMPARE(indexes.reservedBytes(), std::uint64_t(0));
+			QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+			QCOMPARE(Budget().inUse(), inUse0);
+			// the failed mark stays on the cache whose build failed
+			if (failing == FailingBuild::Index)
+			{
+				QVERIFY(indexes.failed());
+			}
+			else
+			{
+				QVERIFY(injected);
+				QVERIFY(grid.mesh->vertexCacheForDraw()->failed());
+			}
+		}
+		ccGLBufferTestHooks::onAllocate = nullptr;
+		// one warning for the failure, no refusal line
+		QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+		QCOMPARE(RefusalLines(counter), 0);
+	}
+} // namespace
+
+void TestMeshCachedDraw::indexBuildFailureReleasesFamily()
+{
+	CheckBuildFailureReleasesFamily(FailingBuild::Index);
+}
+
+void TestMeshCachedDraw::vertexBuildFailureReleasesFamily()
+{
+	CheckBuildFailureReleasesFamily(FailingBuild::Vertex);
+}
+
+void TestMeshCachedDraw::repeatedUnmapFailureReleasesFamilyWarnsOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	// SF: the scalar field colors are written through a mapped buffer
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString());
+
+	const QImage ref = RenderInView(h, *grid.mesh, false);
+	QVERIFY(!ref.isNull());
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	// the driver loses the content of a buffer on two frames in a row
+	const std::uint64_t inUse0 = Budget().inUse();
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		ccGLProcessMemoryResidency().beginFrame();
+		ccGLBufferTestHooks::failNextUnmap = true;
+		const QImage image                 = RenderInView(h, *grid.mesh, true);
+		QVERIFY(!ccGLBufferTestHooks::failNextUnmap); // the failure was used
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+		QVERIFY(image == ref);
+		// all or none: the object holds no byte after the failed build
+		QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(Budget().inUse(), inUse0);
+	}
+	// the release after a failed build keeps the memory of the warning: one warning, not one per frame
+	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
 }
 
 void TestMeshCachedDraw::placementWinsWhateverDrawOrder_data()

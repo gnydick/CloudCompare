@@ -724,6 +724,17 @@ ccMeshCachePrepare ccMeshVertexCache::reserveForDraw(ccMeshIndexCache& indexes, 
 	return ccMeshCachePrepare::BudgetRefused;
 }
 
+void ccMeshVertexCache::releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes)
+{
+	// first the caches of the draw, with their failed marks kept: the residency then skips them (they hold 0 bytes)
+	m_core.releaseSlots();
+	indexes.m_core.releaseSlots();
+	// the other holders of the family; their release callbacks raise the budget mark, which a failed build must not do
+	const std::uint64_t budgetMark = m_budgetMark;
+	ccGLProcessMemoryResidency().evictOwnerNow(m_owner.getUniqueID());
+	m_budgetMark = budgetMark;
+}
+
 ccMeshCachePrepare ccMeshVertexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshBufferFill::ParentMaxVertex& parentMax, QString& warning)
 {
 	warning.clear();

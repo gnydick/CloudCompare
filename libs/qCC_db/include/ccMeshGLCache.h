@@ -177,10 +177,10 @@ class ccMeshCacheCore
 
 	//! Releases every buffer and gives back its bytes. Also clears the failed mark, the memory of the warnings and the refusal episode.
 	void releaseAll();
-
-  private:
 	//! Releases every buffer and gives back its bytes (the failed mark stays)
 	void releaseSlots();
+
+  private:
 	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
 	void settleReservation();
 	//! The plans of the asked kinds (in 'plans'), and the bytes at the peak of their builds
@@ -279,6 +279,13 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	    in 'warning'. Evicting logs nothing.
 	**/
 	ccMeshCachePrepare reserveForDraw(ccMeshIndexCache& indexes, std::uint64_t vertexPeak, std::uint64_t indexPeak, QString& warning);
+
+	//! A 'prepare' of the draw failed after a Taken reserveForDraw: every holder of the family gives back its bytes now
+	/** All or none (#71). The two caches of the draw release their buffers and keep their failed marks;
+	    the residency releases every other holder of the family. The budget mark does not change: a failed build is not
+	    a budget event.
+	**/
+	void releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes);
 
   private:
 	struct Sources;
