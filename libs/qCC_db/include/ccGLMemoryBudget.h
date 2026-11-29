@@ -114,6 +114,15 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	[[nodiscard]] bool resize(std::uint64_t bytes);
 
+	//! Sets the object that the holder belongs to (its current unique ID)
+	/** The ID of an object can change (ccObject::setUniqueID). The owner calls it at each draw, before it asks for
+	    its rank (ccGLRankOf reads the owner IDs of the holders through ccGLMemoryResidency::rankTakenByOther).
+	**/
+	void setOwnerId(std::uint64_t ownerId)
+	{
+		m_ownerId = ownerId;
+	}
+
 	//! Stores the rank (smaller = more important) and the selected flag of a draw; the residency notes the rank
 	void markDrawn(std::int64_t rank, bool selected);
 

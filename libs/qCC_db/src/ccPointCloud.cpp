@@ -4270,6 +4270,13 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		bool budgetRefused = false;
 		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (a still LOD pass):
 		// the draw first (the rank of the cloud), then an eviction request is served here
+		// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
+		// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
+		m_vboReservation.setOwnerId(getUniqueID());
+		if (m_glCache)
+		{
+			m_glCache->setOwnerId(getUniqueID());
+		}
 		const std::int64_t gpuRank = ccGLRankOf(*this, ccGLProcessMemoryResidency());
 		if (m_glCache || candidate)
 		{
@@ -6723,15 +6730,15 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	// every exit below leaves the reservation at vboSize()
 	auto settleReservation = [this]()
 	{
-		// a shrink: the build holds at most the bytes reserved for it
-		if (!m_vboReservation.resize(m_vboManager.totalMemSizeBytes))
+		// a shrink only: a growth here would skip the rank rule of reserveFor
+		if (m_vboManager.totalMemSizeBytes > m_vboReservation.bytes())
 		{
-			// unreachable while PlannedVBOBytes matches VBO::init; all or none if it ever happens
+			// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
 			assert(false);
-			releaseVBOs();
-			return false;
+			return;
 		}
-		return true;
+		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.totalMemSizeBytes);
+		assert(shrunk); // a shrink always succeeds
 	};
 
 	// init VBOs
@@ -6905,7 +6912,8 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	m_vboManager.state       = vboSet::INITIALIZED;
 	m_vboManager.updateFlags = 0;
 
-	return settleReservation();
+	settleReservation();
+	return true;
 }
 
 size_t ccPointCloud::vboSize() const

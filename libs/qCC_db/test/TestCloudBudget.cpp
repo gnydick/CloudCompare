@@ -247,6 +247,7 @@ class TestCloudBudget : public QObject
 	void vboEvictedForHigherPriority();
 	void vboEvictionAtEndOfPaintNeedsContext();
 	void largeRefusedCloudWithoutCacheIsBounded();
+	void changedUniqueIDKeepsRank();
 };
 
 void TestCloudBudget::init()
@@ -1193,6 +1194,54 @@ void TestCloudBudget::largeRefusedCloudWithoutCacheIsBounded()
 	QVERIFY(Draw(h, a, stats));
 	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
 	QCOMPARE(stats.pointsSent, std::uint64_t(Large));
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::changedUniqueIDKeepsRank()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	TestCloud a;
+	QVERIFY(a.create(SmallCount));
+	const QString rankKey = QStringLiteral("gpuRank");
+
+	// a draw on the cached path: the cloud has both holders (its cache and its old VBOs), both drawn with its rank
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(a.cloud->lastDrawPath(), DrawPath::Cached);
+	const QVariant rank = a.cloud->getMetaData(rankKey);
+	QVERIFY(rank.isValid());
+	int holders = 0;
+	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+	{
+		if (row.ownerId == a.cloud->getUniqueID())
+		{
+			QCOMPARE(row.rank, std::int64_t(rank.toLongLong()));
+			++holders;
+		}
+	}
+	QCOMPARE(holders, 2);
+
+	// a new unique ID (as ccTracePolylineTool gives its exported vertex cloud): the holders follow it,
+	// so the cloud keeps its place and is not moved to the bottom
+	a.cloud->setUniqueID(ccObject::GetNextUniqueID());
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		NewFrame();
+		QVERIFY(Draw(h, a, stats));
+		QCOMPARE(a.cloud->getMetaData(rankKey).toLongLong(), rank.toLongLong());
+	}
+	holders = 0;
+	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+	{
+		if (row.ownerId == a.cloud->getUniqueID())
+		{
+			++holders;
+		}
+	}
+	QCOMPARE(holders, 2); // no holder keeps the old ID
 	h.context().display = nullptr;
 }
 

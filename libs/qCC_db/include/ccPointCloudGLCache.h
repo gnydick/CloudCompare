@@ -141,6 +141,12 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	 **/
 	bool hasFailedMark();
 
+	//! Sets the owner ID of the reservation to the current unique ID of the cloud (see ccGLMemoryReservation::setOwnerId)
+	void setOwnerId(std::uint64_t ownerId)
+	{
+		m_reservation.setOwnerId(ownerId);
+	}
+
 	//! Stores the draw of the cloud in the residency: its rank (smaller = more important) and its selected flag
 	/** A draw calls it first, before evictIfRequested(), canTry() and 'prepare' (the order key of the cloud uses them). **/
 	void markDrawn(std::int64_t rank, bool selected)
