@@ -163,6 +163,44 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(row->bytes, std::uint64_t(150));
 	}
 
+	void evictingRecordsWantedBytes()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		ccGLMemoryReservation high(residency, 2);
+		residency.beginFrame();
+		MakeResident(low, 80, ccGLPriority::Low);
+		residency.beginFrame();
+		high.markDrawn(ccGLPriority::High, false);
+		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
+		// not resident in this frame: the panel shows it as drawn from RAM
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 2);
+		QVERIFY(row);
+		QCOMPARE(row->refusedBytes, std::uint64_t(50));
+		QCOMPARE(row->bytes, std::uint64_t(0));
+	}
+
+	void beginFrameDropsRequests()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		ccGLMemoryReservation high(residency, 2);
+		residency.beginFrame();
+		MakeResident(low, 80, ccGLPriority::Low);
+		residency.beginFrame();
+		high.markDrawn(ccGLPriority::High, false);
+		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
+		QVERIFY(low.evictRequested()); // positive control: named in this frame
+		QVERIFY(Find(residency.snapshot(), 1)->evictRequested);
+
+		residency.beginFrame();
+		QVERIFY(!low.evictRequested()); // a stale request never makes a target release for nothing
+		QVERIFY(!Find(residency.snapshot(), 1)->evictRequested);
+		QCOMPARE(low.bytes(), std::uint64_t(80)); // the bytes stay held
+	}
+
 	void lowerLimitTrimsByRank()
 	{
 		ccGLMemoryResidency residency;

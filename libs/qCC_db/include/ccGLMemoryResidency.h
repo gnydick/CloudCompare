@@ -62,7 +62,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	{
 		std::uint64_t ownerId;
 		std::uint64_t bytes;
-		std::uint64_t refusedBytes; //!< bytes of the last refused reserveFor (0 after a Taken one)
+		std::uint64_t refusedBytes; //!< bytes of the last reserveFor that took nothing (Refused or Evicting; 0 after a Taken one)
 		ccGLPriority  priority;
 		ccGLPriority  effective;
 		bool          evictRequested;
@@ -83,11 +83,11 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		return m_budget;
 	}
 
-	//! Starts a new frame (the frame counter grows by 1)
-	void beginFrame()
-	{
-		++m_frame;
-	}
+	//! Starts a new frame (the frame counter grows by 1) and drops every eviction request
+	/** Each request is served in the frame that names it: by the later draw of the target in that frame,
+	    or by releaseUndrawn() at the end of the paint. So a stale request never makes a target release for nothing.
+	**/
+	void beginFrame();
 
 	std::uint64_t frame() const
 	{

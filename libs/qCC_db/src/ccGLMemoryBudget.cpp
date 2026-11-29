@@ -160,6 +160,8 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	{
 		t->m_evictRequested = true;
 	}
+	// not resident in this frame either: it draws from RAM until a later reserve is taken
+	m_refusedBytes = bytes;
 	return ccGLReserveResult::Evicting;
 }
 

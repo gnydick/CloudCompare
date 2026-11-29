@@ -19,6 +19,15 @@
 // System
 #include <algorithm>
 
+void ccGLMemoryResidency::beginFrame()
+{
+	++m_frame;
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		h->m_evictRequested = false;
+	}
+}
+
 void ccGLMemoryResidency::add(ccGLMemoryReservation* holder)
 {
 	m_holders.push_back(holder);
