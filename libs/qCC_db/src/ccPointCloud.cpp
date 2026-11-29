@@ -4321,6 +4321,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
 		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
 		m_vboReservation.markDrawn(gpuRank, isSelected());
+		if (m_vboManager.state == vboSet::FAILED)
+		{
+			// the GL allocation of the VBOs failed (at an earlier draw): the reason of a cloud with no GPU bytes
+			m_vboReservation.markAllocationFailed();
+		}
 		bool vboRefused = budgetRefused;
 		if (m_vboReservation.evictRequested())
 		{

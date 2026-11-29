@@ -87,6 +87,18 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 class ccGLMemoryResidency;
 enum class ccGLReserveResult;
 
+//! What the draws of a holder did about its GPU bytes (#112): why a holder with no bytes holds none
+/** One value per holder, so two reasons cannot be held at once. The order is the precedence of the reasons of one
+    object (ccGLOwnersOf keeps the largest value of its holders).
+**/
+enum class ccGLHolderOutcome : std::uint8_t
+{
+	NotDrawn,   //!< no draw used the holder yet
+	Drawn,      //!< the last ask was taken, or the holder holds bytes (0 bytes then: the draw asked for none)
+	OverBudget, //!< the last ask was refused or is evicting, or the holder gave back its bytes on an eviction request
+	GpuError    //!< the GL allocation of the owner failed (markAllocationFailed), and no ask was taken since
+};
+
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
 /** The holder changes its bytes only through resize(), reserveFor() and clear(); the destructor gives them all back.
     So the bytes taken from the budget by this object are always bytes(), and they go back exactly once.
@@ -178,6 +190,16 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 		return m_bytes;
 	}
 
+	//! What the draws did about the bytes (see ccGLHolderOutcome). Set only inside this class, and by markAllocationFailed
+	ccGLHolderOutcome outcome() const
+	{
+		return m_outcome;
+	}
+
+	//! The owner's GL allocation failed: the outcome is GpuError until an ask is taken or bytes are held
+	/** The owner gives back its buffers first (clear), as a failed build leaves none. **/
+	void markAllocationFailed();
+
 	//! Whether the budget limit fell since the last successful change
 	bool generationChanged() const;
 
@@ -206,6 +228,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
+	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::function<void()> m_onEvict;
 };
 

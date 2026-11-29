@@ -51,6 +51,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectPriority.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectResidency.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrix.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrixTpl.h

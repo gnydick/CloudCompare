@@ -535,6 +535,7 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 			releaseBuffers();
 			m_failure.setMark(s.markValues());
 			m_refusedBytes = 0; // a mark of the GL, not of the budget: room in the budget does not clear it
+			m_reservation.markAllocationFailed();
 			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind, s.pointCount)));
 			return Prepare::RebuildFailed;
 		}

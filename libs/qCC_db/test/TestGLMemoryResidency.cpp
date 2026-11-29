@@ -803,6 +803,94 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!middle.fitsNow(31));
 		QVERIFY(middle.fitsNow(30));
 	}
+
+	//! The outcome of a holder (#112 panel reason): one value, set by the draws
+	void outcomeFollowsTheDraws()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 3);
+		ccGLMemoryReservation high(residency, 1);
+		QCOMPARE(low.outcome(), ccGLHolderOutcome::NotDrawn);
+
+		residency.beginFrame();
+		low.markDrawn(9, false);
+		QCOMPARE(low.outcome(), ccGLHolderOutcome::Drawn); // drawn, nothing asked yet
+		QCOMPARE(low.reserveFor(60), ccGLReserveResult::Taken);
+		QCOMPARE(low.outcome(), ccGLHolderOutcome::Drawn);
+
+		// refused, then taken: the outcome follows the last ask
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(200), ccGLReserveResult::Refused);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::OverBudget);
+
+		// evicting: the asker is over budget, and the target that gives back on the request too
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::OverBudget);
+		QVERIFY(low.evictRequested());
+		low.clear();
+		QCOMPARE(low.outcome(), ccGLHolderOutcome::OverBudget);
+
+		// a release with no request (a data change) keeps the outcome
+		residency.beginFrame();
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Taken);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::Drawn);
+		high.markAllocationFailed();
+		high.clear();
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::GpuError);
+		QCOMPARE(high.reserveFor(10), ccGLReserveResult::Taken);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::Drawn);
+	}
+
+	//! owners() folds the holders of one owner: their bytes, the smallest rank, the largest outcome
+	void ownersFoldTheHolders()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 7);
+		ccGLMemoryReservation b(residency, 7);
+		ccGLMemoryReservation c(residency, 8);
+		residency.beginFrame();
+		MakeResident(a, 30, 4);
+		b.markDrawn(4, false);
+		b.markAllocationFailed();
+		c.markDrawn(5, false);
+
+		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = residency.owners();
+		QCOMPARE(owners.size(), std::size_t(2));
+		QCOMPARE(owners.at(7).bytes, std::uint64_t(30));
+		QCOMPARE(owners.at(7).rank, std::int64_t(4));
+		QCOMPARE(owners.at(7).outcome, ccGLHolderOutcome::GpuError);
+		QCOMPARE(owners.at(8).outcome, ccGLHolderOutcome::Drawn);
+	}
+
+	//! settlingIn: an open claim of the view, or an open eviction request, leaves work for a later paint
+	void settlingWhileClaimOrRequestIsOpen()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 3);
+		ccGLMemoryReservation high(residency, 1);
+		residency.beginFrame(ViewA);
+		MakeResident(low, 60, 9);
+		QVERIFY(!residency.settlingIn(ViewA)); // positive control: nothing is open
+
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(residency.settlingIn(ViewA)); // the request and the claim
+		low.clear();
+		QVERIFY(residency.settlingIn(ViewA)); // the claim of view A
+		QVERIFY(!residency.settlingIn(ViewB)); // not a claim of view B
+
+		// the next paint of A: the asker takes the bytes, nothing is open
+		residency.beginFrame(ViewA);
+		high.markDrawn(1, false);
+		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Taken);
+		QVERIFY(!residency.settlingIn(ViewA));
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

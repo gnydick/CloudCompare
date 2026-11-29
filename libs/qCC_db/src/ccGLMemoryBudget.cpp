@@ -141,8 +141,17 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 {
 	m_bytes      = bytes;
 	m_generation = m_residency.budget().generation();
-	if (m_bytes == 0)
+	if (m_bytes != 0)
 	{
+		m_outcome = ccGLHolderOutcome::Drawn;
+	}
+	else
+	{
+		if (m_evictRequested)
+		{
+			// given back for a more important holder, or for a lower limit
+			m_outcome = ccGLHolderOutcome::OverBudget;
+		}
 		m_evictRequested = false;
 	}
 }
@@ -180,7 +189,17 @@ void ccGLMemoryReservation::clear()
 void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 {
 	registerOnce();
+	if (m_outcome == ccGLHolderOutcome::NotDrawn)
+	{
+		m_outcome = ccGLHolderOutcome::Drawn;
+	}
 	m_residency.markDrawn(*this, rank, selected);
+}
+
+void ccGLMemoryReservation::markAllocationFailed()
+{
+	registerOnce();
+	m_outcome = ccGLHolderOutcome::GpuError;
 }
 
 ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
@@ -190,6 +209,7 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	{
 		m_refusedBytes = 0;
 		m_claimTotal   = 0;
+		m_outcome      = ccGLHolderOutcome::Drawn;
 		return ccGLReserveResult::Taken;
 	}
 	const std::vector<ccGLMemoryReservation*> targets = m_residency.targetsFor(*this, bytes - m_bytes);
@@ -197,6 +217,7 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	{
 		m_refusedBytes = bytes;
 		m_claimTotal   = 0;
+		m_outcome      = ccGLHolderOutcome::OverBudget;
 		return ccGLReserveResult::Refused;
 	}
 	for (ccGLMemoryReservation* t : targets)
@@ -205,6 +226,7 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	}
 	// not resident in this frame either: it draws from RAM until a later reserve is taken
 	m_refusedBytes = bytes;
+	m_outcome      = ccGLHolderOutcome::OverBudget;
 	// the room that the targets free is kept for this holder until its next draw in a later frame (see the residency).
 	// The claim is the total asked: what stays open is what the holder still lacks (all of it when it then releases
 	// every buffer, as an all-or-none owner does)

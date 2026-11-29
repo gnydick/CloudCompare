@@ -424,9 +424,35 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	rows.reserve(m_holders.size());
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested});
+		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested, h->m_outcome});
 	}
 	return rows;
+}
+
+std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> ccGLMemoryResidency::owners() const
+{
+	std::map<std::uint64_t, OwnerInfo> out;
+	for (const HolderInfo& info : snapshot())
+	{
+		OwnerInfo& owner = out[info.ownerId];
+		owner.bytes += info.bytes;
+		owner.rank    = std::min(owner.rank, info.rank);
+		owner.outcome = std::max(owner.outcome, info.outcome);
+	}
+	return out;
+}
+
+bool ccGLMemoryResidency::settlingIn(std::uintptr_t view) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	for (const ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_evictRequested || (h->m_claimTotal != 0 && h->m_claimView == view))
+		{
+			return true;
+		}
+	}
+	return false;
 }
 
 ccGLMemoryResidency& ccGLProcessMemoryResidency()

@@ -368,6 +368,7 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::allocationFailed(const ccG
 	// no draw holds a buffer between two draws: the release cannot break another mesh
 	releaseSlots();
 	m_failure.setMark(markValues);
+	m_reservation.markAllocationFailed();
 	warning = Warning(owner, reason);
 	return ccMeshCachePrepare::RebuildFailed;
 }

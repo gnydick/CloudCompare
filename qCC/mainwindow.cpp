@@ -292,10 +292,10 @@ MainWindow::MainWindow()
 		        Qt::QueuedConnection); // we don't call updateUI because there's no need to update the properties dialog
 	}
 
-	// GPU memory panel (#112): the priority list of the objects that hold GPU memory
+	// GPU memory panel (#112): the priority list of every cloud and mesh of the DB tree
 	{
-		auto* panel = new ccGPUMemoryPanel([this](unsigned id) -> ccHObject*
-		                                   { return (m_ccRoot && m_ccRoot->getRootEntity()) ? m_ccRoot->getRootEntity()->find(id) : nullptr; });
+		auto* panel = new ccGPUMemoryPanel([this]() -> ccHObject*
+		                                   { return m_ccRoot ? m_ccRoot->getRootEntity() : nullptr; });
 		connect(panel, &ccGPUMemoryPanel::priorityChanged, this, [this]()
 		        { redrawAll(); });
 

@@ -18,6 +18,7 @@
 // qCC_db
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
+#include <ccGLObjectResidency.h>
 #include <ccHObject.h>
 
 // qCC_glWindow
@@ -25,6 +26,7 @@
 
 // Qt
 #include <QAbstractItemView>
+#include <QAction>
 #include <QCheckBox>
 #include <QDropEvent>
 #include <QGuiApplication>
@@ -32,6 +34,7 @@
 #include <QLabel>
 #include <QMetaType>
 #include <QScrollBar>
+#include <QSettings>
 #include <QSignalBlocker>
 #include <QTimer>
 #include <QTreeWidget>
@@ -40,6 +43,7 @@
 // System
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace
 {
@@ -48,8 +52,11 @@ namespace
 		ColPlace = 0,
 		ColObject,
 		ColVram,
-		ColState
+		ColState,
+		ColReason
 	};
+
+	const QString SettingsGroup = QStringLiteral("GPUMemoryPanel");
 
 	constexpr int OwnerRole = Qt::UserRole;
 
@@ -96,15 +103,6 @@ namespace
 		return QString("%1 MiB").arg(static_cast<double>(bytes) / MiB, 0, 'f', 1);
 	}
 
-	//! One object: the holders of one owner ID
-	struct Row
-	{
-		std::uint64_t ownerId      = 0;
-		std::uint64_t bytes        = 0;
-		std::uint64_t refusedBytes = 0;
-		std::int64_t  rank         = ccGLMemoryResidency::RankUnset;
-	};
-
 	//! The place of an object: its written rank (a drop is seen before the next draw), else the rank of its last draw
 	std::int64_t PlaceOf(const ccHObject& object, std::int64_t drawnRank)
 	{
@@ -119,11 +117,46 @@ namespace
 			return drawnRank;
 		}
 	}
+
+	//! The text of the state column: where the data is drawn from
+	QString StateText(ccGLResidencyState state)
+	{
+		switch (state)
+		{
+		case ccGLResidencyState::Vram:
+			return QStringLiteral("VRAM");
+		case ccGLResidencyState::RamOverBudget:
+		case ccGLResidencyState::RamGpuError:
+		case ccGLResidencyState::RamCopyOff:
+		case ccGLResidencyState::RamNotDrawn:
+			return QStringLiteral("RAM");
+		}
+		return QStringLiteral("RAM"); // unreachable: every state is handled above
+	}
+
+	//! The text of the reason column: why the data is not in VRAM (empty for a VRAM object)
+	QString ReasonText(ccGLResidencyState state)
+	{
+		switch (state)
+		{
+		case ccGLResidencyState::Vram:
+			return {};
+		case ccGLResidencyState::RamOverBudget:
+			return QObject::tr("Over budget");
+		case ccGLResidencyState::RamGpuError:
+			return QObject::tr("GPU error");
+		case ccGLResidencyState::RamCopyOff:
+			return QObject::tr("GPU copy off");
+		case ccGLResidencyState::RamNotDrawn:
+			return QObject::tr("Not drawn");
+		}
+		return {}; // unreachable: every state is handled above
+	}
 } // namespace
 
-ccGPUMemoryPanel::ccGPUMemoryPanel(std::function<ccHObject*(unsigned)> lookup, QWidget* parent)
+ccGPUMemoryPanel::ccGPUMemoryPanel(std::function<ccHObject*()> root, QWidget* parent)
     : QWidget(parent)
-    , m_lookup(std::move(lookup))
+    , m_root(std::move(root))
 {
 	QVBoxLayout* layout = new QVBoxLayout(this);
 
@@ -134,8 +167,8 @@ ccGPUMemoryPanel::ccGPUMemoryPanel(std::function<ccHObject*(unsigned)> lookup, Q
 	RowTree* tree = new RowTree;
 	m_tree        = tree;
 	m_tree->setObjectName("gpuMemoryTree");
-	m_tree->setColumnCount(4);
-	m_tree->setHeaderLabels({"#", tr("Object"), tr("VRAM"), tr("State")});
+	m_tree->setColumnCount(5);
+	m_tree->setHeaderLabels({"#", tr("Object"), tr("VRAM"), tr("State"), tr("Reason")});
 	m_tree->setRootIsDecorated(false);
 	m_tree->setUniformRowHeights(true);
 	m_tree->setSelectionMode(QAbstractItemView::SingleSelection);
@@ -144,6 +177,19 @@ ccGPUMemoryPanel::ccGPUMemoryPanel(std::function<ccHObject*(unsigned)> lookup, Q
 	m_tree->setDropIndicatorShown(true);
 	m_tree->setDragDropMode(QAbstractItemView::InternalMove);
 	m_tree->header()->setStretchLastSection(false);
+	// the reason column (why an object draws from RAM) is shown or hidden from the header's right-click menu
+	m_reasonAction = new QAction(tr("Reason"), this);
+	m_reasonAction->setObjectName("gpuMemoryReasonAction");
+	m_reasonAction->setCheckable(true);
+	{
+		QSettings settings;
+		settings.beginGroup(SettingsGroup);
+		m_reasonAction->setChecked(settings.value(ShowReasonKey, false).toBool());
+	}
+	m_tree->setColumnHidden(ColReason, !m_reasonAction->isChecked());
+	connect(m_reasonAction, &QAction::toggled, this, &ccGPUMemoryPanel::setReasonShown);
+	m_tree->header()->addAction(m_reasonAction);
+	m_tree->header()->setContextMenuPolicy(Qt::ActionsContextMenu);
 	tree->onDragStart = [this]()
 	{ m_dragging = true; };
 	tree->onDragEnd = [this]()
@@ -169,6 +215,20 @@ ccGPUMemoryPanel::ccGPUMemoryPanel(std::function<ccHObject*(unsigned)> lookup, Q
 	connect(m_timer, &QTimer::timeout, this, &ccGPUMemoryPanel::refresh);
 
 	refresh();
+}
+
+ccHObject* ccGPUMemoryPanel::lookup(unsigned uniqueID) const
+{
+	ccHObject* root = m_root ? m_root() : nullptr;
+	return root ? root->find(uniqueID) : nullptr;
+}
+
+void ccGPUMemoryPanel::setReasonShown(bool shown)
+{
+	m_tree->setColumnHidden(ColReason, !shown);
+	QSettings settings;
+	settings.beginGroup(SettingsGroup);
+	settings.setValue(ShowReasonKey, shown);
 }
 
 void ccGPUMemoryPanel::showEvent(QShowEvent* event)
@@ -201,37 +261,52 @@ void ccGPUMemoryPanel::refresh()
 		}
 	}
 
-	const ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	ccGLMemoryResidency&                                          residency   = ccGLProcessMemoryResidency();
+	const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners      = residency.owners();
+	const bool                                                    cloudCopies = ccGui::Parameters().useVBOs;
 
-	std::map<std::uint64_t, Row> byOwner;
-	for (const ccGLMemoryResidency::HolderInfo& info : residency.snapshot())
+	// every object of the tree that holds a GPU priority, drawn or not (owner ruling: "Everything should have a row if
+	// it's in the file"), then the other owners of the residency that the tree holds
+	std::vector<ccHObject*> objects = ccGLPriorityObjectsOf(m_root ? m_root() : nullptr);
 	{
-		auto it = byOwner.find(info.ownerId);
-		if (it == byOwner.end())
+		std::set<std::uint64_t> listed;
+		for (const ccHObject* object : objects)
 		{
-			it          = byOwner.emplace(info.ownerId, Row()).first;
-			it->second.ownerId = info.ownerId;
+			listed.insert(object->getUniqueID());
 		}
-		Row& row = it->second;
-		row.bytes += info.bytes;
-		row.refusedBytes += info.refusedBytes;
-		row.rank = std::min(row.rank, info.rank);
+		for (const auto& entry : owners)
+		{
+			if (listed.count(entry.first) == 0)
+			{
+				if (ccHObject* object = lookup(static_cast<unsigned>(entry.first)))
+				{
+					objects.push_back(object);
+				}
+			}
+		}
 	}
 
 	struct Shown
 	{
-		Row          row;
-		ccHObject*   object;
-		std::int64_t place;
+		std::uint64_t      ownerId;
+		ccHObject*         object;
+		std::uint64_t      bytes;
+		ccGLResidencyState state;
+		std::int64_t       place;
 	};
 	std::vector<Shown> shown;
-	for (const auto& entry : byOwner)
+	for (ccHObject* object : objects)
 	{
-		ccHObject* object = m_lookup ? m_lookup(static_cast<unsigned>(entry.first)) : nullptr;
-		if (object)
+		const std::uint64_t                   id    = object->getUniqueID();
+		const auto                            it    = owners.find(id);
+		const ccGLMemoryResidency::OwnerInfo* owner = (it != owners.end()) ? &it->second : nullptr;
+		std::int64_t                          place = PlaceOf(*object, owner ? owner->rank : ccGLMemoryResidency::RankUnset);
+		if (place == ccGLMemoryResidency::RankUnset)
 		{
-			shown.push_back({entry.second, object, PlaceOf(*object, entry.second.rank)});
+			// no rank yet: the bottom place, as at its first draw
+			place = ccGLRankOf(*object, residency);
 		}
+		shown.push_back({id, object, owner ? owner->bytes : 0, ccGLResidencyStateOf(*object, owner, cloudCopies), place});
 	}
 	std::stable_sort(shown.begin(), shown.end(), [](const Shown& a, const Shown& b)
 	                 { return a.place < b.place; });
@@ -255,7 +330,7 @@ void ccGPUMemoryPanel::refresh()
 		bool             keep = false;
 		for (const Shown& s : shown)
 		{
-			if (s.row.ownerId == id)
+			if (s.ownerId == id)
 			{
 				keep = true;
 				break;
@@ -277,14 +352,11 @@ void ccGPUMemoryPanel::refresh()
 		QString name = s.object->getName();
 		if (name.isEmpty())
 		{
-			name = tr("Unnamed (%1)").arg(s.row.ownerId);
+			name = tr("Unnamed (%1)").arg(s.ownerId);
 		}
-		const QString state = (s.row.bytes > 0)          ? tr("Resident")
-		                      : (s.row.refusedBytes > 0) ? tr("From RAM")
-		                                                 : tr("Not on GPU");
 
 		QTreeWidgetItem* item = nullptr;
-		const auto       it   = existing.find(s.row.ownerId);
+		const auto       it   = existing.find(s.ownerId);
 		if (it != existing.end())
 		{
 			item = it->second;
@@ -297,15 +369,16 @@ void ccGPUMemoryPanel::refresh()
 		else
 		{
 			item = new QTreeWidgetItem;
-			item->setData(ColObject, OwnerRole, QVariant::fromValue<qulonglong>(s.row.ownerId));
+			item->setData(ColObject, OwnerRole, QVariant::fromValue<qulonglong>(s.ownerId));
 			item->setFlags((item->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
 			item->setTextAlignment(ColVram, Qt::AlignRight | Qt::AlignVCenter);
 			m_tree->insertTopLevelItem(place - 1, item);
 		}
 		item->setText(ColPlace, QString::number(place));
 		item->setText(ColObject, name);
-		item->setText(ColVram, FormatBytes(s.row.bytes));
-		item->setText(ColState, state);
+		item->setText(ColVram, FormatBytes(s.bytes));
+		item->setText(ColState, StateText(s.state));
+		item->setText(ColReason, ReasonText(s.state));
 		++place;
 	}
 
@@ -358,7 +431,7 @@ void ccGPUMemoryPanel::applyRowOrder()
 		QTreeWidgetItem* item = m_tree->topLevelItem(i);
 		item->setText(ColPlace, QString::number(i + 1));
 		const unsigned ownerId = static_cast<unsigned>(item->data(ColObject, OwnerRole).toULongLong());
-		ordered.push_back(m_lookup ? m_lookup(ownerId) : nullptr);
+		ordered.push_back(lookup(ownerId));
 	}
 	ccGLSetRankOrder(ordered, ccGLProcessMemoryResidency());
 	Q_EMIT priorityChanged();

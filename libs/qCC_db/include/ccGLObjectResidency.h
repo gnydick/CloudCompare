@@ -1,0 +1,54 @@
+#pragma once
+
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Local
+#include "ccGLMemoryResidency.h"
+#include "qCC_db.h"
+
+// System
+#include <vector>
+
+class ccHObject;
+
+//! The object that holds the GPU priority of an object of the DB tree (#112)
+/** A cloud and a mesh hold their own; a sub-mesh is part of its parent mesh (owner ruling "Part of parent");
+    any other object holds none (nullptr).
+**/
+QCC_DB_LIB_API ccHObject* ccGLPriorityHolderOf(ccHObject* object);
+
+//! The objects of the tree under 'root' (the root included) that hold a GPU priority: one per place in the list
+/** The objects for which ccGLPriorityHolderOf is the object itself, in the order of the tree. **/
+QCC_DB_LIB_API std::vector<ccHObject*> ccGLPriorityObjectsOf(ccHObject* root);
+
+//! Where the data of an object is drawn from (#112): VRAM, or RAM with the reason
+/** One value: a VRAM object has no reason, and a RAM object has exactly one. **/
+enum class ccGLResidencyState
+{
+	Vram,          //!< its holders hold GPU bytes
+	RamOverBudget, //!< refused by the budget, or released for a more important object
+	RamGpuError,   //!< the GL allocation failed
+	RamCopyOff,    //!< no GPU copy: the setting is off for its kind, or its draw path makes none
+	RamNotDrawn    //!< hidden, or not painted yet
+};
+
+//! The residency state of 'object', from its owner entry in the residency (nullptr: it has no holder)
+/** The order: bytes held: Vram. Else: the GPU copies of its kind are off (a cloud: 'cloudCopiesOn', the "use VBOs"
+    display setting; a mesh: ccGenericMesh::IsGLCacheEnabled): RamCopyOff. Hidden, or no holder drawn: RamNotDrawn.
+    Else the outcome of its holders: GpuError, OverBudget; Drawn (it asked for no byte): RamCopyOff.
+**/
+QCC_DB_LIB_API ccGLResidencyState ccGLResidencyStateOf(const ccHObject& object, const ccGLMemoryResidency::OwnerInfo* owner, bool cloudCopiesOn);

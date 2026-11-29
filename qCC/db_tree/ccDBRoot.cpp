@@ -38,6 +38,7 @@
 #include <ccFileUtils.h>
 #include <ccGBLSensor.h>
 #include <ccGLObjectPriority.h>
+#include <ccGLObjectResidency.h>
 #include <ccGenericPointCloud.h>
 #include <ccGenericPrimitive.h>
 #include <ccHObject.h>
@@ -2364,24 +2365,12 @@ void ccDBRoot::editLabelScalarValue()
 	}
 }
 
-//! The object that holds the GPU priority of a clicked object: clouds and meshes themselves, a sub-mesh through its parent mesh (#112)
-static ccHObject* GPUPriorityHolder(ccHObject* item)
-{
-	if (!item)
-		return nullptr;
-	if (item->isA(CC_TYPES::SUB_MESH))
-		return static_cast<ccSubMesh*>(item)->getAssociatedMesh();
-	if (item->isKindOf(CC_TYPES::POINT_CLOUD) || item->isKindOf(CC_TYPES::MESH))
-		return item;
-	return nullptr;
-}
-
 static void MoveSelectionInGPUPriority(QTreeView* view, bool toTop)
 {
 	std::vector<ccHObject*> holders;
 	for (const QModelIndex& index : view->selectionModel()->selectedIndexes())
 	{
-		ccHObject* holder = GPUPriorityHolder(static_cast<ccHObject*>(index.internalPointer()));
+		ccHObject* holder = ccGLPriorityHolderOf(static_cast<ccHObject*>(index.internalPointer()));
 		if (holder && std::find(holders.begin(), holders.end(), holder) == holders.end())
 			holders.push_back(holder);
 	}
@@ -2399,7 +2388,14 @@ static void MoveSelectionInGPUPriority(QTreeView* view, bool toTop)
 			ccGLMoveToBottom(*holder, residency);
 	}
 
-	MainWindow::RefreshAllGLWindow(false);
+	// every view paints now (a refresh paints only the views marked for one): the new order applies at the next paint
+	std::vector<ccGLWindowInterface*> windows;
+	MainWindow::GetGLWindows(windows);
+	for (ccGLWindowInterface* window : windows)
+	{
+		if (window)
+			window->redraw();
+	}
 }
 
 void ccDBRoot::moveSelectionToGPUTop()
@@ -2452,7 +2448,7 @@ void ccDBRoot::showContextMenu(const QPoint& menuPos)
 					hasMoreThanOneChild = true;
 				}
 				leafObject |= item->isLeaf();
-				hasGPUPriorityHolder |= (GPUPriorityHolder(item) != nullptr);
+				hasGPUPriorityHolder |= (ccGLPriorityHolderOf(item) != nullptr);
 				if (!item->isA(CC_TYPES::HIERARCHY_OBJECT))
 				{
 					toggleVisibility = true;

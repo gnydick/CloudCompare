@@ -79,6 +79,15 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::int64_t  rank;         //!< the rank of the last markDrawn (RankUnset before the first one)
 		bool          focused;      //!< focus on selection is on and the holder is selected: it ranks above every other holder
 		bool          evictRequested;
+		ccGLHolderOutcome outcome; //!< what the draws did about the bytes (why a holder with no bytes holds none)
+	};
+
+	//! One object: the holders of one owner ID, folded (see owners())
+	struct OwnerInfo
+	{
+		std::uint64_t     bytes   = 0;         //!< the bytes of all its holders
+		std::int64_t      rank    = INT64_MAX; //!< the smallest rank of its holders (RankUnset: none was drawn)
+		ccGLHolderOutcome outcome = ccGLHolderOutcome::NotDrawn; //!< the largest outcome of its holders
 	};
 
 	//! Rank of a holder before its first markDrawn: the least important
@@ -171,6 +180,15 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! One row per registered holder
 	std::vector<HolderInfo> snapshot() const;
+
+	//! One entry per owner ID of the registered holders (the fold of snapshot())
+	std::map<std::uint64_t, OwnerInfo> owners() const;
+
+	//! Whether a later paint of the view 'view' has work left: a claim made in that view is open, or an eviction request is
+	/** An eviction takes one paint and the build of the asker the next one. The view repaints while this holds
+	    (ccGLWindowInterface, at the end of its paint), so a priority change reaches its final residency with no input.
+	**/
+	bool settlingIn(std::uintptr_t view) const;
 
 	//! The room that a growth of 'holder' may take: room() minus the open part of the claims of more important holders
 	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
