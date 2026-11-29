@@ -4321,11 +4321,6 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
 		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
 		m_vboReservation.markDrawn(gpuRank, isSelected());
-		if (m_vboManager.state == vboSet::FAILED)
-		{
-			// the GL allocation of the VBOs failed (at an earlier draw): the reason of a cloud with no GPU bytes
-			m_vboReservation.markAllocationFailed();
-		}
 		bool vboRefused = budgetRefused;
 		if (m_vboReservation.evictRequested())
 		{
@@ -4655,6 +4650,13 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				                     glParams,
 				                     /*noSF=*/useProgram,        // we don't need color VBOs if we use the GLSL program
 				                     /*noNormals=*/!useProgram); // we don't need normal (indexes) VBOs if we don't use the GLSL program
+			}
+			if (!cachedDraw && !useVBOs && !notResident && !vboRefused && m_vboManager.state != vboSet::FAILED
+			    && !(m_glCache && m_glCache->hasFailedMark()))
+			{
+				// a draw from RAM that the budget or the GL did not cause (a colour override, an LOD pass, no shader...):
+				// the panel reason "No fast path" (#112)
+				m_vboReservation.markNoFastPath();
 			}
 
 			if (useProgram)
@@ -6896,6 +6898,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 					m_vboManager.state = vboSet::FAILED;
 					m_vboManager.vbos.resize(0);
 					settleReservation();
+					m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
 					return false;
 				}
 				break;

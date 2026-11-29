@@ -518,11 +518,11 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	using Kind = ccMeshBufferKind;
 
 	// step 2 of the frame order: is this mesh a candidate? (hidden SF values are filtered by the index kind)
-	if (!s_glCacheEnabled || flags.cacheRefused)
+	// A refused draw (flags.cacheRefused) still marks the family drawn and gives back its buffers, below
+	if (!s_glCacheEnabled)
 	{
 		return false;
 	}
-	assert(!flags.lodEnabled && flags.decimStep == 1);
 
 	// a sub-mesh draws from the vertex cache of its parent, with its own index cache
 	ccSubMesh* const subMesh    = dynamic_cast<ccSubMesh*>(this);
@@ -570,6 +570,14 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const bool           familySelected = FamilySelected(*familyMesh);
 	vertexCache->markDrawn(familyRank, familySelected);
 	indexes->markDrawn(familyRank, familySelected);
+	if (flags.cacheRefused)
+	{
+		// the per-frame path (materials, textures, visibility filtering, no shader...): no GPU buffer of the family is
+		// used, so none is held (all or none); the family builds again when it returns to the cached path
+		vertexCache->releaseFamilyForSlowPath(*indexes);
+		return false;
+	}
+	assert(!flags.lodEnabled && flags.decimStep == 1);
 	// all or none: the family gives back every buffer; no rebuild in the frame of an eviction
 	const bool vertexEvicted = vertexCache->evictIfRequested();
 	const bool indexEvicted  = indexes->evictIfRequested();

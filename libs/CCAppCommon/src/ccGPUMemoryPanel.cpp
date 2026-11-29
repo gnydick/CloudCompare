@@ -129,6 +129,7 @@ namespace
 		case ccGLResidencyState::RamGpuError:
 		case ccGLResidencyState::RamCopyOff:
 		case ccGLResidencyState::RamNotDrawn:
+		case ccGLResidencyState::RamNoFastPath:
 			return QStringLiteral("RAM");
 		}
 		return QStringLiteral("RAM"); // unreachable: every state is handled above
@@ -149,6 +150,8 @@ namespace
 			return QObject::tr("GPU copy off");
 		case ccGLResidencyState::RamNotDrawn:
 			return QObject::tr("Not drawn");
+		case ccGLResidencyState::RamNoFastPath:
+			return QObject::tr("No fast path");
 		}
 		return {}; // unreachable: every state is handled above
 	}

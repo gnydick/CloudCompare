@@ -87,16 +87,19 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 class ccGLMemoryResidency;
 enum class ccGLReserveResult;
 
-//! What the draws of a holder did about its GPU bytes (#112): why a holder with no bytes holds none
-/** One value per holder, so two reasons cannot be held at once. The order is the precedence of the reasons of one
-    object (ccGLOwnersOf keeps the largest value of its holders).
+//! What the latest ask of a holder did about its GPU bytes (#112): why a holder with no bytes holds none
+/** One value per holder, so two reasons cannot be held at once. Every value but NotDrawn and Drawn is an event with a
+    stamp (ccGLMemoryReservation::outcomeStamp): of the holders of one object, the latest event gives the reason
+    (ccGLMemoryResidency::owners), so a stale reason never hides the current one.
 **/
 enum class ccGLHolderOutcome : std::uint8_t
 {
 	NotDrawn,   //!< no draw used the holder yet
-	Drawn,      //!< the last ask was taken, or the holder holds bytes (0 bytes then: the draw asked for none)
-	OverBudget, //!< the last ask was refused or is evicting, or the holder gave back its bytes on an eviction request
-	GpuError    //!< the GL allocation of the owner failed (markAllocationFailed), and no ask was taken since
+	Drawn,      //!< drawn, and no ask or mark yet (no stamp)
+	Held,       //!< the latest ask was taken, or the holder took bytes
+	OverBudget, //!< the latest ask was refused or is evicting, or the holder gave back its bytes on an eviction request
+	GpuError,   //!< the GL allocation of the owner failed (markAllocationFailed)
+	NoFastPath  //!< the latest draw used no GPU buffer (markNoFastPath): a draw path that asks for no byte
 };
 
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
@@ -190,15 +193,25 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 		return m_bytes;
 	}
 
-	//! What the draws did about the bytes (see ccGLHolderOutcome). Set only inside this class, and by markAllocationFailed
+	//! What the latest ask did about the bytes (see ccGLHolderOutcome). Every event goes through setOutcome
 	ccGLHolderOutcome outcome() const
 	{
 		return m_outcome;
 	}
 
-	//! The owner's GL allocation failed: the outcome is GpuError until an ask is taken or bytes are held
+	//! The order of the outcome events of one residency (0: no event yet; a later event has a larger stamp)
+	std::uint64_t outcomeStamp() const
+	{
+		return m_outcomeStamp;
+	}
+
+	//! The owner's GL allocation failed: the outcome is GpuError until a later event
 	/** The owner gives back its buffers first (clear), as a failed build leaves none. **/
 	void markAllocationFailed();
+
+	//! The owner's draw uses no GPU buffer (a draw path with no GPU copy): the outcome is NoFastPath until a later event
+	/** As an ask of no byte: the owner gives back its buffers first, when it holds some. **/
+	void markNoFastPath();
 
 	//! Whether the budget limit fell since the last successful change
 	bool generationChanged() const;
@@ -215,6 +228,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Registers in the residency at the first use (the generation is stored then)
 	void registerOnce();
 
+	//! The one writer of an outcome event: the value and the next stamp of the residency
+	void setOutcome(ccGLHolderOutcome outcome);
+
 	ccGLMemoryResidency&  m_residency;
 	std::uint64_t         m_ownerId;
 	std::uint64_t         m_bytes          = 0;
@@ -229,6 +245,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	bool                  m_evictRequested = false;
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
+	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()
 	std::function<void()> m_onEvict;
 };
 

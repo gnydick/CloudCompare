@@ -85,13 +85,14 @@ ccGLResidencyState ccGLResidencyStateOf(const ccHObject& object, const ccGLMemor
 	{
 	case ccGLHolderOutcome::NotDrawn:
 		return ccGLResidencyState::RamNotDrawn;
-	case ccGLHolderOutcome::Drawn:
-		// drawn, and it asked for no GPU byte: its draw path makes no GPU copy
-		return ccGLResidencyState::RamCopyOff;
 	case ccGLHolderOutcome::OverBudget:
 		return ccGLResidencyState::RamOverBudget;
 	case ccGLHolderOutcome::GpuError:
 		return ccGLResidencyState::RamGpuError;
+	case ccGLHolderOutcome::Drawn:      // drawn, and no ask yet
+	case ccGLHolderOutcome::Held:       // the latest ask was taken, and the buffers went since (no eviction)
+	case ccGLHolderOutcome::NoFastPath: // its draw uses no GPU buffer
+		return ccGLResidencyState::RamNoFastPath;
 	}
 	return ccGLResidencyState::RamNotDrawn; // unreachable: every outcome is handled above (no default: a new outcome warns)
 }

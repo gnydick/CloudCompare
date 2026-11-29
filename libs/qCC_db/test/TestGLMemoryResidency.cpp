@@ -817,7 +817,7 @@ class TestGLMemoryResidency : public QObject
 		low.markDrawn(9, false);
 		QCOMPARE(low.outcome(), ccGLHolderOutcome::Drawn); // drawn, nothing asked yet
 		QCOMPARE(low.reserveFor(60), ccGLReserveResult::Taken);
-		QCOMPARE(low.outcome(), ccGLHolderOutcome::Drawn);
+		QCOMPARE(low.outcome(), ccGLHolderOutcome::Held);
 
 		// refused, then taken: the outcome follows the last ask
 		high.markDrawn(1, false);
@@ -835,15 +835,42 @@ class TestGLMemoryResidency : public QObject
 		residency.beginFrame();
 		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Taken);
-		QCOMPARE(high.outcome(), ccGLHolderOutcome::Drawn);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::Held);
 		high.markAllocationFailed();
 		high.clear();
 		QCOMPARE(high.outcome(), ccGLHolderOutcome::GpuError);
 		QCOMPARE(high.reserveFor(10), ccGLReserveResult::Taken);
-		QCOMPARE(high.outcome(), ccGLHolderOutcome::Drawn);
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::Held);
+		high.clear();
+		high.markNoFastPath();
+		QCOMPARE(high.outcome(), ccGLHolderOutcome::NoFastPath);
+		QVERIFY(high.outcomeStamp() > low.outcomeStamp()); // a later event, a larger stamp
 	}
 
-	//! owners() folds the holders of one owner: their bytes, the smallest rank, the largest outcome
+	//! The latest event of the holders of one object gives its outcome (Task 8 fix round 1, M2): a stale GpuError of one
+	//! holder does not hide a later refusal of another, and a later no-buffer draw replaces both
+	void ownersTakeTheLatestEvent()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation cache(residency, 7);
+		ccGLMemoryReservation vbos(residency, 7);
+		residency.beginFrame();
+		cache.markDrawn(4, false);
+		vbos.markDrawn(4, false);
+		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::Drawn); // drawn, no event yet
+
+		cache.markAllocationFailed();
+		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::GpuError);
+		QCOMPARE(vbos.reserveFor(200), ccGLReserveResult::Refused); // later
+		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::OverBudget);
+		vbos.markNoFastPath(); // later still
+		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::NoFastPath);
+		cache.markAllocationFailed(); // the latest again
+		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::GpuError);
+	}
+
+	//! owners() folds the holders of one owner: their bytes, the smallest rank, the outcome of the latest event
 	void ownersFoldTheHolders()
 	{
 		ccGLMemoryResidency residency;

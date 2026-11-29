@@ -42,13 +42,15 @@ enum class ccGLResidencyState
 	Vram,          //!< its holders hold GPU bytes
 	RamOverBudget, //!< refused by the budget, or released for a more important object
 	RamGpuError,   //!< the GL allocation failed
-	RamCopyOff,    //!< no GPU copy: the setting is off for its kind, or its draw path makes none
-	RamNotDrawn    //!< hidden, or not painted yet
+	RamCopyOff,    //!< the setting of the GPU copies of its kind is off
+	RamNotDrawn,   //!< hidden, or not painted yet
+	RamNoFastPath  //!< drawn, and its draw uses no GPU buffer (a slow path: materials, a colour override, no shader...)
 };
 
 //! The residency state of 'object', from its owner entry in the residency (nullptr: it has no holder)
-/** The order: bytes held: Vram. Else: the GPU copies of its kind are off (a cloud: 'cloudCopiesOn', the "use VBOs"
-    display setting; a mesh: ccGenericMesh::IsGLCacheEnabled): RamCopyOff. Hidden, or no holder drawn: RamNotDrawn.
-    Else the outcome of its holders: GpuError, OverBudget; Drawn (it asked for no byte): RamCopyOff.
+/** The order (controller ruling, Task 8 fix round 1): bytes held: Vram. Else: the GPU copies of its kind are off
+    (a cloud: 'cloudCopiesOn', the "use VBOs" display setting; a mesh: ccGenericMesh::IsGLCacheEnabled): RamCopyOff.
+    Hidden, or no holder drawn: RamNotDrawn. Else the latest outcome event of its holders: OverBudget, GpuError;
+    a draw with no GPU buffer, or no event that explains the 0 bytes: RamNoFastPath.
 **/
 QCC_DB_LIB_API ccGLResidencyState ccGLResidencyStateOf(const ccHObject& object, const ccGLMemoryResidency::OwnerInfo* owner, bool cloudCopiesOn);

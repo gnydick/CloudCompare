@@ -287,7 +287,17 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	**/
 	void releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes);
 
+	//! A draw of the family on the per-frame path (no GPU buffer: materials, textures, visibility filtering, no shader...)
+	/** Every holder of the family gives back its bytes now, as releaseFamilyAfterBuildFailure (all or none; no rebuild in
+	    this frame; the family builds again when it returns to the cached path). Then the two caches of the draw note the
+	    outcome NoFastPath (ccGLMemoryReservation::markNoFastPath): the panel reason "No fast path" (#112).
+	**/
+	void releaseFamilyForSlowPath(ccMeshIndexCache& indexes);
+
   private:
+	//! The body of releaseFamilyAfterBuildFailure and releaseFamilyForSlowPath
+	void releaseFamily(ccMeshIndexCache& indexes);
+
 	struct Sources;
 	//! Reads the sources and every change stamp (before any read of the source data)
 	Sources readSources() const;

@@ -405,7 +405,7 @@ class TestGPUMemoryPanel : public QObject
 		QCOMPARE(Column(*tree, ColObject), QStringList({"stays"}));
 	}
 
-	//! The reason of a RAM row: each value in its case (#112: Over budget, GPU error, GPU copy off, Not drawn)
+	//! The reason of a RAM row: each value in its case (#112: Over budget, GPU error, GPU copy off, Not drawn, No fast path)
 	void reasonOfEachCase()
 	{
 		// over budget: released for a more important object (the eviction request), the asker evicting
@@ -421,9 +421,13 @@ class TestGPUMemoryPanel : public QObject
 		ccHObject* failed = newObject("failed");
 		hold(failed, 0, 11).markAllocationFailed();
 
-		// GPU copy off: drawn, and its draw asked for no GPU byte
+		// no fast path: drawn, and its draw asked for no GPU byte; or a draw that used no GPU buffer
 		ccHObject* noCopy = newObject("no copy");
 		hold(noCopy, 0, 12);
+		ccHObject*             slow     = newObject("slow");
+		ccGLMemoryReservation& slowHold = hold(slow, 0, 14);
+		QCOMPARE(slowHold.reserveFor(2048 * MiB), ccGLReserveResult::Refused); // an older reason
+		slowHold.markNoFastPath();                                             // the latest one
 
 		// not drawn: hidden (with a drawn holder), and a cloud never drawn
 		ccHObject* hidden = newObject("hidden");
@@ -438,7 +442,9 @@ class TestGPUMemoryPanel : public QObject
 		QCOMPARE(Cell(*tree, "asker", ColReason), QString("Over budget"));
 		QCOMPARE(Cell(*tree, "failed", ColState), QString("RAM"));
 		QCOMPARE(Cell(*tree, "failed", ColReason), QString("GPU error"));
-		QCOMPARE(Cell(*tree, "no copy", ColReason), QString("GPU copy off"));
+		QCOMPARE(Cell(*tree, "no copy", ColReason), QString("No fast path"));
+		QCOMPARE(Cell(*tree, "slow", ColState), QString("RAM"));
+		QCOMPARE(Cell(*tree, "slow", ColReason), QString("No fast path"));
 		QCOMPARE(Cell(*tree, "hidden", ColReason), QString("Not drawn"));
 		QCOMPARE(Cell(*tree, "never drawn", ColReason), QString("Not drawn"));
 

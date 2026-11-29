@@ -28,10 +28,12 @@
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
+#include <ccMesh.h>
 #include <ccPointCloud.h>
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <MeshFixtures.h>
 #include <ViewFitHelpers.h>
 
 // Local
@@ -233,85 +235,154 @@ class TestWindowGPUResidency : public QObject
 		}
 	}
 
-	//! A priority change reaches its final residency with no input (#112 owner check: "slow to change"): the change
-	//! asks for one paint (redraw, as the panel and the menu do); the eviction takes that paint and the build the next,
-	//! which the view asks for itself; then it stops. Prints the time from the change to the final residency.
-	void priorityChangeSettlesWithoutInput()
+  private:
+	//! A priority change reaches its final residency with no input (#112 owner check: "slow to change").
+	//! Objects 'a' and 'b' fit one at a time. The change asks for one paint (redraw, as the panel and the menu do);
+	//! the eviction takes that paint and the build of the asker the next one, which the view asks for itself; then the
+	//! view stops. 'exactlyTwoPaints': the change takes exactly those two paints. Prints the time of each change.
+	//! 'stuckWhy' (not empty): the final residency is not reached today, for that reason (an expected failure)
+	void settleCase(const QString& label, ccHObject& a, ccHObject& b, const std::vector<ccPointCloud*>& lodClouds, bool exactlyTwoPaints, const char* stuckWhy = nullptr)
 	{
-		std::unique_ptr<ccPointCloud> first  = GridCloud("first", 100, 2); // 20,000 points
-		std::unique_ptr<ccPointCloud> second = GridCloud("second", 100, 2);
-		QVERIFY(first && second);
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
-		ccGLSetRankOrder({first.get(), second.get()}, residency); // first above second
+		ccGLSetRankOrder({&a, &b}, residency); // a above b
 
 		View view(0);
-		view.add(first.get());
+		view.add(&a);
+		view.add(&b);
 		QVERIFY2(view.show(), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
 		}
-		QVERIFY(view.paintNow() > 0);
-		const std::uint64_t cloudBytes = residency.bytesOf(first->getUniqueID());
-		QVERIFY2(cloudBytes > 0, "positive control: the cloud is not on the cached path");
-		const std::uint64_t others = residency.budget().inUse() - cloudBytes;
-
-		// room for one cloud and a half: only one of the two is resident
-		ccGui::ParamStruct params  = ccGui::Parameters();
-		params.cloudGPUBudgetBytes = others + cloudBytes + cloudBytes / 2;
-		ccGui::Set(params);
-		view.add(second.get());
+		for (ccPointCloud* cloud : lodClouds)
 		{
-			const QString why = FitPerspective(*view.win);
-			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+			QVERIFY2(WaitForLOD(*view.win, *cloud, WaitMs), "the LOD structure is not ready");
 		}
+
+		// both resident with the fallback budget: the bytes of each
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(100); // any paint that the view asks for
-		QVERIFY2(residency.bytesOf(first->getUniqueID()) == cloudBytes && residency.bytesOf(second->getUniqueID()) == 0,
-		         "positive control: the first cloud is resident, the second is not");
+		const std::uint64_t bytesA = residency.bytesOf(a.getUniqueID());
+		const std::uint64_t bytesB = residency.bytesOf(b.getUniqueID());
+		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
+		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
 
-		constexpr int        Changes = 5;
-		std::vector<qint64>  times;
+		// room for the larger one and half the smaller one: only one of the two is resident
+		ccGui::ParamStruct params  = ccGui::Parameters();
+		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWaitFor([&]()
+		                { return residency.bytesOf(b.getUniqueID()) == 0 && residency.bytesOf(a.getUniqueID()) == bytesA; },
+		                WaitMs);
+		QTest::qWait(100);
+		QVERIFY2(residency.bytesOf(a.getUniqueID()) == bytesA && residency.bytesOf(b.getUniqueID()) == 0,
+		         "positive control: 'a' is resident, 'b' is not");
+
+		constexpr int       Changes = 5;
+		std::vector<qint64> times;
 		for (int change = 0; change < Changes; ++change)
 		{
-			// raise the cloud that is not resident
-			ccPointCloud* raised  = (change % 2 == 0) ? second.get() : first.get();
-			ccPointCloud* lowered = (change % 2 == 0) ? first.get() : second.get();
-			ccGLSetRankOrder({raised, lowered}, residency);
+			// raise the object that is not resident
+			ccHObject&          raised      = (change % 2 == 0) ? b : a;
+			ccHObject&          lowered     = (change % 2 == 0) ? a : b;
+			const std::uint64_t raisedBytes = (change % 2 == 0) ? bytesB : bytesA;
+			ccGLSetRankOrder({&raised, &lowered}, residency);
 
 			const qsizetype before = view.paints();
 			QElapsedTimer   timer;
 			timer.start();
 			view.win->redraw(); // the one paint that the change asks for (MainWindow::redrawAll)
 			const bool reached = QTest::qWaitFor([&]()
-			                                     { return residency.bytesOf(raised->getUniqueID()) == cloudBytes
-				                                          && residency.bytesOf(lowered->getUniqueID()) == 0; },
+			                                     { return residency.bytesOf(raised.getUniqueID()) == raisedBytes
+				                                          && residency.bytesOf(lowered.getUniqueID()) == 0; },
 			                                     WaitMs);
 			const qint64 ms = timer.elapsed();
-			const QString state = QString("change %1: raised '%2' holds %3, lowered '%4' holds %5 after %6 ms and %7 paints")
+			// then the view stops
+			QTest::qWait(200);
+			const QString state = QString("%1, change %2: raised '%3' holds %4 of %5, lowered '%6' holds %7 after %8 ms; %9 paints")
+			                          .arg(label)
 			                          .arg(change + 1)
-			                          .arg(raised->getName())
-			                          .arg(residency.bytesOf(raised->getUniqueID()))
-			                          .arg(lowered->getName())
-			                          .arg(residency.bytesOf(lowered->getUniqueID()))
+			                          .arg(raised.getName())
+			                          .arg(residency.bytesOf(raised.getUniqueID()))
+			                          .arg(raisedBytes)
+			                          .arg(lowered.getName())
+			                          .arg(residency.bytesOf(lowered.getUniqueID()))
 			                          .arg(ms)
 			                          .arg(view.paints() - before);
 			qInfo("%s", qPrintable(state));
+			if (stuckWhy)
+			{
+				QEXPECT_FAIL("", stuckWhy, Abort);
+			}
 			QVERIFY2(reached, qPrintable("no final residency without input: " + state));
 			times.push_back(ms);
-
-			// then the view stops: the eviction paint and the build paint only
-			QTest::qWait(200);
-			QVERIFY2(view.paints() - before == 2, qPrintable(QString("paints after the change: %1 (%2)").arg(view.paints() - before).arg(state)));
-			QVERIFY(!residency.settlingIn(reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win))));
+			if (exactlyTwoPaints)
+			{
+				QVERIFY2(view.paints() - before == 2, qPrintable("the eviction paint and the build paint only: " + state));
+			}
+			QVERIFY2(!residency.settlingIn(reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win))), qPrintable(state));
 		}
 		std::sort(times.begin(), times.end());
-		qInfo("priority change to final residency: median %lld ms of %d changes (min %lld, max %lld)",
+		qInfo("%s: priority change to final residency: median %lld ms of %d changes (min %lld, max %lld)",
+		      qPrintable(label),
 		      static_cast<long long>(times[times.size() / 2]),
 		      Changes,
 		      static_cast<long long>(times.front()),
 		      static_cast<long long>(times.back()));
+	}
+
+  private Q_SLOTS:
+	//! Two small clouds
+	void priorityChangeSettlesWithoutInput()
+	{
+		std::unique_ptr<ccPointCloud> first  = GridCloud("first", 100, 2); // 20,000 points
+		std::unique_ptr<ccPointCloud> second = GridCloud("second", 100, 2);
+		QVERIFY(first && second);
+		settleCase("two clouds of 20,000 points", *first, *second, {}, true);
+	}
+
+	//! A mesh family (a ccMesh and a sub-mesh) and a cloud: the family is the target, then the asker
+	void priorityChangeSettlesWithMesh()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(20000, grid));
+		grid.cloud->setVisible(false); // the vertices draw as the mesh only (as in the application)
+		std::unique_ptr<ccPointCloud> cloud = GridCloud("cloud", 100, 2); // 20,000 points
+		QVERIFY(cloud);
+		settleCase("a mesh of 20,000 triangles and a cloud of 20,000 points", *grid.mesh, *cloud, {}, true);
+	}
+
+	//! Two clouds above the LOD minimum: the still frames of the view are LOD passes
+	void priorityChangeSettlesWithLODClouds()
+	{
+		ccGui::ParamStruct params = ccGui::Parameters();
+		params.minLoDCloudSize    = 1000;
+		ccGui::Set(params);
+		std::unique_ptr<ccPointCloud> first  = GridCloud("lod first", 250, 8); // 500,000 points
+		std::unique_ptr<ccPointCloud> second = GridCloud("lod second", 250, 8);
+		QVERIFY(first && second);
+		// Known (Task 8 fix round 1): with the camera still, every frame of a cloud above the LOD minimum is an LOD pass
+		// (ccPointCloud::drawMeOnly, the still level 0): the cached path is not a candidate, so the raised cloud never asks
+		// and no claim opens. Reaching VRAM while still needs a build in a still LOD frame: a design question (#65 path)
+		settleCase("two LOD clouds of 500,000 points",
+		           *first,
+		           *second,
+		           {first.get(), second.get()},
+		           false,
+		           "a still LOD frame never asks for the cache (open design question)");
+	}
+
+	//! The measure of fix round 1: a large mesh and a large cloud (default settings: no LOD below 50M points)
+	void priorityChangeSettlesLarge()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(2000000, grid));
+		grid.cloud->setVisible(false);
+		std::unique_ptr<ccPointCloud> cloud = GridCloud("large cloud", 500, 10); // 2,500,000 points
+		QVERIFY(cloud);
+		settleCase("a mesh of 2,000,000 triangles and a cloud of 2,500,000 points", *grid.mesh, *cloud, {}, false);
 	}
 
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency

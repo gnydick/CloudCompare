@@ -727,6 +727,22 @@ ccMeshCachePrepare ccMeshVertexCache::reserveForDraw(ccMeshIndexCache& indexes, 
 
 void ccMeshVertexCache::releaseFamilyAfterBuildFailure(ccMeshIndexCache& indexes)
 {
+	releaseFamily(indexes);
+}
+
+void ccMeshVertexCache::releaseFamilyForSlowPath(ccMeshIndexCache& indexes)
+{
+	// all or none: when the caches of the draw hold nothing, the family holds nothing (no scan of the residency)
+	if (reservedBytes() != 0 || indexes.reservedBytes() != 0)
+	{
+		releaseFamily(indexes);
+	}
+	m_core.reservation().markNoFastPath();
+	indexes.m_core.reservation().markNoFastPath();
+}
+
+void ccMeshVertexCache::releaseFamily(ccMeshIndexCache& indexes)
+{
 	// first the caches of the draw, with their failed marks kept: the residency then skips them (they hold 0 bytes)
 	m_core.releaseSlots();
 	indexes.m_core.releaseSlots();

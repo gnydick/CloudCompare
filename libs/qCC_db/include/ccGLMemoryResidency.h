@@ -21,6 +21,7 @@
 #include "qCC_db.h"
 
 // System
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -79,7 +80,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::int64_t  rank;         //!< the rank of the last markDrawn (RankUnset before the first one)
 		bool          focused;      //!< focus on selection is on and the holder is selected: it ranks above every other holder
 		bool          evictRequested;
-		ccGLHolderOutcome outcome; //!< what the draws did about the bytes (why a holder with no bytes holds none)
+		ccGLHolderOutcome outcome;      //!< what the latest ask did about the bytes (why a holder with no bytes holds none)
+		std::uint64_t     outcomeStamp; //!< the order of that event (0: none)
 	};
 
 	//! One object: the holders of one owner ID, folded (see owners())
@@ -87,7 +89,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	{
 		std::uint64_t     bytes   = 0;         //!< the bytes of all its holders
 		std::int64_t      rank    = INT64_MAX; //!< the smallest rank of its holders (RankUnset: none was drawn)
-		ccGLHolderOutcome outcome = ccGLHolderOutcome::NotDrawn; //!< the largest outcome of its holders
+		//! the outcome of the latest event of its holders; Drawn when a holder was drawn with no event; else NotDrawn
+		ccGLHolderOutcome outcome = ccGLHolderOutcome::NotDrawn;
 	};
 
 	//! Rank of a holder before its first markDrawn: the least important
@@ -181,7 +184,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! One row per registered holder
 	std::vector<HolderInfo> snapshot() const;
 
-	//! One entry per owner ID of the registered holders (the fold of snapshot())
+	//! One entry per owner ID of the registered holders (the fold of snapshot(); the latest outcome event wins)
 	std::map<std::uint64_t, OwnerInfo> owners() const;
 
 	//! Whether a later paint of the view 'view' has work left: a claim made in that view is open, or an eviction request is
@@ -227,6 +230,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::vector<ccGLMemoryReservation*> m_holders;
 	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
 	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
+	std::atomic<std::uint64_t>          m_outcomeStamps{0}; //!< the last stamp given (ccGLMemoryReservation::setOutcome)
 	std::uint64_t                       m_frame          = 1;
 	std::uintptr_t                      m_view           = 0;
 	bool                                m_focusSelection = false;

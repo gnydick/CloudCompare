@@ -424,20 +424,30 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	rows.reserve(m_holders.size());
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested, h->m_outcome});
+		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested, h->m_outcome, h->m_outcomeStamp});
 	}
 	return rows;
 }
 
 std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> ccGLMemoryResidency::owners() const
 {
-	std::map<std::uint64_t, OwnerInfo> out;
+	std::map<std::uint64_t, OwnerInfo>     out;
+	std::map<std::uint64_t, std::uint64_t> latest; // owner ID -> stamp of its latest outcome event
 	for (const HolderInfo& info : snapshot())
 	{
 		OwnerInfo& owner = out[info.ownerId];
 		owner.bytes += info.bytes;
-		owner.rank    = std::min(owner.rank, info.rank);
-		owner.outcome = std::max(owner.outcome, info.outcome);
+		owner.rank = std::min(owner.rank, info.rank);
+		std::uint64_t& stamp = latest[info.ownerId];
+		if (info.outcomeStamp > stamp)
+		{
+			stamp         = info.outcomeStamp;
+			owner.outcome = info.outcome;
+		}
+		else if (stamp == 0 && info.outcome == ccGLHolderOutcome::Drawn)
+		{
+			owner.outcome = ccGLHolderOutcome::Drawn; // drawn, no event yet
+		}
 	}
 	return out;
 }

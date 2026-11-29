@@ -18,6 +18,7 @@
 #include <ccGLBufferSlot.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
+#include <ccGLObjectResidency.h>
 #include <ccGenericGLDisplay.h>
 #include <ccGenericMesh.h>
 #include <ccLog.h>
@@ -166,6 +167,7 @@ class TestMeshCachedDraw : public QObject
 	void textureStaysDuringMotion();
 	void wireStaysDuringMotion();
 	void fallbackMeshStillDrawsPoints();
+	void slowPathMeshHoldsNoBytes();
 	void bindingsAreZeroAfterDraw_data();
 	void bindingsAreZeroAfterDraw();
 	void shortColorTableUsesPerFramePath();
@@ -382,6 +384,64 @@ void TestMeshCachedDraw::fallbackMeshStillDrawsPoints()
 
 	// no buffer was built for a mesh that never draws from the caches
 	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+}
+
+//! A slow-path draw (here: a vertex visibility table) marks the family drawn and gives back every buffer (#112 Task 8
+//! fix round 1): RAM, reason "No fast path"; it builds again when it returns to the cached path. A mesh that never drew
+//! from its caches shows "No fast path" too, not "Not drawn".
+void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const auto StateOf = [](ccMesh& mesh)
+	{
+		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
+		const auto                                                    it     = owners.find(mesh.getUniqueID());
+		return ccGLResidencyStateOf(mesh, it != owners.end() ? &it->second : nullptr, true);
+	};
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+
+	// positive control: the cached path holds the bytes of the family
+	QVERIFY(!Render(h, *grid.mesh, true).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t meshBytes = MeshCacheBytes(*grid.mesh);
+	QVERIFY(meshBytes > 0);
+	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::Vram);
+
+	// the slow path: no buffer is held
+	QVERIFY(grid.cloud->resetVisibilityArray());
+	QVERIFY(!Render(h, *grid.mesh, true).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::RamNoFastPath);
+
+	// back to the cached path: it builds again
+	grid.cloud->unallocateVisibilityArray();
+	QVERIFY(!Render(h, *grid.mesh, true).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), meshBytes);
+	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::Vram);
+
+	// a mesh that never drew from its caches; the budget refused it first: the later slow draw is the reason
+	MeshFixtures::Grid slow;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, slow));
+	QVERIFY(applyMode(*slow.mesh, ctx, Mode::RGB));
+	Budget().setLimit(Budget().inUse());
+	QVERIFY(!Render(h, *slow.mesh, true).isNull());
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamOverBudget); // positive control
+	QVERIFY(slow.cloud->resetVisibilityArray());
+	QVERIFY(!Render(h, *slow.mesh, true).isNull());
+	QCOMPARE(slow.mesh->lastDrawPath(), DrawPath::Fallback);
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamNoFastPath);
 }
 
 namespace
