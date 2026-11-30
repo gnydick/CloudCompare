@@ -42,8 +42,13 @@ enum class ccGLReserveResult
     and never drawn, touches no list (#112 Ruling 18). Each holder has a rank (smaller = more important),
     given by ccGLMemoryReservation::markDrawn. The holders of one owner share its rank; two owners never share one
     (the owner side keeps the ranks unique, see ccGLRankOf).
-    The order key of a holder is (0 when focusSelection() is on and the holder is selected, else 1; then its rank).
-    A larger key is less important. The draw order never decides.
+    The order key of a holder is (0 when its object is shown, else 1; then 0 when focusSelection() is on and the holder
+    is selected, else 1; then its rank). A larger key is less important. The draw order never decides.
+    Shown (B-2, #120) is a fact of the object, not of one holder (a family stays in VRAM together): an object is shown
+    while the draw of one of its holders still counts (shownOf). A markDrawn makes the draw count; endFrame() ends the
+    draws of the painting view that did not draw in that paint (see endFrame). So a hidden object is a target of every
+    shown asker, whatever its rank or focus. It keeps its bytes while the room fits the askers: it is released only
+    when a shown asker needs its room.
 
     Eviction targets of an asker: the resident holders (bytes > 0) with a larger key than the asker,
     largest key first, until room() plus their bytes covers the growth.
@@ -78,7 +83,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::uint64_t bytes;
 		std::uint64_t refusedBytes; //!< bytes of the last reserveFor that took nothing (Refused or Evicting; 0 after a Taken one)
 		std::int64_t  rank;         //!< the rank of the last markDrawn (RankUnset before the first one)
-		bool          focused;      //!< focus on selection is on and the holder is selected: it ranks above every other holder
+		bool          shown;        //!< its object is shown (shownOf): a holder of a hidden object ranks below every other
+		bool          focused;      //!< focus on selection is on and the holder is selected: of the shown holders, it ranks above every unfocused one
 		bool          evictRequested;
 		ccGLHolderOutcome outcome;      //!< what the latest ask did about the bytes (why a holder with no bytes holds none)
 		std::uint64_t     outcomeStamp; //!< the order of that event (0: none)
@@ -123,6 +129,20 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	    whose asker did not draw in this paint, ends; so does a claim of ClaimExpiryFrames frames or more.
 	**/
 	void beginFrame(std::uintptr_t view = 0);
+
+	//! Ends the paint of the current frame (view()): the draws of that view made before this paint stop counting
+	/** Call it once per paint that called beginFrame (not once per stereo eye), after the last draw of the paint and
+	    before releaseRequested(). The draw of a holder drawn in view() before this frame stops counting; so does a draw
+	    ClaimExpiryFrames frames or more behind frame() (its view never paints again). An object with no counting draw
+	    is hidden (shownOf). A draw with no residency frame (a picking draw) counts: no end of paint follows it.
+	    \return true when the view must paint once more: an object that holds bytes became hidden here, and an asker was
+	    refused in view() in this frame or in the last ClaimExpiryFrames frames (its next ask can name the hidden object).
+	    The caller asks for the paint as it does for settlingIn().
+	**/
+	bool endFrame();
+
+	//! Whether the object 'ownerId' is shown: the draw of one of its holders still counts (see endFrame)
+	bool shownOf(std::uint64_t ownerId) const;
 
 	std::uint64_t frame() const
 	{
@@ -223,6 +243,9 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void          noteRankLocked(std::int64_t rank);
 	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder) const;
 	bool          isRegisteredLocked(const ccGLMemoryReservation* holder) const;
+
+	//! The body of shownOf, with m_mutex held (a read of the owner index)
+	bool shownOfLocked(std::uint64_t ownerId) const;
 
 	//! Whether the holder ranks above every other holder (focus on and selected)
 	bool focused(const ccGLMemoryReservation& holder) const;

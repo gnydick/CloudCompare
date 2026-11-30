@@ -139,7 +139,13 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	void setOwnerId(std::uint64_t ownerId);
 
 	//! Stores the rank (smaller = more important) and the selected flag of a draw; the residency notes the rank
+	/** It also makes the object of the holder shown, and stores the view and the frame of the draw
+	    (ccGLMemoryResidency::view() and frame(); see ccGLMemoryResidency::endFrame).
+	**/
 	void markDrawn(std::int64_t rank, bool selected);
+
+	//! Whether the object of the holder is shown (ccGLMemoryResidency::shownOf its owner ID); false before the first use
+	bool shown() const;
 
 	//! Holds 'bytes' through the rank rule of the residency
 	/** Taken: the bytes are held (a shrink is always taken). A growth must fit ccGLMemoryResidency::roomFor.
@@ -236,11 +242,16 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uint64_t         m_bytes          = 0;
 	std::uint64_t         m_generation     = 0;
 	std::uint64_t         m_refusedBytes   = 0;
+	std::uint64_t         m_refusedFrame   = 0;         //!< frame of the last Refused reserveFor (ccGLMemoryResidency::endFrame reads it)
+	std::uintptr_t        m_refusedView    = 0;         //!< view of that frame
 	std::int64_t          m_rank           = INT64_MAX; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
 	bool                  m_ranked         = false;     //!< a markDrawn gave the rank
 	std::uint64_t         m_claimTotal     = 0;         //!< bytes asked by the last Evicting reserveFor (0: no claim)
 	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve (ccGLMemoryResidency says when a claim ends)
 	std::uintptr_t        m_claimView      = 0;         //!< view of that frame
+	bool                  m_shownByDraw    = false;     //!< the last markDrawn keeps the object shown (ccGLMemoryResidency::endFrame clears it)
+	std::uint64_t         m_shownFrame     = 0;         //!< frame of the last markDrawn (ccGLMemoryResidency::endFrame reads it)
+	std::uintptr_t        m_shownView      = 0;         //!< view of that frame
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)

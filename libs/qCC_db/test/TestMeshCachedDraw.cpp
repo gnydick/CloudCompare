@@ -149,6 +149,19 @@ namespace
 		}
 		return false;
 	}
+
+	//! Whether a holder of the object is shown (drawn in the last ended paint of its view)
+	bool AnyHolderShown(const ccHObject& object)
+	{
+		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+		{
+			if (row.ownerId == object.getUniqueID() && row.shown)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 } // namespace
 
 //! Cached draw of a mesh and the frame order, in an offscreen GL context
@@ -191,6 +204,7 @@ class TestMeshCachedDraw : public QObject
 	void refusedMeshDrawsUncachedSameImage();
 	void meshEvictedForHigherPriorityCloud();
 	void meshIsEvictingAsker();
+	void hiddenMeshGivesWayToRefusedMesh();
 	void placementWinsWhateverDrawOrder_data();
 	void placementWinsWhateverDrawOrder();
 	void indexBuildFailureReleasesFamily();
@@ -1470,6 +1484,104 @@ void TestMeshCachedDraw::meshIsEvictingAsker()
 	QCOMPARE(o.cloud->glCache().byteCount(), std::size_t(0));
 	QVERIFY(Budget().inUse() <= Budget().limit());
 	h.context().display = nullptr;
+}
+
+//! A hidden resident mesh gives its GPU memory to a shown mesh of a worse rank that the budget refused (B-2, #120)
+/** Each paint opens and ends a residency frame as the window does (beginFrame, the draws, endFrame, releaseRequested).
+    B is cached at the third paint after the hide (controller ruling: kept), not the second. In the first one, A is
+    still shown (it drew in the paint before): it becomes hidden only at the end of a paint without it, because a
+    clear at the ask would let the draw order decide. The second paint names A; the third builds B.
+**/
+void TestMeshCachedDraw::hiddenMeshGivesWayToRefusedMesh()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid gridA;
+	MeshFixtures::Grid gridB;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridA));
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridB));
+	QVERIFY(applyMode(*gridA.mesh, h.context(), Mode::RGB));
+	QVERIFY(applyMode(*gridB.mesh, h.context(), Mode::RGB));
+	ccMesh& a = *gridA.mesh;
+	ccMesh& b = *gridB.mesh;
+	a.setName(QString());
+	b.setName(QString());
+	a.setMetaData(QStringLiteral("gpuRank"), QVariant(1)); // A above B
+	b.setMetaData(QStringLiteral("gpuRank"), QVariant(5));
+
+	const QImage refB = RenderInView(h, b, false);
+	QVERIFY(!refB.isNull());
+	QVERIFY(GLTestHarness::DrawnFraction(refB) > MinGridFraction);
+
+	ccGLMemoryResidency&     residency = ccGLProcessMemoryResidency();
+	constexpr std::uintptr_t View      = 1;
+	enum class A
+	{
+		Shown,
+		Hidden
+	};
+	// one paint of the view, as the window paints: A, then B (when asked); each image equals the uncached one
+	const auto paint = [&](A stateA, bool drawB) -> bool
+	{
+		residency.beginFrame(View);
+		bool ok = true;
+		if (stateA == A::Shown)
+		{
+			const QImage imageA = RenderInView(h, a, true);
+			ok                  = !imageA.isNull() && imageA == refB; // the two grids are equal
+		}
+		else
+		{
+			// the scene walk reaches the hidden A: it does not draw (the image is blank, not used)
+			ccGenericMesh::SetGLCacheEnabled(true);
+			(void)h.render(a);
+		}
+		if (drawB)
+		{
+			const QImage imageB = RenderInView(h, b, true);
+			ok                  = ok && !imageB.isNull() && imageB == refB;
+		}
+		residency.endFrame();
+		residency.releaseRequested();
+		return ok;
+	};
+
+	// paint 1: A alone, resident; then the limit holds one mesh, not both
+	const std::uint64_t inUse0 = Budget().inUse();
+	QVERIFY(paint(A::Shown, false));
+	QCOMPARE(a.lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t meshBytes = MeshCacheBytes(a);
+	QVERIFY(meshBytes > 0);
+	Budget().setLimit(inUse0 + 2 * meshBytes - 1);
+
+	// paint 2: positive control: B is refused while A is shown (A has the better rank)
+	QVERIFY(paint(A::Shown, true));
+	QCOMPARE(a.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(b.lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(MeshCacheBytes(b), std::uint64_t(0));
+	QVERIFY(AnyHolderShown(a));
+
+	// hide A. Paint 3: A is still shown while this paint runs (it drew in the last paint): B is refused again;
+	// at the end of the paint A did not draw, so it is hidden
+	a.setVisible(false);
+	QVERIFY(paint(A::Hidden, true));
+	QCOMPARE(b.lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(MeshCacheBytes(a), meshBytes);
+	QVERIFY(!AnyHolderShown(a));
+
+	// paint 4: B asks, the hidden A is its target; A gives back its buffers at the end of the paint
+	QVERIFY(paint(A::Hidden, true));
+	QCOMPARE(b.lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(MeshCacheBytes(a), std::uint64_t(0));
+
+	// paint 5: B builds and is resident
+	QVERIFY(paint(A::Hidden, true));
+	QCOMPARE(b.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(MeshCacheBytes(b), meshBytes);
+	QCOMPARE(MeshCacheBytes(a), std::uint64_t(0));
+	QVERIFY(Budget().inUse() <= Budget().limit());
 }
 
 namespace

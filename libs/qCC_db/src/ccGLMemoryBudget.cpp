@@ -202,6 +202,11 @@ void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 	m_residency.markDrawn(*this, rank, selected);
 }
 
+bool ccGLMemoryReservation::shown() const
+{
+	return m_registered && m_residency.shownOf(m_ownerId);
+}
+
 void ccGLMemoryReservation::markAllocationFailed()
 {
 	registerOnce();
@@ -228,6 +233,8 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	if (targets.empty())
 	{
 		m_refusedBytes = bytes;
+		m_refusedFrame = m_residency.frame();
+		m_refusedView  = m_residency.view();
 		m_claimTotal   = 0;
 		setOutcome(ccGLHolderOutcome::OverBudget);
 		return ccGLReserveResult::Refused;

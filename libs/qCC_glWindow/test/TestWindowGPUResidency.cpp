@@ -372,6 +372,69 @@ class TestWindowGPUResidency : public QObject
 		settleCase("a mesh of 2,000,000 triangles and a cloud of 2,500,000 points", *grid.mesh, *cloud, {}, false);
 	}
 
+	//! Hiding a resident object lets a refused shown object reach the cache with no input (B-2, #120; controller ruling:
+	//! the settle rule covers a hidden object). The hide asks for one paint (redraw, as the DB tree does); the view asks
+	//! for the paint that names the hidden object, then for the build paint; then it stops.
+	void hiddenObjectGivesWayWithoutInput()
+	{
+		std::unique_ptr<ccPointCloud> a = GridCloud("hidden", 100, 2); // 20,000 points
+		std::unique_ptr<ccPointCloud> b = GridCloud("refused", 100, 2);
+		QVERIFY(a && b);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccGLSetRankOrder({a.get(), b.get()}, residency); // a above b
+
+		View view(0);
+		view.add(a.get());
+		view.add(b.get());
+		QVERIFY2(view.show(), "No 3D paint of the view");
+		{
+			// the scene is centred on the pivot and zoomed out to hold every object
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+
+		// both resident with the fallback budget: the bytes of each
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(100);
+		const std::uint64_t bytesA = residency.bytesOf(a->getUniqueID());
+		const std::uint64_t bytesB = residency.bytesOf(b->getUniqueID());
+		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
+		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
+
+		// room for one of the two: 'a' is resident, 'b' is refused
+		ccGui::ParamStruct params  = ccGui::Parameters();
+		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow() > 0);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY2(residency.bytesOf(a->getUniqueID()) == bytesA && residency.bytesOf(b->getUniqueID()) == 0,
+		         "positive control: 'a' is resident, 'b' is not");
+		// positive control: with 'a' shown, more paints change nothing
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out while 'a' is shown");
+
+		a->setVisible(false);
+		const qsizetype before = view.paints();
+		view.win->redraw(); // the one paint that the hide asks for
+		const bool reached = QTest::qWaitFor([&]()
+		                                     { return residency.bytesOf(b->getUniqueID()) == bytesB && residency.bytesOf(a->getUniqueID()) == 0; },
+		                                     WaitMs);
+		QTest::qWait(200); // then the view stops
+		const QString state = QString("'b' holds %1 of %2, hidden 'a' holds %3; %4 paints")
+		                          .arg(residency.bytesOf(b->getUniqueID()))
+		                          .arg(bytesB)
+		                          .arg(residency.bytesOf(a->getUniqueID()))
+		                          .arg(view.paints() - before);
+		qInfo("%s", qPrintable(state));
+		QVERIFY2(reached, qPrintable("no final residency without input: " + state));
+		// the hide paint (a becomes hidden), the paint that names it, the build paint
+		QVERIFY2(view.paints() - before == 3, qPrintable(state));
+		QVERIFY2(!residency.settlingIn(reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win))), qPrintable(state));
+		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+	}
+
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency
 	void stereoPaintIsOneFrame()
 	{

@@ -992,6 +992,291 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!residency.rankTakenByOther(5, 2)); // the rank index follows: no holder keeps rank 5
 		QVERIFY(residency.rankTakenByOther(3, 2));
 	}
+
+	//! A hidden holder of a better rank is a target of a shown asker (B-2, #120)
+	void hiddenBetterRankIsTargetOfShownAsker()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+
+		residency.beginFrame(View);
+		MakeResident(a, 60, 1);
+		residency.endFrame();
+		QVERIFY(a.shown()); // positive control: drawn in the paint that ends
+
+		// a paint of the view in which A does not draw: A is hidden from its end on
+		residency.beginFrame(View);
+		residency.endFrame();
+		QVERIFY(!a.shown());
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 1);
+		QVERIFY(row && !row->shown);
+
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(a.evictRequested());
+		QCOMPARE(a.bytes(), std::uint64_t(60)); // nothing is released at the ask
+	}
+
+	//! A holder of a better rank drawn in every paint is never a target, whatever the draw order (B-2, #120)
+	void shownBetterRankIsNotTarget()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+
+		residency.beginFrame(View);
+		MakeResident(a, 60, 1);
+		residency.endFrame();
+		for (int paint = 0; paint < 3; ++paint)
+		{
+			residency.beginFrame(View);
+			const bool askerFirst = (paint % 2 == 0);
+			if (!askerFirst)
+			{
+				a.markDrawn(1, false);
+			}
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Refused, qPrintable(QString("paint %1").arg(paint)));
+			QVERIFY(!a.evictRequested());
+			if (askerFirst)
+			{
+				a.markDrawn(1, false);
+			}
+			residency.endFrame();
+			QVERIFY(a.shown());
+			QCOMPARE(a.bytes(), std::uint64_t(60));
+		}
+	}
+
+	//! A hidden holder keeps its bytes while the free room fits the asker (owner: not released at once)
+	void hiddenKeepsBytesWithRoomFree()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		a.setOnEvict([&a]() { a.clear(); }); // as a cache does: a request is served at the end of the paint
+
+		// each paint ends as the window ends it: endFrame, then releaseRequested
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		residency.endFrame();
+		residency.releaseRequested();
+		residency.beginFrame(View);
+		residency.endFrame();
+		residency.releaseRequested();
+		QVERIFY(!a.shown());
+		QCOMPARE(a.bytes(), std::uint64_t(40)); // hidden is not released at once
+
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(40), ccGLReserveResult::Taken);
+		QVERIFY(!a.evictRequested());
+		residency.endFrame();
+		residency.releaseRequested();
+		QCOMPARE(a.bytes(), std::uint64_t(40));
+		QCOMPARE(b.bytes(), std::uint64_t(40));
+	}
+
+	//! A holder drawn in one of two views stays shown through the paints of the other view, in both paint orders
+	void drawnInOneOfTwoViewsStaysShown()
+	{
+		constexpr std::uintptr_t View1 = 1;
+		constexpr std::uintptr_t View2 = 2;
+		for (const bool view1First : {true, false})
+		{
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			bool                  drawn = false;
+			for (int paint = 0; paint < 6; ++paint)
+			{
+				const bool inView1 = ((paint % 2 == 0) == view1First);
+				residency.beginFrame(inView1 ? View1 : View2);
+				if (inView1)
+				{
+					a.markDrawn(1, false);
+					drawn = true;
+				}
+				residency.endFrame();
+				QVERIFY2(a.shown() == drawn, qPrintable(QString("view 1 first %1, paint %2").arg(view1First).arg(paint)));
+			}
+		}
+	}
+
+	//! A holder drawn only in a view that never paints again is hidden after ClaimExpiryFrames paints of other views
+	void viewThatNeverPaintsExpires()
+	{
+		constexpr std::uintptr_t View1 = 1;
+		constexpr std::uintptr_t View2 = 2;
+		ccGLMemoryResidency      residency;
+		ccGLMemoryReservation    a(residency, 1);
+		residency.beginFrame(View1);
+		a.markDrawn(1, false);
+		residency.endFrame();
+		for (std::uint64_t paint = 1; paint <= ccGLMemoryResidency::ClaimExpiryFrames; ++paint)
+		{
+			residency.beginFrame(View2);
+			residency.endFrame();
+			QVERIFY2(a.shown() == (paint < ccGLMemoryResidency::ClaimExpiryFrames), qPrintable(QString("paint %1").arg(paint)));
+		}
+	}
+
+	//! A picking draw (a markDrawn with no beginFrame before it) keeps the holder shown
+	void pickingDrawKeepsShown()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		ccGLMemoryReservation    a(residency, 1);
+		residency.beginFrame(View);
+		a.markDrawn(1, false);
+		residency.endFrame();
+		a.markDrawn(1, false); // the picking draw: no residency frame
+		QVERIFY(a.shown());
+		// the next paint of the view draws it again: still shown at its end
+		residency.beginFrame(View);
+		a.markDrawn(1, false);
+		residency.endFrame();
+		QVERIFY(a.shown());
+	}
+
+	//! Shown is a fact of the object (owner ruling: a family stays in VRAM together): one holder of the owner drawn in
+	//! the paint keeps every holder of the owner shown, so a hidden holder with bytes does not make the family a target
+	void familyWithShownHolderIsNotTarget()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation parentIndexes(residency, 1); // the parent mesh: hidden after the first paint
+		ccGLMemoryReservation sub(residency, 1);           // a sub-mesh: drawn in every paint
+		ccGLMemoryReservation asker(residency, 2);
+
+		residency.beginFrame(View);
+		MakeResident(parentIndexes, 30, 1);
+		MakeResident(sub, 30, 1);
+		residency.endFrame();
+
+		residency.beginFrame(View);
+		sub.markDrawn(1, false);
+		residency.endFrame();
+		QVERIFY(parentIndexes.shown()); // the object is shown
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 1);
+		QVERIFY(row && row->shown);
+
+		residency.beginFrame(View);
+		asker.markDrawn(5, false);
+		QCOMPARE(asker.reserveFor(60), ccGLReserveResult::Refused);
+		QVERIFY(!parentIndexes.evictRequested());
+		QVERIFY(!sub.evictRequested());
+		sub.markDrawn(1, false);
+		residency.endFrame();
+
+		// positive control: a paint with no holder of the family drawn hides the object; then it is a whole target
+		residency.beginFrame(View);
+		asker.markDrawn(5, false);
+		residency.endFrame();
+		QVERIFY(!sub.shown() && !parentIndexes.shown());
+		residency.beginFrame(View);
+		asker.markDrawn(5, false);
+		QCOMPARE(asker.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(parentIndexes.evictRequested());
+		QVERIFY(sub.evictRequested());
+	}
+
+	//! endFrame asks one more paint of the view when an object with bytes becomes hidden while an asker of that view
+	//! was refused (in this frame or the last ClaimExpiryFrames frames); else not
+	void endFrameAsksPaintWhenHiddenCanGiveWay()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+
+		residency.beginFrame(View);
+		MakeResident(a, 60, 1);
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+		QVERIFY(!residency.endFrame()); // A drew: nothing became hidden
+
+		// A is hidden: it holds bytes and B was refused in this view
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QVERIFY(residency.endFrame());
+		// once: A is already hidden at the next end of paint
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QVERIFY(!residency.endFrame());
+	}
+
+	//! No paint is asked when the hidden object holds no bytes, or when no asker of that view was refused
+	void endFrameAsksNoPaintWithoutRefusedAsker()
+	{
+		constexpr std::uintptr_t View  = 1;
+		constexpr std::uintptr_t Other = 2;
+		{
+			// a refused asker of another view only
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation b(residency, 2);
+			residency.beginFrame(Other);
+			b.markDrawn(5, false);
+			residency.beginFrame(View);
+			MakeResident(a, 60, 1);
+			residency.endFrame();
+			residency.beginFrame(Other);
+			b.markDrawn(5, false);
+			QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+			residency.endFrame();
+			residency.beginFrame(View);
+			QVERIFY(!residency.endFrame()); // A becomes hidden in View; the refused asker is of Other
+		}
+		{
+			// the hidden object holds no bytes
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation b(residency, 2);
+			ccGLMemoryReservation c(residency, 3);
+			residency.beginFrame(View);
+			a.markDrawn(1, false);
+			MakeResident(c, 60, 2);
+			b.markDrawn(5, false);
+			QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+			QVERIFY(!residency.endFrame());
+			residency.beginFrame(View);
+			b.markDrawn(5, false);
+			c.markDrawn(2, false);
+			QVERIFY(!residency.endFrame()); // A is hidden, with no bytes
+		}
+		{
+			// the refusal is ClaimExpiryFrames frames old
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation b(residency, 2);
+			residency.beginFrame(View);
+			MakeResident(a, 60, 1);
+			b.markDrawn(5, false);
+			QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+			residency.endFrame();
+			for (std::uint64_t i = 1; i < ccGLMemoryResidency::ClaimExpiryFrames; ++i)
+			{
+				residency.beginFrame(Other);
+				residency.endFrame();
+			}
+			residency.beginFrame(View);
+			QVERIFY(!residency.endFrame());
+		}
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

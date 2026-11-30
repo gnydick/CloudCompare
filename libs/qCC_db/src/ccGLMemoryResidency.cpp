@@ -43,6 +43,72 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 	}
 }
 
+bool ccGLMemoryResidency::endFrame()
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	// the paint of frame m_frame (view m_view) ends: the draw of a holder of that view that did not draw in it stops
+	// counting. The draw of a view that never paints again stops counting after ClaimExpiryFrames
+	std::vector<std::uint64_t> ended; // the owners of the draws that stop counting here
+	for (ccGLMemoryReservation* h : m_holders)
+	{
+		if (h->m_shownByDraw
+		    && ((h->m_shownView == m_view && h->m_shownFrame != m_frame) || m_frame - h->m_shownFrame >= ClaimExpiryFrames))
+		{
+			h->m_shownByDraw = false;
+			ended.push_back(h->m_ownerId);
+		}
+	}
+
+	// an object that holds bytes became hidden: one more paint of the view lets a refused asker of the view name it
+	bool hiddenWithBytes = false;
+	for (const std::uint64_t ownerId : ended)
+	{
+		if (hiddenWithBytes)
+		{
+			break;
+		}
+		if (shownOfLocked(ownerId))
+		{
+			continue;
+		}
+		for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+		{
+			hiddenWithBytes = hiddenWithBytes || h->m_bytes > 0;
+		}
+	}
+	if (!hiddenWithBytes)
+	{
+		return false;
+	}
+	for (const ccGLMemoryReservation* h : m_holders)
+	{
+		// still refused (a Taken ask sets the refused bytes to 0), in this view, not too long ago
+		if (h->m_refusedBytes != 0 && h->m_refusedFrame != 0 && h->m_refusedView == m_view && m_frame - h->m_refusedFrame < ClaimExpiryFrames)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+bool ccGLMemoryResidency::shownOf(std::uint64_t ownerId) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return shownOfLocked(ownerId);
+}
+
+bool ccGLMemoryResidency::shownOfLocked(std::uint64_t ownerId) const
+{
+	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+	{
+		if (h->m_shownByDraw)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 void ccGLMemoryResidency::add(ccGLMemoryReservation* holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
@@ -171,7 +237,10 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 		holder.m_ranked = true;
 		indexAddLocked(holder);
 	}
-	holder.m_selected = selected;
+	holder.m_selected   = selected;
+	holder.m_shownByDraw = true;
+	holder.m_shownFrame  = m_frame;
+	holder.m_shownView   = m_view;
 	if (holder.m_claimTotal != 0 && holder.m_claimFrame < m_frame)
 	{
 		// the asker's own next draw: its claim ends here; its reserve in this draw takes the bytes or asks again
@@ -187,6 +256,14 @@ bool ccGLMemoryResidency::focused(const ccGLMemoryReservation& holder) const
 
 bool ccGLMemoryResidency::lessImportant(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const
 {
+	// the order key: (shown ? 0 : 1, focused ? 0 : 1, rank), shown being of the object (B-2, #120). The VRAM of a
+	// hidden object draws nothing, also when it is selected: so shown comes before focus. Called with m_mutex held
+	const int sa = shownOfLocked(a.m_ownerId) ? 0 : 1;
+	const int sb = shownOfLocked(b.m_ownerId) ? 0 : 1;
+	if (sa != sb)
+	{
+		return sa > sb;
+	}
 	const int fa = focused(a) ? 0 : 1;
 	const int fb = focused(b) ? 0 : 1;
 	if (fa != fb)
@@ -460,7 +537,7 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	rows.reserve(m_holders.size());
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, focused(*h), h->m_evictRequested, h->m_outcome, h->m_outcomeStamp});
+		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, shownOfLocked(h->m_ownerId), focused(*h), h->m_evictRequested, h->m_outcome, h->m_outcomeStamp});
 	}
 	return rows;
 }

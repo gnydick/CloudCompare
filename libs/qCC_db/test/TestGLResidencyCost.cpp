@@ -87,6 +87,8 @@ namespace
 					evicted = evicted || residency.bytesOf(id) != 0;
 				}
 			}
+			// the end of the paint, as ccGLWindowInterface::endResidencyFrame ends it
+			residency.endFrame();
 			residency.releaseRequested();
 			frameMs.push_back(timer.nsecsElapsed() / 1.0e6);
 		}

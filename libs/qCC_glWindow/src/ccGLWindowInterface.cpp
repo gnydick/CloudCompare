@@ -5406,14 +5406,17 @@ void ccGLWindowInterface::endResidencyFrame()
 	}
 	m_residencyFrameOpen = false;
 
-	// each eviction target that no draw served gives back its buffers now (a hidden one, or one drawn before its asker).
-	// The context of this window is current; an owner whose buffers need another context keeps its request for its
-	// next draw (no context switch here)
+	// the holders of this view that did not draw in this paint are hidden from now on (B-2, #120): a later shown asker
+	// can name them as targets. Then each eviction target that no draw served gives back its buffers now (a hidden one,
+	// or one drawn before its asker). The context of this window is current; an owner whose buffers need another context
+	// keeps its request for its next draw (no context switch here)
 	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	// true when an object with bytes became hidden while an asker of this view was refused: its next ask can name it
+	const bool hiddenCanGiveWay = residency.endFrame();
 	residency.releaseRequested();
 
-	// a priority change reaches its final residency with no input: the asker builds at the next paint of this view
-	if (residency.settlingIn(reinterpret_cast<std::uintptr_t>(this)) && m_settlePaints < MaxSettlePaints)
+	// a priority change (or a hide) reaches its final residency with no input: the asker builds at a later paint of this view
+	if ((hiddenCanGiveWay || residency.settlingIn(reinterpret_cast<std::uintptr_t>(this))) && m_settlePaints < MaxSettlePaints)
 	{
 		++m_settlePaints;
 		// after this paint (a request inside the paint would be lost when the paint ends); not redraw(): it resets the count
