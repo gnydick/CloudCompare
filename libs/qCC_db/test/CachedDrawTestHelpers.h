@@ -116,6 +116,46 @@ namespace CachedDrawTestHelpers
 		return differing;
 	}
 
+	//! How two images of the same size differ, pixel by pixel (raw counts, no tolerance)
+	struct PixelDifference
+	{
+		//! Pixels that differ in any channel
+		int differing = 0;
+		//! Largest difference of one channel (0 to 255) over the whole image
+		int maxChannel = 0;
+		//! Pixels with a channel that differs by more than 1
+		int overOneStep = 0;
+	};
+
+	//! Compares two images of the same size and reports the raw counts (see PixelDifference)
+	inline PixelDifference MeasureDifference(const QImage& a, const QImage& b)
+	{
+		PixelDifference result;
+		for (int y = 0; y < a.height(); ++y)
+		{
+			for (int x = 0; x < a.width(); ++x)
+			{
+				const QRgb pa = a.pixel(x, y);
+				const QRgb pb = b.pixel(x, y);
+				if (pa == pb)
+				{
+					continue;
+				}
+				++result.differing;
+				const int pixelMax = std::max({std::abs(qRed(pa) - qRed(pb)),
+				                               std::abs(qGreen(pa) - qGreen(pb)),
+				                               std::abs(qBlue(pa) - qBlue(pb)),
+				                               std::abs(qAlpha(pa) - qAlpha(pb))});
+				result.maxChannel = std::max(result.maxChannel, pixelMax);
+				if (pixelMax > 1)
+				{
+					++result.overOneStep;
+				}
+			}
+		}
+		return result;
+	}
+
 	//! Sets the context so that drawMeOnly draws one point in 'decimStep' (level 0 of an LOD pass, no index map)
 	/** decimStep = ceil(count / minLODPointCount). The second stereo pass never asks for an index map,
 	    so the step is the same whatever the state of the LOD structure (its build starts on the first draw).

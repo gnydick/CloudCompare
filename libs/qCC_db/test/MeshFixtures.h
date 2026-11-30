@@ -318,4 +318,14 @@ namespace MeshFixtures
 		mesh.resetHasUniqueMaterial();
 		return mesh.hasMaterials() && (materialCount == 1 || !mesh.hasUniqueMaterial());
 	}
+
+	//! Builds a grid mesh of 'triangleCount' triangles with 'materialCount' textured materials (in blocks of triangles)
+	/** MakeGrid, then SetMaterialBlocks: each material has its own in-memory 4 x 4 texture.
+	    The materials are not shown: the caller turns them on (showMaterials, or the Texture mode of GLTestHarness).
+	    eturn false when MakeGrid or SetMaterialBlocks fails (the caller asserts it)
+	**/
+	inline bool MakeTexturedGrid(unsigned triangleCount, unsigned materialCount, Grid& grid)
+	{
+		return MakeGrid(triangleCount, grid) && SetMaterialBlocks(grid, materialCount, false);
+	}
 } // namespace MeshFixtures

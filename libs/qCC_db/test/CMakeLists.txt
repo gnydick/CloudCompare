@@ -663,3 +663,21 @@ target_link_libraries( TestGLResidencyCost
 add_test( NAME TestGLResidencyCost COMMAND TestGLResidencyCost )
 # a timing: never in parallel with another test
 set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )
+
+# Textured and multi-material pictures, shader against glBegin, light off (#9; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshMaterialDraw
+    TestMeshMaterialDraw.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshMaterialDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshMaterialDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshMaterialDraw COMMAND TestMeshMaterialDraw )
