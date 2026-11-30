@@ -78,14 +78,25 @@ namespace
 
 	//! How much more the full lines change the image than the half lines do (linesAreDrawn)
 	/** Rule: differing(all lines, lines off) >= LineShareRatio * differing(every second line, lines off).
-	    Every line covers about the same pixels, so all lines give about 2 times the half-lines count.
+	    Every line covers about the same pixels, but an end-on line still covers its start pixel:
+	    all lines give about 1.8 times the half-lines count (measured: 15936 / 8837 = 1.80).
 	    An image that misses half its lines gives about 1 time the half-lines count.
-	    1.5 sits halfway between the two.
+	    1.5 sits between the two.
+	    The ratio is blind to a bug that drops lines in both scenes: MinFullLinePixels covers it.
 	**/
 	constexpr double LineShareRatio = 1.5;
 
+	//! Minimum number of pixels that all lines change (linesAreDrawn), whatever the half-lines count
+	/** Estimate: 5 rows * 231 columns * ~13 px = 15015 (a line spans 0.3 unit in Y = 14 px at 46.5 px per unit,
+	    less the start pixel, which ties the depth of the grid).
+	    Measured at this scene and image size: all lines 15936 pixels, every second line 8837 pixels.
+	    With only the first half of the vertices drawing lines: all lines 8048, every second line 4458 (measured): below the floor.
+	**/
+	constexpr int MinFullLinePixels = 12000;
+
 	//! A flat grid mesh shown with its colors, its vertices cloud enabled and visible, the normals of the cloud as lines or not
-	/** The grid is flattened to Z = 0 and every vertex gets LineNormal, so no line hides under the grid.
+	/** The grid is flattened to Z = 0, so no line hides under the grid. With Lines::All every vertex gets LineNormal;
+	    with Lines::EverySecond (the half-lines scene) the odd vertices get EndOnNormal.
 	    The frame holds the grid box grown by LineLength: the whole of every line is in the view.
 	    No entity has a name: no PNG file. Members are destroyed in reverse order: the frame before the grid.
 	**/
@@ -228,7 +239,7 @@ class TestNormalLines : public QObject
 		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
 	}
 
-	//! The lines show: they change clearly more pixels than every second line does (LineShareRatio)
+	//! The lines show: at least MinFullLinePixels pixels, and clearly more than every second line changes (LineShareRatio)
 	/** The half-lines reference is a second scene in which every odd vertex has EndOnNormal. **/
 	void linesAreDrawn()
 	{
@@ -276,6 +287,7 @@ class TestNormalLines : public QObject
 		      half > 0 ? static_cast<double>(full) / half : 0.0,
 		      LineShareRatio);
 		QVERIFY2(half > 0, "the half-lines reference draws no line");
+		QVERIFY2(full >= MinFullLinePixels, qPrintable(QString("all lines %1 pixels, floor %2").arg(full).arg(MinFullLinePixels)));
 		QVERIFY2(full >= LineShareRatio * half, qPrintable(QString("all lines %1 pixels, every second line %2 pixels").arg(full).arg(half)));
 	}
 };
