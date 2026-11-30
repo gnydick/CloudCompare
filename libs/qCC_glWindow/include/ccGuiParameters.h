@@ -110,6 +110,14 @@ class CCGLWINDOW_LIB_API ccGui
 		**/
 		static unsigned ClampMovingCloudPointCount(quint64 count);
 
+		//! Most triangles that one frame of a moving mesh draws, for meshes held on the GPU (#118)
+		/** Key "movingMeshTriangleCount", default ccGLDefaultMovingMeshTriangleCount.
+		**/
+		unsigned movingMeshTriangleCount;
+
+		//! The one route from a raw count to movingMeshTriangleCount: the same clamp as ClampMovingCloudPointCount
+		static unsigned ClampMovingMeshTriangleCount(quint64 count);
+
 		//! Label marker size
 		unsigned labelMarkerSize;
 

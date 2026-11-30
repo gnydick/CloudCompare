@@ -128,6 +128,9 @@ struct ccGLDrawContext
 	//! The most points that level 0 of a cached cloud draws while the camera moves (the stride is ceil(cloud size / this value))
 	/** Provisional default; the display setting of #65 sets it. **/
 	unsigned movingCloudPointCount;
+	//! The most triangles that a cached mesh draws while the camera moves (#118)
+	/** The window copies the display setting at each paint. **/
+	unsigned movingMeshTriangleCount;
 
 	//! Whether to decimate big meshes when rotating the camera
 	bool decimateMeshOnMove;
@@ -196,6 +199,7 @@ struct ccGLDrawContext
 	    , higherLODLevelsAvailable(false)
 	    , cameraMoving(false)
 	    , movingCloudPointCount(ccGLDefaultMovingCloudPointCount)
+	    , movingMeshTriangleCount(ccGLDefaultMovingMeshTriangleCount)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)
 	    , sfColorScaleToDisplay(nullptr)

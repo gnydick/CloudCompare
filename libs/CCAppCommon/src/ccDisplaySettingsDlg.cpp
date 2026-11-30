@@ -112,6 +112,7 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 	connect(m_ui->maxMeshSizeDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMaxMeshSize);
 	connect(m_ui->cloudGPUBudgetDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeCloudGPUBudget);
 	connect(m_ui->movingPointCountDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMovingPointCount);
+	connect(m_ui->movingMeshTriangleCountSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMovingMeshTriangleCount);
 
 	connect(m_ui->autoComputeOctreeComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changeAutoComputeOctreeOption);
 	connect(m_ui->pickingCursorComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changePickingCursor);
@@ -242,6 +243,10 @@ void ccDisplaySettingsDlg::refresh()
 			// the box shows one decimal: showing the value must not round the stored count
 			const QSignalBlocker blocker(m_ui->movingPointCountDoubleSpinBox);
 			m_ui->movingPointCountDoubleSpinBox->setValue(m_parameters.movingCloudPointCount / 1000000.0);
+		}
+		{
+			const QSignalBlocker blocker(m_ui->movingMeshTriangleCountSpinBox);
+			m_ui->movingMeshTriangleCountSpinBox->setValue(m_parameters.movingMeshTriangleCount / 1000000.0);
 		}
 		m_ui->showCrossCheckBox->setChecked(m_parameters.displayCross);
 		m_ui->crossOnTopCheckBox->setChecked(m_parameters.displayCrossOnTop);
@@ -461,6 +466,11 @@ void ccDisplaySettingsDlg::changeCloudGPUBudget(double valGiB)
 void ccDisplaySettingsDlg::changeMovingPointCount(double valMillions)
 {
 	m_parameters.movingCloudPointCount = ccGui::ParamStruct::ClampMovingCloudPointCount(static_cast<quint64>(std::llround(valMillions * 1000000)));
+}
+
+void ccDisplaySettingsDlg::changeMovingMeshTriangleCount(double valMillions)
+{
+	m_parameters.movingMeshTriangleCount = ccGui::ParamStruct::ClampMovingMeshTriangleCount(static_cast<quint64>(std::llround(valMillions * 1000000)));
 }
 
 void ccDisplaySettingsDlg::refreshAutomaticBudgetText()

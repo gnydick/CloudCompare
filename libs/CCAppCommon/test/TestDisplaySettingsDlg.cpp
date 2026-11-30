@@ -23,6 +23,9 @@
 // qCC_glWindow
 #include <ccGuiParameters.h>
 
+// qCC_db
+#include <ccGLDrawContext.h>
+
 // qCC_db tests
 #include <GLTestHarness.h>
 
@@ -64,12 +67,14 @@ namespace
 		ccDisplaySettingsDlg dlg{nullptr};
 		QDoubleSpinBox*      spin  = nullptr;
 		QDoubleSpinBox*      movingSpin = nullptr;
+		QDoubleSpinBox*      movingMeshSpin = nullptr;
 		QPushButton*         apply = nullptr;
 
 		Dialog()
 		{
 			spin  = dlg.findChild<QDoubleSpinBox*>("cloudGPUBudgetDoubleSpinBox");
 			movingSpin = dlg.findChild<QDoubleSpinBox*>("movingPointCountDoubleSpinBox");
+			movingMeshSpin = dlg.findChild<QDoubleSpinBox*>("movingMeshTriangleCountSpinBox");
 			apply      = dlg.findChild<QPushButton*>("applyButton");
 			if (QComboBox* style = dlg.findChild<QComboBox*>("appStyleComboBox"))
 			{
@@ -202,6 +207,76 @@ class TestDisplaySettingsDlg : public QObject
 		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
 		QCOMPARE(loadWith(QString("garbage")), 400000000u);
 		QCOMPARE(loadWith(12000000), 12000000u);
+	}
+
+	void movingMeshTriangleCountDefault()
+	{
+		QCOMPARE(ccGui::ParamStruct().movingMeshTriangleCount, 100000000u);
+		QCOMPARE(ccGLDefaultMovingMeshTriangleCount, 100000000u);
+		QCOMPARE(ccGLDrawContext().movingMeshTriangleCount, 100000000u);
+	}
+
+	void movingMeshTriangleCountPersists()
+	{
+		ccGui::ParamStruct params;
+		params.movingMeshTriangleCount = 12000000;
+		params.toPersistentSettings();
+
+		ccGui::ParamStruct loaded;
+		loaded.fromPersistentSettings();
+		QCOMPARE(loaded.movingMeshTriangleCount, 12000000u);
+
+		// the key is "movingMeshTriangleCount" in the group OpenGL
+		QSettings settings;
+		settings.beginGroup("OpenGL");
+		QCOMPARE(settings.value("movingMeshTriangleCount").toUInt(), 12000000u);
+	}
+
+	void movingMeshTriangleCountClamps()
+	{
+		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
+		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(0), 100000u);
+		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(5), 100000u);
+		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(5000000000ull), maxUnsigned);
+
+		const auto loadWith = [](const QVariant& value)
+		{
+			{
+				QSettings settings;
+				settings.beginGroup("OpenGL");
+				settings.setValue("movingMeshTriangleCount", value);
+			}
+			ccGui::ParamStruct loaded;
+			loaded.fromPersistentSettings();
+			return loaded.movingMeshTriangleCount;
+		};
+		QCOMPARE(loadWith(0), 100000u);
+		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
+		QCOMPARE(loadWith(QString("garbage")), 100000000u);
+		QCOMPARE(loadWith(12000000), 12000000u);
+	}
+
+	void dialogAppliesMovingMeshTriangleCount()
+	{
+		ccGui::ParamStruct params      = ccGui::Parameters();
+		params.movingMeshTriangleCount = 12000000;
+		ccGui::Set(params);
+
+		Dialog d;
+		QVERIFY(d.movingMeshSpin && d.apply);
+		QCOMPARE(d.movingMeshSpin->value(), 12.0);
+		QCOMPARE(d.movingMeshSpin->suffix(), QString(" M. triangles"));
+		QCOMPARE(d.movingMeshSpin->decimals(), 1);
+		QCOMPARE(d.movingMeshSpin->minimum(), 0.1);
+		QCOMPARE(d.movingMeshSpin->maximum(), 10000.0);
+
+		d.movingMeshSpin->setValue(3.5);
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().movingMeshTriangleCount, 3500000u);
+
+		d.movingMeshSpin->setValue(5000.0); // 5e9 does not fit 32 bits
+		d.apply->click();
+		QCOMPARE(ccGui::Parameters().movingMeshTriangleCount, std::numeric_limits<unsigned>::max());
 	}
 
 	void dialogShowsAutomaticAtZero()

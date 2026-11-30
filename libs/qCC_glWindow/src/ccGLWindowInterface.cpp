@@ -1911,6 +1911,7 @@ void ccGLWindowInterface::getContext(CC_DRAW_CONTEXT& CONTEXT)
 	// a mouse drag or the 3D mouse moves the camera: level 0 of a cached cloud is then a stride draw (#65)
 	CONTEXT.cameraMoving = m_mouseMoved;
 	CONTEXT.movingCloudPointCount = guiParams.movingCloudPointCount;
+	CONTEXT.movingMeshTriangleCount = guiParams.movingMeshTriangleCount;
 
 	// scalar field color-bar
 	CONTEXT.sfColorScaleToDisplay = nullptr;
