@@ -332,6 +332,16 @@ void TestCloudGLCache::firstPrepareBuildsEachKind()
 	QCOMPARE(stats.buildsSF, 1u);
 	QCOMPARE(stats.buildsNormal, 1u);
 
+	// every buffer has the usage hint of the whole-object caches (#130)
+	for (Kind kind : Kinds)
+	{
+		GLint usage = -1;
+		QVERIFY(cache.bind(kind));
+		h.gl()->glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_USAGE, &usage);
+		QCOMPARE(usage, static_cast<GLint>(ccGLBufferSlot::CacheUsage));
+	}
+	h.gl()->glBindBuffer(GL_ARRAY_BUFFER, 0);
+
 	// the content of the direct uploads is the source array as it is
 	std::vector<float> positions(3 * PointCount);
 	QVERIFY(cache.bind(Kind::Position));

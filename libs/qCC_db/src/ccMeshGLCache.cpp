@@ -550,7 +550,7 @@ ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccGLBu
 	const std::size_t         entryCount = plan.entryCount;
 	const std::size_t         byteCount  = entryCount * plan.bytesPerEntry;
 	const QOpenGLBuffer::Type type       = QOpenGLBuffer::VertexBuffer;
-	const GLenum              usage      = GL_DYNAMIC_DRAW;
+	const GLenum              usage      = ccGLBufferSlot::CacheUsage;
 	const ccMesh*             mesh       = &m_owner;
 	const ccPointCloud*       cloud      = s.cloud;
 	const ccScalarField*      sf         = s.sf;
@@ -1037,7 +1037,7 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	const std::size_t         entryCount = plan.entryCount;
 	const std::size_t         byteCount  = entryCount * plan.bytesPerEntry;
 	const QOpenGLBuffer::Type type       = QOpenGLBuffer::IndexBuffer;
-	const GLenum              usage      = GL_STATIC_DRAW;
+	const GLenum              usage      = ccGLBufferSlot::CacheUsage;
 	const ccGenericMesh*      owner      = &m_owner;
 	const ccSubMesh*          sub        = s.sub;
 

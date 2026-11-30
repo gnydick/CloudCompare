@@ -325,6 +325,10 @@ cc_bench_mesh_smoke( count4
 cc_bench_mesh_smoke( normals
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9]"
     2048 3 normals=1 )
+# per-triangle normals shown, lit: the cache draws the Expanded layout (3 vertices per triangle)
+cc_bench_mesh_smoke( trinormals
+    "mode=TriNormals .*scene=trinormals .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded"
+    2048 3 scene=trinormals )
 # moving: the camera flags are set; at 2048 triangles no mesh is above the L.O.D. threshold (2,500,000)
 cc_bench_mesh_smoke( moving
     "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "

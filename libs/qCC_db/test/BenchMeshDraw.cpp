@@ -20,11 +20,12 @@
     (ctest skips the smoke runs on that line), unless CC_TEST_REQUIRE_GL is "1" (then the line has no "(skip)").
     It prints four lines on stdout, one per series:
       <static|dynamic> <cached|perframe> path=<path> culling=0 ms=<median> meshDrawCalls=<n> trianglesSent=<n>
-          meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n> cloudDrawCalls=<n> normalLinesSent=<n>
+          meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n> cloudDrawCalls=<n> normalLinesSent=<n> layout=<layout>
     'ms' is the median time of one frame (the draw() call of every mesh; no glFinish inside the timed region).
     'path' is the draw path of every mesh in every timed frame, or "Mixed" when they differ.
     The counters are those of the last frame (ccGLDrawStats, summed over the meshes of the scene).
     cloudDrawCalls and normalLinesSent come from the vertices clouds (0 unless normals=1).
+    'layout' is the cache layout of every mesh (ccGenericMesh::cacheLayout): Indexed, Expanded, or Mixed when they differ.
     'mode': a display mode name of GLTestHarness (modeName), default RGB.
     'full': glFinish goes inside the timed region (full frame time, GPU included).
     'static': nothing changes between frames. 'dynamic': before each frame, one vertex of the first mesh moves
@@ -33,12 +34,14 @@
     it is left out of the median and printed on stderr.
     A series whose draw takes the glBegin path (Fallback) prints that path and the program goes on.
     Options (key=value, after the positional arguments):
-      scene=grid|hidden30|materials16|materialsAlt|planes   default grid
+      scene=grid|hidden30|materials16|materialsAlt|planes|trinormals   default grid
         grid:         MeshFixtures::MakeGrid of <triangleCount> triangles
         hidden30:     the grid, 30 % of its vertices hidden (MeshFixtures::HideVertices)
         materials16:  the grid, 16 textured materials in 16 blocks of triangles, shown (MeshFixtures::SetMaterialBlocks)
         materialsAlt: the grid, 16 textured materials alternating at each triangle, shown
         planes:       ccPlane objects (2 triangles each; <triangleCount> is not used), one color each
+        trinormals:   the grid, lit, with its per-triangle normals shown (display mode TriNormals): the Expanded layout.
+                      A mode argument other than TriNormals is refused.
       count=<meshes>      number of meshes of the scene, laid out side by side (default 1)
       zoom=<factor>       the view zooms toward the pivot (the centre of the scene box) by this factor (default 1:
                           the view holds the scene)
@@ -51,6 +54,7 @@
 
 // qCC_db
 #include <ccGLDrawStats.h>
+#include <ccMeshBufferFill.h>
 #include <ccGenericMesh.h>
 #include <ccMesh.h>
 #include <ccPlane.h>
@@ -110,7 +114,8 @@ namespace
 		Hidden30,
 		Materials16,
 		MaterialsAlt,
-		Planes
+		Planes,
+		TriNormals
 	};
 
 	const char* SceneName(Scene scene)
@@ -127,13 +132,15 @@ namespace
 			return "materialsAlt";
 		case Scene::Planes:
 			return "planes";
+		case Scene::TriNormals:
+			return "trinormals";
 		}
 		return "unknown";
 	}
 
 	bool ParseScene(const char* text, Scene& scene)
 	{
-		for (Scene candidate : {Scene::Grid, Scene::Hidden30, Scene::Materials16, Scene::MaterialsAlt, Scene::Planes})
+		for (Scene candidate : {Scene::Grid, Scene::Hidden30, Scene::Materials16, Scene::MaterialsAlt, Scene::Planes, Scene::TriNormals})
 		{
 			if (std::strcmp(text, SceneName(candidate)) == 0)
 			{
@@ -218,6 +225,7 @@ namespace
 					break;
 				case Scene::Grid:
 				case Scene::Planes:
+				case Scene::TriNormals:
 					break;
 				}
 				if (!ok)
@@ -377,17 +385,32 @@ namespace
 		             dynamic ? "dynamic" : "static", cached ? "cached" : "perframe", result.firstMs);
 	}
 
-	void PrintSeries(const char* change, const char* cache, const Series& r)
+	//! Cache layout of every mesh of the scene ("Mixed" when they differ)
+	const char* LayoutName(const SceneMeshes& s)
+	{
+		using Layout       = ccMeshBufferFill::Layout;
+		const Layout first = s.meshes.front()->cacheLayout();
+		for (const ccMesh* mesh : s.meshes)
+		{
+			if (mesh->cacheLayout() != first)
+			{
+				return "Mixed";
+			}
+		}
+		return first == Layout::Expanded ? "Expanded" : "Indexed";
+	}
+
+	void PrintSeries(const char* change, const char* cache, const Series& r, const char* layout)
 	{
 		const ccGLDrawStats& c = r.last;
 		// culling=0: the draw has no mesh block culling yet (the option accepts no other value)
 		std::printf("%s %s path=%s culling=0 ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu"
-		            " cloudDrawCalls=%llu normalLinesSent=%llu\n",
+		            " cloudDrawCalls=%llu normalLinesSent=%llu layout=%s\n",
 		            change, cache, r.path.c_str(), r.medianMs,
 		            static_cast<unsigned long long>(c.meshDrawCalls), static_cast<unsigned long long>(c.trianglesSent),
 		            static_cast<unsigned long long>(c.meshBlocksDrawn), static_cast<unsigned long long>(c.meshBlocksTotal),
 		            static_cast<unsigned long long>(c.meshRuns), static_cast<unsigned long long>(c.cloudDrawCalls),
-		            static_cast<unsigned long long>(c.normalLinesSent));
+		            static_cast<unsigned long long>(c.normalLinesSent), layout);
 	}
 
 	bool ParseUnsigned(const char* text, unsigned long& value)
@@ -502,9 +525,15 @@ int main(int argc, char** argv)
 			ok = false;
 		}
 	}
+	if (ok && o.scene == Scene::TriNormals)
+	{
+		// the scene is the display mode TriNormals; another mode would label the run with a scene it does not draw
+		ok     = (!modeSeen || o.mode == Mode::TriNormals);
+		o.mode = Mode::TriNormals;
+	}
 	if (!ok)
 	{
-		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes] "
+		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
 		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
 		                     "limit= and culling=1 are refused until their features exist)\n");
@@ -572,10 +601,11 @@ int main(int argc, char** argv)
 		RunSeries(h, s, false, false, n, o.full, staticPerFrame);
 		RunSeries(h, s, true, true, n, o.full, dynamicCached);
 		RunSeries(h, s, false, true, n, o.full, dynamicPerFrame);
-		PrintSeries("static", "cached", staticCached);
-		PrintSeries("static", "perframe", staticPerFrame);
-		PrintSeries("dynamic", "cached", dynamicCached);
-		PrintSeries("dynamic", "perframe", dynamicPerFrame);
+		const char* layout = LayoutName(s);
+		PrintSeries("static", "cached", staticCached, layout);
+		PrintSeries("static", "perframe", staticPerFrame, layout);
+		PrintSeries("dynamic", "cached", dynamicCached, layout);
+		PrintSeries("dynamic", "perframe", dynamicPerFrame, layout);
 		std::fflush(stdout);
 
 		fbo.release();

@@ -200,6 +200,18 @@ namespace
 		return size;
 	}
 
+	//! Usage hint of a GL buffer, as the GL implementation reports it
+	GLint BufferUsage(GLTestHarness& h, ccGLBufferSlot& slot, GLenum target)
+	{
+		GLint usage = -1;
+		if (slot.bind())
+		{
+			h.gl()->glGetBufferParameteriv(target, GL_BUFFER_USAGE, &usage);
+		}
+		h.gl()->glBindBuffer(target, 0);
+		return usage;
+	}
+
 	template <class T>
 	bool SameBytes(const std::vector<unsigned char>& bytes, const T* expected, std::size_t count)
 	{
@@ -314,6 +326,7 @@ class TestMeshGLCache : public QObject
 	void changeRebuildsOnlyDependents_data();
 	void changeRebuildsOnlyDependents();
 	void entryCountsAndByteCounts();
+	void buffersUseTheCacheUsage();
 	void buffersHoldTheSourceData();
 	void largestIndexesFollowTheStamps();
 	void shortSourceFailsTheCheck_data();
@@ -511,6 +524,38 @@ void TestMeshGLCache::entryCountsAndByteCounts()
 			QVERIFY(SFIndexKinds & Bit(kind));
 			QCOMPARE(c.meshIndex->slot(kind).rebuildCount(), 0u);
 			QCOMPARE(c.subIndex->slot(kind).rebuildCount(), 0u);
+		}
+	}
+}
+
+void TestMeshGLCache::buffersUseTheCacheUsage()
+{
+	// GL_DYNAMIC_DRAW kept a large cache in system memory (#130)
+	QCOMPARE(ccGLBufferSlot::CacheUsage, static_cast<GLenum>(GL_STATIC_DRAW));
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(c.prepareAll(h.gl()));
+
+	const GLint expected = static_cast<GLint>(ccGLBufferSlot::CacheUsage);
+	for (unsigned k = 0; k < KindCount; ++k)
+	{
+		const Kind kind = static_cast<Kind>(k);
+		if (AllVertexKinds & Bit(kind))
+		{
+			QCOMPARE(BufferUsage(h, c.vertex->slot(kind), GL_ARRAY_BUFFER), expected);
+		}
+		if (MeshIndexKinds & Bit(kind))
+		{
+			QCOMPARE(BufferUsage(h, c.meshIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
+		}
+		if (SubIndexKinds & Bit(kind))
+		{
+			QCOMPARE(BufferUsage(h, c.subIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
 		}
 	}
 }

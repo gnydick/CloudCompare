@@ -54,6 +54,12 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	//! Largest byte count of one glBufferSubData call of upload() (64 MiB)
 	static constexpr std::size_t UploadSliceBytes = std::size_t(64) << 20;
 
+	//! Usage hint of the buffers of every whole-object cache (mesh vertex, mesh index, cloud)
+	/** Each build writes the whole buffer, then many frames draw it: the driver may keep it in VRAM.
+	    With GL_DYNAMIC_DRAW a 5.5 GB mesh cache stayed in system memory: a lit frame took 24x longer (#130).
+	**/
+	static constexpr GLenum CacheUsage = GL_STATIC_DRAW;
+
 	ccGLBufferSlot();
 	~ccGLBufferSlot();
 

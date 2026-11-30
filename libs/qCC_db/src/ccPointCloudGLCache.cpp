@@ -380,8 +380,8 @@ ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCl
 	const std::size_t         entryCount = s.pointCount;
 	const std::size_t         byteCount  = entryCount * BytesPerEntry(kind);
 	const QOpenGLBuffer::Type type       = QOpenGLBuffer::VertexBuffer;
-	// written once per change of the source, drawn on many frames
-	const GLenum        usage  = GL_STATIC_DRAW;
+	// written once per change of the source, drawn on many frames (see CacheUsage)
+	const GLenum        usage  = ccGLBufferSlot::CacheUsage;
 	ccGLBufferSlot&     target = m_slots[static_cast<std::size_t>(kind)];
 	const ccPointCloud* cloud  = &m_cloud;
 
