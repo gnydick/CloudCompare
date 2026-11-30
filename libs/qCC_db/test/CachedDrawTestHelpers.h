@@ -159,6 +159,46 @@ namespace CachedDrawTestHelpers
 		QString m_prefix;
 	};
 
+	//! Records every message of the log (level and text), while it lives (it is the ccLog instance then)
+	/** The verbosity level of ccLog still filters the messages below it. **/
+	class LogRecorder : public ccLog
+	{
+	  public:
+		struct Entry
+		{
+			int     level = LOG_VERBOSE;
+			QString text;
+		};
+
+		LogRecorder()
+		{
+			ccLog::RegisterInstance(this);
+		}
+		~LogRecorder() override
+		{
+			ccLog::RegisterInstance(nullptr);
+		}
+
+		void logMessage(const Message& message) override
+		{
+			entries.push_back({message.level & 7, message.text});
+		}
+
+		//! Number of messages of a level
+		int countLevel(int level) const
+		{
+			return static_cast<int>(std::count_if(entries.begin(), entries.end(), [level](const Entry& e) { return e.level == level; }));
+		}
+
+		//! Number of messages whose text starts with a prefix (any level)
+		int countPrefix(const QString& prefix) const
+		{
+			return static_cast<int>(std::count_if(entries.begin(), entries.end(), [&prefix](const Entry& e) { return e.text.startsWith(prefix); }));
+		}
+
+		std::vector<Entry> entries;
+	};
+
 	//! Gives the sub-mesh the display state that 'applyMode' gave to its parent
 	/** The clip planes and the GL transformation of the parent are not copied.
 	 **/
