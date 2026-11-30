@@ -188,6 +188,24 @@ target_link_libraries( TestMeshCachedDraw
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
 
+# Normals drawn as lines on the vertices of a cached mesh (#63; needs an OpenGL 2.1 compatibility context)
+add_executable( TestNormalLines
+    TestNormalLines.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestNormalLines PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestNormalLines
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestNormalLines COMMAND TestNormalLines )
+
 # Cached draw of a sub-mesh from the buffers of its parent (needs an OpenGL 2.1 compatibility context)
 add_executable( TestSubMeshCachedDraw
     TestSubMeshCachedDraw.cpp
