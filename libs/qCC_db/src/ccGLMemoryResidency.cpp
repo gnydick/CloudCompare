@@ -40,7 +40,7 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 	m_frameOpen = true;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		h->dropEvictRequest();
+		h->dropEvictRequestLocked();
 	}
 }
 
@@ -274,6 +274,14 @@ ccGLMemoryResidency::OrderKey ccGLMemoryResidency::keyOfLocked(const ccGLMemoryR
 	return OrderKey{shownOfLocked(holder.m_ownerId) ? 0 : 1, focused(holder) ? 0 : 1, holder.m_rank};
 }
 
+bool ccGLMemoryResidency::dropEvictRequestOf(ccGLMemoryReservation& holder)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	const bool requested = holder.m_evictRequested;
+	holder.dropEvictRequestLocked();
+	return requested;
+}
+
 void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, const std::uint64_t* hiddenNamer)
 {
 	if (!hiddenNamer)
@@ -311,7 +319,7 @@ void ccGLMemoryResidency::endHiddenNamingLocked(std::uint64_t ownerId)
 		if (h->m_evictRequested && h->m_namedForHidden)
 		{
 			namers.insert(namers.end(), h->m_hiddenNamers.begin(), h->m_hiddenNamers.end());
-			h->dropEvictRequest();
+			h->dropEvictRequestLocked();
 		}
 	}
 	for (const std::uint64_t namer : namers)

@@ -236,7 +236,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	void registerOnce();
 
 	//! The one place that drops the eviction request, with what came with it (named for hidden, the namers)
-	void dropEvictRequest();
+	/** Only ccGLMemoryResidency calls it, with its mutex held (dropEvictRequestOf is the entry for this class). **/
+	void dropEvictRequestLocked();
 
 	//! The one writer of an outcome event: the value and the next stamp of the residency
 	void setOutcome(ccGLHolderOutcome outcome);
@@ -257,7 +258,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
 	//! the request was made only because the object was hidden (B-2 fix round 1, I-2): a draw of the object later in
-	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequest)
+	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequestLocked), under the residency mutex
 	bool                       m_namedForHidden = false;
 	std::vector<std::uint64_t> m_hiddenNamers; //!< the owner IDs of the askers that named it for hidden (their claims end too)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)

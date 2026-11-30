@@ -147,16 +147,16 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 	}
 	else
 	{
-		if (m_evictRequested)
+		// the request is read and dropped under the residency mutex: endHiddenNamingLocked reads the namers under it
+		if (m_residency.dropEvictRequestOf(*this))
 		{
 			// given back for a more important holder, or for a lower limit
 			setOutcome(ccGLHolderOutcome::OverBudget);
 		}
-		dropEvictRequest();
 	}
 }
 
-void ccGLMemoryReservation::dropEvictRequest()
+void ccGLMemoryReservation::dropEvictRequestLocked()
 {
 	m_evictRequested = false;
 	m_namedForHidden = false;

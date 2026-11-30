@@ -287,6 +287,12 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! Makes each target an eviction target of 'asker' (ccGLMemoryReservation::reserveFor, Evicting)
 	void nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets);
 
+	//! Drops the eviction request of 'holder' under m_mutex (ccGLMemoryReservation::setBytes at 0 bytes)
+	/** \return whether a request was open. The caller holds no lock of the residency (the mutex is not recursive);
+	    no path of the residency calls setBytes.
+	**/
+	bool dropEvictRequestOf(ccGLMemoryReservation& holder);
+
 	//! The one place that sets an eviction request, with m_mutex held
 	/** 'hiddenNamer': the owner ID of an asker that names the holder only because it is hidden; null for a request of
 	    another reason (a rank, a lower limit, the release of a whole object), which a later draw does not end.
