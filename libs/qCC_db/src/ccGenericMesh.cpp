@@ -489,15 +489,20 @@ static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 **/
 static void UseDisplayProgram(QOpenGLFunctions_2_1* glFunc, QOpenGLShaderProgram& prog, bool textured, QOpenGLTexture* lutTex)
 {
-	prog.bind();
+	// a failed bind writes no uniform (the table records only the values that the program holds)
+	std::optional<ccGLProgramUniforms::Bound> bound = ccGLProgramUniforms::Bind(glFunc, prog);
+	if (!bound)
+	{
+		return;
+	}
 	if (textured)
 	{
-		ccGLSL::SetTextureUniforms(glFunc, &prog, 0);
+		ccGLSL::SetTextureUniforms(*bound, 0);
 	}
 	if (lutTex)
 	{
-		ccGLSL::SetLightUniforms(glFunc, &prog);
-		ccGLSL::SetLUTTextureUniforms(glFunc, &prog, lutTex, 1);
+		ccGLSL::SetLightUniforms(*bound);
+		ccGLSL::SetLUTTextureUniforms(*bound, lutTex, 1);
 	}
 }
 

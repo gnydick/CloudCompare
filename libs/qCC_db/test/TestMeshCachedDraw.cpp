@@ -50,6 +50,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -269,6 +270,8 @@ class TestMeshCachedDraw : public QObject
 	void smallMeshesPinLiveBufferCount();
 	void manySmallMeshesCacheOnOffEqual();
 	void programUniformsWriteOnlyChanges();
+	void failedBindRecordsNoUniform();
+	void lightChangeBetweenFramesEqualsFreshRender();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -2307,42 +2310,139 @@ void TestMeshCachedDraw::programUniformsWriteOnlyChanges()
 		return value;
 	};
 
-	QVERIFY(progA.bind());
-	ccGLProgramUniforms& tableA = ccGLProgramUniforms::Of(progA);
-	QCOMPARE(&ccGLProgramUniforms::Of(progA), &tableA); // one table per program
-	std::uint64_t writes = ccGLProgramUniforms::WriteCount();
-	tableA.setInt(gl, "uFlag", 1);
-	tableA.setFloat(gl, "uScale", 0.5f);
-	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 0.75f);
-	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 3);
-	QCOMPARE(readInt(progA), 1);
-	QCOMPARE(readFloats(progA, "uScale")[0], 0.5f);
-	QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 0.75f}));
-	progA.release();
+	{
+		std::optional<ccGLProgramUniforms::Bound> a = ccGLProgramUniforms::Bind(gl, progA);
+		QVERIFY(a);
+		const std::uint64_t writes = ccGLProgramUniforms::WriteCount();
+		a->setInt("uFlag", 1);
+		a->setFloat("uScale", 0.5f);
+		a->setVec3("uTint", 0.25f, 0.5f, 0.75f);
+		QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 3);
+		QCOMPARE(readInt(progA), 1);
+		QCOMPARE(readFloats(progA, "uScale")[0], 0.5f);
+		QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 0.75f}));
+		progA.release();
+	}
 
-	// the program keeps its values while it is not bound: the same values make no write
-	QVERIFY(progA.bind());
-	writes = ccGLProgramUniforms::WriteCount();
-	tableA.setInt(gl, "uFlag", 1);
-	tableA.setFloat(gl, "uScale", 0.5f);
-	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 0.75f);
-	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes);
+	{
+		// the program keeps its values while it is not bound: the same values make no write
+		std::optional<ccGLProgramUniforms::Bound> a = ccGLProgramUniforms::Bind(gl, progA);
+		QVERIFY(a);
+		const std::uint64_t writes = ccGLProgramUniforms::WriteCount();
+		a->setInt("uFlag", 1);
+		a->setFloat("uScale", 0.5f);
+		a->setVec3("uTint", 0.25f, 0.5f, 0.75f);
+		QCOMPARE(ccGLProgramUniforms::WriteCount(), writes);
 
-	// a changed value (one component of the vec3) is written, and the program holds it
-	tableA.setInt(gl, "uFlag", 0);
-	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 1.0f);
-	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 2);
-	QCOMPARE(readInt(progA), 0);
-	QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 1.0f}));
-	progA.release();
+		// a changed value (one component of the vec3) is written, and the program holds it
+		a->setInt("uFlag", 0);
+		a->setVec3("uTint", 0.25f, 0.5f, 1.0f);
+		QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 2);
+		QCOMPARE(readInt(progA), 0);
+		QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 1.0f}));
+		progA.release();
+	}
 
-	// the other program has its own table: the value that program A holds is written to B
-	QVERIFY(progB.bind());
-	writes = ccGLProgramUniforms::WriteCount();
-	ccGLProgramUniforms::Of(progB).setInt(gl, "uFlag", 0);
-	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 1);
-	QCOMPARE(readInt(progB), 0);
-	progB.release();
+	{
+		// the other program has its own table: the value that program A holds is written to B
+		std::optional<ccGLProgramUniforms::Bound> b = ccGLProgramUniforms::Bind(gl, progB);
+		QVERIFY(b);
+		const std::uint64_t writes = ccGLProgramUniforms::WriteCount();
+		b->setInt("uFlag", 0);
+		QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 1);
+		QCOMPARE(readInt(progB), 0);
+		progB.release();
+	}
+}
+
+//! A program that does not bind gives no Bound: no write can be made, so no table records a value the program does not hold
+void TestMeshCachedDraw::failedBindRecordsNoUniform()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	h.makeCurrent();
+
+	// no shader: the link fails, so the bind fails
+	QOpenGLShaderProgram empty;
+	QVERIFY(!ccGLProgramUniforms::Bind(h.gl(), empty));
+	QVERIFY(!ccGLProgramUniforms::Bind(nullptr, empty));
+	h.gl()->glGetError(); // the failed bind may leave a GL error
+}
+
+namespace
+{
+	//! Light 1 of the GL state (the custom light of a 3D view): on with a red diffuse colour, or off.
+	//! The harness never sets it, so the state stays from one render to the next.
+	void SetLight1(GLTestHarness& h, bool on)
+	{
+		h.makeCurrent();
+		QOpenGLFunctions_2_1* gl     = h.gl();
+		const GLfloat         red[4] = {0.8f, 0.1f, 0.1f, 1.0f};
+		gl->glLightfv(GL_LIGHT1, GL_DIFFUSE, red);
+		if (on)
+		{
+			gl->glEnable(GL_LIGHT1);
+		}
+		else
+		{
+			gl->glDisable(GL_LIGHT1);
+		}
+	}
+
+	//! The picture of 16 lit planes in a fresh context, cache off: fresh display programs, so each uniform is written at its first bind
+	QImage FreshLitPlanesImage(bool light1)
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			return {};
+		}
+		h.context().drawingFlags = CC_DRAW_3D | CC_LIGHT_ENABLED;
+		SetLight1(h, light1);
+		std::unique_ptr<ccHObject> scene = MakePlaneScene(16, false);
+		const QImage               image = RenderInView(h, *scene, false);
+		if (!AllPlanesDrew(*scene, DrawPath::PerFrameShader))
+		{
+			return {};
+		}
+		h.makeCurrent();
+		scene.reset();
+		return image;
+	}
+} // namespace
+
+//! I-2 of the review: a light uniform of the same display program changes between frames (light 1 off, on, off), cache on.
+//! Each picture equals the picture of a fresh context in the same state: a table that kept a stale value would differ.
+void TestMeshCachedDraw::lightChangeBetweenFramesEqualsFreshRender()
+{
+	{
+		GLTestHarness probe;
+		if (!probe.create())
+			CC_GL_SKIP();
+	}
+
+	const QImage freshOff = FreshLitPlanesImage(false);
+	const QImage freshOn  = FreshLitPlanesImage(true);
+	QVERIFY(!freshOff.isNull());
+	QVERIFY(!freshOn.isNull());
+	// light 1 changes the picture: a stale light uniform is visible
+	QVERIFY(DifferingPixels(freshOff, freshOn) > 0);
+
+	GLTestHarness h;
+	QVERIFY(h.create());
+	h.context().drawingFlags = CC_DRAW_3D | CC_LIGHT_ENABLED;
+	std::unique_ptr<ccHObject> scene = MakePlaneScene(16, false);
+	for (const bool light1 : {false, true, false})
+	{
+		SetLight1(h, light1);
+		const QImage image = RenderInView(h, *scene, true);
+		QVERIFY(!image.isNull());
+		QVERIFY(AllPlanesDrew(*scene, DrawPath::Cached));
+		QCOMPARE(DifferingPixels(image, light1 ? freshOn : freshOff), 0);
+	}
+	SetLight1(h, false);
+	scene.reset();
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

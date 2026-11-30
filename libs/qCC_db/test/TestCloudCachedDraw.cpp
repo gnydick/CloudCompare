@@ -278,6 +278,7 @@ class TestCloudCachedDraw : public QObject
 	void failureDrawsOldPath();
 	void destructorFreesBuffers();
 	void visibilityTableUsesOldPath();
+	void sfRangeChangeEqualsFreshRender();
 };
 
 void TestCloudCachedDraw::cleanup()
@@ -782,6 +783,75 @@ void TestCloudCachedDraw::visibilityTableUsesOldPath()
 	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
 	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
 	// the old path leaves the visibility attribute array enabled (#75): no attribute check here
+}
+
+namespace
+{
+	//! Moves the start of the display range of the displayed SF to the middle of its range ('narrow'), or back to its minimum
+	/** The values below the range show in grey (uMinVal): no point is hidden. **/
+	void SetDisplayStart(ccPointCloud& cloud, bool narrow)
+	{
+		ccScalarField& sf = *cloud.getCurrentDisplayedScalarField();
+		sf.setMinDisplayed(narrow ? (sf.getMin() + sf.getMax()) / 2 : sf.getMin());
+	}
+
+	//! The picture of the SF cloud in a fresh context, cache on: fresh display programs, so each uniform is written at its first bind
+	QImage FreshSFImage(bool narrow)
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			return {};
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeCloud(1000);
+		if (!cloud || !ApplyMode(*cloud, h.context(), CloudMode::SF))
+		{
+			return {};
+		}
+		SetDisplayStart(*cloud, narrow);
+		const QImage image = Render(h, *cloud, true);
+		if (cloud->lastDrawPath() != DrawPath::Cached)
+		{
+			return {};
+		}
+		h.makeCurrent();
+		cloud.reset();
+		return image;
+	}
+} // namespace
+
+//! #59 (review I-2): an SF uniform of the same display program changes between frames (display start: min, middle, min),
+//! cache on. Each picture equals the picture of a fresh context in the same state: a table that kept a stale value would differ.
+void TestCloudCachedDraw::sfRangeChangeEqualsFreshRender()
+{
+	{
+		GLTestHarness probe;
+		if (!probe.create())
+			CC_GL_SKIP();
+	}
+
+	const QImage freshWide   = FreshSFImage(false);
+	const QImage freshNarrow = FreshSFImage(true);
+	QVERIFY(!freshWide.isNull());
+	QVERIFY(!freshNarrow.isNull());
+	// the display range changes the picture: a stale SF uniform is visible
+	QVERIFY(DifferingPixels(freshWide, freshNarrow) > 0);
+
+	GLTestHarness h;
+	QVERIFY(h.create());
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(1000);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::SF));
+	for (const bool narrow : {false, true, false})
+	{
+		SetDisplayStart(*cloud, narrow);
+		const QImage image = Render(h, *cloud, true);
+		QVERIFY(!image.isNull());
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(DifferingPixels(image, narrow ? freshNarrow : freshWide), 0);
+	}
+	h.makeCurrent();
+	cloud.reset();
 }
 
 QTEST_MAIN(TestCloudCachedDraw)

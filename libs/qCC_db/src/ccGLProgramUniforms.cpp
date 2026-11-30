@@ -66,6 +66,28 @@ ccGLProgramUniforms& ccGLProgramUniforms::Of(QOpenGLShaderProgram& prog)
 	return *new ccGLProgramUniforms(prog);
 }
 
+std::optional<ccGLProgramUniforms::Bound> ccGLProgramUniforms::Bind(QOpenGLFunctions_2_1* gl, QOpenGLShaderProgram& prog)
+{
+	if (!gl || !prog.bind())
+	{
+		// no Bound: no write, so the table records nothing that the program does not hold
+		return std::nullopt;
+	}
+
+	ccGLProgramUniforms& table = Of(prog);
+	const GLuint         id    = prog.programId();
+	if (id != table.m_programId)
+	{
+		// another GL program: it holds none of the recorded values
+		for (Entry& e : table.m_entries)
+		{
+			e.known = false;
+		}
+		table.m_programId = id;
+	}
+	return Bound(table, gl);
+}
+
 std::uint64_t ccGLProgramUniforms::WriteCount()
 {
 	return s_writeCount.load(std::memory_order_relaxed);
@@ -76,33 +98,31 @@ std::uint64_t ccGLProgramUniforms::SkipCount()
 	return s_skipCount.load(std::memory_order_relaxed);
 }
 
-ccGLProgramUniforms::Entry& ccGLProgramUniforms::entry(const char* name, Kind kind)
+ccGLProgramUniforms::Entry& ccGLProgramUniforms::entry(const char* name)
 {
 	for (Entry& e : m_entries)
 	{
-		if (e.name == name || std::strcmp(e.name, name) == 0)
+		if (e.name == name)
 		{
-			assert(e.kind == kind);
 			return e;
 		}
 	}
 	Entry e;
 	e.name     = name;
 	e.location = m_prog.uniformLocation(name);
-	e.kind     = kind;
 	m_entries.push_back(e);
 	return m_entries.back();
 }
 
 void ccGLProgramUniforms::write(QOpenGLFunctions_2_1* gl, const char* name, Kind kind, const std::array<std::uint32_t, 3>& bits)
 {
-	if (!gl || !name)
+	if (!name)
 	{
 		assert(false);
 		return;
 	}
 
-	Entry& e = entry(name, kind);
+	Entry& e = entry(name);
 	if (e.known && e.kind == kind && e.value == bits)
 	{
 		// the program holds the value
@@ -129,17 +149,17 @@ void ccGLProgramUniforms::write(QOpenGLFunctions_2_1* gl, const char* name, Kind
 	e.known = true;
 }
 
-void ccGLProgramUniforms::setInt(QOpenGLFunctions_2_1* gl, const char* name, GLint value)
+void ccGLProgramUniforms::Bound::setInt(const char* name, GLint value)
 {
-	write(gl, name, Kind::Int, {static_cast<std::uint32_t>(value), 0, 0});
+	m_table->write(m_gl, name, Kind::Int, {static_cast<std::uint32_t>(value), 0, 0});
 }
 
-void ccGLProgramUniforms::setFloat(QOpenGLFunctions_2_1* gl, const char* name, GLfloat value)
+void ccGLProgramUniforms::Bound::setFloat(const char* name, GLfloat value)
 {
-	write(gl, name, Kind::Float, {BitsOf(value), 0, 0});
+	m_table->write(m_gl, name, Kind::Float, {BitsOf(value), 0, 0});
 }
 
-void ccGLProgramUniforms::setVec3(QOpenGLFunctions_2_1* gl, const char* name, GLfloat x, GLfloat y, GLfloat z)
+void ccGLProgramUniforms::Bound::setVec3(const char* name, GLfloat x, GLfloat y, GLfloat z)
 {
-	write(gl, name, Kind::Vec3, {BitsOf(x), BitsOf(y), BitsOf(z)});
+	m_table->write(m_gl, name, Kind::Vec3, {BitsOf(x), BitsOf(y), BitsOf(z)});
 }

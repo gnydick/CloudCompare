@@ -17,6 +17,9 @@
 // #                                                                        #
 // ##########################################################################
 
+// Local
+#include "ccGLProgramUniforms.h"
+
 // Qt
 #include <QOpenGLShaderProgram>
 #include <QOpenGLTexture>
@@ -97,56 +100,43 @@ class ccGLSL
 	static QSharedPointer<QOpenGLTexture> GetNormalLUTTexture(QOpenGLFunctions_2_1* glFunc);
 
 	// The Set*Uniforms functions are the only writers of the uniforms of the display programs. Each writes through the table
-	// of its program (ccGLProgramUniforms): a value that the program holds already makes no GL call. The program is bound.
+	// of its program (ccGLProgramUniforms): a value that the program holds already makes no GL call.
+	// Each takes the proof of a successful bind of the program (ccGLProgramUniforms::Bind).
 
 	//! Sets the uniforms related to texture (for OpenGL rendering)
-	/** \param glFunc OpenGL functions (OpenGL 2.1)
-	    \param prog shader program
+	/** \param prog the bound program
 	    \param textureUnit texture unit to which the texture is bound
 	**/
-	static void SetTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-	                               QOpenGLShaderProgram* prog,
-	                               GLint                 textureUnit = 0);
+	static void SetTextureUniforms(ccGLProgramUniforms::Bound& prog, GLint textureUnit = 0);
 
 	//! Sets the uniforms related to a LUT texture (for OpenGL rendering)
-	/** \param glFunc OpenGL functions (OpenGL 2.1)
-	    \param prog shader program
+	/** \param prog the bound program
 	    \param lutTex LUT texture
 	    \param textureUnit texture unit to which the texture is bound
 	**/
-	static void SetLUTTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-	                                  QOpenGLShaderProgram* prog,
-	                                  QOpenGLTexture*       lutTex,
-	                                  GLint                 textureUnit = 1);
+	static void SetLUTTextureUniforms(ccGLProgramUniforms::Bound& prog, QOpenGLTexture* lutTex, GLint textureUnit = 1);
 
 	//! Sets the uniforms related to a scalar field texture (for OpenGL rendering)
-	/** \param glFunc OpenGL functions (OpenGL 2.1)
-	    \param prog shader program
+	/** \param prog the bound program
 	    \param sfTex LUT texture
 	    \param sf scalar field
 	    \param textureUnit texture unit to which the texture is bound
 	**/
-	static void SetSFTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-	                                 QOpenGLShaderProgram* prog,
-	                                 QOpenGLTexture*       sfTex,
-	                                 ccScalarField*        sf,
-	                                 GLint                 textureUnit = 2);
+	static void SetSFTextureUniforms(ccGLProgramUniforms::Bound& prog,
+	                                 QOpenGLTexture*             sfTex,
+	                                 ccScalarField*              sf,
+	                                 GLint                       textureUnit = 2);
 
-	//! Sets the uniforms related to lighting (for OpenGL rendering)
-	/** \param glFunc OpenGL functions (OpenGL 2.1)
-	    \param prog shader program
+	//! Sets the uniforms related to lighting (for OpenGL rendering), from the GL light state
+	/** \param prog the bound program
 	**/
-	static void SetLightUniforms(QOpenGLFunctions_2_1* glFunc,
-	                             QOpenGLShaderProgram* prog);
+	static void SetLightUniforms(ccGLProgramUniforms::Bound& prog);
 
 	//! Sets the uniform related to picking (for OpenGL rendering)
-	/** \param glFunc OpenGL functions (OpenGL 2.1)
-	    \param prog shader program
+	/** \param prog the bound program
 	    \param pickingColor picking color (r, g, b) in [0, 255]
 	**/
-	static void SetPickingUniforms(QOpenGLFunctions_2_1* glFunc,
-	                               QOpenGLShaderProgram* prog,
-	                               const unsigned char   pickingColor[3]);
+	static void SetPickingUniforms(ccGLProgramUniforms::Bound& prog, const unsigned char pickingColor[3]);
 
   protected:
 	//! Creates a 2D texture containing a normal LUT (for OpenGL rendering)

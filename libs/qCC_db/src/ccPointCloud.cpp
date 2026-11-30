@@ -4685,11 +4685,12 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			if (useProgram)
 			{
 				assert(prog);
-				prog->bind();
+				// a failed bind writes no uniform (the table records only the values that the program holds)
+				std::optional<ccGLProgramUniforms::Bound> bound = ccGLProgramUniforms::Bind(glFunc, *prog);
 
-				if (glParams.showNorms)
+				if (bound && glParams.showNorms)
 				{
-					ccGLSL::SetLightUniforms(glFunc, prog.data());
+					ccGLSL::SetLightUniforms(*bound);
 				}
 
 				if (lutTex)
@@ -4698,7 +4699,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					glFunc->glActiveTexture(GL_TEXTURE1);
 					glFunc->glBindTexture(GL_TEXTURE_2D, lutTex->textureId());
 
-					ccGLSL::SetLUTTextureUniforms(glFunc, prog.data(), lutTex.data(), 1);
+					if (bound)
+					{
+						ccGLSL::SetLUTTextureUniforms(*bound, lutTex.data(), 1);
+					}
 				}
 
 				if (sfTex)
@@ -4707,12 +4711,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					glFunc->glActiveTexture(GL_TEXTURE2);
 					glFunc->glBindTexture(GL_TEXTURE_2D, sfTex->textureId());
 
-					ccGLSL::SetSFTextureUniforms(glFunc, prog.data(), sfTex.data(), m_currentDisplayedScalarField.get(), 2);
+					if (bound)
+					{
+						ccGLSL::SetSFTextureUniforms(*bound, sfTex.data(), m_currentDisplayedScalarField.get(), 2);
+					}
 				}
 
-				if (entityPickingMode)
+				if (bound && entityPickingMode)
 				{
-					ccGLSL::SetPickingUniforms(glFunc, prog.data(), pickingColor.rgb);
+					ccGLSL::SetPickingUniforms(*bound, pickingColor.rgb);
 				}
 			}
 			else
