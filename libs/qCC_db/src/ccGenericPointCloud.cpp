@@ -62,7 +62,7 @@ ccGenericPointCloud::~ccGenericPointCloud()
 
 void ccGenericPointCloud::clear()
 {
-	unallocateVisibilityArray();
+	unallocateVisibilityArray(); // touches the visibility stamp
 	deleteOctree();
 	enableTempColor(false);
 }
@@ -80,6 +80,7 @@ bool ccGenericPointCloud::resetVisibilityArray()
 	}
 
 	std::fill(m_pointsVisibility.begin(), m_pointsVisibility.end(), CCCoreLib::POINT_VISIBLE); // by default, all points are visible
+	m_visibilityStamp.touch();
 
 	return true;
 }
@@ -96,11 +97,13 @@ void ccGenericPointCloud::invertVisibilityArray()
 	{
 		vis = (vis == CCCoreLib::POINT_HIDDEN ? CCCoreLib::POINT_VISIBLE : CCCoreLib::POINT_HIDDEN);
 	}
+	m_visibilityStamp.touch();
 }
 
 void ccGenericPointCloud::unallocateVisibilityArray()
 {
 	m_pointsVisibility.resize(0);
+	m_visibilityStamp.touch();
 }
 
 bool ccGenericPointCloud::isVisibilityTableInstantiated() const
@@ -270,6 +273,7 @@ bool ccGenericPointCloud::fromFile_MeOnly(QFile& in, LoadingContext& context)
 				unallocateVisibilityArray();
 				return false;
 			}
+			m_visibilityStamp.touch();
 		}
 	}
 
@@ -393,7 +397,7 @@ bool ccGenericPointCloud::pointPicking(const CCVector2d&           clickPos,
 		bool       noGLTrans = !getAbsoluteGLTransformation(trans);
 
 		// visibility table (if any)
-		const ccGenericPointCloud::VisibilityTableType* visTable = isVisibilityTableInstantiated() ? &getTheVisibilityArray() : nullptr;
+		const ccGenericPointCloud::VisibilityTableType* visTable = isVisibilityTableInstantiated() ? &std::as_const(*this).getTheVisibilityArray() : nullptr; // const: a read must not touch the stamp
 
 		// scalar field with hidden values (if any)
 		ccScalarField::Shared activeSF;

@@ -51,7 +51,7 @@ namespace
 	//! Number of triangles whose three vertices are visible
 	std::uint64_t KeptTriangles(ccMesh& mesh, ccPointCloud& vertices)
 	{
-		const ccGenericPointCloud::VisibilityTableType& visibility = vertices.getTheVisibilityArray();
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(vertices).getTheVisibilityArray();
 		std::uint64_t                                   kept       = 0;
 		for (unsigned t = 0; t < mesh.size(); ++t)
 		{

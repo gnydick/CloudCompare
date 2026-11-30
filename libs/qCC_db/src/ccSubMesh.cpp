@@ -212,7 +212,7 @@ ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool removeSelectedTriangles
 		return nullptr;
 	}
 
-	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = vertices->getTheVisibilityArray();
+	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = std::as_const(*vertices).getTheVisibilityArray(); // const: a read must not touch the stamp
 	if (verticesVisibility.size() < vertices->size())
 	{
 		ccLog::Warning(QString("[Sub-mesh %1] Internal error: vertex visibility table not instantiated!").arg(getName()));

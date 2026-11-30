@@ -234,10 +234,10 @@ void ccPolyline::drawMeOnly(CC_DRAW_CONTEXT& context)
 	// vertices visibility
 	const ccGenericPointCloud::VisibilityTableType* _verticesVisibility = nullptr;
 	{
-		ccGenericPointCloud* verticesCloud = dynamic_cast<ccGenericPointCloud*>(getAssociatedCloud());
+		const ccGenericPointCloud* verticesCloud = dynamic_cast<const ccGenericPointCloud*>(getAssociatedCloud());
 		if (verticesCloud)
 		{
-			_verticesVisibility = &(verticesCloud->getTheVisibilityArray());
+			_verticesVisibility = &(verticesCloud->getTheVisibilityArray()); // const cloud: a read must not touch the stamp
 		}
 	}
 	bool visFiltering = (_verticesVisibility && _verticesVisibility->size() >= getAssociatedCloud()->size());
@@ -977,7 +977,7 @@ bool ccPolyline::createNewPolylinesFromSelection(std::vector<ccPolyline*>& outpu
 		ccLog::Warning("[ccPolyline::createNewPolylinesFromSelection] Unsupported vertex cloud");
 		return false;
 	}
-	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = verticesCloud->getTheVisibilityArray();
+	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = std::as_const(*verticesCloud).getTheVisibilityArray(); // const: a read must not touch the stamp
 	if (verticesVisibility.size() < verticesCloud->size())
 	{
 		// no visibility table instantiated

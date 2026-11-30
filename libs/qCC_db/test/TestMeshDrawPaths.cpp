@@ -140,7 +140,7 @@ void TestMeshDrawPaths::fallbackMeshDrawsPointsDuringMotion()
 
 	// a full vertex visibility table sends the mesh to the glBegin path
 	QVERIFY(grid.cloud->resetVisibilityArray());
-	QVERIFY(grid.cloud->getTheVisibilityArray().size() >= grid.cloud->size());
+	QVERIFY(std::as_const(*grid.cloud).getTheVisibilityArray().size() >= grid.cloud->size());
 
 	CC_DRAW_CONTEXT& ctx = h.context();
 	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));

@@ -741,6 +741,7 @@ void ccPointCloud::touchAllStamps()
 	m_pointsStamp.touch();
 	m_colorsStamp.touch();
 	m_normalsStamp.touch();
+	visibilityStamp().touch();
 }
 
 void ccPointCloud::setDisplay(ccGenericGLDisplay* win)

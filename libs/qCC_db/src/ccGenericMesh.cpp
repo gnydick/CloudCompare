@@ -277,7 +277,7 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	flags.showWired = !lodEnabled && isShownAsWire();
 
 	// vertices visibility
-	flags.visibilityFiltering = (vertices.getTheVisibilityArray().size() >= vertices.size());
+	flags.visibilityFiltering = (std::as_const(vertices).getTheVisibilityArray().size() >= vertices.size()); // const: a read must not touch the stamp
 
 	// other dispaly parameters
 	flags.applyMaterials     = false;
@@ -1068,8 +1068,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	const ccColorScale::Shared&  colorScale                  = flags.colorScale;
 	const bool                   fallBackDisplay             = flags.fallBackDisplay;
 
-	// vertices visibility
-	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = vertices->getTheVisibilityArray();
+	// vertices visibility (const: a read must not touch the stamp)
+	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = std::as_const(*vertices).getTheVisibilityArray();
 
 	glFunc->glPushAttrib(GL_LIGHTING_BIT | GL_TRANSFORM_BIT | GL_COLOR_BUFFER_BIT | GL_TEXTURE_BIT);
 

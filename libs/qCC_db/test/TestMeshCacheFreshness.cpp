@@ -24,6 +24,7 @@
 #include <ccMeshGLCache.h>
 #include <ccObject.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccScalarField.h>
 #include <ccSphere.h>
 #include <ccSubMesh.h>
@@ -44,6 +45,7 @@
 // System
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -367,6 +369,8 @@ class TestMeshCacheFreshness : public QObject
 	void hiddenSFChangeShowsNextFrame_data();
 	void hiddenSFChangeShowsNextFrame();
 	void switchToSFWithoutHiddenUsesUnfilteredKind();
+	void drawDoesNotTouchVisibilityStamp_data();
+	void drawDoesNotTouchVisibilityStamp();
 
   private:
 	//! Builds the subject, sets the mode, sets the state before the first frame
@@ -1536,6 +1540,77 @@ void TestMeshCacheFreshness::switchToSFWithoutHiddenUsesUnfilteredKind()
 	const QImage ref = Render(h, *grid.mesh, false);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 	QCOMPARE(DifferingPixels(again, ref), 0);
+}
+
+namespace
+{
+	//! The entity that drawDoesNotTouchVisibilityStamp draws
+	enum class VisibilityReader
+	{
+		Mesh,
+		SubMesh,
+		Polyline,
+	};
+} // namespace
+
+Q_DECLARE_METATYPE(VisibilityReader)
+
+void TestMeshCacheFreshness::drawDoesNotTouchVisibilityStamp_data()
+{
+	QTest::addColumn<VisibilityReader>("reader");
+	QTest::newRow("mesh") << VisibilityReader::Mesh;
+	QTest::newRow("sub-mesh") << VisibilityReader::SubMesh;
+	QTest::newRow("polyline") << VisibilityReader::Polyline;
+}
+
+//! A draw only reads the visibility table: two frames leave its stamp as it was (a touch would rebuild the cache each frame)
+void TestMeshCacheFreshness::drawDoesNotTouchVisibilityStamp()
+{
+	QFETCH(VisibilityReader, reader);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.25));
+	grid.mesh->setName(QString()); // no PNG file
+	HideVertices(*grid.mesh);
+
+	// declared after the grid: destroyed before its vertices
+	ccPolyline polyline(grid.cloud);
+	QVERIFY(polyline.reserve(grid.cloud->size()));
+	for (unsigned i = 0; i < grid.cloud->size(); ++i)
+	{
+		QVERIFY(polyline.addPointIndex(i));
+	}
+	polyline.setVisible(true);
+
+	ccHObject* entity = nullptr;
+	switch (reader)
+	{
+	case VisibilityReader::Mesh:
+		entity = grid.mesh.get();
+		break;
+	case VisibilityReader::SubMesh:
+		entity = grid.sub.get();
+		break;
+	case VisibilityReader::Polyline:
+		entity = &polyline;
+		break;
+	}
+	QVERIFY(entity);
+
+	const std::uint64_t before = grid.cloud->visibilityStamp().current();
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = RenderWithViewRule(h, *entity);
+		QVERIFY(!image.isNull());
+		const double drawn = GLTestHarness::DrawnFraction(image);
+		QVERIFY2(drawn > MinDrawnFraction, qPrintable(QString::number(drawn)));
+	}
+	QCOMPARE(grid.cloud->visibilityStamp().current(), before);
 }
 
 QTEST_MAIN(TestMeshCacheFreshness)

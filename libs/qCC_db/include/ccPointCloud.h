@@ -1144,7 +1144,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! See vboReleaseCount
 	unsigned m_vboReleaseCount = 0;
 
-	//! Touches the points, colors and normals stamps
+	//! Touches the points, colors, normals and visibility stamps
 	void touchAllStamps();
 
 	//! Change stamps (see pointsStamp, colorsStamp, normalsStamp)

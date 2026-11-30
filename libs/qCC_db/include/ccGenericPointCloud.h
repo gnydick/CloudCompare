@@ -19,10 +19,12 @@
 
 // Local
 #include "ccBasicTypes.h"
+#include "ccChangeStamp.h"
 #include "ccOctree.h"
 #include "ccShiftedObject.h"
 
 // System
+#include <utility> // std::as_const, for the reads of getTheVisibilityArray
 #include <vector>
 
 namespace CCCoreLib
@@ -165,8 +167,15 @@ class QCC_DB_LIB_API ccGenericPointCloud : public ccShiftedObject
 	using VisibilityTableType = std::vector<unsigned char>;
 
 	//! Returns associated visibility array
+	/** A non-const access counts as a write: it touches visibilityStamp.
+	    A read (a draw path, for example) uses the const version (std::as_const, or a const cloud).
+	    Unchecked: a non-const read in a draw path rebuilds the caches on each frame
+	    (TestMeshCacheFreshness::drawDoesNotTouchVisibilityStamp tests the known draw paths only).
+	    Unchecked: a caller that keeps the reference and writes after a draw sends no notice (#23).
+	**/
 	virtual inline VisibilityTableType& getTheVisibilityArray()
 	{
+		m_visibilityStamp.touch();
 		return m_pointsVisibility;
 	}
 
@@ -174,6 +183,12 @@ class QCC_DB_LIB_API ccGenericPointCloud : public ccShiftedObject
 	virtual inline const VisibilityTableType& getTheVisibilityArray() const
 	{
 		return m_pointsVisibility;
+	}
+
+	//! Change stamp of the visibility table (read by GPU buffer caches)
+	inline ccChangeStamp& visibilityStamp() const
+	{
+		return m_visibilityStamp;
 	}
 
 	//! Returns a ReferenceCloud equivalent to the visibility array
@@ -301,6 +316,9 @@ class QCC_DB_LIB_API ccGenericPointCloud : public ccShiftedObject
 	    will be considered as visible/selected.
 	**/
 	VisibilityTableType m_pointsVisibility;
+
+	//! Change stamp of m_pointsVisibility (see visibilityStamp)
+	mutable ccChangeStamp m_visibilityStamp;
 
 	//! Point size (won't be applied if 0)
 	unsigned char m_pointSize;

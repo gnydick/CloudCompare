@@ -233,7 +233,7 @@ void TestMeshDisplayFlags::fallbackReasons()
 	{
 	case Reason::VisibilityTable:
 		QVERIFY(grid.cloud->resetVisibilityArray());
-		QVERIFY(grid.cloud->getTheVisibilityArray().size() >= grid.cloud->size());
+		QVERIFY(std::as_const(*grid.cloud).getTheVisibilityArray().size() >= grid.cloud->size());
 		break;
 
 	case Reason::TwoMaterials:
