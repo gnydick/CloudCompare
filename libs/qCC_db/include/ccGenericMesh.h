@@ -363,7 +363,9 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	virtual bool hasUniqueMaterial();
 
 	//! Resets the unique material flag (so that it will be recomputed next time it is requested)
-	void resetHasUniqueMaterial();
+	/** Also the change notice of the per-triangle material indexes: ccMesh touches its materialIndexStamp here.
+	 **/
+	virtual void resetHasUniqueMaterial();
 
 	//! Releases OpenGL ressources (textures, VBOs, etc.)
 	static void ReleaseOpenGLRessources();

@@ -465,6 +465,17 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	{
 		return m_texCoordsStamp;
 	}
+	//! Change stamp of the per-triangle material indexes (read by GPU buffer caches)
+	/** resetHasUniqueMaterial() touches it. Each write of the table in this class ends with that call.
+	    A write through getTriangleMtlIndexesTable() is not seen until the writer calls resetHasUniqueMaterial().
+	**/
+	inline ccChangeStamp& materialIndexStamp() const
+	{
+		return m_materialIndexStamp;
+	}
+
+	//! Resets the unique material flag and touches materialIndexStamp
+	void resetHasUniqueMaterial() override;
 
 	//! Returns the vertex cache of this mesh (created on the first call)
 	/** The sub-meshes of this mesh draw from it too.
@@ -608,10 +619,11 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	triangleNormalsIndexesSet::Shared m_triNormalIndexes;
 
   private: // members
-	//! Change stamps (see trianglesStamp, triNormalsStamp, texCoordsStamp)
+	//! Change stamps (see trianglesStamp, triNormalsStamp, texCoordsStamp, materialIndexStamp)
 	mutable ccChangeStamp m_trianglesStamp;
 	mutable ccChangeStamp m_triNormalsStamp;
 	mutable ccChangeStamp m_texCoordsStamp;
+	mutable ccChangeStamp m_materialIndexStamp;
 
 	//! Vertex attribute buffers of this mesh and of its sub-meshes (null until the first call of vertexCacheForDraw)
 	std::unique_ptr<ccMeshVertexCache> m_vertexCache;

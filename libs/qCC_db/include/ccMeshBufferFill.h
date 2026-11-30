@@ -111,6 +111,36 @@ namespace ccMeshBufferFill
 	//! Fills the wire index buffer of the kept triangles (6 values per entry of 'kept', as FillWire)
 	QCC_DB_LIB_API void FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
 
+	//! A range of a draw sequence whose triangles have one material index
+	struct Run
+	{
+		//! Position of the first triangle in the sequence
+		unsigned first;
+		//! Number of triangles (never 0)
+		unsigned count;
+		//! The material index of the triangles (below 0: no material)
+		int material;
+
+		bool operator==(const Run& other) const
+		{
+			return first == other.first && count == other.count && material == other.material;
+		}
+	};
+
+	//! The material runs of a draw sequence: one run per maximal range of equal material indexes
+	/** 'runs' is replaced. The runs are in sequence order; each one starts where the one before ends;
+	    together they cover the whole sequence. An empty sequence gives no run.
+	    The sequence holds local triangle numbers: a null sequence is every triangle in order (Full),
+	    else the entries of 'sequence' (a kept list, see KeptTriangles).
+	    The material index of the local triangle l is the entry g of the parent's table
+	    (g = l for a ccMesh, g = getTriGlobalIndex(l) for a ccSubMesh): getTriangleMtlIndex.
+	    An index below 0 is a value as any other. A triangle with no entry gives -1:
+	    no table, g not below the table's size, or l not below the mesh's size.
+	    Two passes: the run starts of each block and a prefix sum, then a write per block.
+	    \throws std::bad_alloc when a work array or 'runs' cannot be allocated
+	**/
+	QCC_DB_LIB_API void MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode);
+
 	//! Largest cloud vertex number used by the mesh's triangles. False when the mesh is empty.
 	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.
 	    An index cache computes it once per change of the triangles, and gives it to CheckSources.

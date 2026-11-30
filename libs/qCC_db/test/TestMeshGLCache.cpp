@@ -355,6 +355,8 @@ class TestMeshGLCache : public QObject
 	void deleteWithNoCurrentContext();
 	void deleteAfterContextDestroyed();
 	void reservationMatchesBuiltSlots();
+	void runsFollowTheStamps();
+	void keptRunsReadTheKeptList();
 };
 
 void TestMeshGLCache::cleanup()
@@ -1660,6 +1662,132 @@ void TestMeshGLCache::reservationMatchesBuiltSlots()
 	QCOMPARE(c.meshIndex->reservedBytes(), std::uint64_t(0));
 	QCOMPARE(c.subIndex->reservedBytes(), std::uint64_t(0));
 	QCOMPARE(budget.inUse(), inUse0);
+}
+
+namespace
+{
+	//! The runs of a fresh scan (ccMeshBufferFill::MaterialRuns, serial)
+	std::vector<ccMeshBufferFill::Run> ScanRuns(const ccGenericMesh& owner, const std::vector<unsigned>* sequence)
+	{
+		std::vector<ccMeshBufferFill::Run> runs;
+		ccMeshBufferFill::MaterialRuns(owner, sequence, runs, ccParallel::Mode::Serial);
+		return runs;
+	}
+} // namespace
+
+//! The runs of every triangle follow the material indexes, the triangles and the sub-mesh (#9). No GL call.
+void TestMeshGLCache::runsFollowTheStamps()
+{
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(MeshFixtures::SetMaterialBlocks(c.grid, 4, false));
+	ccMesh& mesh = *c.grid.mesh;
+
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache&    cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		const ccGenericMesh& owner = onSubMesh ? static_cast<const ccGenericMesh&>(*c.grid.sub) : mesh;
+
+		const std::vector<ccMeshBufferFill::Run>* runs = cache.runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(runs);
+		QCOMPARE(runs->size(), std::size_t(4));
+		QVERIFY(*runs == ScanRuns(owner, nullptr));
+
+		// a write of the material indexes (triangle 0 is in the sub-mesh too)
+		mesh.setTriangleMtlIndex(0, 3);
+		runs = cache.runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(runs);
+		QVERIFY(*runs == ScanRuns(owner, nullptr));
+		QCOMPARE(runs->front().count, 1u);
+		QCOMPARE(runs->front().material, 3);
+
+		// a write through the shared table, then the notice
+		mesh.getTriangleMtlIndexesTable()->setValue(0, 0);
+		mesh.resetHasUniqueMaterial();
+		runs = cache.runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(runs);
+		QCOMPARE(runs->size(), std::size_t(4));
+		QVERIFY(*runs == ScanRuns(owner, nullptr));
+	}
+
+	// the triangles: a swap moves the material indexes with the triangles
+	mesh.swapTriangles(0, mesh.size() - 1);
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache&    cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		const ccGenericMesh& owner = onSubMesh ? static_cast<const ccGenericMesh&>(*c.grid.sub) : mesh;
+		const auto*          runs  = cache.runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(runs);
+		QVERIFY(*runs == ScanRuns(owner, nullptr));
+		QCOMPARE(runs->front().material, 3);
+	}
+
+	// the sub-mesh: its first triangle is now one of the last block
+	ccSubMesh& sub = *c.grid.sub;
+	sub.setTriangleIndex(0, mesh.size() - 2);
+	const auto* subRuns = c.subIndex->runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+	QVERIFY(subRuns);
+	QVERIFY(*subRuns == ScanRuns(sub, nullptr));
+	QCOMPARE(subRuns->front().material, 3);
+
+	// a release drops the tables; the next call makes them again
+	c.meshIndex->releaseAll();
+	const auto* again = c.meshIndex->runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+	QVERIFY(again);
+	QVERIFY(*again == ScanRuns(mesh, nullptr));
+}
+
+//! The runs of the kept sequence are the runs of the kept list of the filters (#9). No GL call.
+void TestMeshGLCache::keptRunsReadTheKeptList()
+{
+	Caches c;
+	QVERIFY(c.make());
+	QVERIFY(MeshFixtures::SetMaterialBlocks(c.grid, 4, false));
+	QVERIFY(HideLowSFValues(c.grid));
+
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache&    cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		const ccGenericMesh& owner = onSubMesh ? static_cast<const ccGenericMesh&>(*c.grid.sub) : *c.grid.mesh;
+
+		std::vector<unsigned> kept;
+		ccMeshBufferFill::KeptTriangles(owner, c.grid.sf, nullptr, kept, ccParallel::Mode::Serial);
+		QVERIFY(!kept.empty() && kept.size() < owner.size());
+
+		const auto* runs = cache.runs(ccMeshSequence::Kept, SFFilter);
+		QVERIFY(runs);
+		// the runs and the kept list of the cache are one list
+		QCOMPARE(cache.keptTriangleCount(), kept.size());
+		QVERIFY(*runs == ScanRuns(owner, &kept));
+		QCOMPARE(static_cast<std::size_t>(runs->back().first + runs->back().count), kept.size());
+
+		// the Full runs are another table
+		const auto* full = cache.runs(ccMeshSequence::Full, SFFilter);
+		QVERIFY(full);
+		QVERIFY(*full == ScanRuns(owner, nullptr));
+	}
+
+	// a lower start shows more triangles: the kept list and its runs follow
+	const std::size_t before = c.meshIndex->keptTriangleCount();
+	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().min() + (c.grid.sf->displayRange().max() - c.grid.sf->displayRange().min()) / 4);
+	const auto* runs = c.meshIndex->runs(ccMeshSequence::Kept, SFFilter);
+	QVERIFY(runs);
+	QVERIFY(c.meshIndex->keptTriangleCount() > before);
+	std::vector<unsigned> kept;
+	ccMeshBufferFill::KeptTriangles(*c.grid.mesh, c.grid.sf, nullptr, kept, ccParallel::Mode::Serial);
+	QVERIFY(*runs == ScanRuns(*c.grid.mesh, &kept));
+
+	// a write of the material indexes of a kept triangle
+	c.grid.mesh->setTriangleMtlIndex(kept.front(), 2);
+	runs = c.meshIndex->runs(ccMeshSequence::Kept, SFFilter);
+	QVERIFY(runs);
+	QVERIFY(*runs == ScanRuns(*c.grid.mesh, &kept));
+
+	// the SF filter with no displayed SF: no kept list, no runs
+	c.grid.cloud->setCurrentDisplayedScalarField(-1);
+	QVERIFY(!c.meshIndex->runs(ccMeshSequence::Kept, SFFilter));
+	// the Full runs do not read the SF
+	QVERIFY(c.meshIndex->runs(ccMeshSequence::Full, SFFilter));
 }
 
 QTEST_MAIN(TestMeshGLCache)

@@ -1539,6 +1539,13 @@ void ccMesh::notifyMeshDataChanged()
 	m_texCoordsStamp.touch();
 }
 
+void ccMesh::resetHasUniqueMaterial()
+{
+	ccGenericMesh::resetHasUniqueMaterial();
+	// the one notice of a write of the material indexes (each writer calls it after its last write)
+	m_materialIndexStamp.touch();
+}
+
 void ccMesh::releaseGLCache()
 {
 	ccGenericMesh::releaseGLCache();
@@ -1633,6 +1640,7 @@ void ccMesh::swapTriangles(unsigned index1, unsigned index2)
 	if (m_triMtlIndexes)
 	{
 		m_triMtlIndexes->swap(index1, index2);
+		resetHasUniqueMaterial();
 	}
 	if (m_texCoordIndexes)
 	{
@@ -2114,6 +2122,11 @@ ccMesh* ccMesh::createNewMeshFromSelection(bool              removeSelectedTrian
 			{
 				newIndexesOfRemainingTriangles->at(triId) = -1;
 			}
+		}
+		if (m_triMtlIndexes)
+		{
+			// the material indexes moved (the notice of 'resize' is skipped when it fails)
+			resetHasUniqueMaterial();
 		}
 
 		// update the mesh size

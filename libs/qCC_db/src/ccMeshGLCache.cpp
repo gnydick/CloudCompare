@@ -815,6 +815,7 @@ struct ccMeshIndexCache::Sources
 
 	std::uint64_t triangles  = 0;
 	std::uint64_t subMesh    = 0;
+	std::uint64_t materialIndexes = 0; //!< the materialIndexStamp of 'parent' (read by the run tables only)
 	std::uint64_t sfStamp    = 0;
 	std::uint64_t scale      = 0;
 	std::uint64_t visibilityStamp = 0;
@@ -894,7 +895,8 @@ ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 		s.parent = s.mesh;
 	}
 	// the stamps before the sizes
-	s.triangles = s.parent ? s.parent->trianglesStamp().current() : 0;
+	s.triangles       = s.parent ? s.parent->trianglesStamp().current() : 0;
+	s.materialIndexes = s.parent ? s.parent->materialIndexStamp().current() : 0;
 
 	s.cloud = dynamic_cast<ccPointCloud*>(m_owner.getAssociatedCloud());
 	if (s.cloud)
@@ -961,6 +963,67 @@ std::size_t ccMeshIndexCache::keptTriangleCount() const
 	return m_kept.triangles.size();
 }
 
+const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+{
+	const Sources s = readSources();
+
+	// the table of the sequence, the triangles it reads and the values it is made for
+	RunTable*                    table     = nullptr;
+	const std::vector<unsigned>* triangles = nullptr; // null: every triangle
+	std::uint64_t                key[2]{0, 0};
+	switch (sequence)
+	{
+	case ccMeshSequence::Full:
+		table  = &m_fullRuns;
+		key[0] = s.triangles;
+		key[1] = s.subMesh;
+		break;
+	case ccMeshSequence::Kept:
+		// a filter that is on needs its source (updateKeptList reads it)
+		if ((filters.hiddenSF && !s.sf) || (filters.hiddenVertices && !s.visibility))
+		{
+			return nullptr;
+		}
+		// the kept list of 'prepare': the runs and the kept buffers read one list
+		if (!updateKeptList(s, filters))
+		{
+			return nullptr;
+		}
+		table     = &m_keptRuns;
+		triangles = &m_kept.triangles;
+		// the identity of the list is new for each list: it stands for every stamp of the list
+		key[0] = m_kept.identity;
+		break;
+	}
+	if (!table)
+	{
+		// a sequence with no case above (the switch has no default: a compiler with -Wswitch names it)
+		return nullptr;
+	}
+
+	if (table->valid && table->sequenceKey[0] == key[0] && table->sequenceKey[1] == key[1] && table->materialStamp == s.materialIndexes)
+	{
+		return &table->runs;
+	}
+
+	// the old table is dropped first: a failure leaves no table
+	table->valid = false;
+	try
+	{
+		ccMeshBufferFill::MaterialRuns(m_owner, triangles, table->runs, ccParallel::Mode::Parallel);
+	}
+	catch (const std::bad_alloc&)
+	{
+		std::vector<ccMeshBufferFill::Run>().swap(table->runs);
+		return nullptr;
+	}
+	table->sequenceKey[0] = key[0];
+	table->sequenceKey[1] = key[1];
+	table->materialStamp  = s.materialIndexes;
+	table->valid          = true;
+	return &table->runs;
+}
+
 void ccMeshIndexCache::updateMaxIndexes(const Sources& s)
 {
 	if (m_max.valid && m_max.trianglesStamp == s.triangles && m_max.subMeshStamp == s.subMesh)
@@ -1023,7 +1086,9 @@ ccGLBufferSlot& ccMeshIndexCache::slot(ccMeshBufferKind kind)
 void ccMeshIndexCache::releaseAll()
 {
 	m_core.releaseAll();
-	m_kept = KeptList();
+	m_kept     = KeptList();
+	m_fullRuns = RunTable();
+	m_keptRuns = RunTable();
 }
 
 void ccMeshIndexCache::setOwnerId(std::uint64_t ownerId)

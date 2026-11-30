@@ -360,12 +360,44 @@ namespace
 
 	//! The value one past the end of each filled buffer: a fill must not write it
 	constexpr unsigned PastEndSentinel = 0xDEADBEEF;
+
+	using Runs = std::vector<ccMeshBufferFill::Run>;
+
+	//! Material runs of a sequence, with a plain serial loop over getTriangleMtlIndex (null sequence: every triangle)
+	Runs ScanRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence)
+	{
+		Runs         runs;
+		const size_t count = sequence ? sequence->size() : mesh.size();
+		for (size_t i = 0; i < count; ++i)
+		{
+			const unsigned local    = sequence ? (*sequence)[i] : static_cast<unsigned>(i);
+			const int      material = mesh.getTriangleMtlIndex(local);
+			if (!runs.empty() && runs.back().material == material)
+			{
+				++runs.back().count;
+			}
+			else
+			{
+				runs.push_back(ccMeshBufferFill::Run{static_cast<unsigned>(i), 1u, material});
+			}
+		}
+		return runs;
+	}
+
+	//! How a row of runsEqualBruteForce gives the materials
+	enum class MaterialLayout
+	{
+		Blocks16,   //!< 16 materials, in blocks of triangles
+		Alternating, //!< 3 materials, a new one at each triangle
+		OneMaterial  //!< 1 material
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(FillKind)
 Q_DECLARE_METATYPE(Break)
 Q_DECLARE_METATYPE(Hide)
 Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
+Q_DECLARE_METATYPE(MaterialLayout)
 
 class TestMeshBufferFill : public QObject
 {
@@ -1391,6 +1423,185 @@ class TestMeshBufferFill : public QObject
 		QVERIFY(!ccMeshBufferFill::MaxGlobalTriangleIndex(*empty.sub, untouched, mode));
 		QVERIFY(!ccMeshBufferFill::MaxParentVertexIndex(*empty.mesh, mode).any);
 		QCOMPARE(untouched, 123u);
+	}
+
+	void runsEqualBruteForce_data()
+	{
+		QTest::addColumn<MaterialLayout>("layout");
+
+		QTest::newRow("blocks of 16") << MaterialLayout::Blocks16;
+		QTest::newRow("alternating") << MaterialLayout::Alternating;
+		QTest::newRow("one material") << MaterialLayout::OneMaterial;
+	}
+
+	//! The runs of every triangle: serial equals parallel equals a plain loop (#9)
+	void runsEqualBruteForce()
+	{
+		QFETCH(MaterialLayout, layout);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		switch (layout)
+		{
+		case MaterialLayout::Blocks16:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+			break;
+		case MaterialLayout::Alternating:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 3, true));
+			break;
+		case MaterialLayout::OneMaterial:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 1, false));
+			break;
+		}
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh& subject  = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const Runs           expected = ScanRuns(subject, nullptr);
+			// the plain loop finds the layout of the row
+			switch (layout)
+			{
+			case MaterialLayout::Blocks16:
+				QCOMPARE(expected.size(), size_t(16));
+				break;
+			case MaterialLayout::Alternating:
+				// the sub-mesh holds every third triangle: one material only
+				QCOMPARE(expected.size(), onSubMesh ? size_t(1) : static_cast<size_t>(subject.size()));
+				break;
+			case MaterialLayout::OneMaterial:
+				QCOMPARE(expected.size(), size_t(1));
+				break;
+			}
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				// the output is replaced, not appended to
+				Runs runs{ccMeshBufferFill::Run{7u, 7u, 7}};
+				ccMeshBufferFill::MaterialRuns(subject, nullptr, runs, mode);
+				QVERIFY(runs == expected);
+			}
+		}
+	}
+
+	//! A material index below 0 is a value as any other: 0,0,-1,-1,1 gives 3 runs (#9)
+	void negativeIndexIsARun()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(5, grid));
+		ccMesh& mesh = *grid.mesh;
+		QCOMPARE(mesh.size(), 5u);
+		QVERIFY(mesh.reservePerTriangleMtlIndexes());
+		for (int material : {0, 0, -1, -1, 1})
+		{
+			mesh.addTriangleMtlIndex(material);
+		}
+
+		const Runs expected{{0u, 2u, 0}, {2u, 2u, -1}, {4u, 1u, 1}};
+		QVERIFY(ScanRuns(mesh, nullptr) == expected);
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == expected);
+		}
+	}
+
+	//! A triangle with no entry in the material table gives -1: no table, or a short table (#9)
+	void noMaterialEntryGivesMinusOne()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(5, grid));
+		ccMesh& mesh = *grid.mesh;
+		QVERIFY(!mesh.hasPerTriangleMtlIndexes());
+
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 5u, -1}}));
+		}
+
+		// 3 entries for 5 triangles; a kept entry past the mesh's size gives -1 too
+		QVERIFY(mesh.reservePerTriangleMtlIndexes());
+		for (int material : {2, 2, 4})
+		{
+			mesh.addTriangleMtlIndex(material);
+		}
+		const std::vector<unsigned> sequence{0u, 2u, 3u, 4u, 99u};
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 2u, 2}, {2u, 1u, 4}, {3u, 2u, -1}}));
+			ccMeshBufferFill::MaterialRuns(mesh, &sequence, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 1u, 2}, {1u, 1u, 4}, {2u, 3u, -1}}));
+		}
+	}
+
+	//! The runs of a kept list equal a plain loop over the kept triangles; serial equals parallel (#9)
+	void runsOfKeptSequence()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+		// a small share: the kept list of the mesh still crosses a block
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.05));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			std::vector<unsigned> kept;
+			ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, Mode::Serial);
+			// the filter hides some triangles, not all; the kept list crosses a block
+			QVERIFY(!kept.empty());
+			QVERIFY(kept.size() < subject.size());
+			if (!onSubMesh)
+			{
+				QVERIFY(kept.size() > ccParallel::DefaultBlockSize);
+			}
+
+			const Runs expected = ScanRuns(subject, &kept);
+			QVERIFY(expected.size() > 1);
+			// the runs count the positions of the kept list, not the triangle numbers
+			QCOMPARE(static_cast<size_t>(expected.back().first + expected.back().count), kept.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				Runs runs;
+				ccMeshBufferFill::MaterialRuns(subject, &kept, runs, mode);
+				QVERIFY(runs == expected);
+			}
+		}
+	}
+
+	//! An empty sequence gives no run: an empty kept list, and a mesh with no triangle (#9)
+	void emptySequenceHasNoRuns()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeTexturedGrid(SmallTriangleCount, 2, grid));
+		MeshFixtures::Grid empty;
+		QVERIFY(MeshFixtures::MakeGrid(0, empty));
+
+		const std::vector<unsigned> none;
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*grid.mesh, &none, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*grid.sub, &none, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*empty.mesh, nullptr, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*empty.sub, nullptr, runs, mode);
+			QVERIFY(runs.empty());
+		}
 	}
 };
 

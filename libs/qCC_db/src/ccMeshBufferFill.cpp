@@ -581,6 +581,94 @@ void ccMeshBufferFill::FillKeptWire(const ccGenericMesh& mesh, const std::vector
 	FillWireOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
 }
 
+void ccMeshBufferFill::MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode)
+{
+	runs.clear();
+	const TriangleSource source = Resolve(mesh);
+	const size_t         count  = sequence ? sequence->size() : source.count;
+	if (count == 0)
+	{
+		return;
+	}
+
+	// the table of the ccMesh that holds the triangles (the shared pointer stays on this thread)
+	const ccMesh::triangleMaterialIndexesSet::Shared table      = source.parent ? source.parent->getTriangleMtlIndexesTable() : nullptr;
+	const int*                                       indexes    = table ? table->data() : nullptr;
+	const size_t                                     indexCount = table ? table->size() : 0;
+	const unsigned*                                  entries    = sequence ? sequence->data() : nullptr;
+
+	// the material index at position i of the sequence (-1: no entry)
+	const auto materialAt = [&source, entries, indexes, indexCount](size_t i) -> int
+	{
+		const size_t l = entries ? entries[i] : i;
+		if (l >= source.count)
+		{
+			return -1;
+		}
+		const unsigned g = source.global(l);
+		return g < indexCount ? indexes[g] : -1;
+	};
+	// whether a run starts at position i (the first position, or a new material index)
+	const auto startsRun = [&materialAt](size_t i)
+	{
+		return i == 0 || materialAt(i) != materialAt(i - 1);
+	};
+
+	// pass 1: the run starts of each block, a prefix sum (the write offset of each block)
+	const size_t        blockSize = ccParallel::DefaultBlockSize;
+	std::vector<size_t> offsets((count + blockSize - 1) / blockSize + 1, 0);
+	size_t*             offsetData = offsets.data();
+	ccParallel::ForBlocks(
+	    count,
+	    blockSize,
+	    [&startsRun, offsetData, blockSize](size_t begin, size_t end)
+	    {
+		    size_t n = 0;
+		    for (size_t i = begin; i < end; ++i)
+		    {
+			    n += (startsRun(i) ? 1 : 0);
+		    }
+		    offsetData[begin / blockSize + 1] = n;
+	    },
+	    mode);
+	for (size_t b = 1; b < offsets.size(); ++b)
+	{
+		offsets[b] += offsets[b - 1];
+	}
+
+	// pass 2: the start and the material of each run, then its count (up to the next start)
+	runs.resize(offsets.back());
+	Run* out = runs.data();
+	ccParallel::ForBlocks(
+	    count,
+	    blockSize,
+	    [&startsRun, &materialAt, offsetData, blockSize, out](size_t begin, size_t end)
+	    {
+		    size_t o = offsetData[begin / blockSize];
+		    for (size_t i = begin; i < end; ++i)
+		    {
+			    if (startsRun(i))
+			    {
+				    out[o++] = Run{static_cast<unsigned>(i), 0u, materialAt(i)};
+			    }
+		    }
+	    },
+	    mode);
+	const size_t runCount = runs.size();
+	ccParallel::ForBlocks(
+	    runCount,
+	    blockSize,
+	    [out, runCount, count](size_t begin, size_t end)
+	    {
+		    for (size_t r = begin; r < end; ++r)
+		    {
+			    const size_t next = (r + 1 < runCount) ? out[r + 1].first : count;
+			    out[r].count      = static_cast<unsigned>(next - out[r].first);
+		    }
+	    },
+	    mode);
+}
+
 bool ccMeshBufferFill::MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode)
 {
 	const TriangleSource source = Resolve(mesh);

@@ -101,6 +101,13 @@ struct ccMeshKeepFilters
 	}
 };
 
+//! The triangle sequence of a draw: the triangles that it draws, in order
+enum class ccMeshSequence
+{
+	Full, //!< every triangle of the mesh or sub-mesh
+	Kept  //!< the kept list of the draw's filters (ccMeshKeepFilters; the triangles of the kept kinds)
+};
+
 //! Result of ccMeshVertexCache::prepare and ccMeshIndexCache::prepare
 enum class ccMeshCachePrepare
 {
@@ -414,7 +421,18 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Number of triangles of the stored kept list (0 when none was made)
 	std::size_t keptTriangleCount() const;
 
-	//! Releases every buffer and the kept list. Also clears the failed mark.
+	//! The material runs of a draw sequence (ccMeshBufferFill::MaterialRuns), made on demand. No GL call.
+	/** The table is made again when a value that it was made for differs.
+	    Full: the triangles stamp, the sub-mesh stamp and the materialIndexStamp of the ccMesh that holds the table.
+	    Kept: the identity of the kept list and that materialIndexStamp. The kept list is first made again
+	    as 'prepare' does (its filters or one of its stamps differ), so the runs and the kept buffers read one list.
+	    \param filters the filters of the kept list (read with Kept only)
+	    \return the runs, valid until the next call of runs or releaseAll of this cache.
+	    Null when an allocation fails, and for Kept when a filter that is on has no source (no displayed SF).
+	**/
+	const std::vector<ccMeshBufferFill::Run>* runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters);
+
+	//! Releases every buffer, the kept list and the run tables. Also clears the failed mark.
 	void releaseAll();
 
 	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh of the family
@@ -488,4 +506,17 @@ class QCC_DB_LIB_API ccMeshIndexCache
 		std::vector<unsigned> triangles;
 	};
 	KeptList m_kept;
+
+	//! The material runs of one sequence, and the values they were made for
+	struct RunTable
+	{
+		bool          valid = false;
+		//! Full: the triangles stamp and the sub-mesh stamp. Kept: the identity of the kept list, and 0.
+		std::uint64_t sequenceKey[2]{0, 0};
+		//! The materialIndexStamp of the ccMesh that holds the table (0 when there is none)
+		std::uint64_t materialStamp = 0;
+		std::vector<ccMeshBufferFill::Run> runs;
+	};
+	RunTable m_fullRuns;
+	RunTable m_keptRuns;
 };
