@@ -49,7 +49,7 @@ namespace
 
 	using DrawPath = ccGenericMesh::DrawPath;
 
-	//! 8 rows of the grid (9 rows of 257 vertices): every vertex lands in the image
+	//! 1024 quads in 4 rows of 256 (MeshFixtures::GridWidth): 5 rows of 257 vertices, 1285 vertices; each lands in the image
 	constexpr unsigned TriangleCount = 2048;
 
 	//! Length of the normal lines (grid units; the vertices are 1 unit apart)
@@ -65,19 +65,24 @@ namespace
 	//! The message of CreateProgramDrawNormals when the context has no geometry shader
 	const char* NoGeometryShaderStart = "[ccPointCloud] This system doesn't support geometry shaders";
 
-	//! Minimum number of pixels that the lines change (linesAreDrawn); it catches half the lines missing
-	/** View: the frame box is the grid box (X 0..256, Y 0..8, Z 0) grown by LineLength on each side;
-	    OrthoFitVolume adds 5 %. Scale: Y 256 px / ((8 + 1) * 1.1) = 25.9 px per unit;
-	    X 256 px / (257 * 1.1) = 0.906 px per unit.
-	    A line spans 0.6 * 0.5 = 0.3 unit in Y = 7.8 px, straight up its column (no X part).
-	    Rows are 25.9 px apart: lines of two rows never meet. The 257 vertices of a row span 232 px:
-	    at least 231 distinct columns per row.
-	    All lines (lower bound): 9 rows * 231 columns * 6 px (7.8 px less the start pixel, which ties the
-	    depth of the grid, less one for rasterization) = 12474 px.
-	    Half the lines missing (upper bound): 2313 / 2 = 1157 lines * 9 px (7.8 px plus both end pixels) = 10413 px.
-	    The floor sits between the two bounds.
+	//! Normal of the vertices whose line is left out of a half-lines image: straight at the viewer (+Z)
+	/** The line is seen end-on: it covers at most its start pixel. **/
+	const CCVector3 EndOnNormal(0, 0, 1);
+
+	//! Which vertices get LineNormal; the others get EndOnNormal
+	enum class Lines
+	{
+		All,        //!< every vertex
+		EverySecond //!< the even vertices only: every second line is left out
+	};
+
+	//! How much more the full lines change the image than the half lines do (linesAreDrawn)
+	/** Rule: differing(all lines, lines off) >= LineShareRatio * differing(every second line, lines off).
+	    Every line covers about the same pixels, so all lines give about 2 times the half-lines count.
+	    An image that misses half its lines gives about 1 time the half-lines count.
+	    1.5 sits halfway between the two.
 	**/
-	constexpr int MinLinePixels = 11500;
+	constexpr double LineShareRatio = 1.5;
 
 	//! A flat grid mesh shown with its colors, its vertices cloud enabled and visible, the normals of the cloud as lines or not
 	/** The grid is flattened to Z = 0 and every vertex gets LineNormal, so no line hides under the grid.
@@ -90,7 +95,7 @@ namespace
 		std::unique_ptr<FixedFrame> frame;
 	};
 
-	bool MakeScene(GLTestHarness& h, Scene& scene, bool lines)
+	bool MakeScene(GLTestHarness& h, Scene& scene, bool lines, Lines lineSet = Lines::All)
 	{
 		MeshFixtures::Grid& grid = scene.grid;
 		if (!MeshFixtures::MakeGrid(TriangleCount, grid) || !applyMode(*grid.mesh, h.context(), Mode::RGB))
@@ -100,7 +105,7 @@ namespace
 		grid.cloud->scale(1, 1, 0);
 		for (unsigned i = 0; i < grid.cloud->size(); ++i)
 		{
-			grid.cloud->setPointNormal(i, LineNormal);
+			grid.cloud->setPointNormal(i, (lineSet == Lines::All || i % 2 == 0) ? LineNormal : EndOnNormal);
 		}
 		grid.cloud->setNormalLength(LineLength);
 		grid.mesh->setName(QString());
@@ -223,7 +228,8 @@ class TestNormalLines : public QObject
 		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
 	}
 
-	//! The lines show: the image differs from the image with the lines off in at least MinLinePixels pixels
+	//! The lines show: they change clearly more pixels than every second line does (LineShareRatio)
+	/** The half-lines reference is a second scene in which every odd vertex has EndOnNormal. **/
 	void linesAreDrawn()
 	{
 		GLTestHarness h;
@@ -231,22 +237,46 @@ class TestNormalLines : public QObject
 		{
 			CC_GL_SKIP();
 		}
-		Scene scene;
-		QVERIFY(MakeScene(h, scene, false));
 
-		const QImage imageOff = DrawCached(h, scene);
-		QVERIFY2(!imageOff.isNull(), "view rule or GL failed");
-		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
+		// pixels that the lines of a scene change: lines off, then lines on, both on the cached path
+		const auto LinePixels = [&h](Lines lineSet, int& differing)
+		{
+			differing = -1;
+			Scene scene;
+			QVERIFY(MakeScene(h, scene, false, lineSet));
+			const QImage imageOff = DrawCached(h, scene);
+			QVERIFY2(!imageOff.isNull(), "view rule or GL failed");
+			QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
 
-		scene.grid.cloud->showNormalsAsLines(true);
-		QVERIFY(scene.grid.cloud->normalsAreDrawn());
-		const QImage imageOn = DrawCached(h, scene);
-		QVERIFY2(!imageOn.isNull(), "view rule or GL failed");
-		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
+			scene.grid.cloud->showNormalsAsLines(true);
+			QVERIFY(scene.grid.cloud->normalsAreDrawn());
+			const QImage imageOn = DrawCached(h, scene);
+			QVERIFY2(!imageOn.isNull(), "view rule or GL failed");
+			QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
 
-		const int differing = DifferingPixels(imageOn, imageOff);
-		qInfo("linesAreDrawn: %d pixels differ (floor %d)", differing, MinLinePixels);
-		QVERIFY2(differing >= MinLinePixels, qPrintable(QString("%1 pixels differ, floor %2").arg(differing).arg(MinLinePixels)));
+			differing = DifferingPixels(imageOn, imageOff);
+		};
+
+		int full = -1;
+		LinePixels(Lines::All, full);
+		if (QTest::currentTestFailed())
+		{
+			return;
+		}
+		int half = -1;
+		LinePixels(Lines::EverySecond, half);
+		if (QTest::currentTestFailed())
+		{
+			return;
+		}
+
+		qInfo("linesAreDrawn: all lines %d pixels, every second line %d pixels (ratio %.2f, rule >= %.2f)",
+		      full,
+		      half,
+		      half > 0 ? static_cast<double>(full) / half : 0.0,
+		      LineShareRatio);
+		QVERIFY2(half > 0, "the half-lines reference draws no line");
+		QVERIFY2(full >= LineShareRatio * half, qPrintable(QString("all lines %1 pixels, every second line %2 pixels").arg(full).arg(half)));
 	}
 };
 
