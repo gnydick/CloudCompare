@@ -47,8 +47,13 @@
                           the view holds the scene)
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
       limit=<triangles>   triangles drawn while moving (refused until the mesh moving limit exists, spec technique 4)
-      culling=0           no mesh block culling: the only state today (culling=1 is refused until mesh block
-                          culling exists, spec technique 5)
+      culling=0|1         0: no mesh block culling (the state of the draw today), default 0.
+                          1: no frame is drawn or timed (the draw has no mesh block culling yet, spec technique 5).
+                          For each block size (ccMeshBlockTriangles, then 16384) one line on stdout:
+                            share blockTriangles=<n> zoom=<factor> blocksTotal=<n> blocksSkipped=<n> skippedShare=<fraction>
+                          The blocks are ranges of each mesh's triangles in mesh order (ccBlockBoxes::ComputeTriangles),
+                          summed over the meshes; a block is skipped when the view test of the view of the run rejects its
+                          box (ccBlockBoxes::ViewTest::FromGLForPixels, margin TriangleMarginPixels).
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
       tablechange=0|1     1: a fifth series, "table cached": before each frame, vertex 0 of the first mesh is hidden or
                           shown again (a write of the visibility table through its non-const getter). Each frame then
@@ -57,10 +62,12 @@
 **/
 
 // qCC_db
+#include <ccBlockBoxes.h>
 #include <ccGLDrawStats.h>
 #include <ccMeshBufferFill.h>
 #include <ccGenericMesh.h>
 #include <ccMesh.h>
+#include <ccMeshGLCache.h>
 #include <ccPlane.h>
 #include <ccPointCloud.h>
 
@@ -80,6 +87,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <new>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -169,6 +178,7 @@ namespace
 		bool          moving        = false;
 		bool          normals       = false;
 		bool          tableChange   = false;
+		bool          culling       = false;
 	};
 
 	//! The meshes of a scene (the grids own their meshes; the planes are owned here)
@@ -454,6 +464,49 @@ namespace
 		            static_cast<unsigned long long>(c.normalLinesSent), layout);
 	}
 
+	//! Prints the share of blocks of 'blockTriangles' triangles that the view of the current GL state skips (culling=1)
+	/** \return false with a message on stderr when a table cannot be made or the view gives no view test **/
+	bool PrintSkippedShare(QOpenGLFunctions_2_1& gl, const SceneMeshes& s, std::size_t blockTriangles, double zoom)
+	{
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::FromGLForPixels(&gl, ccBlockBoxes::TriangleMarginPixels);
+		if (!test)
+		{
+			std::fprintf(stderr, "BenchMeshDraw: culling=1: the view gives no view test\n");
+			return false;
+		}
+		unsigned long long             total   = 0;
+		unsigned long long             skipped = 0;
+		std::vector<ccBlockBoxes::Box> boxes;
+		for (const ccMesh* mesh : s.meshes)
+		{
+			const ccPointCloud* cloud = dynamic_cast<const ccPointCloud*>(mesh->getAssociatedCloud());
+			if (!cloud || cloud->size() == 0)
+			{
+				std::fprintf(stderr, "BenchMeshDraw: culling=1: a mesh of the scene has no vertices\n");
+				return false;
+			}
+			// the triangle array of a ccMesh: 3 vertex numbers per triangle, in mesh order (the Full sequence)
+			static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned), "3 vertex numbers per triangle");
+			const unsigned* vertices = reinterpret_cast<const unsigned*>(mesh->triVertIndexesData());
+			try
+			{
+				ccBlockBoxes::ComputeTriangles(cloud->getPoint(0), vertices, mesh->size(), blockTriangles, boxes, ccParallel::Mode::Parallel);
+			}
+			catch (const std::bad_alloc&)
+			{
+				std::fprintf(stderr, "BenchMeshDraw: culling=1: not enough memory for the block boxes\n");
+				return false;
+			}
+			const ccBlockBoxes::Selection selection = ccBlockBoxes::Selection::InView(boxes, boxes.size(), *test);
+			total += selection.blockCount();
+			skipped += selection.blockCount() - selection.drawnCount();
+		}
+		std::printf("share blockTriangles=%llu zoom=%g blocksTotal=%llu blocksSkipped=%llu skippedShare=%.4f\n",
+		            static_cast<unsigned long long>(blockTriangles), zoom, total, skipped,
+		            total != 0 ? static_cast<double>(skipped) / static_cast<double>(total) : 0.0);
+		return true;
+	}
+
 	bool ParseUnsigned(const char* text, unsigned long& value)
 	{
 		char* end = nullptr;
@@ -526,16 +579,15 @@ namespace
 		{
 			return ParseFlag(value, o.tableChange);
 		}
-		if (key == "culling" && std::strcmp(value, "0") == 0)
+		if (key == "culling")
 		{
-			// the true state of the draw today: no mesh block culling
-			return true;
+			// 1 prints the share of skipped blocks and times no frame: the draw has no mesh block culling yet
+			return ParseFlag(value, o.culling);
 		}
-		if (key == "limit" || key == "culling")
+		if (key == "limit")
 		{
 			// a value the draw would not read would label a measurement with a setting it did not have
-			std::fprintf(stderr, "BenchMeshDraw: %s: the draw has no %s yet (spec technique %s); the option is refused\n",
-			             key.c_str(), key == "limit" ? "mesh moving limit" : "mesh block culling", key == "limit" ? "4" : "5");
+			std::fprintf(stderr, "BenchMeshDraw: limit: the draw has no mesh moving limit yet (spec technique 4); the option is refused\n");
 			return false;
 		}
 		return false;
@@ -585,9 +637,9 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0] [tablechange=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "limit= and culling=1 are refused until their features exist)\n");
+		                     "limit= is refused until its feature exists; culling=1 prints the share of skipped blocks only)\n");
 		return 2;
 	}
 
@@ -630,9 +682,9 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d normals=%d culling=0\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d normals=%d culling=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, o.normals ? 1 : 0);
+		             o.moving ? 1 : 0, o.normals ? 1 : 0, o.culling ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use
 		QOpenGLFramebufferObjectFormat fboFormat;
@@ -645,6 +697,15 @@ int main(int argc, char** argv)
 			return 1;
 		}
 		SetView(*h.gl(), s.box, o.zoom);
+
+		if (o.culling)
+		{
+			// the share of skipped blocks only: the draw has no mesh block culling yet (Task 12 of #19)
+			const bool shown = PrintSkippedShare(*h.gl(), s, ccMeshBlockTriangles, o.zoom) && PrintSkippedShare(*h.gl(), s, 16384, o.zoom);
+			std::fflush(stdout);
+			fbo.release();
+			return shown ? 0 : 1;
+		}
 
 		Series         staticCached, staticPerFrame, dynamicCached, dynamicPerFrame;
 		const unsigned n = static_cast<unsigned>(o.frames);

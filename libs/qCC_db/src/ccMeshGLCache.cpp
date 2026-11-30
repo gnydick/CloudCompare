@@ -819,6 +819,7 @@ struct ccMeshIndexCache::Sources
 	std::uint64_t sfStamp    = 0;
 	std::uint64_t scale      = 0;
 	std::uint64_t visibilityStamp = 0;
+	std::uint64_t points     = 0; //!< the pointsStamp of the cloud (read by the box tables only)
 
 	std::size_t cloudSize     = 0;
 	std::size_t triangleCount = 0; //!< of the owner
@@ -906,6 +907,7 @@ ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 		const ccPointCloud& cloud = *s.cloud;
 		s.visibilityStamp         = cloud.visibilityStamp().current();
 		s.visibility              = &cloud.getTheVisibilityArray();
+		s.points                  = cloud.pointsStamp().current();
 	}
 	s.cloudSize     = s.cloud ? s.cloud->size() : 0;
 	s.triangleCount = m_owner.size();
@@ -963,65 +965,108 @@ std::size_t ccMeshIndexCache::keptTriangleCount() const
 	return m_kept.triangles.size();
 }
 
-const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+ccMeshIndexCache::SequenceRef ccMeshIndexCache::resolveSequence(const Sources& s, ccMeshSequence sequence, const ccMeshKeepFilters& filters)
 {
-	const Sources s = readSources();
-
-	// the table of the sequence, the triangles it reads and the values it is made for
-	RunTable*                    table     = nullptr;
-	const std::vector<unsigned>* triangles = nullptr; // null: every triangle
-	std::uint64_t                key[2]{0, 0};
+	SequenceRef ref;
 	switch (sequence)
 	{
 	case ccMeshSequence::Full:
-		table  = &m_fullRuns;
-		key[0] = s.triangles;
-		key[1] = s.subMesh;
+		ref.count  = s.triangleCount;
+		ref.key[0] = s.triangles;
+		ref.key[1] = s.subMesh;
+		ref.valid  = true;
 		break;
 	case ccMeshSequence::Kept:
 		// a filter that is on needs its source (updateKeptList reads it)
 		if ((filters.hiddenSF && !s.sf) || (filters.hiddenVertices && !s.visibility))
 		{
-			return nullptr;
+			break;
 		}
-		// the kept list of 'prepare': the runs and the kept buffers read one list
+		// the kept list of 'prepare': the tables of the sequence and the kept buffers read one list
 		if (!updateKeptList(s, filters))
 		{
-			return nullptr;
+			break;
 		}
-		table     = &m_keptRuns;
-		triangles = &m_kept.triangles;
+		ref.triangles = &m_kept.triangles;
+		ref.count     = m_kept.triangles.size();
 		// the identity of the list is new for each list: it stands for every stamp of the list
-		key[0] = m_kept.identity;
+		ref.key[0] = m_kept.identity;
+		ref.valid  = true;
 		break;
 	}
-	if (!table)
+	// a sequence with no case above stays invalid (the switch has no default: a compiler with -Wswitch names it)
+	return ref;
+}
+
+const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+{
+	const Sources     s   = readSources();
+	const SequenceRef seq = resolveSequence(s, sequence, filters);
+	if (!seq.valid)
 	{
-		// a sequence with no case above (the switch has no default: a compiler with -Wswitch names it)
 		return nullptr;
 	}
 
-	if (table->valid && table->sequenceKey[0] == key[0] && table->sequenceKey[1] == key[1] && table->materialStamp == s.materialIndexes)
-	{
-		return &table->runs;
-	}
+	RunTable& table = (sequence == ccMeshSequence::Kept) ? m_keptRuns : m_fullRuns;
+	return table.get(RunTable::Key{seq.key[0], seq.key[1], s.materialIndexes},
+	                 [this, &seq](std::vector<ccMeshBufferFill::Run>& runs)
+	                 { ccMeshBufferFill::MaterialRuns(m_owner, seq.triangles, runs, ccParallel::Mode::Parallel); });
+}
 
-	// the old table is dropped first: a failure leaves no table
-	table->valid = false;
-	try
+const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+{
+	const Sources s = readSources();
+	if (!s.cloud || (!s.mesh && !s.sub))
 	{
-		ccMeshBufferFill::MaterialRuns(m_owner, triangles, table->runs, ccParallel::Mode::Parallel);
-	}
-	catch (const std::bad_alloc&)
-	{
-		std::vector<ccMeshBufferFill::Run>().swap(table->runs);
 		return nullptr;
 	}
-	table->sequenceKey[0] = key[0];
-	table->sequenceKey[1] = key[1];
-	table->materialStamp  = s.materialIndexes;
-	table->valid          = true;
-	return &table->runs;
+
+	// the index check of 'prepare' (no source is needed but the vertices): the boxes read a point per vertex number
+	updateMaxIndexes(s);
+	if (ccMeshBufferFill::CheckSources(m_owner,
+	                                   *s.cloud,
+	                                   nullptr,
+	                                   0,
+	                                   m_max.hasVertex ? m_max.vertex : 0,
+	                                   ccMeshBufferFill::ParentMaxVertex(),
+	                                   m_max.hasTriangle ? m_max.triangle : 0)
+	    != SourceCheck::Ok)
+	{
+		return nullptr;
+	}
+
+	const SequenceRef seq = resolveSequence(s, sequence, filters);
+	// the draw ranges of the boxes name index entries: 3 per triangle
+	// (a wire draw has 6, but a wire buffer above the GL range is never built: ccGLBufferSlot refuses it)
+	if (!seq.valid || seq.count > std::numeric_limits<std::size_t>::max() / 3 || !ccBlockBoxes::RangesFit(3 * seq.count))
+	{
+		return nullptr;
+	}
+
+	BoxTable& table = (sequence == ccMeshSequence::Kept) ? m_keptBoxes : m_fullBoxes;
+	return table.get(BoxTable::Key{seq.key[0], seq.key[1], s.points},
+	                 [this, &s, &seq](std::vector<ccBlockBoxes::Box>& boxes)
+	                 {
+		                 const CCVector3* points = (s.cloudSize != 0) ? s.cloud->getPoint(0) : nullptr;
+		                 if (s.mesh && !seq.triangles)
+		                 {
+			                 // the triangles of a ccMesh are one array of 3 vertex numbers (as the TrianglesIndexed upload)
+			                 const unsigned* vertices = reinterpret_cast<const unsigned*>(s.mesh->triVertIndexesData());
+			                 ccBlockBoxes::ComputeTriangles(points, vertices, seq.count, ccMeshBlockTriangles, boxes, ccParallel::Mode::Parallel);
+			                 return;
+		                 }
+		                 // the vertex numbers of the TrianglesIndexed (or TrianglesIndexedKept) fill: one source for the buffer and the boxes
+		                 std::vector<unsigned> vertices(3 * seq.count); // may throw std::bad_alloc: no table
+		                 if (seq.triangles)
+		                 {
+			                 ccMeshBufferFill::FillKeptTriangles(m_owner, *seq.triangles, Layout::Indexed, vertices.data(), ccParallel::Mode::Parallel);
+		                 }
+		                 else
+		                 {
+			                 ccMeshBufferFill::FillSubMeshTriangles(*s.sub, Layout::Indexed, vertices.data(), ccParallel::Mode::Parallel);
+		                 }
+		                 ccBlockBoxes::ComputeTriangles(points, vertices.data(), seq.count, ccMeshBlockTriangles, boxes, ccParallel::Mode::Parallel);
+	                 });
 }
 
 void ccMeshIndexCache::updateMaxIndexes(const Sources& s)
@@ -1086,9 +1131,11 @@ ccGLBufferSlot& ccMeshIndexCache::slot(ccMeshBufferKind kind)
 void ccMeshIndexCache::releaseAll()
 {
 	m_core.releaseAll();
-	m_kept     = KeptList();
-	m_fullRuns = RunTable();
-	m_keptRuns = RunTable();
+	m_kept      = KeptList();
+	m_fullRuns  = RunTable();
+	m_keptRuns  = RunTable();
+	m_fullBoxes = BoxTable();
+	m_keptBoxes = BoxTable();
 }
 
 void ccMeshIndexCache::setOwnerId(std::uint64_t ownerId)

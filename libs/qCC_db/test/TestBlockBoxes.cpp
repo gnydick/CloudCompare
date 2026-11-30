@@ -44,6 +44,19 @@ namespace
 		return pts;
 	}
 
+	//! 3 random vertex numbers below pointCount per triangle
+	std::vector<unsigned> RandomTriangles(std::size_t triangleCount, std::size_t pointCount, unsigned seed)
+	{
+		std::mt19937                            rng(seed);
+		std::uniform_int_distribution<unsigned> d(0, static_cast<unsigned>(pointCount - 1));
+		std::vector<unsigned>                   vertices(3 * triangleCount);
+		for (unsigned& v : vertices)
+		{
+			v = d(rng);
+		}
+		return vertices;
+	}
+
 	//! Column-major product a * b
 	void Multiply(const double a[16], const double b[16], double out[16])
 	{
@@ -485,6 +498,112 @@ class TestBlockBoxes : public QObject
 		all.ranges(100, 450, ranges);
 		QCOMPARE(ranges.size(), std::size_t(1));
 		QCOMPARE(ranges[0].count, GLsizei(450));
+	}
+
+	void triangleBoxHoldsEveryVertex()
+	{
+		const std::size_t             pointCount    = 50000;
+		const std::size_t             triangleCount = 300000; // 4 full blocks and a short one
+		const std::vector<CCVector3>  pts           = RandomPoints(pointCount, 4);
+		const std::vector<unsigned>   vertices      = RandomTriangles(triangleCount, pointCount, 5);
+
+		std::vector<ccBlockBoxes::Box> boxes;
+		ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), triangleCount, ccChunk::SIZE, boxes, ccParallel::Mode::Parallel);
+
+		QCOMPARE(boxes.size(), std::size_t(5));
+		for (std::size_t t = 0; t < triangleCount; ++t)
+		{
+			const ccBlockBoxes::Box& b = boxes[t / ccChunk::SIZE];
+			for (int k = 0; k < 3; ++k)
+			{
+				const CCVector3& p = pts[vertices[3 * t + k]];
+				for (int d = 0; d < 3; ++d)
+				{
+					QVERIFY(p.u[d] >= b.min[d] && p.u[d] <= b.max[d]);
+				}
+			}
+		}
+		// tight: each side is reached by a vertex of a triangle of its block (in sequence order: block b holds triangles
+		// b * SIZE to (b + 1) * SIZE - 1)
+		for (std::size_t blk = 0; blk < boxes.size(); ++blk)
+		{
+			const std::size_t end = std::min((blk + 1) * ccChunk::SIZE, triangleCount);
+			for (int d = 0; d < 3; ++d)
+			{
+				bool hitMin = false;
+				bool hitMax = false;
+				for (std::size_t e = 3 * blk * ccChunk::SIZE; e < 3 * end; ++e)
+				{
+					hitMin |= pts[vertices[e]].u[d] == boxes[blk].min[d];
+					hitMax |= pts[vertices[e]].u[d] == boxes[blk].max[d];
+				}
+				QVERIFY(hitMin && hitMax);
+			}
+		}
+
+		// no triangle, or a block size of 0 (in debug and release builds alike): no box
+		boxes.resize(3);
+		ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), 0, ccChunk::SIZE, boxes, ccParallel::Mode::Serial);
+		QVERIFY(boxes.empty());
+		boxes.resize(3);
+		ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), triangleCount, 0, boxes, ccParallel::Mode::Serial);
+		QVERIFY(boxes.empty());
+	}
+
+	void triangleBoxesSerialEqualsParallel()
+	{
+		const std::size_t            pointCount    = 50000;
+		const std::size_t            triangleCount = 300000;
+		const std::vector<CCVector3> pts           = RandomPoints(pointCount, 6);
+		const std::vector<unsigned>  vertices      = RandomTriangles(triangleCount, pointCount, 7);
+
+		std::vector<ccBlockBoxes::Box> s;
+		std::vector<ccBlockBoxes::Box> p;
+		ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), triangleCount, 16384, s, ccParallel::Mode::Serial);
+		ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), triangleCount, 16384, p, ccParallel::Mode::Parallel);
+		QCOMPARE(s.size(), std::size_t(19));
+		QCOMPARE(p.size(), s.size());
+		QVERIFY(std::memcmp(s.data(), p.data(), s.size() * sizeof(ccBlockBoxes::Box)) == 0);
+	}
+
+	void pixelMarginViewTest()
+	{
+		double identity[16];
+		Translate(0, 0, 0, identity);
+		const int viewport[4] = {0, 0, 200, 100};
+
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, ccBlockBoxes::TriangleMarginPixels);
+		QVERIFY(test);
+		// one pixel in NDC: 2 / width, 2 / height
+		QCOMPARE(test->marginX(), 2.0 / 200.0);
+		QCOMPARE(test->marginY(), 2.0 / 100.0);
+
+		// a box 0.5 pixel beyond the right edge is visible with a margin of 1 pixel, one 1.5 pixels beyond is not
+		const float inX  = static_cast<float>(1.0 + 0.5 * 2.0 / 200.0);
+		const float outX = static_cast<float>(1.0 + 1.5 * 2.0 / 200.0);
+		QVERIFY(test->mayBeVisible(ccBlockBoxes::Box{{inX, 0, 0}, {inX + 1, 0, 0}}));
+		QVERIFY(!test->mayBeVisible(ccBlockBoxes::Box{{outX, 0, 0}, {outX + 1, 0, 0}}));
+		// the same below the bottom edge (the height gives the pixel of y)
+		const float inY  = static_cast<float>(-1.0 - 0.5 * 2.0 / 100.0);
+		const float outY = static_cast<float>(-1.0 - 1.5 * 2.0 / 100.0);
+		QVERIFY(test->mayBeVisible(ccBlockBoxes::Box{{0, inY - 1, 0}, {0, inY, 0}}));
+		QVERIFY(!test->mayBeVisible(ccBlockBoxes::Box{{0, outY - 1, 0}, {0, outY, 0}}));
+
+		// wire: half the line width plus one pixel
+		QCOMPARE(ccBlockBoxes::WireMarginPixels(3.0f).value_or(-1.0), 2.5);
+		QVERIFY(!ccBlockBoxes::WireMarginPixels(std::numeric_limits<float>::infinity()));
+		QVERIFY(!ccBlockBoxes::WireMarginPixels(std::numeric_limits<float>::quiet_NaN()));
+		const std::optional<ccBlockBoxes::ViewTest> wire = ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, *ccBlockBoxes::WireMarginPixels(3.0f));
+		QVERIFY(wire);
+		QCOMPARE(wire->marginX(), 2.5 * 2.0 / 200.0);
+
+		// no view test: a viewport with no size, a margin that is negative or not finite
+		const int empty[4] = {0, 0, 200, 0};
+		QVERIFY(!ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, empty, 1.0));
+		QVERIFY(!ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, -0.5));
+		QVERIFY(!ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, std::numeric_limits<double>::quiet_NaN()));
+		QVERIFY(!ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, std::numeric_limits<double>::infinity()));
+		QVERIFY(ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, 0.0)); // positive control
 	}
 };
 

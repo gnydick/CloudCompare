@@ -47,9 +47,20 @@ namespace ccBlockBoxes
 
 	//! One box per block of blockSize points of 'points' (count entries): block b covers [b * blockSize, min((b + 1) * blockSize, count))
 	/** 'boxes' is replaced. The table is equal in Serial and Parallel mode.
+	    No box (in debug and release builds alike) when count or blockSize is 0.
 	    May throw std::bad_alloc (then 'boxes' is untouched).
 	**/
 	QCC_DB_LIB_API void Compute(const CCVector3* points, std::size_t count, std::size_t blockSize, std::vector<Box>& boxes, ccParallel::Mode mode);
+
+	//! One box per block of blockSize triangles: block b covers the triangles [b * blockSize, min((b + 1) * blockSize, triangleCount))
+	/** The box of a block holds the 3 vertices of each of its triangles (the same scan as Compute: one source for both).
+	    'triangleVertices': 3 vertex numbers per triangle, in sequence order (3 * triangleCount entries).
+	    Unchecked: each vertex number must be below the size of 'points' (a mesh cache checks it first, as for its fills).
+	    'boxes' is replaced. The table is equal in Serial and Parallel mode.
+	    No box (in debug and release builds alike) when triangleCount or blockSize is 0.
+	    May throw std::bad_alloc (then 'boxes' is untouched).
+	**/
+	QCC_DB_LIB_API void ComputeTriangles(const CCVector3* points, const unsigned* triangleVertices, std::size_t triangleCount, std::size_t blockSize, std::vector<Box>& boxes, ccParallel::Mode mode);
 
 	//! True when the box can hold a visible point (false only when it cannot)
 	/** 'mvp' is column-major (OpenGL order).
@@ -107,12 +118,24 @@ namespace ccBlockBoxes
 	**/
 	QCC_DB_LIB_API std::optional<double> LargestPointSize(const PointSizeState& state);
 
-	//! The view test of the blocks of one draw: the matrices, the viewport and the largest point size of the draw
-	/** The only route from a draw state to the margins of MayBeVisible: a ViewTest exists only when the largest point size
-	    is known (LargestPointSize) and the viewport has a size. No ViewTest: no block may be skipped.
-	    Margin: half the largest size plus one pixel, in NDC (one pixel is 2 / width). The extra pixel holds the
+	//! The margin (pixels) of the view test of a triangle draw
+	/** A triangle covers no pixel outside its own extent; the pixel holds the rounding of the edges to the pixel grid. **/
+	constexpr double TriangleMarginPixels = 1.0;
+
+	//! The margin (pixels) of the view test of a wire draw: half the line width plus one pixel; none when the width is not finite
+	/** 'lineWidth': GL_LINE_WIDTH of the draw. GL clamps it to its own range, which only makes a line thinner. **/
+	QCC_DB_LIB_API std::optional<double> WireMarginPixels(float lineWidth);
+
+	//! The view test of the blocks of one draw: the matrices, the viewport and the margin of the draw
+	/** The only route from a draw state to the margins of MayBeVisible. No ViewTest: no block may be skipped.
+	    Points (Make, FromGL): a ViewTest exists only when the largest point size is known (LargestPointSize)
+	    and the viewport has a size. Margin: half the largest size plus one pixel. The extra pixel holds the
 	    rounding of an aliased point to a whole width (at most + 0.5, so + 0.25 on each side) and the snap of its centre
 	    to the pixel grid (at most 0.5).
+	    Triangles and wire (MakeForPixels, FromGLForPixels): the margin of the caller, in pixels
+	    (TriangleMarginPixels, WireMarginPixels). A ViewTest exists only when the margin is finite and not negative
+	    and the viewport has a size.
+	    A margin of p pixels is p * 2 / width in NDC on x, p * 2 / height on y.
 	**/
 	class QCC_DB_LIB_API ViewTest
 	{
@@ -121,6 +144,10 @@ namespace ccBlockBoxes
 		static std::optional<ViewTest> Make(const double projection[16], const double modelView[16], const int viewport[4], const PointSizeState& points);
 		//! From the state of the current GL context: GL_VIEWPORT, GL_PROJECTION_MATRIX, GL_MODELVIEW_MATRIX and the point state
 		static std::optional<ViewTest> FromGL(QOpenGLFunctions_2_1* gl);
+		//! From values, with a margin in pixels (see the class)
+		static std::optional<ViewTest> MakeForPixels(const double projection[16], const double modelView[16], const int viewport[4], double marginPixels);
+		//! From the GL_VIEWPORT, GL_PROJECTION_MATRIX and GL_MODELVIEW_MATRIX of the current GL context, with a margin in pixels
+		static std::optional<ViewTest> FromGLForPixels(QOpenGLFunctions_2_1* gl, double marginPixels);
 
 		//! MayBeVisible with the matrices and margins of this draw
 		bool mayBeVisible(const Box& box) const
@@ -138,6 +165,15 @@ namespace ccBlockBoxes
 
 	  private:
 		ViewTest() = default;
+
+		//! The view of the current GL context: GL_VIEWPORT, GL_PROJECTION_MATRIX and GL_MODELVIEW_MATRIX
+		struct GLView
+		{
+			double projection[16];
+			double modelView[16];
+			int    viewport[4];
+		};
+		static GLView ReadGLView(QOpenGLFunctions_2_1* gl);
 
 		double m_mvp[16] = {};
 		double m_marginX = 0.0;

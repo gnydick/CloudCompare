@@ -36,6 +36,7 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -112,9 +113,9 @@ namespace
 		//! Index of a second scalar field (not the displayed one)
 		int otherSF = -1;
 
-		bool make()
+		bool make(unsigned triangleCount = TriangleCount)
 		{
-			if (!MeshFixtures::MakeGrid(TriangleCount, grid))
+			if (!MeshFixtures::MakeGrid(triangleCount, grid))
 			{
 				return false;
 			}
@@ -357,6 +358,9 @@ class TestMeshGLCache : public QObject
 	void reservationMatchesBuiltSlots();
 	void runsFollowTheStamps();
 	void keptRunsReadTheKeptList();
+	void blockBoxesFollowTheStamps();
+	void keptBlockBoxesReadTheKeptList();
+	void blockBoxesNeedValidIndexes();
 };
 
 void TestMeshGLCache::cleanup()
@@ -1788,6 +1792,187 @@ void TestMeshGLCache::keptRunsReadTheKeptList()
 	QVERIFY(!c.meshIndex->runs(ccMeshSequence::Kept, SFFilter));
 	// the Full runs do not read the SF
 	QVERIFY(c.meshIndex->runs(ccMeshSequence::Full, SFFilter));
+}
+
+namespace
+{
+	//! A grid whose sub-mesh (every third triangle) has 2 blocks of ccMeshBlockTriangles: the mesh has 4
+	constexpr unsigned BlockGridTriangles = static_cast<unsigned>(3 * ccMeshBlockTriangles + 5);
+
+	//! The boxes of a sequence, from a brute-force scan of the vertices of its triangles (no fill, no block code)
+	/** 'sequence' holds local triangle numbers (null: every triangle). Block b holds the triangles b * ccMeshBlockTriangles
+	    to (b + 1) * ccMeshBlockTriangles - 1 of the sequence.
+	**/
+	std::vector<ccBlockBoxes::Box> ScanBoxes(ccGenericMesh& owner, const ccPointCloud& cloud, const std::vector<unsigned>* sequence)
+	{
+		const std::size_t              count = sequence ? sequence->size() : owner.size();
+		std::vector<ccBlockBoxes::Box> boxes;
+		for (std::size_t i = 0; i < count; ++i)
+		{
+			const unsigned                    t = sequence ? (*sequence)[i] : static_cast<unsigned>(i);
+			const CCCoreLib::VerticesIndexes* v = owner.getTriangleVertIndexes(t);
+			if (i % ccMeshBlockTriangles == 0)
+			{
+				const CCVector3& p = *cloud.getPoint(v->i[0]);
+				boxes.push_back(ccBlockBoxes::Box{{p.x, p.y, p.z}, {p.x, p.y, p.z}});
+			}
+			ccBlockBoxes::Box& box = boxes.back();
+			for (int k = 0; k < 3; ++k)
+			{
+				const CCVector3& p = *cloud.getPoint(v->i[k]);
+				for (int d = 0; d < 3; ++d)
+				{
+					box.min[d] = std::min(box.min[d], p.u[d]);
+					box.max[d] = std::max(box.max[d], p.u[d]);
+				}
+			}
+		}
+		return boxes;
+	}
+
+	bool SameBoxes(const std::vector<ccBlockBoxes::Box>& a, const std::vector<ccBlockBoxes::Box>& b)
+	{
+		return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(ccBlockBoxes::Box)) == 0;
+	}
+} // namespace
+
+//! The boxes of every triangle follow the points, the triangles and the sub-mesh (#19). No GL call.
+void TestMeshGLCache::blockBoxesFollowTheStamps()
+{
+	Caches c;
+	QVERIFY(c.make(BlockGridTriangles));
+	ccMesh&       mesh  = *c.grid.mesh;
+	ccPointCloud& cloud = *c.grid.cloud;
+
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : mesh;
+
+		const std::vector<ccBlockBoxes::Box>* boxes = cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(boxes);
+		QCOMPARE(boxes->size(), std::size_t(onSubMesh ? 2 : 4));
+		QVERIFY(SameBoxes(*boxes, ScanBoxes(owner, cloud, nullptr)));
+	}
+
+	// the points: vertex 0 (of triangle 0, in the mesh and in the sub-mesh) moves far up, then the notice
+	const_cast<CCVector3*>(cloud.getPoint(0))->z = 1000;
+	cloud.pointsHaveChanged();
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : mesh;
+
+		const auto* boxes = cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(boxes);
+		QCOMPARE(boxes->front().max[2], 1000.0f);
+		QVERIFY(SameBoxes(*boxes, ScanBoxes(owner, cloud, nullptr)));
+	}
+
+	// the triangles: triangle 0 goes to the last block
+	mesh.swapTriangles(0, mesh.size() - 1);
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : mesh;
+
+		const auto* boxes = cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
+		QVERIFY(boxes);
+		QVERIFY(SameBoxes(*boxes, ScanBoxes(owner, cloud, nullptr)));
+	}
+	QCOMPARE(c.meshIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{})->back().max[2], 1000.0f);
+
+	// the sub-mesh: its first triangle is now the last triangle of the mesh (the one with vertex 0)
+	ccSubMesh& sub = *c.grid.sub;
+	sub.setTriangleIndex(0, mesh.size() - 1);
+	const auto* subBoxes = c.subIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
+	QVERIFY(subBoxes);
+	QCOMPARE(subBoxes->front().max[2], 1000.0f);
+	QVERIFY(SameBoxes(*subBoxes, ScanBoxes(sub, cloud, nullptr)));
+
+	// a release drops the tables; the next call makes them again
+	c.meshIndex->releaseAll();
+	const auto* again = c.meshIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
+	QVERIFY(again);
+	QVERIFY(SameBoxes(*again, ScanBoxes(mesh, cloud, nullptr)));
+}
+
+//! The boxes of the kept sequence are the boxes of the kept list of the filters (#19). No GL call.
+void TestMeshGLCache::keptBlockBoxesReadTheKeptList()
+{
+	Caches c;
+	QVERIFY(c.make(BlockGridTriangles));
+	QVERIFY(HideLowSFValues(c.grid));
+	ccPointCloud& cloud = *c.grid.cloud;
+
+	for (bool onSubMesh : {false, true})
+	{
+		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
+		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : *c.grid.mesh;
+
+		std::vector<unsigned> kept;
+		ccMeshBufferFill::KeptTriangles(owner, c.grid.sf, nullptr, kept, ccParallel::Mode::Serial);
+		QVERIFY(kept.size() > 1000 && kept.size() < owner.size());
+
+		const auto* boxes = cache.blockBoxes(ccMeshSequence::Kept, SFFilter);
+		QVERIFY(boxes);
+		// the boxes and the kept list of the cache are one list
+		QCOMPARE(cache.keptTriangleCount(), kept.size());
+		QVERIFY(SameBoxes(*boxes, ScanBoxes(owner, cloud, &kept)));
+
+		// the Full boxes are another table
+		const auto* full = cache.blockBoxes(ccMeshSequence::Full, SFFilter);
+		QVERIFY(full);
+		QVERIFY(SameBoxes(*full, ScanBoxes(owner, cloud, nullptr)));
+		QVERIFY(!SameBoxes(*full, *cache.blockBoxes(ccMeshSequence::Kept, SFFilter)));
+	}
+
+	// a lower start shows more triangles: the kept list and its boxes follow
+	const std::size_t before = c.meshIndex->keptTriangleCount();
+	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().min() + (c.grid.sf->displayRange().max() - c.grid.sf->displayRange().min()) / 4);
+	const auto* boxes = c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter);
+	QVERIFY(boxes);
+	QVERIFY(c.meshIndex->keptTriangleCount() > before);
+	std::vector<unsigned> kept;
+	ccMeshBufferFill::KeptTriangles(*c.grid.mesh, c.grid.sf, nullptr, kept, ccParallel::Mode::Serial);
+	QVERIFY(SameBoxes(*boxes, ScanBoxes(*c.grid.mesh, cloud, &kept)));
+
+	// the points of the kept triangles: a moved vertex of the first kept triangle
+	const unsigned moved = c.grid.mesh->getTriangleVertIndexes(kept.front())->i[0];
+	const_cast<CCVector3*>(cloud.getPoint(moved))->z = -1000;
+	cloud.pointsHaveChanged();
+	boxes = c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter);
+	QVERIFY(boxes);
+	QCOMPARE(boxes->front().min[2], -1000.0f);
+	QVERIFY(SameBoxes(*boxes, ScanBoxes(*c.grid.mesh, cloud, &kept)));
+
+	// the SF filter with no displayed SF: no kept list, no boxes
+	c.grid.cloud->setCurrentDisplayedScalarField(-1);
+	QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter));
+	// the Full boxes do not read the SF
+	QVERIFY(c.meshIndex->blockBoxes(ccMeshSequence::Full, SFFilter));
+}
+
+//! No boxes when a triangle names a vertex past the cloud, or a sub-mesh a triangle past its parent (#19). No GL call.
+void TestMeshGLCache::blockBoxesNeedValidIndexes()
+{
+	{
+		Caches c;
+		QVERIFY(c.make());
+		QVERIFY(c.meshIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{})); // positive control
+		c.grid.mesh->addTriangle(0, 1, c.grid.cloud->size());
+		QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
+		QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter));
+	}
+	{
+		Caches c;
+		QVERIFY(c.make());
+		QVERIFY(c.subIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{})); // positive control
+		c.grid.sub->setTriangleIndex(0, c.grid.mesh->size());
+		QVERIFY(!c.subIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
+		// the parent is not concerned
+		QVERIFY(c.meshIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
+	}
 }
 
 QTEST_MAIN(TestMeshGLCache)

@@ -21,47 +21,70 @@
 
 // System
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <limits>
 #include <new>
 
-namespace ccBlockBoxes
+namespace
 {
-	void Compute(const CCVector3* points, std::size_t count, std::size_t blockSize, std::vector<Box>& boxes, ccParallel::Mode mode)
+	//! The one scan of Compute and ComputeTriangles: one box per block of blockSize items
+	/** Item i has PointsPerItem points: pointOf(i, k) for k in [0, PointsPerItem). The box of a block starts at the first
+	    point of its first item and grows with each other point, in item order.
+	    No box when itemCount or blockSize is 0. May throw std::bad_alloc (then 'boxes' is untouched).
+	**/
+	template <unsigned PointsPerItem, class PointOf>
+	void ComputeBlocks(std::size_t itemCount, std::size_t blockSize, std::vector<ccBlockBoxes::Box>& boxes, ccParallel::Mode mode, const PointOf& pointOf)
 	{
-		if (count == 0)
+		static_assert(PointsPerItem != 0, "an item has a point");
+		if (itemCount == 0 || blockSize == 0)
 		{
 			boxes.clear();
 			return;
 		}
-		assert(blockSize != 0);
 
-		std::vector<Box> table(count / blockSize + (count % blockSize != 0 ? 1 : 0)); // may throw: 'boxes' is untouched then
+		std::vector<ccBlockBoxes::Box> table(itemCount / blockSize + (itemCount % blockSize != 0 ? 1 : 0)); // may throw: 'boxes' is untouched then
 
 		ccParallel::ForBlocks(
-		    count,
+		    itemCount,
 		    blockSize,
 		    [&](std::size_t begin, std::size_t end)
 		    {
-			    Box& box = table[begin / blockSize];
+			    ccBlockBoxes::Box& box   = table[begin / blockSize];
+			    const CCVector3&   first = pointOf(begin, 0u);
 			    for (int d = 0; d < 3; ++d)
 			    {
-				    box.min[d] = points[begin].u[d];
-				    box.max[d] = points[begin].u[d];
+				    box.min[d] = first.u[d];
+				    box.max[d] = first.u[d];
 			    }
-			    for (std::size_t i = begin + 1; i < end; ++i)
+			    for (std::size_t i = begin; i < end; ++i)
 			    {
-				    for (int d = 0; d < 3; ++d)
+				    for (unsigned k = (i == begin ? 1u : 0u); k < PointsPerItem; ++k)
 				    {
-					    box.min[d] = std::min(box.min[d], points[i].u[d]);
-					    box.max[d] = std::max(box.max[d], points[i].u[d]);
+					    const CCVector3& p = pointOf(i, k);
+					    for (int d = 0; d < 3; ++d)
+					    {
+						    box.min[d] = std::min(box.min[d], p.u[d]);
+						    box.max[d] = std::max(box.max[d], p.u[d]);
+					    }
 				    }
 			    }
 		    },
 		    mode);
 
 		boxes.swap(table);
+	}
+} // namespace
+
+namespace ccBlockBoxes
+{
+	void Compute(const CCVector3* points, std::size_t count, std::size_t blockSize, std::vector<Box>& boxes, ccParallel::Mode mode)
+	{
+		ComputeBlocks<1>(count, blockSize, boxes, mode, [points](std::size_t i, unsigned) -> const CCVector3& { return points[i]; });
+	}
+
+	void ComputeTriangles(const CCVector3* points, const unsigned* triangleVertices, std::size_t triangleCount, std::size_t blockSize, std::vector<Box>& boxes, ccParallel::Mode mode)
+	{
+		ComputeBlocks<3>(triangleCount, blockSize, boxes, mode, [points, triangleVertices](std::size_t t, unsigned k) -> const CCVector3& { return points[triangleVertices[3 * t + k]]; });
 	}
 
 	bool MayBeVisible(const Box& box, const double mvp[16], double marginX, double marginY)
@@ -165,10 +188,29 @@ namespace ccBlockBoxes
 		return largest;
 	}
 
+	std::optional<double> WireMarginPixels(float lineWidth)
+	{
+		if (!std::isfinite(lineWidth))
+		{
+			return std::nullopt;
+		}
+		return static_cast<double>(lineWidth) / 2.0 + 1.0;
+	}
+
 	std::optional<ViewTest> ViewTest::Make(const double projection[16], const double modelView[16], const int viewport[4], const PointSizeState& points)
 	{
 		const std::optional<double> largest = LargestPointSize(points);
-		if (!largest || viewport[2] <= 0 || viewport[3] <= 0)
+		if (!largest)
+		{
+			return std::nullopt;
+		}
+		// (largest / 2 + 1) pixels
+		return MakeForPixels(projection, modelView, viewport, *largest / 2.0 + 1.0);
+	}
+
+	std::optional<ViewTest> ViewTest::MakeForPixels(const double projection[16], const double modelView[16], const int viewport[4], double marginPixels)
+	{
+		if (!std::isfinite(marginPixels) || marginPixels < 0.0 || viewport[2] <= 0 || viewport[3] <= 0)
 		{
 			return std::nullopt;
 		}
@@ -187,21 +229,36 @@ namespace ccBlockBoxes
 				test.m_mvp[c * 4 + r] = s;
 			}
 		}
-		// (largest / 2 + 1) pixels; one pixel is 2 / size in NDC
-		const double pixels = *largest / 2.0 + 1.0;
-		test.m_marginX      = pixels * 2.0 / viewport[2];
-		test.m_marginY      = pixels * 2.0 / viewport[3];
+		// one pixel is 2 / size in NDC
+		test.m_marginX = marginPixels * 2.0 / viewport[2];
+		test.m_marginY = marginPixels * 2.0 / viewport[3];
 		return test;
+	}
+
+	ViewTest::GLView ViewTest::ReadGLView(QOpenGLFunctions_2_1* gl)
+	{
+		static_assert(sizeof(GLdouble) == sizeof(double), "the matrices are read as GLdouble");
+		GLint  viewport[4] = {0, 0, 0, 0};
+		GLView view;
+		gl->glGetIntegerv(GL_VIEWPORT, viewport);
+		gl->glGetDoublev(GL_PROJECTION_MATRIX, view.projection);
+		gl->glGetDoublev(GL_MODELVIEW_MATRIX, view.modelView);
+		for (int i = 0; i < 4; ++i)
+		{
+			view.viewport[i] = viewport[i];
+		}
+		return view;
+	}
+
+	std::optional<ViewTest> ViewTest::FromGLForPixels(QOpenGLFunctions_2_1* gl, double marginPixels)
+	{
+		const GLView view = ReadGLView(gl);
+		return MakeForPixels(view.projection, view.modelView, view.viewport, marginPixels);
 	}
 
 	std::optional<ViewTest> ViewTest::FromGL(QOpenGLFunctions_2_1* gl)
 	{
-		GLint    viewport[4] = {0, 0, 0, 0};
-		GLdouble projection[16];
-		GLdouble modelView[16];
-		gl->glGetIntegerv(GL_VIEWPORT, viewport);
-		gl->glGetDoublev(GL_PROJECTION_MATRIX, projection);
-		gl->glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
+		const GLView view = ReadGLView(gl);
 
 		PointSizeState points;
 		gl->glGetFloatv(GL_POINT_SIZE, &points.size);
@@ -210,8 +267,7 @@ namespace ccBlockBoxes
 		gl->glGetFloatv(GL_POINT_DISTANCE_ATTENUATION, points.attenuation);
 		points.programPointSize = (gl->glIsEnabled(GL_VERTEX_PROGRAM_POINT_SIZE) == GL_TRUE);
 
-		const int view[4] = {viewport[0], viewport[1], viewport[2], viewport[3]};
-		return Make(projection, modelView, view, points);
+		return Make(view.projection, view.modelView, view.viewport, points);
 	}
 
 	Selection Selection::All(std::size_t blockCount)

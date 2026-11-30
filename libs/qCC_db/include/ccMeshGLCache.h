@@ -19,7 +19,9 @@
 // ##########################################################################
 
 // Local
+#include "ccBlockBoxes.h"
 #include "ccChangeStamp.h"
+#include "ccChunk.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
 #include "ccGLMemoryBudget.h"
@@ -107,6 +109,10 @@ enum class ccMeshSequence
 	Full, //!< every triangle of the mesh or sub-mesh
 	Kept  //!< the kept list of the draw's filters (ccMeshKeepFilters; the triangles of the kept kinds)
 };
+
+//! Triangles per block of a draw sequence: the unit of mesh culling (#19). Block b holds the triangles
+//! b * ccMeshBlockTriangles to (b + 1) * ccMeshBlockTriangles - 1 of the sequence, in sequence order.
+constexpr std::size_t ccMeshBlockTriangles = ccChunk::SIZE;
 
 //! Result of ccMeshVertexCache::prepare and ccMeshIndexCache::prepare
 enum class ccMeshCachePrepare
@@ -432,7 +438,21 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	**/
 	const std::vector<ccMeshBufferFill::Run>* runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters);
 
-	//! Releases every buffer, the kept list and the run tables. Also clears the failed mark.
+	//! The boxes of the blocks of a draw sequence (ccBlockBoxes::ComputeTriangles, blocks of ccMeshBlockTriangles), made on demand. No GL call.
+	/** The box of a block holds the cloud vertices of its triangles: the vertex numbers of the TrianglesIndexed fill.
+	    The table is made again when a value that it was made for differs.
+	    Full: the triangles stamp, the sub-mesh stamp and the points stamp of the cloud.
+	    Kept: the identity of the kept list (made again first, as 'runs' does) and the points stamp.
+	    \param filters the filters of the kept list (read with Kept only)
+	    \return the boxes, valid until the next call of blockBoxes or releaseAll of this cache.
+	    Null when an allocation fails; when the vertices are not a ccPointCloud; when the index check of 'prepare' fails
+	    (a vertex number not below the cloud's size, a global triangle number not below the parent's size);
+	    when ccBlockBoxes::RangesFit is false for the 3 index entries per triangle of the sequence;
+	    and for Kept when a filter that is on has no source (no displayed SF).
+	**/
+	const std::vector<ccBlockBoxes::Box>* blockBoxes(ccMeshSequence sequence, const ccMeshKeepFilters& filters);
+
+	//! Releases every buffer, the kept list, the run tables and the box tables. Also clears the failed mark.
 	void releaseAll();
 
 	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh of the family
@@ -474,6 +494,54 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
+	//! The triangles of a draw sequence and the values that stand for them
+	struct SequenceRef
+	{
+		bool                         valid     = false;   //!< false: no sequence (an allocation failed, or a filter that is on has no source)
+		const std::vector<unsigned>* triangles = nullptr; //!< the kept list (null: every triangle of the owner)
+		std::size_t                  count     = 0;       //!< the number of triangles of the sequence
+		//! Full: the triangles stamp and the sub-mesh stamp. Kept: the identity of the kept list, and 0.
+		std::uint64_t key[2]{0, 0};
+	};
+	//! The one route from (sequence, filters) to its triangles, for every table of a sequence (runs, boxes)
+	/** Kept: the kept list is made again first, as 'prepare' does (its filters or one of its stamps differ). **/
+	SequenceRef resolveSequence(const Sources& sources, ccMeshSequence sequence, const ccMeshKeepFilters& filters);
+
+	//! A table made from sources, and the values it was made for
+	template <class T>
+	struct KeyedTable
+	{
+		using Key = std::array<std::uint64_t, 3>;
+
+		bool valid = false;
+		Key  key{};
+		T    value;
+
+		//! The table for 'k': the stored one when it was made for 'k', else make(value) first
+		/** The old table is dropped before the make: when make throws std::bad_alloc, no table is stored and the result is null. **/
+		template <class Make>
+		const T* get(const Key& k, const Make& make)
+		{
+			if (valid && key == k)
+			{
+				return &value;
+			}
+			valid = false;
+			try
+			{
+				make(value);
+			}
+			catch (const std::bad_alloc&)
+			{
+				value = T();
+				return nullptr;
+			}
+			key   = k;
+			valid = true;
+			return &value;
+		}
+	};
+
 	ccGenericMesh&                        m_owner;
 	ccMeshCacheCore<ccMeshBufferKind::TrianglesIndexed, ccMeshIndexKindCount> m_core;
 
@@ -507,16 +575,14 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	};
 	KeptList m_kept;
 
-	//! The material runs of one sequence, and the values they were made for
-	struct RunTable
-	{
-		bool          valid = false;
-		//! Full: the triangles stamp and the sub-mesh stamp. Kept: the identity of the kept list, and 0.
-		std::uint64_t sequenceKey[2]{0, 0};
-		//! The materialIndexStamp of the ccMesh that holds the table (0 when there is none)
-		std::uint64_t materialStamp = 0;
-		std::vector<ccMeshBufferFill::Run> runs;
-	};
+	//! The material runs of one sequence. Key: the key of the sequence, then the materialIndexStamp of the ccMesh
+	//! that holds the table (0 when there is none).
+	using RunTable = KeyedTable<std::vector<ccMeshBufferFill::Run>>;
 	RunTable m_fullRuns;
 	RunTable m_keptRuns;
+
+	//! The block boxes of one sequence. Key: the key of the sequence, then the points stamp of the cloud.
+	using BoxTable = KeyedTable<std::vector<ccBlockBoxes::Box>>;
+	BoxTable m_fullBoxes;
+	BoxTable m_keptBoxes;
 };

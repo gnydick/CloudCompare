@@ -363,7 +363,11 @@ cc_bench_mesh_smoke( zoom
 cc_bench_mesh_smoke( culling0
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 "
     2048 3 culling=0 full )
-cc_bench_mesh_smoke( culling1Refused "culling: the draw has no mesh block culling yet .*the option is refused" 2048 3 culling=1 )
+# culling=1 prints the share of skipped blocks only (#19). 65,536 triangles: 128 rows of 256 quads; blocks of 16,384 are
+# 4 bands of 32 rows. Zoomed 16 times toward the centre, the view holds about 8 rows around the border of bands 2 and 3.
+cc_bench_mesh_smoke( culling1Share
+    "culling=1.*share blockTriangles=65536 zoom=16 blocksTotal=1 blocksSkipped=0 skippedShare=0.0000.*share blockTriangles=16384 zoom=16 blocksTotal=4 blocksSkipped=2 skippedShare=0.5000"
+    65536 3 culling=1 zoom=16 )
 cc_bench_mesh_smoke( limitRefused "limit: the draw has no mesh moving limit yet .*the option is refused" 2048 3 limit=10000000 )
 
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
