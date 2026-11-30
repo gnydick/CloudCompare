@@ -414,6 +414,23 @@ namespace
 		return width * height * 4;
 	}
 
+	//! Restores the budget limit and the cloud cache switch when the test ends, also when a QVERIFY returns early
+	struct BudgetScope
+	{
+		const std::uint64_t limit = ccGLProcessMemoryResidency().budget().limit();
+		const bool          cloud = ccPointCloud::IsGLCacheEnabled();
+
+		BudgetScope()                              = default;
+		BudgetScope(const BudgetScope&)            = delete;
+		BudgetScope& operator=(const BudgetScope&) = delete;
+
+		~BudgetScope()
+		{
+			ccGLProcessMemoryResidency().budget().setLimit(limit);
+			ccPointCloud::SetGLCacheEnabled(cloud);
+		}
+	};
+
 	//! Bytes of a 4 x 4 texture of MeshFixtures::SetMaterialBlocks
 	const std::uint64_t FixtureTextureBytes = TextureBytes(4, 4);
 
@@ -554,6 +571,7 @@ class TestMeshMaterialDraw : public QObject
 	void fileChangedGivesBackThenRecounts();
 	void textureFillingBudgetSendsCloudToRam();
 	void texturesAloneAboveBudgetLogOneLine();
+	void twoTexturesAboveBudgetLogOneLine();
 };
 
 void TestMeshMaterialDraw::init()
@@ -1198,8 +1216,7 @@ void TestMeshMaterialDraw::textureFillingBudgetSendsCloudToRam()
 	{
 		CC_GL_SKIP();
 	}
-	const std::uint64_t savedLimit = Budget().limit();
-	const bool          savedCloud = ccPointCloud::IsGLCacheEnabled();
+	const BudgetScope scope; // the limit and the cloud cache switch come back, also after a failure
 	ccPointCloud::SetGLCacheEnabled(true);
 
 	MeshFixtures::Grid grid;
@@ -1251,10 +1268,6 @@ void TestMeshMaterialDraw::textureFillingBudgetSendsCloudToRam()
 	QCOMPARE(c.cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
 	QVERIFY(c.onGpu());
 	residency.endFrame();
-
-	c.cloud.reset();
-	Budget().setLimit(savedLimit);
-	ccPointCloud::SetGLCacheEnabled(savedCloud);
 }
 
 void TestMeshMaterialDraw::texturesAloneAboveBudgetLogOneLine()
@@ -1264,7 +1277,7 @@ void TestMeshMaterialDraw::texturesAloneAboveBudgetLogOneLine()
 	{
 		CC_GL_SKIP();
 	}
-	const std::uint64_t savedLimit = Budget().limit();
+	const BudgetScope scope; // the limit comes back, also after a failure
 
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid));
@@ -1286,7 +1299,39 @@ void TestMeshMaterialDraw::texturesAloneAboveBudgetLogOneLine()
 	QCOMPARE(log.lines.size(), 1);
 
 	ccMaterial::ReleaseTextures();
-	Budget().setLimit(savedLimit);
+}
+
+void TestMeshMaterialDraw::twoTexturesAboveBudgetLogOneLine()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+	const BudgetScope scope; // the limit comes back, also after a failure
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+	const std::uint64_t before = Budget().inUse();
+	const std::uint64_t limit  = before + FixtureTextureBytes / 2;
+	Budget().setLimit(limit);
+
+	// two textures made in one draw: two growths, both above the limit, one line (at the first one)
+	TextureLog log;
+	QVERIFY(GLTestHarness::DrawnFraction(UncachedPicture(h, *grid.mesh)) > 0.1);
+	QCOMPARE(TextureDB().textureBytes(), 2 * FixtureTextureBytes);
+	QCOMPARE(log.lines.size(), 1);
+	QCOMPARE(log.lines[0], QString("[GPU memory] textures alone use %1 bytes, above the budget %2").arg(FixtureTextureBytes).arg(limit));
+
+	// positive control: the release takes the textures to the limit or below; the next change above it logs again
+	ccMaterial::ReleaseTextures();
+	QCOMPARE(TextureDB().textureBytes(), std::uint64_t(0));
+	QVERIFY(GLTestHarness::DrawnFraction(UncachedPicture(h, *grid.mesh)) > 0.1);
+	QCOMPARE(log.lines.size(), 2);
+
+	ccMaterial::ReleaseTextures();
 }
 
 QTEST_MAIN(TestMeshMaterialDraw)

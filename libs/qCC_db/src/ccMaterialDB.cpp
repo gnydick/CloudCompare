@@ -75,10 +75,13 @@ void ccMaterialDB::GLTextures::recount()
 	assert(result == ccGLReserveResult::Taken);
 	(void)result;
 
-	const std::uint64_t limit = m_reservation.budget().limit();
-	if (total > held && total > limit)
+	// one line at the change from "at or below the limit" to "above the limit" (every buffer holder is a target then;
+	// the textures stay). The flag clears when the total falls to the limit or below
+	const std::uint64_t limit      = m_reservation.budget().limit();
+	const bool          aboveLimit = total > limit;
+	if (aboveLimit && !m_aboveLimit)
 	{
-		// every buffer holder is a target now; the textures stay
 		ccLog::Warning(QString("[GPU memory] textures alone use %1 bytes, above the budget %2").arg(total).arg(limit));
 	}
+	m_aboveLimit = aboveLimit;
 }

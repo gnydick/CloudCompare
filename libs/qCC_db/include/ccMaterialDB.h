@@ -226,11 +226,12 @@ class QCC_DB_LIB_API ccMaterialDB : public QObject
 			std::uint64_t                  bytes = 0; //!< in the budget: 0 for a texture that does not count
 		};
 
-		//! Sets the pinned reservation to the sum of the entries; one log line when the textures alone are above the limit
+		//! Sets the pinned reservation to the sum of the entries; one log line when the textures alone go above the limit
 		void recount();
 
 		QMap<QString, Entry>  m_entries;
-		ccGLMemoryReservation m_reservation; //!< pinned: counted, never an eviction target
+		ccGLMemoryReservation m_reservation;        //!< pinned: counted, never an eviction target
+		bool                  m_aboveLimit = false; //!< the last recount left the textures alone above the limit (logged once)
 	};
 
 	GLTextures m_glTextures; //!< OpenGL textures associated with the database
