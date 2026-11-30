@@ -276,8 +276,8 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	// wireframe ? (not compatible with LOD)
 	flags.showWired = !lodEnabled && isShownAsWire();
 
-	// vertices visibility
-	flags.visibilityFiltering = (std::as_const(vertices).getTheVisibilityArray().size() >= vertices.size()); // const: a read must not touch the stamp
+	// vertices visibility: a table with one entry per vertex hides the triangles of its hidden vertices
+	flags.filterHiddenVertices = (std::as_const(vertices).getTheVisibilityArray().size() >= vertices.size()); // const: a read must not touch the stamp
 
 	// other dispaly parameters
 	flags.applyMaterials     = false;
@@ -363,13 +363,11 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	// hidden SF values (read after the picking block, which keeps 'showSF' in this case)
 	flags.filterHiddenSF = (glParams.showSF && flags.sfMayHaveHiddenValues);
 
-	flags.cacheRefused = (flags.visibilityFiltering
-	                      || ((flags.applyMaterials || flags.showTextures) && !flags.uniqueMaterial)
+	// the filters (hidden SF values, hidden vertices) do not refuse the cache: its kept kinds hide the same triangles (#7)
+	flags.cacheRefused = (((flags.applyMaterials || flags.showTextures) && !flags.uniqueMaterial)
 	                      || (glParams.showNorms && s_normalLUTTextureFailed))
 	                     || s_globalVBOCreationFailed
 	                     || MACRO_NoShader(context);
-
-	flags.fallBackDisplay = (flags.cacheRefused || flags.filterHiddenSF);
 
 	return flags;
 }
@@ -518,7 +516,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 {
 	using Kind = ccMeshBufferKind;
 
-	// step 2 of the frame order: is this mesh a candidate? (hidden SF values are filtered by the index kind)
+	// step 2 of the frame order: is this mesh a candidate? (hidden SF values and hidden vertices are filtered by the kept index kind)
 	// A refused draw (flags.cacheRefused) still marks the family drawn and gives back its buffers, below
 	if (!s_glCacheEnabled)
 	{
@@ -573,8 +571,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	indexes->markDrawn(familyRank, familySelected);
 	if (flags.cacheRefused)
 	{
-		// the per-frame path (materials, textures, visibility filtering, no shader...): no GPU buffer of the family is
-		// used, so none is held (all or none); the family builds again when it returns to the cached path
+		// the draw from RAM (materials, textures, no shader...; the glBegin path when a filter is on, B3): no GPU buffer of
+		// the family is used, so none is held (all or none); the family builds again when it returns to the cached path
 		vertexCache->releaseFamilyForSlowPath(*indexes, getUniqueID(), residency.frame());
 		return false;
 	}
@@ -673,17 +671,19 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer.
 	// A sub-mesh draws them with glDrawElements: its index buffer gives the entries of its triangles in the parent's expanded set.
-	// With hidden SF values, the SF kind holds the kept triangles only: a ccMesh then also draws its expanded set with glDrawElements.
-	const bool filtered     = flags.filterHiddenSF;
+	// With a filter (hidden SF values, hidden vertices), the kept kind holds the kept triangles only: a ccMesh then also
+	// draws its expanded set with glDrawElements.
+	const ccMeshKeepFilters filters{flags.filterHiddenSF, flags.filterHiddenVertices};
+	const bool              filtered = filters.any();
 	const bool hasIndexKind = flags.showWired || !expanded || subMesh || filtered;
 	Kind       indexKind    = Kind::TrianglesIndexed;
 	if (flags.showWired)
 	{
-		indexKind = expanded ? (filtered ? Kind::WireExpandedSF : Kind::WireExpanded) : (filtered ? Kind::WireIndexedSF : Kind::WireIndexed);
+		indexKind = expanded ? (filtered ? Kind::WireExpandedKept : Kind::WireExpanded) : (filtered ? Kind::WireIndexedKept : Kind::WireIndexed);
 	}
 	else
 	{
-		indexKind = expanded ? (filtered ? Kind::TrianglesExpandedSF : Kind::TrianglesExpanded) : (filtered ? Kind::TrianglesIndexedSF : Kind::TrianglesIndexed);
+		indexKind = expanded ? (filtered ? Kind::TrianglesExpandedKept : Kind::TrianglesExpanded) : (filtered ? Kind::TrianglesIndexedKept : Kind::TrianglesIndexed);
 	}
 	const unsigned indexBits    = hasIndexKind ? ccMeshBufferBit(indexKind) : 0;
 
@@ -694,7 +694,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const ccMeshBufferFill::ParentMaxVertex parentMax  = ownerIndexes->parentMaxVertex();
 	std::uint64_t                           indexPeak  = 0;
 	std::uint64_t                           vertexPeak = 0;
-	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(indexBits, indexPeak, warning);
+	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(indexBits, filters, indexPeak, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -727,7 +727,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	// the builds: each cache holds its peak, so no 'prepare' asks the budget.
 	// Each 'prepare' leaves both buffer bindings at 0, also when it fails.
 	// A failed build of either cache: all or none, every holder of the family gives back its bytes (the failed mark stays).
-	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, warning);
+	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, filters, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -1056,7 +1056,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	const bool                   lodEnabled                  = flags.lodEnabled;
 	const unsigned               decimStep                   = flags.decimStep;
 	const bool                   showWired                   = flags.showWired;
-	const bool                   visibilityFiltering         = flags.visibilityFiltering;
+	const bool                   filterHiddenVertices        = flags.filterHiddenVertices;
 	const bool                   applyMaterials              = flags.applyMaterials;
 	const bool                   uniqueMaterial              = flags.uniqueMaterial;
 	const bool                   showTextures                = flags.showTextures;
@@ -1066,7 +1066,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	const bool                   entityPickingMode           = flags.entityPickingMode;
 	const ccScalarField::Shared& currentDisplayedScalarField = flags.displayedSF;
 	const ccColorScale::Shared&  colorScale                  = flags.colorScale;
-	const bool                   fallBackDisplay             = flags.fallBackDisplay;
+	const bool                   fallBackDisplay             = flags.fallBackDisplay();
 
 	// vertices visibility (const: a read must not touch the stamp)
 	const ccGenericPointCloud::VisibilityTableType& verticesVisibility = std::as_const(*vertices).getTheVisibilityArray();
@@ -1581,7 +1581,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			const CCCoreLib::VerticesIndexes* tsi = getTriangleVertIndexes(static_cast<unsigned>(n));
 			assert(tsi);
 
-			if (visibilityFiltering)
+			if (filterHiddenVertices)
 			{
 				// we skip the triangle if at least one vertex is hidden
 				if ((verticesVisibility[tsi->i1] != CCCoreLib::POINT_VISIBLE)

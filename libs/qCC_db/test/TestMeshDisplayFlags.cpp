@@ -59,7 +59,7 @@ namespace
 		       && a.lodEnabled == b.lodEnabled
 		       && a.decimStep == b.decimStep
 		       && a.showWired == b.showWired
-		       && a.visibilityFiltering == b.visibilityFiltering
+		       && a.filterHiddenVertices == b.filterHiddenVertices
 		       && a.applyMaterials == b.applyMaterials
 		       && a.uniqueMaterial == b.uniqueMaterial
 		       && a.showTextures == b.showTextures
@@ -72,7 +72,7 @@ namespace
 		       && a.colorScale == b.colorScale
 		       && a.filterHiddenSF == b.filterHiddenSF
 		       && a.cacheRefused == b.cacheRefused
-		       && a.fallBackDisplay == b.fallBackDisplay;
+		       && a.fallBackDisplay() == b.fallBackDisplay();
 	}
 } // namespace
 
@@ -95,7 +95,9 @@ class TestMeshDisplayFlags : public QObject
 	void hiddenSFSetsFilterOnly();
 	void hiddenSFInPickingSetsFilter();
 	void greySFSetsNoFilter();
-	void hiddenSFWithHiddenVerticesRefusesCache();
+	void hiddenSFWithHiddenVerticesFiltersBoth();
+	void visibilityTableSetsFilterOnly();
+	void shortVisibilityTableSetsNoFilter();
 	void lightAndNormalsGoTogether();
 	void colorOverrideClearsShowColors();
 	void evaluationIsRepeatable_data();
@@ -153,7 +155,7 @@ void TestMeshDisplayFlags::lodOffKeepsWireAndTexture()
 	QVERIFY(a.applyMaterials);
 	QVERIFY(a.uniqueMaterial);
 	QCOMPARE(a.decimStep, 1u);
-	QVERIFY(!a.fallBackDisplay);
+	QVERIFY(!a.fallBackDisplay());
 
 	const auto b = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, true);
 	QVERIFY(b.lodEnabled);
@@ -180,12 +182,12 @@ void TestMeshDisplayFlags::plainModesGiveNoFallback()
 
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, grid.mesh->lodWanted(ctx));
 
-	QVERIFY(!flags.fallBackDisplay);
+	QVERIFY(!flags.fallBackDisplay());
 	QVERIFY(!flags.cacheRefused);
 	QVERIFY(!flags.filterHiddenSF);
 	QVERIFY(!flags.lodEnabled);
 	QCOMPARE(flags.decimStep, 1u);
-	QVERIFY(!flags.visibilityFiltering);
+	QVERIFY(!flags.filterHiddenVertices);
 	QCOMPARE(flags.showWired, mode == Mode::Wire);
 	QCOMPARE(flags.showTextures, mode == Mode::Texture);
 	QCOMPARE(flags.applyMaterials, mode == Mode::Texture);
@@ -227,7 +229,7 @@ void TestMeshDisplayFlags::fallbackReasons()
 	const Mode mode = (reason == Reason::TwoMaterials ? Mode::Texture : reason == Reason::HiddenSFValues ? Mode::SF
 	                                                                                                     : Mode::RGB);
 	QVERIFY(applyMode(*grid.mesh, ctx, mode));
-	QVERIFY(!grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).fallBackDisplay);
+	QVERIFY(!grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).fallBackDisplay());
 
 	switch (reason)
 	{
@@ -262,11 +264,11 @@ void TestMeshDisplayFlags::fallbackReasons()
 
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 
-	QVERIFY(flags.fallBackDisplay);
-	// only the hidden SF values leave the cache open (they are filtered instead)
+	QVERIFY(flags.fallBackDisplay());
+	// only the filters (hidden SF values, hidden vertices) leave the cache open: its kept kinds hide the same triangles
 	QCOMPARE(flags.filterHiddenSF, reason == Reason::HiddenSFValues);
-	QCOMPARE(flags.cacheRefused, reason != Reason::HiddenSFValues);
-	QCOMPARE(flags.visibilityFiltering, reason == Reason::VisibilityTable);
+	QCOMPARE(flags.cacheRefused, reason != Reason::HiddenSFValues && reason != Reason::VisibilityTable);
+	QCOMPARE(flags.filterHiddenVertices, reason == Reason::VisibilityTable);
 	QCOMPARE(flags.sfMayHaveHiddenValues, reason == Reason::HiddenSFValues);
 	if (reason == Reason::TwoMaterials)
 	{
@@ -313,7 +315,7 @@ void TestMeshDisplayFlags::pickingTurnsOffColorsNormalsAndLight()
 	QVERIFY(!picked.uniqueMaterial);
 	QVERIFY(!picked.showTextures);
 	QVERIFY(!picked.showOverridenColor);
-	QVERIFY(!picked.fallBackDisplay);
+	QVERIFY(!picked.fallBackDisplay());
 
 	// a color override changes nothing in picking mode
 	grid.mesh->setTempColor(ccColor::Rgba(255, 128, 0, 255), true);
@@ -339,7 +341,7 @@ void TestMeshDisplayFlags::pickingKeepsSFWithHiddenValues()
 	const auto plain = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 	QVERIFY(plain.entityPickingMode);
 	QVERIFY(!plain.glParams.showSF);
-	QVERIFY(!plain.fallBackDisplay);
+	QVERIFY(!plain.fallBackDisplay());
 
 	// hidden values: the SF stays, so the hidden triangles are not picked
 	grid.sf->showNaNValuesInGrey(false);
@@ -349,7 +351,7 @@ void TestMeshDisplayFlags::pickingKeepsSFWithHiddenValues()
 	QVERIFY(hidden.glParams.showSF);
 	QVERIFY(hidden.sfMayHaveHiddenValues);
 	QVERIFY(hidden.displayedSF);
-	QVERIFY(hidden.fallBackDisplay);
+	QVERIFY(hidden.fallBackDisplay());
 }
 
 //! Makes the displayed SF of the grid hide its lowest values (display start above min)
@@ -372,7 +374,7 @@ void TestMeshDisplayFlags::hiddenSFSetsFilterOnly()
 	const auto plain = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 	QVERIFY(!plain.filterHiddenSF);
 	QVERIFY(!plain.cacheRefused);
-	QVERIFY(!plain.fallBackDisplay);
+	QVERIFY(!plain.fallBackDisplay());
 
 	QVERIFY(HideLowSFValues(grid));
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
@@ -380,7 +382,7 @@ void TestMeshDisplayFlags::hiddenSFSetsFilterOnly()
 	QVERIFY(flags.sfMayHaveHiddenValues);
 	QVERIFY(flags.filterHiddenSF);
 	QVERIFY(!flags.cacheRefused);
-	QVERIFY(flags.fallBackDisplay);
+	QVERIFY(flags.fallBackDisplay());
 }
 
 void TestMeshDisplayFlags::hiddenSFInPickingSetsFilter()
@@ -397,7 +399,7 @@ void TestMeshDisplayFlags::hiddenSFInPickingSetsFilter()
 	QVERIFY(flags.glParams.showSF);
 	QVERIFY(flags.filterHiddenSF);
 	QVERIFY(!flags.cacheRefused);
-	QVERIFY(flags.fallBackDisplay);
+	QVERIFY(flags.fallBackDisplay());
 }
 
 void TestMeshDisplayFlags::greySFSetsNoFilter()
@@ -415,10 +417,11 @@ void TestMeshDisplayFlags::greySFSetsNoFilter()
 	QVERIFY(flags.glParams.showSF);
 	QVERIFY(!flags.filterHiddenSF);
 	QVERIFY(!flags.cacheRefused);
-	QVERIFY(!flags.fallBackDisplay);
+	QVERIFY(!flags.fallBackDisplay());
 }
 
-void TestMeshDisplayFlags::hiddenSFWithHiddenVerticesRefusesCache()
+//! Both filters at once: the cache stays open (one kept list serves both, #7); a draw from RAM still uses glBegin
+void TestMeshDisplayFlags::hiddenSFWithHiddenVerticesFiltersBoth()
 {
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
@@ -428,10 +431,51 @@ void TestMeshDisplayFlags::hiddenSFWithHiddenVerticesRefusesCache()
 	QVERIFY(grid.cloud->resetVisibilityArray());
 
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
-	QVERIFY(flags.visibilityFiltering);
+	QVERIFY(flags.filterHiddenVertices);
 	QVERIFY(flags.filterHiddenSF);
-	QVERIFY(flags.cacheRefused);
-	QVERIFY(flags.fallBackDisplay);
+	QVERIFY(!flags.cacheRefused);
+	QVERIFY(flags.fallBackDisplay());
+}
+
+//! A visibility table sets the vertex filter only: it does not refuse the cache (#7); a draw from RAM still uses glBegin
+void TestMeshDisplayFlags::visibilityTableSetsFilterOnly()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+
+	// positive control: no table, no filter
+	const auto plain = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!plain.filterHiddenVertices);
+	QVERIFY(!plain.fallBackDisplay());
+
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(flags.filterHiddenVertices);
+	QVERIFY(!flags.filterHiddenSF);
+	QVERIFY(!flags.cacheRefused);
+	QVERIFY(flags.fallBackDisplay());
+}
+
+//! A table shorter than the cloud (points added after it) hides nothing: no filter, a full draw (Review Focus 1)
+void TestMeshDisplayFlags::shortVisibilityTableSetsNoFilter()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+	QVERIFY(grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).filterHiddenVertices); // positive control
+
+	QVERIFY(grid.cloud->reserve(grid.cloud->size() + 1));
+	grid.cloud->addPoint(CCVector3(0, 0, 0));
+	QVERIFY(std::as_const(*grid.cloud).getTheVisibilityArray().size() < grid.cloud->size());
+
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!flags.filterHiddenVertices);
+	QVERIFY(!flags.cacheRefused);
+	QVERIFY(!flags.fallBackDisplay());
 }
 
 void TestMeshDisplayFlags::lightAndNormalsGoTogether()
@@ -481,7 +525,7 @@ void TestMeshDisplayFlags::colorOverrideClearsShowColors()
 	QVERIFY(!flags.glParams.showColors);
 	QVERIFY(flags.showOverridenColor);
 	QVERIFY(!flags.glParams.showSF);
-	QVERIFY(!flags.fallBackDisplay);
+	QVERIFY(!flags.fallBackDisplay());
 
 	// the override also hides a shown SF
 	grid.mesh->showSF(true);

@@ -26,6 +26,7 @@
 #include "../include/ccSubMesh.h"
 
 // System
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -454,30 +455,51 @@ void ccMeshBufferFill::FillWire(const ccGenericMesh& mesh, Layout layout, unsign
 	FillWireOf(source, source.count, AllLocal{}, layout, dst, mode);
 }
 
-void ccMeshBufferFill::KeptTriangles(const ccGenericMesh& mesh, const ccScalarField& sf, std::vector<unsigned>& kept, ccParallel::Mode mode)
+void ccMeshBufferFill::KeptTriangles(const ccGenericMesh&              mesh,
+                                     const ccScalarField*              sf,
+                                     const std::vector<unsigned char>* visibility,
+                                     std::vector<unsigned>&            kept,
+                                     ccParallel::Mode                  mode)
 {
 	kept.clear();
 	const TriangleSource source = Resolve(mesh);
-	if (source.count == 0 || !source.parent || !sf.getColorScale())
+	if (source.count == 0 || !source.parent || (sf && !sf->getColorScale()))
 	{
 		// no triangle, or no value with a color (see FillSFColors)
 		return;
 	}
 
-	// pass 1: one bit per vertex, set when its value has a color (a block of vertices writes whole words only)
+	// the vertices that the filters can keep: those of the shortest table of a filter that is on
+	const bool anyFilter   = (sf || visibility);
+	size_t     vertexCount = 0;
+	if (sf && visibility)
+	{
+		vertexCount = std::min(static_cast<size_t>(sf->size()), visibility->size());
+	}
+	else if (sf)
+	{
+		vertexCount = sf->size();
+	}
+	else if (visibility)
+	{
+		vertexCount = visibility->size();
+	}
+
+	// pass 1: one bit per vertex, set when each filter that is on keeps it (a block of vertices writes whole words only)
 	static_assert(ccParallel::DefaultBlockSize % BitsPerWord == 0, "two blocks of vertices never write the same word");
-	const size_t               valueCount = sf.size();
-	std::vector<std::uint64_t> shownBits((valueCount + BitsPerWord - 1) / BitsPerWord, 0);
-	std::uint64_t*             words = shownBits.data();
-	const ccScalarField*       field = &sf;
+	std::vector<std::uint64_t> shownBits((vertexCount + BitsPerWord - 1) / BitsPerWord, 0);
+	std::uint64_t*             words  = shownBits.data();
+	const unsigned char*       states = visibility ? visibility->data() : nullptr;
 	ccParallel::ForBlocks(
-	    valueCount,
+	    vertexCount,
 	    ccParallel::DefaultBlockSize,
-	    [words, field](size_t begin, size_t end)
+	    [words, sf, states](size_t begin, size_t end)
 	    {
 		    for (size_t v = begin; v < end; ++v)
 		    {
-			    if (field->getValueColor(static_cast<unsigned>(v)))
+			    // the order of the glBegin path: the visibility first, then the SF color
+			    const bool visible = !states || states[v] == CCCoreLib::POINT_VISIBLE;
+			    if (visible && (!sf || sf->getValueColor(static_cast<unsigned>(v))))
 			    {
 				    words[v / BitsPerWord] |= (std::uint64_t(1) << (v % BitsPerWord));
 			    }
@@ -485,9 +507,9 @@ void ccMeshBufferFill::KeptTriangles(const ccGenericMesh& mesh, const ccScalarFi
 	    },
 	    mode);
 
-	const auto shown = [words, valueCount](unsigned v)
+	const auto shown = [anyFilter, words, vertexCount](unsigned v)
 	{
-		return v < valueCount && ((words[v / BitsPerWord] >> (v % BitsPerWord)) & 1u) != 0;
+		return !anyFilter || (v < vertexCount && ((words[v / BitsPerWord] >> (v % BitsPerWord)) & 1u) != 0);
 	};
 	const auto isKept = [&source, &shown](size_t l)
 	{
@@ -648,6 +670,14 @@ ccMeshBufferFill::SourceCheck ccMeshBufferFill::CheckSources(const ccGenericMesh
 		if (!sf || sf->size() < cloudSize)
 		{
 			return SourceCheck::ShortSF;
+		}
+	}
+	if (needs & NeedVisibility)
+	{
+		// const: a read must not touch the visibility stamp
+		if (cloud.getTheVisibilityArray().size() < cloudSize)
+		{
+			return SourceCheck::ShortVisibility;
 		}
 	}
 

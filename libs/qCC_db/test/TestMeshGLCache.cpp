@@ -62,12 +62,14 @@ namespace
 	const unsigned MeshIndexKinds = Bit(Kind::TrianglesIndexed) | Bit(Kind::WireIndexed) | Bit(Kind::WireExpanded);
 	const unsigned SubIndexKinds  = MeshIndexKinds | Bit(Kind::TrianglesExpanded);
 	//! The kept-triangle kinds (SF values that hide triangles). A ccMesh holds all four.
-	const unsigned SFIndexKinds = Bit(Kind::TrianglesIndexedSF) | Bit(Kind::TrianglesExpandedSF) | Bit(Kind::WireIndexedSF) | Bit(Kind::WireExpandedSF);
+	const unsigned KeptIndexKinds = Bit(Kind::TrianglesIndexedKept) | Bit(Kind::TrianglesExpandedKept) | Bit(Kind::WireIndexedKept) | Bit(Kind::WireExpandedKept);
+	//! The filters of the kept kinds in these tests: the hidden SF values only (the vertices have no visibility table)
+	const ccMeshKeepFilters SFFilter{true, false};
 
 	//! Whether a kind is a wire kind (6 entries per triangle)
 	bool IsWire(Kind kind)
 	{
-		return kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF;
+		return kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedKept || kind == Kind::WireExpandedKept;
 	}
 
 	//! Hides the values of the displayed SF below the middle of its range (grey display off)
@@ -151,8 +153,8 @@ namespace
 		{
 			QString warning;
 			return prepareVertex(gl, AllVertexKinds, warning) == ccMeshCachePrepare::Ready
-			       && meshIndex->prepare(gl, MeshIndexKinds, warning) == ccMeshCachePrepare::Ready
-			       && subIndex->prepare(gl, SubIndexKinds, warning) == ccMeshCachePrepare::Ready
+			       && meshIndex->prepare(gl, MeshIndexKinds, SFFilter, warning) == ccMeshCachePrepare::Ready
+			       && subIndex->prepare(gl, SubIndexKinds, SFFilter, warning) == ccMeshCachePrepare::Ready
 			       && warning.isEmpty();
 		}
 	};
@@ -345,7 +347,7 @@ class TestMeshGLCache : public QObject
 	void emptySlotIsFreshWithNoBuffer();
 	void sfKindsRebuildOnSFStampOnly();
 	void sfKindEntryCountFollowsKeptList();
-	void meshAcceptsTrianglesExpandedSF();
+	void meshAcceptsTrianglesExpandedKept();
 	void allHiddenGivesEmptyReadySlot();
 	void sfKindWithoutDisplayedSFFailsCheck();
 	void secondShareGroupRebuilds();
@@ -380,12 +382,12 @@ void TestMeshGLCache::firstPrepareBuildsOnlyTheAskedBuffers()
 	QVERIFY(!c.vertex->slot(Kind::IdxVertexNormal).bind());
 	QVERIFY(!c.vertex->failed());
 
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), SFFilter, warning), ccMeshCachePrepare::Ready);
 	QVERIFY(warning.isEmpty());
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), Bit(Kind::TrianglesIndexed));
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), ~Bit(Kind::TrianglesIndexed) & ((1u << KindCount) - 1));
 
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), SFFilter, warning), ccMeshCachePrepare::Ready);
 	QVERIFY(warning.isEmpty());
 	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), Bit(Kind::WireExpanded));
 }
@@ -521,7 +523,7 @@ void TestMeshGLCache::entryCountsAndByteCounts()
 		else
 		{
 			// the kept-triangle kinds were not asked for (see sfKindEntryCountFollowsKeptList)
-			QVERIFY(SFIndexKinds & Bit(kind));
+			QVERIFY(KeptIndexKinds & Bit(kind));
 			QCOMPARE(c.meshIndex->slot(kind).rebuildCount(), 0u);
 			QCOMPARE(c.subIndex->slot(kind).rebuildCount(), 0u);
 		}
@@ -744,12 +746,12 @@ void TestMeshGLCache::indexOutOfRangeFailsTheCheck()
 		c.grid.sub->setTriangleIndex(0, c.grid.mesh->size());
 
 		QString warning;
-		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 		QVERIFY(warning.contains(c.grid.sub->getName()));
 		QCOMPARE(KindsWithRebuildCount(*c.subIndex, 0), (1u << KindCount) - 1);
 		QVERIFY(!c.subIndex->failed());
 		// the parent is not concerned
-		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 	}
 
 	// a vertex number past the cloud's size
@@ -761,7 +763,7 @@ void TestMeshGLCache::indexOutOfRangeFailsTheCheck()
 		c.grid.mesh->addTriangleTexCoordIndexes(0, 1, 2);
 
 		QString warning;
-		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+		QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 		QVERIFY(warning.contains(c.grid.mesh->getName()));
 		QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), (1u << KindCount) - 1);
 		QVERIFY(!c.meshIndex->failed());
@@ -865,18 +867,18 @@ void TestMeshGLCache::kindNotHeldFailsTheCheck()
 	QString        warning;
 
 	// a ccMesh has no TrianglesExpanded buffer: the request is not 'Ready', and nothing is built
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 	QVERIFY(warning.contains(c.grid.mesh->getName()));
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 0), allKinds);
 	QVERIFY(!c.meshIndex->failed());
 	warning = "old text";
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::TrianglesExpanded), SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 	QVERIFY(warning.isEmpty());
 	// a sub-mesh has one
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), SFFilter, warning), ccMeshCachePrepare::Ready);
 
 	// a kind of the other cache
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed) | Bit(Kind::IdxPosition), SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 	QVERIFY(warning.contains(c.grid.sub->getName()));
 	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 0u);
 	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::WireIndexed), warning), ccMeshCachePrepare::SourceCheckFailed);
@@ -888,7 +890,7 @@ void TestMeshGLCache::kindNotHeldFailsTheCheck()
 	QVERIFY(!c.subIndex->slot(Kind::IdxPosition).bind());
 
 	// the requests that the caches can build are served
-	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 	QCOMPARE(c.prepareVertex(h.gl(), AllVertexKinds, warning), ccMeshCachePrepare::Ready);
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
@@ -935,10 +937,10 @@ void TestMeshGLCache::unmapFailureIsRetried()
 
 	// the same for an index cache
 	ccGLBufferTestHooks::failNextUnmap = true;
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::RebuildFailed);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), SFFilter, warning), ccMeshCachePrepare::RebuildFailed);
 	QVERIFY(warning.contains(c.grid.sub->getName()));
 	QVERIFY(!c.subIndex->failed());
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), SFFilter, warning), ccMeshCachePrepare::Ready);
 	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
 }
 
@@ -953,7 +955,7 @@ void TestMeshGLCache::allocationFailureSetsTheMark()
 
 	QString warning;
 	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
-	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 	QVERIFY(c.vertex->slot(Kind::IdxPosition).entryCount() != 0);
 
 	ccGLBufferTestHooks::failNextAllocation = true;
@@ -984,10 +986,10 @@ void TestMeshGLCache::allocationFailureSetsTheMark()
 
 	// the same for an index cache
 	ccGLBufferTestHooks::failNextAllocation = true;
-	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::RebuildFailed);
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), ccMeshCachePrepare::RebuildFailed);
 	QVERIFY(c.subIndex->failed());
 	QVERIFY(warning.contains(c.grid.sub->getName()));
-	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::Marked);
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), ccMeshCachePrepare::Marked);
 	QVERIFY(warning.isEmpty());
 	QVERIFY(!c.meshIndex->failed());
 }
@@ -1056,7 +1058,7 @@ void TestMeshGLCache::markClearsOnStampChangeAndOnRelease()
 	{
 		c.subIndex->releaseAll();
 		ccGLBufferTestHooks::failNextAllocation = true;
-		return c.subIndex->prepare(h.gl(), SubIndexKinds, warning) == ccMeshCachePrepare::RebuildFailed && c.subIndex->failed();
+		return c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning) == ccMeshCachePrepare::RebuildFailed && c.subIndex->failed();
 	};
 
 	QVERIFY(markSubIndexCache());
@@ -1073,7 +1075,7 @@ void TestMeshGLCache::markClearsOnStampChangeAndOnRelease()
 	QVERIFY(markSubIndexCache());
 	c.subIndex->releaseAll();
 	QVERIFY(!c.subIndex->failed());
-	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 }
 
 void TestMeshGLCache::bindingsAreZeroAfterPrepare_data()
@@ -1127,7 +1129,7 @@ void TestMeshGLCache::bindingsAreZeroAfterPrepare()
 			ccGLBufferTestHooks::failNextAllocation = true;
 			QCOMPARE(c.prepareVertex(h.gl(), AllVertexKinds, warning), ccMeshCachePrepare::RebuildFailed);
 			ccGLBufferTestHooks::failNextAllocation = true;
-			QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), ccMeshCachePrepare::RebuildFailed);
+			QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), ccMeshCachePrepare::RebuildFailed);
 			expected = ccMeshCachePrepare::Marked;
 			break;
 		}
@@ -1140,7 +1142,7 @@ void TestMeshGLCache::bindingsAreZeroAfterPrepare()
 
 		QVERIFY(bindOthers());
 		ccGLBufferTestHooks::failNextUnmap = (outcome == Outcome::RebuildFailed);
-		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, warning), expected);
+		QCOMPARE(c.subIndex->prepare(h.gl(), SubIndexKinds, SFFilter, warning), expected);
 		QCOMPARE(h.arrayBufferBinding(), 0);
 		QCOMPARE(h.elementArrayBufferBinding(), 0);
 	}
@@ -1291,14 +1293,14 @@ void TestMeshGLCache::sfKindsRebuildOnSFStampOnly()
 	QVERIFY(c.make());
 	QVERIFY(HideLowSFValues(c.grid));
 
-	const unsigned meshKinds   = SFIndexKinds | MeshIndexKinds;
-	const unsigned subKinds    = SFIndexKinds | SubIndexKinds;
+	const unsigned meshKinds   = KeptIndexKinds | MeshIndexKinds;
+	const unsigned subKinds    = KeptIndexKinds | SubIndexKinds;
 	const auto     prepareBoth = [&]()
 	{
 		QString meshWarning;
 		QString subWarning;
-		return c.meshIndex->prepare(h.gl(), meshKinds, meshWarning) == ccMeshCachePrepare::Ready
-		       && c.subIndex->prepare(h.gl(), subKinds, subWarning) == ccMeshCachePrepare::Ready
+		return c.meshIndex->prepare(h.gl(), meshKinds, SFFilter, meshWarning) == ccMeshCachePrepare::Ready
+		       && c.subIndex->prepare(h.gl(), subKinds, SFFilter, subWarning) == ccMeshCachePrepare::Ready
 		       && meshWarning.isEmpty() && subWarning.isEmpty();
 	};
 
@@ -1315,9 +1317,9 @@ void TestMeshGLCache::sfKindsRebuildOnSFStampOnly()
 	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().start() + 1);
 	QVERIFY(prepareBoth());
 	QVERIFY(prepareBoth());
-	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), KeptIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
-	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 2), KeptIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
 
 	// the color scale stamp (the kept list stays the same): the SF kinds are built again once
@@ -1327,15 +1329,15 @@ void TestMeshGLCache::sfKindsRebuildOnSFStampOnly()
 	QVERIFY(prepareBoth());
 	QVERIFY(prepareBoth());
 	QCOMPARE(c.meshIndex->keptTriangleCount(), keptBefore);
-	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 3), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 3), KeptIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 1), MeshIndexKinds);
-	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 3), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 3), KeptIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 1), SubIndexKinds);
 
 	// the triangles stamp: every kind that reads the triangles is built again
 	c.grid.mesh->swapTriangles(0, 1);
 	QVERIFY(prepareBoth());
-	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 4), SFIndexKinds);
+	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 4), KeptIndexKinds);
 	QCOMPARE(KindsWithRebuildCount(*c.meshIndex, 2), MeshIndexKinds);
 }
 
@@ -1356,16 +1358,16 @@ void TestMeshGLCache::sfKindEntryCountFollowsKeptList()
 		const ccGenericMesh& owner = onSubMesh ? static_cast<const ccGenericMesh&>(*c.grid.sub) : *c.grid.mesh;
 
 		QString warning;
-		QCOMPARE(cache.prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+		QCOMPARE(cache.prepare(h.gl(), KeptIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 		QVERIFY(warning.isEmpty());
 
 		std::vector<unsigned> reference;
-		ccMeshBufferFill::KeptTriangles(owner, *c.grid.sf, reference, ccParallel::Mode::Serial);
+		ccMeshBufferFill::KeptTriangles(owner, c.grid.sf, nullptr, reference, ccParallel::Mode::Serial);
 		const std::size_t kept = cache.keptTriangleCount();
 		QCOMPARE(kept, reference.size());
 		QVERIFY(kept != 0 && kept < owner.size());
 
-		for (Kind kind : {Kind::TrianglesIndexedSF, Kind::TrianglesExpandedSF, Kind::WireIndexedSF, Kind::WireExpandedSF})
+		for (Kind kind : {Kind::TrianglesIndexedKept, Kind::TrianglesExpandedKept, Kind::WireIndexedKept, Kind::WireExpandedKept})
 		{
 			ccGLBufferSlot&   slot    = cache.slot(kind);
 			const std::size_t entries = (IsWire(kind) ? 6 : 3) * kept;
@@ -1379,21 +1381,21 @@ void TestMeshGLCache::sfKindEntryCountFollowsKeptList()
 		std::vector<unsigned> wire(6 * kept);
 		ccMeshBufferFill::FillKeptTriangles(owner, reference, ccMeshBufferFill::Layout::Indexed, triangles.data(), ccParallel::Mode::Serial);
 		ccMeshBufferFill::FillKeptWire(owner, reference, ccMeshBufferFill::Layout::Expanded, wire.data(), ccParallel::Mode::Serial);
-		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::TrianglesIndexedSF), GL_ELEMENT_ARRAY_BUFFER), triangles.data(), triangles.size()));
-		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::WireExpandedSF), GL_ELEMENT_ARRAY_BUFFER), wire.data(), wire.size()));
+		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::TrianglesIndexedKept), GL_ELEMENT_ARRAY_BUFFER), triangles.data(), triangles.size()));
+		QVERIFY(SameBytes(ReadBack(h, cache.slot(Kind::WireExpandedKept), GL_ELEMENT_ARRAY_BUFFER), wire.data(), wire.size()));
 	}
 
 	// a lower start shows more triangles: the count follows
 	const std::size_t before = c.meshIndex->keptTriangleCount();
 	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().min() + (c.grid.sf->displayRange().max() - c.grid.sf->displayRange().min()) / 4);
 	QString warning;
-	QCOMPARE(c.meshIndex->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), KeptIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 	QVERIFY(c.meshIndex->keptTriangleCount() > before);
-	QCOMPARE(c.meshIndex->slot(Kind::TrianglesIndexedSF).entryCount(), 3 * c.meshIndex->keptTriangleCount());
-	QCOMPARE(c.meshIndex->slot(Kind::WireIndexedSF).entryCount(), 6 * c.meshIndex->keptTriangleCount());
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesIndexedKept).entryCount(), 3 * c.meshIndex->keptTriangleCount());
+	QCOMPARE(c.meshIndex->slot(Kind::WireIndexedKept).entryCount(), 6 * c.meshIndex->keptTriangleCount());
 }
 
-void TestMeshGLCache::meshAcceptsTrianglesExpandedSF()
+void TestMeshGLCache::meshAcceptsTrianglesExpandedKept()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -1404,13 +1406,13 @@ void TestMeshGLCache::meshAcceptsTrianglesExpandedSF()
 	QVERIFY(HideLowSFValues(c.grid));
 
 	QString warning;
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpandedSF), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpandedKept), SFFilter, warning), ccMeshCachePrepare::Ready);
 	QVERIFY(warning.isEmpty());
-	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedSF).rebuildCount(), 1u);
-	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedSF).entryCount(), 3 * c.meshIndex->keptTriangleCount());
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedKept).rebuildCount(), 1u);
+	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpandedKept).entryCount(), 3 * c.meshIndex->keptTriangleCount());
 
 	// the unfiltered kind stays refused
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesExpanded), SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 	QCOMPARE(c.meshIndex->slot(Kind::TrianglesExpanded).rebuildCount(), 0u);
 }
 
@@ -1444,13 +1446,13 @@ void TestMeshGLCache::allHiddenGivesEmptyReadySlot()
 			QVERIFY(h.arrayBufferBinding() != 0 && h.elementArrayBufferBinding() != 0);
 
 			QString warning;
-			QCOMPARE(cache->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::Ready);
+			QCOMPARE(cache->prepare(h.gl(), KeptIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 			QVERIFY(warning.isEmpty());
 			QCOMPARE(h.arrayBufferBinding(), 0);
 			QCOMPARE(h.elementArrayBufferBinding(), 0);
 			QCOMPARE(cache->keptTriangleCount(), std::size_t(0));
 
-			for (Kind kind : {Kind::TrianglesIndexedSF, Kind::TrianglesExpandedSF, Kind::WireIndexedSF, Kind::WireExpandedSF})
+			for (Kind kind : {Kind::TrianglesIndexedKept, Kind::TrianglesExpandedKept, Kind::WireIndexedKept, Kind::WireExpandedKept})
 			{
 				ccGLBufferSlot& slot = cache->slot(kind);
 				QCOMPARE(slot.entryCount(), std::size_t(0));
@@ -1484,7 +1486,7 @@ void TestMeshGLCache::sfKindWithoutDisplayedSFFailsCheck()
 	for (ccMeshIndexCache* cache : {c.meshIndex.get(), c.subIndex.get()})
 	{
 		QString warning;
-		QCOMPARE(cache->prepare(h.gl(), Bit(Kind::TrianglesIndexedSF) | Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::SourceCheckFailed);
+		QCOMPARE(cache->prepare(h.gl(), Bit(Kind::TrianglesIndexedKept) | Bit(Kind::TrianglesIndexed), SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 		QVERIFY(!warning.isEmpty());
 		QCOMPARE(KindsWithRebuildCount(*cache, 0), allKinds);
 		QVERIFY(!cache->failed());
@@ -1492,13 +1494,13 @@ void TestMeshGLCache::sfKindWithoutDisplayedSFFailsCheck()
 	}
 	// the other kinds need no SF
 	QString warning;
-	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), MeshIndexKinds, SFFilter, warning), ccMeshCachePrepare::Ready);
 
 	// a displayed SF shorter than the cloud
 	c.grid.cloud->setCurrentDisplayedScalarField(sfIndex);
 	QVERIFY(c.grid.cloud->getCurrentDisplayedScalarField().get() == c.grid.sf);
 	QVERIFY(c.grid.sf->resizeSafe(c.grid.cloud->size() - 1));
-	QCOMPARE(c.subIndex->prepare(h.gl(), SFIndexKinds, warning), ccMeshCachePrepare::SourceCheckFailed);
+	QCOMPARE(c.subIndex->prepare(h.gl(), KeptIndexKinds, SFFilter, warning), ccMeshCachePrepare::SourceCheckFailed);
 	QVERIFY(warning.contains(c.grid.sub->getName()));
 	QCOMPARE(KindsWithRebuildCount(*c.subIndex, 0), allKinds);
 	QCOMPARE(c.subIndex->keptTriangleCount(), std::size_t(0));
@@ -1625,8 +1627,8 @@ void TestMeshGLCache::reservationMatchesBuiltSlots()
 
 	QString warning;
 	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition) | Bit(Kind::IdxRGBA), warning), ccMeshCachePrepare::Ready);
-	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), warning), ccMeshCachePrepare::Ready);
-	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.meshIndex->prepare(h.gl(), Bit(Kind::TrianglesIndexed), SFFilter, warning), ccMeshCachePrepare::Ready);
+	QCOMPARE(c.subIndex->prepare(h.gl(), Bit(Kind::WireExpanded), SFFilter, warning), ccMeshCachePrepare::Ready);
 
 	// the planned bytes of the built slots, from the buffer layout
 	const std::uint64_t vertexCount   = c.grid.cloud->size();

@@ -84,15 +84,24 @@ namespace ccMeshBufferFill
 	 **/
 	QCC_DB_LIB_API void FillWire(const ccGenericMesh& mesh, Layout layout, unsigned* dst, ccParallel::Mode mode);
 
-	//! Local numbers of the triangles whose 3 vertices all have a color in 'sf' (ascending order)
+	//! Local numbers of the triangles that pass the filters (ascending order): the triangles that the glBegin path draws
 	/** A ccMesh gives t; a ccSubMesh gives its local triangle numbers. 'kept' is replaced.
-	    A vertex with no value in 'sf' (a number not below sf.size()) has no color.
-	    A SF with no color scale gives no color to any value (as FillSFColors): nothing is kept.
+	    A null filter is off. A triangle is kept when each filter that is on keeps its 3 vertices
+	    (in the order of the glBegin path: the visibility first, then the SF):
+	    - 'visibility': the vertex is CCCoreLib::POINT_VISIBLE. A vertex number not below visibility->size() is not kept.
+	    - 'sf': the vertex has a color in 'sf'. A vertex with no value (a number not below sf->size()) has no color.
+	      A SF with no color scale gives no color to any value (as FillSFColors): nothing is kept.
+	    With both filters off, every triangle is kept.
 	    A global triangle number of a sub-mesh past the parent's size is not kept.
-	    Two passes: one hidden bit per vertex, then per-block kept counts, a prefix sum and a write per block.
+	    Two passes: one shown bit per vertex, then per-block kept counts, a prefix sum and a write per block.
+	    \param visibility the visibility table of the cloud (ccGenericPointCloud::VisibilityTableType)
 	    \throws std::bad_alloc when a work array or 'kept' cannot be allocated
 	**/
-	QCC_DB_LIB_API void KeptTriangles(const ccGenericMesh& mesh, const ccScalarField& sf, std::vector<unsigned>& kept, ccParallel::Mode mode);
+	QCC_DB_LIB_API void KeptTriangles(const ccGenericMesh&              mesh,
+	                                  const ccScalarField*              sf,
+	                                  const std::vector<unsigned char>* visibility,
+	                                  std::vector<unsigned>&            kept,
+	                                  ccParallel::Mode                  mode);
 	//! Fills the triangle index buffer of the kept triangles (3 values per entry of 'kept')
 	/** With g = t for a ccMesh, g = getTriGlobalIndex(local) for a ccSubMesh:
 	    Indexed: the 3 cloud vertex numbers of the triangle g. Expanded: 3g, 3g+1, 3g+2.
@@ -138,7 +147,8 @@ namespace ccMeshBufferFill
 		NeedSF            = 4,
 		NeedTriNormals    = 8,
 		NeedTexCoords     = 16,
-		NeedExpanded      = 32
+		NeedExpanded      = 32,
+		NeedVisibility    = 64
 	};
 
 	//! Result of CheckSources
@@ -148,6 +158,7 @@ namespace ccMeshBufferFill
 		ShortColors,               //!< the RGBA table holds less than one entry per cloud vertex
 		ShortNormals,              //!< the normals table holds less than one entry per cloud vertex
 		ShortSF,                   //!< the scalar field holds less than one value per cloud vertex
+		ShortVisibility,           //!< the visibility table of the cloud holds less than one entry per cloud vertex
 		ShortTriNormalIndexes,     //!< less than one triplet of normal indexes per triangle of the parent
 		ShortTexCoordIndexes,      //!< less than one triplet of texture indexes per triangle of the parent
 		SubMeshTriangleOutOfRange, //!< a global triangle number is not below the parent's size
@@ -161,6 +172,7 @@ namespace ccMeshBufferFill
 	    \param mesh a ccMesh or a ccSubMesh
 	    \param cloud the associated cloud
 	    \param sf the displayed scalar field (read with NeedSF only)
+	    With NeedVisibility, the visibility table of the cloud is read (through a const reference: no stamp is touched).
 	    \param needs a mask of Need values
 	    \param maxVertexIndex the largest vertex number of the mesh or sub-mesh itself (not read for an empty mesh)
 	    \param parentMax the largest vertex number of the parent mesh (read with NeedExpanded only)

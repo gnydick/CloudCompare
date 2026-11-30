@@ -44,6 +44,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace
@@ -51,11 +52,13 @@ namespace
 	using CachedDrawTestHelpers::ApplyModeToBoth;
 	using CachedDrawTestHelpers::ApplySFShape;
 	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::GlBeginTriangles;
+	using CachedDrawTestHelpers::ReleaseAndRedraw;
 	using CachedDrawTestHelpers::IndexRebuildCounts;
 	using CachedDrawTestHelpers::IsExpanded;
 	using CachedDrawTestHelpers::LitSplitCheck;
 	using CachedDrawTestHelpers::Render;
-	using CachedDrawTestHelpers::SFIndexKind;
+	using CachedDrawTestHelpers::KeptIndexKind;
 	using CachedDrawTestHelpers::SFShape;
 	using CachedDrawTestHelpers::ShowLikeParent;
 	using CachedDrawTestHelpers::Total;
@@ -113,6 +116,8 @@ class TestSubMeshCachedDraw : public QObject
 	void switchOffUsesPerFramePath();
 	void hiddenSFSubMesh_data();
 	void hiddenSFSubMesh();
+	void hiddenVerticesSubMeshR1_data();
+	void hiddenVerticesSubMeshR1();
 	void refusedSubMeshDrawsUncached();
 	void familyEvictedAsOne();
 };
@@ -730,10 +735,10 @@ void TestSubMeshCachedDraw::hiddenSFSubMesh()
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
 
 	// the sub-mesh filters its own triangles, in its own index cache
-	QCOMPARE(sub.indexCache().slot(SFIndexKind(shape)).rebuildCount(), 1u);
+	QCOMPARE(sub.indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 1u);
 	QVERIFY(sub.indexCache().keptTriangleCount() != 0);
 	QVERIFY(sub.indexCache().keptTriangleCount() < sub.size());
-	QCOMPARE(grid.mesh->indexCache().slot(SFIndexKind(shape)).rebuildCount(), 0u);
+	QCOMPARE(grid.mesh->indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 0u);
 
 	const QImage parentImg = Render(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
@@ -759,6 +764,84 @@ void TestSubMeshCachedDraw::hiddenSFSubMesh()
 		const QString parentFailure = LitSplitCheck(h, parentImg, parentRef, *grid.mesh, *grid.sf, apply);
 		QVERIFY2(parentFailure.isEmpty(), qPrintable("parent: " + parentFailure));
 	}
+}
+
+void TestSubMeshCachedDraw::hiddenVerticesSubMeshR1_data()
+{
+	QTest::addColumn<SFShape>("shape");
+	QTest::newRow("indexed") << SFShape::Indexed;
+	QTest::newRow("expanded (tri normals, light off)") << SFShape::Expanded;
+}
+
+//! R1 (light off) for a sub-mesh with hidden vertices: cached, glBegin and cached after a release all equal (T1, T3, #7).
+//! The sub-mesh filters its own triangles in its own index cache; the parent filters its own.
+void TestSubMeshCachedDraw::hiddenVerticesSubMeshR1()
+{
+	QFETCH(SFShape, shape);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::HideSFValues(grid, SFHiding::None));
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+	ccSubMesh&       sub = *grid.sub;
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(ApplySFShape(*grid.mesh, ctx, shape));
+	ctx.drawingFlags &= ~CC_LIGHT_ENABLED;
+	ShowLikeParent(sub, *grid.mesh);
+	QCOMPARE(sub.cacheLayout(), IsExpanded(shape) ? Layout::Expanded : Layout::Indexed);
+
+	const auto glBegin = [&](ccHObject& entity)
+	{
+		ctx.drawingFlags |= CC_NO_SHADER;
+		ccGenericMesh::SetGLCacheEnabled(true);
+		const QImage image = RenderWithViewRule(h, entity);
+		ctx.drawingFlags &= ~CC_NO_SHADER;
+		return image;
+	};
+	const auto cached = [&](ccHObject& entity)
+	{
+		ccGenericMesh::SetGLCacheEnabled(true);
+		return RenderWithViewRule(h, entity);
+	};
+
+	// the glBegin pictures
+	const QImage subRef = glBegin(sub);
+	QVERIFY(!subRef.isNull());
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
+	const double drawn = GLTestHarness::DrawnFraction(subRef);
+	QVERIFY2(drawn > MinSubMeshFraction / 2, qPrintable(QString::number(drawn)));
+	const QImage parentRef = glBegin(*grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+
+	const QImage subImg = cached(sub);
+	QVERIFY(!subImg.isNull());
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	const int differing = DifferingPixels(subImg, subRef);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(subRef.width() * subRef.height())));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// the sub-mesh filters its own triangles, in its own index cache
+	const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+	QCOMPARE(sub.indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 1u);
+	QCOMPARE(sub.indexCache().keptTriangleCount(), GlBeginTriangles(sub, nullptr, &visibility).size());
+	QVERIFY(sub.indexCache().keptTriangleCount() != 0);
+	QVERIFY(sub.indexCache().keptTriangleCount() < sub.size());
+	QCOMPARE(grid.mesh->indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 0u);
+
+	const QImage parentImg = cached(*grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(DifferingPixels(parentImg, parentRef), 0);
+	QCOMPARE(grid.mesh->indexCache().keptTriangleCount(), GlBeginTriangles(*grid.mesh, nullptr, &visibility).size());
+
+	// T3: after a release and a rebuild (the sub-mesh and its parent)
+	const QImage again = ReleaseAndRedraw(h, sub);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	QVERIFY(again == subImg);
 }
 
 void TestSubMeshCachedDraw::refusedSubMeshDrawsUncached()

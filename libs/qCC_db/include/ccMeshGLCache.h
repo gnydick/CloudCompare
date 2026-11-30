@@ -19,6 +19,7 @@
 // ##########################################################################
 
 // Local
+#include "ccChangeStamp.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
 #include "ccGLMemoryBudget.h"
@@ -62,11 +63,12 @@ enum class ccMeshBufferKind
 	TrianglesExpanded,
 	WireIndexed,
 	WireExpanded,
-	//! The kept triangles of a SF with hidden values (same entries as the kind without 'SF', for the kept triangles only)
-	TrianglesIndexedSF,
-	TrianglesExpandedSF,
-	WireIndexedSF,
-	WireExpandedSF,
+	//! The kept triangles: those that pass the filters of a draw (ccMeshKeepFilters; same entries as the kind without 'Kept',
+	//! for the kept triangles only)
+	TrianglesIndexedKept,
+	TrianglesExpandedKept,
+	WireIndexedKept,
+	WireExpandedKept,
 	Count
 };
 
@@ -78,8 +80,26 @@ constexpr unsigned ccMeshBufferBit(ccMeshBufferKind k)
 
 //! Number of kinds of the vertex cache (IdxPosition to ExpTexCoord)
 constexpr std::size_t ccMeshVertexKindCount = static_cast<std::size_t>(ccMeshBufferKind::TrianglesIndexed);
-//! Number of kinds of the index cache (TrianglesIndexed to WireExpandedSF)
+//! Number of kinds of the index cache (TrianglesIndexed to WireExpandedKept)
 constexpr std::size_t ccMeshIndexKindCount = static_cast<std::size_t>(ccMeshBufferKind::Count) - ccMeshVertexKindCount;
+
+//! The filters of the kept kinds (TrianglesIndexedKept to WireExpandedKept): which triangles a draw hides
+/** The filters of the glBegin path (ccGenericMesh::DisplayFlags::filterHiddenSF and filterHiddenVertices).
+    A triangle is kept when each filter that is on keeps its 3 vertices (ccMeshBufferFill::KeptTriangles).
+**/
+struct ccMeshKeepFilters
+{
+	//! The vertices with no color in the displayed SF are hidden
+	bool hiddenSF = false;
+	//! The vertices that are not CCCoreLib::POINT_VISIBLE in the visibility table of the cloud are hidden
+	bool hiddenVertices = false;
+
+	//! Whether a filter is on (the draw then uses a kept kind)
+	bool any() const
+	{
+		return hiddenSF || hiddenVertices;
+	}
+};
 
 //! Result of ccMeshVertexCache::prepare and ccMeshIndexCache::prepare
 enum class ccMeshCachePrepare
@@ -290,7 +310,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	//! A draw of one member of the family on the cached path: 'memberId' (its unique ID) at the residency frame 'frame'
 	void noteCachedDraw(unsigned memberId, std::uint64_t frame);
 
-	//! A draw of the member 'memberId' on the per-frame path (no GPU buffer: materials, textures, visibility filtering...)
+	//! A draw of the member 'memberId' on the per-frame path (no GPU buffer: materials, textures, no shader...)
 	/** The member draws from RAM and holds no byte of its own: its index cache ('indexes') gives back its buffers and
 	    notes the outcome NoFastPath (ccGLMemoryReservation::markNoFastPath, the panel reason "No fast path", #112).
 	    The vertex cache is shared by the family. Another member that drew on the cached path in the last
@@ -335,10 +355,12 @@ class QCC_DB_LIB_API ccMeshVertexCache
     The dependencies of a sub-mesh: TrianglesIndexed and WireIndexed read the parent's triangles
     and the sub-mesh's triangle numbers; TrianglesExpanded and WireExpanded read the triangle numbers only.
 
-    The SF kinds (TrianglesIndexedSF to WireExpandedSF) hold the kept triangles only (see ccMeshBufferFill::KeptTriangles)
-    of the cloud's displayed SF at prepare time. A ccMesh holds all four, also TrianglesExpandedSF.
-    They are built from one kept list that the cache keeps with the stamps it was made for:
-    the triangles, the sub-mesh, the SF and its color scale. Each SF kind depends on those four stamps.
+    The kept kinds (TrianglesIndexedKept to WireExpandedKept) hold the kept triangles only (see ccMeshBufferFill::KeptTriangles)
+    for the filters of the draw (ccMeshKeepFilters) at prepare time. A ccMesh holds all four, also TrianglesExpandedKept.
+    They are built from one kept list that the cache keeps with the filters and the stamps it was made for:
+    the triangles, the sub-mesh, the SF, its color scale and the visibility table of the cloud.
+    A new list takes a new identity value; each kept kind is stamped with the identity of its list,
+    so a kept buffer is fresh only for the list that it was built from.
     A kept list of 0 triangles gives empty slots (ccGLBufferSlot::makeEmpty): fresh, 0 entries, no GL buffer.
 
     The same rules as ccMeshVertexCache hold for the GL context and for the life of the owner.
@@ -362,16 +384,18 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Makes the asked buffers fresh. Leaves the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings at 0.
 	/** The checks: each vertex number of the owner is below the cloud's size,
 	    and each global triangle number of a sub-mesh is below the parent's size.
-	    With a SF kind: the cloud has a displayed SF, with at least one value per vertex.
+	    With a kept kind and the SF filter: the cloud has a displayed SF, with at least one value per vertex.
+	    With a kept kind and the vertex filter: the visibility table of the cloud has one entry per vertex.
 	    A failed check builds no buffer at all. A mask with a kind of the vertex cache,
 	    or with TrianglesExpanded for a ccMesh owner, is a failed check.
-	    With a SF kind, the kept list is made again first when one of its stamps differs
+	    With a kept kind, the kept list is made again first when its filters or one of its stamps differ
 	    (a failed allocation of the list is an allocation failure: RebuildFailed and the failed mark).
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccMeshBufferBit values of index kinds
+	    \param filters the filters of the kept kinds (read with a kept kind only)
 	    \param warning text to log (empty when there is nothing new to say): the mesh name and the reason
 	**/
-	ccMeshCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, QString& warning);
+	ccMeshCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning);
 
 	//! The buffer of a kind (never built for a kind of the vertex cache)
 	ccGLBufferSlot& slot(ccMeshBufferKind kind);
@@ -407,27 +431,28 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Bytes reserved in the budget (the bytes of the built buffers, outside 'prepare')
 	std::uint64_t reservedBytes() const;
 
-	//! The checks of 'prepare' (with the kept list of the SF kinds) and the bytes at the peak of its builds, with no build and no GL call
+	//! The checks of 'prepare' (with the kept list of the kept kinds) and the bytes at the peak of its builds, with no build and no GL call
 	/** \param peak the bytes that this cache holds during the builds of 'prepare' (set when the result is Ready)
 	    \return Ready, or the result of 'prepare' for a failed check or a failed kept list
 	**/
-	ccMeshCachePrepare peakBytes(unsigned kindBits, std::uint64_t& peak, QString& warning);
+	ccMeshCachePrepare peakBytes(unsigned kindBits, const ccMeshKeepFilters& filters, std::uint64_t& peak, QString& warning);
 
   private:
 	//! The vertex cache reserves the bytes of the family through the reservation of this cache (reserveForDraw)
 	friend class ccMeshVertexCache;
 
 	struct Sources;
-	//! Reads the owner's kind, its parent, the displayed SF and the change stamps (before any read of the triangles)
+	//! Reads the owner's kind, its parent, the displayed SF, the visibility table and the change stamps (before any read of the triangles)
 	Sources readSources() const;
-	//! The checks of 'prepare' and the kept list of the SF kinds: Ready when a build may start
-	ccMeshCachePrepare checks(const Sources& sources, unsigned kindBits, QString& warning);
+	//! The checks of 'prepare' and the kept list of the kept kinds: Ready when a build may start
+	ccMeshCachePrepare checks(const Sources& sources, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning);
 	//! Computes the largest indexes again if a stamp differs from the stored ones
 	void updateMaxIndexes(const Sources& sources);
-	//! Makes the kept list again if a stamp differs from the stored ones (needs a displayed SF)
-	/** \return false when an allocation fails (then no list is stored)
+	//! Makes the kept list again if its filters or a stamp differ from the stored ones
+	/** Needs a displayed SF with the SF filter, and a full visibility table with the vertex filter (the checks come first).
+	    \return false when an allocation fails (then no list is stored)
 	 **/
-	bool updateKeptList(const Sources& sources);
+	bool updateKeptList(const Sources& sources, const ccMeshKeepFilters& filters);
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccGLBufferSlot& target, ccMeshBufferKind kind, const Sources& sources, const ccMeshBufferPlan& plan);
 
@@ -447,14 +472,19 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	};
 	MaxIndexes m_max;
 
-	//! Kept triangles of the SF kinds, and the stamp values they were made for
+	//! Kept triangles of the kept kinds, and the filters and stamp values they were made for
 	struct KeptList
 	{
-		bool                  valid          = false;
-		std::uint64_t         trianglesStamp = 0;
-		std::uint64_t         subMeshStamp   = 0;
-		std::uint64_t         sfStamp        = 0;
-		std::uint64_t         scaleStamp     = 0;
+		//! A value of the process sequence of the change stamps, new for each list: the stamp of the kept kinds
+		/** Two lists never share it, so a kept buffer cannot be fresh for a list that it was not built from. **/
+		std::uint64_t         identity        = ccNextChangeStampValue();
+		bool                  valid           = false;
+		ccMeshKeepFilters     filters;
+		std::uint64_t         trianglesStamp  = 0;
+		std::uint64_t         subMeshStamp    = 0;
+		std::uint64_t         sfStamp         = 0;
+		std::uint64_t         scaleStamp      = 0;
+		std::uint64_t         visibilityStamp = 0;
 		std::vector<unsigned> triangles;
 	};
 	KeptList m_kept;

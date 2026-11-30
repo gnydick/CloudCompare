@@ -52,11 +52,15 @@ namespace
 {
 	using CachedDrawTestHelpers::ApplySFShape;
 	using CachedDrawTestHelpers::DifferingPixels;
+	using CachedDrawTestHelpers::GlBeginTriangles;
+	using CachedDrawTestHelpers::IsWire;
+	using CachedDrawTestHelpers::ReleaseAndRedraw;
+	using CachedDrawTestHelpers::ShaderImageOfDrawn;
 	using CachedDrawTestHelpers::IsExpanded;
 	using CachedDrawTestHelpers::LitSplitCheck;
 	using CachedDrawTestHelpers::RebuildCounts;
 	using CachedDrawTestHelpers::Render;
-	using CachedDrawTestHelpers::SFIndexKind;
+	using CachedDrawTestHelpers::KeptIndexKind;
 	using CachedDrawTestHelpers::SFShape;
 	using CachedDrawTestHelpers::Total;
 	using MeshFixtures::SFHiding;
@@ -201,6 +205,14 @@ class TestMeshCachedDraw : public QObject
 	void hiddenSFPickingEqualsFallback_data();
 	void hiddenSFPickingEqualsFallback();
 	void hiddenSFMotionFrameEqualsStillFrame();
+	void hiddenVerticesR1_data();
+	void hiddenVerticesR1();
+	void hiddenVerticesR2_data();
+	void hiddenVerticesR2();
+	void hiddenVerticesPickingR5_data();
+	void hiddenVerticesPickingR5();
+	void hiddenVerticesPathIsCached();
+	void shortTableDrawsFull();
 	void refusedMeshDrawsUncachedSameImage();
 	void meshEvictedForHigherPriorityCloud();
 	void meshIsEvictingAsker();
@@ -366,13 +378,11 @@ void TestMeshCachedDraw::fallbackMeshStillDrawsPoints()
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
 
-	// a full vertex visibility table sends the mesh to the glBegin path
-	QVERIFY(grid.cloud->resetVisibilityArray());
-	QVERIFY(std::as_const(*grid.cloud).getTheVisibilityArray().size() >= grid.cloud->size());
-
 	CC_DRAW_CONTEXT& ctx = h.context();
 	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
 	grid.mesh->setName(QString());
+	// no shader sends the mesh to the glBegin path (a visibility table no longer does, #7)
+	ctx.drawingFlags |= CC_NO_SHADER;
 	ctx.minLODTriangleCount = MinLODTriangleCount;
 	QVERIFY(grid.mesh->size() > ctx.minLODTriangleCount);
 
@@ -400,7 +410,7 @@ void TestMeshCachedDraw::fallbackMeshStillDrawsPoints()
 	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
 }
 
-//! A slow-path draw (here: a vertex visibility table) marks the family drawn and gives back every buffer (#112 Task 8
+//! A slow-path draw (here: no shader) marks the family drawn and gives back every buffer (#112 Task 8
 //! fix round 1): RAM, reason "No fast path"; it builds again when it returns to the cached path. A mesh that never drew
 //! from its caches shows "No fast path" too, not "Not drawn".
 void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
@@ -428,8 +438,8 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QVERIFY(meshBytes > 0);
 	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::Vram);
 
-	// the slow path: no buffer is held
-	QVERIFY(grid.cloud->resetVisibilityArray());
+	// the slow path (no shader): no buffer is held
+	ctx.drawingFlags |= CC_NO_SHADER;
 	QVERIFY(!Render(h, *grid.mesh, true).isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
 	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
@@ -437,7 +447,7 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::RamNoFastPath);
 
 	// back to the cached path: it builds again
-	grid.cloud->unallocateVisibilityArray();
+	ctx.drawingFlags &= ~CC_NO_SHADER;
 	QVERIFY(!Render(h, *grid.mesh, true).isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(MeshCacheBytes(*grid.mesh), meshBytes);
@@ -451,7 +461,7 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QVERIFY(!Render(h, *slow.mesh, true).isNull());
 	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
 	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamOverBudget); // positive control
-	QVERIFY(slow.cloud->resetVisibilityArray());
+	ctx.drawingFlags |= CC_NO_SHADER;
 	QVERIFY(!Render(h, *slow.mesh, true).isNull());
 	QCOMPARE(slow.mesh->lastDrawPath(), DrawPath::Fallback);
 	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
@@ -1124,7 +1134,7 @@ void TestMeshCachedDraw::hiddenSFCachedEqualsFallback()
 
 	// the index kind of the draw: the SF kind when values are hidden, else today's kind
 	ccMeshIndexCache& indexes = grid.mesh->indexCache();
-	const Kind        sfKind  = SFIndexKind(shape);
+	const Kind        sfKind  = KeptIndexKind(shape);
 	QCOMPARE(indexes.slot(sfKind).rebuildCount(), hiding == SFHiding::None ? 0u : 1u);
 	if (hiding == SFHiding::All)
 	{
@@ -1207,7 +1217,7 @@ void TestMeshCachedDraw::hiddenSFPickingEqualsFallback()
 	QVERIFY(vertexCache);
 	QCOMPARE(vertexCache->slot(Kind::IdxSFColor).rebuildCount(), 0u);
 	QCOMPARE(vertexCache->slot(Kind::ExpSFColor).rebuildCount(), 0u);
-	QCOMPARE(grid.mesh->indexCache().slot(SFIndexKind(shape)).rebuildCount(), 1u);
+	QCOMPARE(grid.mesh->indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 1u);
 }
 
 void TestMeshCachedDraw::hiddenSFMotionFrameEqualsStillFrame()
@@ -1246,6 +1256,356 @@ void TestMeshCachedDraw::hiddenSFMotionFrameEqualsStillFrame()
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QVERIFY(!motionImage.isNull());
 	QVERIFY(motionImage == stillImage);
+}
+
+namespace
+{
+	//! How a row of the hidden vertex tests hides triangles
+	enum class VertexHiding
+	{
+		Vertices,      //!< 30 % of the vertices hidden; the SF has no hidden value (grey on)
+		VerticesAndSF, //!< 30 % of the vertices hidden, and the SF values below the middle of the range
+		AllVertices,   //!< every vertex hidden
+	};
+} // namespace
+
+Q_DECLARE_METATYPE(VertexHiding)
+
+namespace
+{
+	//! Sets the hidden vertices (and the hidden SF values) of a row
+	bool SetVertexHiding(MeshFixtures::Grid& grid, VertexHiding hiding)
+	{
+		const SFHiding sfHiding = (hiding == VertexHiding::VerticesAndSF ? SFHiding::BelowStart : SFHiding::None);
+		return MeshFixtures::HideSFValues(grid, sfHiding) && MeshFixtures::HideVertices(grid, hiding == VertexHiding::AllVertices ? 1.0 : 0.3);
+	}
+
+	//! Sets the display state of a mesh for a shape (the SF shown, no PNG file), the light on or off
+	/** Lit: per-vertex normals on the indexed layout, per-triangle normals on the expanded one.
+	    Not lit: the expanded layout keeps the per-triangle normals shown, with the light flag off.
+	**/
+	bool ApplyLitShape(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, SFShape shape, bool lit)
+	{
+		const Mode mode = IsExpanded(shape) ? Mode::TriNormals : (lit ? Mode::VertexNormals : Mode::SF);
+		if (!applyMode(mesh, ctx, mode))
+		{
+			return false;
+		}
+		mesh.showSF(true);
+		mesh.showWired(IsWire(shape));
+		mesh.setName(QString());
+		if (!lit)
+		{
+			ctx.drawingFlags &= ~CC_LIGHT_ENABLED;
+		}
+		return mesh.cacheLayout() == (IsExpanded(shape) ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed);
+	}
+
+	//! The glBegin picture of an entity (CC_NO_SHADER, path Fallback), in the view rule
+	QImage GlBeginImage(GLTestHarness& h, ccHObject& entity)
+	{
+		h.context().drawingFlags |= CC_NO_SHADER;
+		const QImage image = RenderInView(h, entity, true);
+		h.context().drawingFlags &= ~CC_NO_SHADER;
+		return image;
+	}
+
+	//! The triangles that the glBegin path draws for a row (the reference of the kept list)
+	std::vector<unsigned> RowTriangles(ccGenericMesh& mesh, MeshFixtures::Grid& grid, VertexHiding hiding)
+	{
+		const ccScalarField* sf = (hiding == VertexHiding::VerticesAndSF ? grid.sf : nullptr);
+		return GlBeginTriangles(mesh, sf, &std::as_const(*grid.cloud).getTheVisibilityArray());
+	}
+
+	//! Adds one row per shape and hiding of the hidden vertex tests
+	void AddHiddenVertexRows()
+	{
+		QTest::addColumn<SFShape>("shape");
+		QTest::addColumn<VertexHiding>("hiding");
+
+		const std::pair<const char*, SFShape> shapes[] = {
+		    {"indexed", SFShape::Indexed},
+		    {"expanded", SFShape::Expanded},
+		    {"wire indexed", SFShape::WireIndexed},
+		    {"wire expanded", SFShape::WireExpanded},
+		};
+		const std::pair<const char*, VertexHiding> hidings[] = {
+		    {"30 % hidden", VertexHiding::Vertices},
+		    {"with hidden SF values", VertexHiding::VerticesAndSF},
+		    {"every vertex hidden", VertexHiding::AllVertices},
+		};
+		for (const auto& shape : shapes)
+		{
+			for (const auto& hiding : hidings)
+			{
+				QTest::newRow(qPrintable(QString("%1, %2").arg(shape.first, hiding.first))) << shape.second << hiding.second;
+			}
+		}
+	}
+} // namespace
+
+void TestMeshCachedDraw::hiddenVerticesR1_data()
+{
+	AddHiddenVertexRows();
+}
+
+//! R1 (light off) for a mesh with hidden vertices: cached, glBegin and cached after a release all equal (T1, T3, #7)
+void TestMeshCachedDraw::hiddenVerticesR1()
+{
+	QFETCH(SFShape, shape);
+	QFETCH(VertexHiding, hiding);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(SetVertexHiding(grid, hiding));
+	QVERIFY(ApplyLitShape(*grid.mesh, h.context(), shape, false));
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	// the glBegin picture
+	const QImage ref = GlBeginImage(h, *grid.mesh);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const double drawn = GLTestHarness::DrawnFraction(ref);
+	if (hiding == VertexHiding::AllVertices)
+	{
+		QCOMPARE(drawn, 0.0);
+	}
+	else
+	{
+		// the reference has content: two blank images would also be equal (both filters leave about 7 %)
+		QVERIFY2(drawn > 0.05, qPrintable(QString::number(drawn)));
+	}
+	QCOMPARE(Total(RebuildCounts(*grid.mesh)), 0u);
+
+	// the cached picture
+	const QImage img = RenderInView(h, *grid.mesh, true);
+	QVERIFY(!img.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+	const int differing = DifferingPixels(img, ref);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(ref.width() * ref.height())));
+
+	// the kept kind holds the triangles of the glBegin path
+	ccMeshIndexCache& indexes = grid.mesh->indexCache();
+	QCOMPARE(indexes.slot(KeptIndexKind(shape)).rebuildCount(), 1u);
+	QCOMPARE(indexes.keptTriangleCount(), RowTriangles(*grid.mesh, grid, hiding).size());
+	if (hiding == VertexHiding::AllVertices)
+	{
+		QCOMPARE(indexes.keptTriangleCount(), std::size_t(0));
+		QCOMPARE(indexes.slot(KeptIndexKind(shape)).entryCount(), std::size_t(0));
+	}
+
+	// T3: the cached picture after a release and a rebuild
+	const QImage again = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(again == img);
+
+	// a second frame builds nothing (the draw does not touch the visibility stamp)
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	QVERIFY(RenderInView(h, *grid.mesh, true) == img);
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+
+	// no refusal of the cached path
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(counter.texts.join(" | ")));
+}
+
+void TestMeshCachedDraw::hiddenVerticesR2_data()
+{
+	AddHiddenVertexRows();
+}
+
+//! R2 (light on) for a mesh with hidden vertices: the split check, for the cached picture and after a release (T3, #7)
+void TestMeshCachedDraw::hiddenVerticesR2()
+{
+	QFETCH(SFShape, shape);
+	QFETCH(VertexHiding, hiding);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(SetVertexHiding(grid, hiding));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(ApplyLitShape(*grid.mesh, ctx, shape, true));
+	QVERIFY(grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).lightIsEnabled);
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	const QImage ref = GlBeginImage(h, *grid.mesh);
+	QVERIFY(!ref.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+
+	const QImage img = RenderInView(h, *grid.mesh, true);
+	QVERIFY(!img.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(grid.mesh->indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 1u);
+
+	// T3: after a release and a rebuild
+	const QImage again = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(again == img);
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(counter.texts.join(" | ")));
+
+	// the split check (the shader image of the drawn triangles sets the visibility table aside: it comes last)
+	const auto    apply = [&](ccMesh& drawnMesh) { return ApplyLitShape(drawnMesh, ctx, shape, true); };
+	QString       why;
+	const QImage  shader  = ShaderImageOfDrawn(h, *grid.mesh, RowTriangles(*grid.mesh, grid, hiding), apply, why);
+	QVERIFY2(!shader.isNull(), qPrintable(why));
+	const QString failure = LitSplitCheck(img, ref, shader);
+	QVERIFY2(failure.isEmpty(), qPrintable(failure));
+
+	if (hiding != VertexHiding::AllVertices)
+	{
+		// the two parts of the check can fail: the glBegin colors, and a blank coverage
+		QVERIFY(LitSplitCheck(ref, ref, shader).startsWith("colors"));
+		QVERIFY(LitSplitCheck(img, GLTestHarness::BlankImage(), shader).startsWith("coverage"));
+	}
+}
+
+void TestMeshCachedDraw::hiddenVerticesPickingR5_data()
+{
+	QTest::addColumn<SFShape>("shape");
+	QTest::newRow("indexed") << SFShape::Indexed;
+	QTest::newRow("expanded") << SFShape::Expanded;
+}
+
+//! R5: the picking draw of a mesh with hidden vertices equals the glBegin picking draw (#7)
+void TestMeshCachedDraw::hiddenVerticesPickingR5()
+{
+	QFETCH(SFShape, shape);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	// each draw sets the state again: the picking table restarts, so the picking color is the same
+	const auto pickingState = [&]()
+	{
+		const bool ok = ApplyLitShape(*grid.mesh, ctx, shape, false);
+		ctx.drawingFlags |= CC_ENTITY_PICKING;
+		return ok;
+	};
+
+	// picking of the whole mesh (no hidden vertex), glBegin
+	QVERIFY(pickingState());
+	const QImage wholeRef = GlBeginImage(h, *grid.mesh);
+
+	QVERIFY(SetVertexHiding(grid, VertexHiding::Vertices));
+	QVERIFY(pickingState());
+	const QImage pickingRef = GlBeginImage(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const double drawn = GLTestHarness::DrawnFraction(pickingRef);
+	QVERIFY2(drawn > 0.1, qPrintable(QString::number(drawn)));
+	// the hidden triangles leave holes: the test can see the filter
+	QVERIFY(wholeRef != pickingRef);
+
+	QVERIFY(pickingState());
+	const QImage pickingImage = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const int differing = DifferingPixels(pickingImage, pickingRef);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(pickingRef.width() * pickingRef.height())));
+	QCOMPARE(grid.mesh->indexCache().slot(KeptIndexKind(shape)).rebuildCount(), 1u);
+
+	// T3: after a release and a rebuild
+	QVERIFY(pickingState());
+	const QImage again = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(again == pickingImage);
+}
+
+//! A mesh with a visibility table draws from its GPU cache: the kept kind, bytes in VRAM, no rebuild per frame (#7)
+void TestMeshCachedDraw::hiddenVerticesPathIsCached()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+
+	QVERIFY(!RenderInView(h, *grid.mesh, true).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	ccMeshIndexCache& indexes = grid.mesh->indexCache();
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 1u);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 0u);
+	QVERIFY(MeshCacheBytes(*grid.mesh) > 0);
+
+	// later frames build nothing and leave the visibility stamp as it was
+	const std::uint64_t         stamp  = grid.cloud->visibilityStamp().current();
+	const std::vector<unsigned> counts = RebuildCounts(*grid.mesh);
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		QVERIFY(!RenderInView(h, *grid.mesh, true).isNull());
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	}
+	QCOMPARE(RebuildCounts(*grid.mesh), counts);
+	QCOMPARE(grid.cloud->visibilityStamp().current(), stamp);
+}
+
+//! Review Focus 1: a visibility table shorter than the cloud (a point added after it) hides nothing: a full cached draw,
+//! no stale kept list. The picture equals the picture of the mesh with no table.
+void TestMeshCachedDraw::shortTableDrawsFull()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+
+	// positive control: the full table filters
+	const QImage filtered = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	ccMeshIndexCache& indexes = grid.mesh->indexCache();
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 1u);
+
+	// a point is added after the table (with a color, a normal and a SF value: every per-vertex table stays full)
+	ccPointCloud& cloud = *grid.cloud;
+	QVERIFY(cloud.reserve(cloud.size() + 1));
+	cloud.addPoint(CCVector3(0, 0, 0));
+	cloud.addColor(ccColor::Rgba(1, 2, 3, 255));
+	cloud.addNormIndex(1);
+	grid.sf->addElement(0);
+	QVERIFY(std::as_const(cloud).getTheVisibilityArray().size() < cloud.size());
+	QVERIFY(!grid.mesh->evaluateDisplayFlags(ctx, cloud, false).filterHiddenVertices);
+
+	const QImage shortTable = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(shortTable != filtered);
+	// the full kind is drawn; the kept kind is not built again
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 1u);
+
+	// the reference: the same mesh with no table, cached and on the per-frame shader path
+	// (not glBegin: with RGBA colors the glBegin picture differs from the shader picture by 1 in one channel of a few
+	// pixels, also with no filter)
+	cloud.unallocateVisibilityArray();
+	const QImage noTable = RenderInView(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(shortTable == noTable);
+	const QImage noTablePerFrame = RenderInView(h, *grid.mesh, false);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(DifferingPixels(shortTable, noTablePerFrame), 0);
 }
 
 void TestMeshCachedDraw::refusedMeshDrawsUncachedSameImage()

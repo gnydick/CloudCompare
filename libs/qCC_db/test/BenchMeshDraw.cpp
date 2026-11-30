@@ -50,6 +50,10 @@
       culling=0           no mesh block culling: the only state today (culling=1 is refused until mesh block
                           culling exists, spec technique 5)
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
+      tablechange=0|1     1: a fifth series, "table cached": before each frame, vertex 0 of the first mesh is hidden or
+                          shown again (a write of the visibility table through its non-const getter). Each frame then
+                          makes the kept list and its index buffer again: 'ms' is the time of one table change.
+                          Needs a scene with a visibility table (hidden30); default 0
 **/
 
 // qCC_db
@@ -77,6 +81,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -163,6 +168,7 @@ namespace
 		double        zoom          = 1.0;
 		bool          moving        = false;
 		bool          normals       = false;
+		bool          tableChange   = false;
 	};
 
 	//! The meshes of a scene (the grids own their meshes; the planes are owned here)
@@ -306,9 +312,33 @@ namespace
 		ccGLDrawStats last;           //!< counters of the last frame
 	};
 
-	//! Draws 'frames' frames of the scene and times each one
-	void RunSeries(GLTestHarness& h, SceneMeshes& s, bool cached, bool dynamic, unsigned frames, bool full, Series& result)
+	//! What changes before each frame of a series
+	enum class FrameChange
 	{
+		None,   //!< static
+		Points, //!< dynamic: one vertex of the first mesh moves
+		Table,  //!< table: vertex 0 of the first mesh is hidden or shown again (a write of the visibility table)
+	};
+
+	//! Name of a change, as the result line prints it
+	const char* ChangeName(FrameChange change)
+	{
+		switch (change)
+		{
+		case FrameChange::None:
+			return "static";
+		case FrameChange::Points:
+			return "dynamic";
+		case FrameChange::Table:
+			return "table";
+		}
+		return "unknown";
+	}
+
+	//! Draws 'frames' frames of the scene and times each one
+	void RunSeries(GLTestHarness& h, SceneMeshes& s, bool cached, FrameChange change, unsigned frames, bool full, Series& result)
+	{
+		const bool dynamic = (change == FrameChange::Points);
 		using Clock = std::chrono::steady_clock;
 
 		ccGenericMesh::SetGLCacheEnabled(cached);
@@ -318,6 +348,8 @@ namespace
 		ccPointCloud*         first  = static_cast<ccPointCloud*>(s.meshes.front()->getAssociatedCloud());
 		CCVector3*            moved  = const_cast<CCVector3*>(first->getPoint(0)); // in-place write, as an editing tool does
 		const CCVector3       origin = *moved;
+		// const: a read must not touch the visibility stamp
+		const unsigned char visibleAtStart = (change == FrameChange::Table) ? std::as_const(*first).getTheVisibilityArray()[0] : CCCoreLib::POINT_VISIBLE;
 
 		bool                pathKnown = false;
 		DrawPath            path      = DrawPath::None;
@@ -331,6 +363,11 @@ namespace
 				// one vertex moves inside the box (the view stays valid)
 				moved->z = origin.z + static_cast<PointCoordinateType>((f % 2 == 0) ? 0.5 : 0.25);
 				first->pointsHaveChanged();
+			}
+			if (change == FrameChange::Table)
+			{
+				// a non-const access counts as a write: the visibility stamp changes
+				first->getTheVisibilityArray()[0] = (f % 2 == 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
 			}
 
 			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -378,11 +415,15 @@ namespace
 		{
 			first->pointsHaveChanged();
 		}
+		if (change == FrameChange::Table)
+		{
+			first->getTheVisibilityArray()[0] = visibleAtStart;
+		}
 		result.firstMs  = times.front();
 		result.medianMs = Median(std::vector<double>(times.begin() + 1, times.end()));
 		result.path     = mixed ? "Mixed" : PathName(path);
 		std::fprintf(stderr, "BenchMeshDraw: %s %s first_frame_ms=%.4f\n",
-		             dynamic ? "dynamic" : "static", cached ? "cached" : "perframe", result.firstMs);
+		             ChangeName(change), cached ? "cached" : "perframe", result.firstMs);
 	}
 
 	//! Cache layout of every mesh of the scene ("Mixed" when they differ)
@@ -481,6 +522,10 @@ namespace
 		{
 			return ParseFlag(value, o.normals);
 		}
+		if (key == "tablechange")
+		{
+			return ParseFlag(value, o.tableChange);
+		}
 		if (key == "culling" && std::strcmp(value, "0") == 0)
 		{
 			// the true state of the draw today: no mesh block culling
@@ -525,6 +570,12 @@ int main(int argc, char** argv)
 			ok = false;
 		}
 	}
+	if (ok && o.tableChange && o.scene != Scene::Hidden30)
+	{
+		// a scene with no visibility table has no table to change
+		std::fprintf(stderr, "BenchMeshDraw: tablechange=1 needs scene=hidden30\n");
+		ok = false;
+	}
 	if (ok && o.scene == Scene::TriNormals)
 	{
 		// the scene is the display mode TriNormals; another mode would label the run with a scene it does not draw
@@ -534,7 +585,7 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
 		                     "limit= and culling=1 are refused until their features exist)\n");
 		return 2;
@@ -597,15 +648,24 @@ int main(int argc, char** argv)
 
 		Series         staticCached, staticPerFrame, dynamicCached, dynamicPerFrame;
 		const unsigned n = static_cast<unsigned>(o.frames);
-		RunSeries(h, s, true, false, n, o.full, staticCached);
-		RunSeries(h, s, false, false, n, o.full, staticPerFrame);
-		RunSeries(h, s, true, true, n, o.full, dynamicCached);
-		RunSeries(h, s, false, true, n, o.full, dynamicPerFrame);
+		RunSeries(h, s, true, FrameChange::None, n, o.full, staticCached);
+		RunSeries(h, s, false, FrameChange::None, n, o.full, staticPerFrame);
+		RunSeries(h, s, true, FrameChange::Points, n, o.full, dynamicCached);
+		RunSeries(h, s, false, FrameChange::Points, n, o.full, dynamicPerFrame);
+		Series tableCached;
+		if (o.tableChange)
+		{
+			RunSeries(h, s, true, FrameChange::Table, n, o.full, tableCached);
+		}
 		const char* layout = LayoutName(s);
 		PrintSeries("static", "cached", staticCached, layout);
 		PrintSeries("static", "perframe", staticPerFrame, layout);
 		PrintSeries("dynamic", "cached", dynamicCached, layout);
 		PrintSeries("dynamic", "perframe", dynamicPerFrame, layout);
+		if (o.tableChange)
+		{
+			PrintSeries("table", "cached", tableCached, layout);
+		}
 		std::fflush(stdout);
 
 		fbo.release();

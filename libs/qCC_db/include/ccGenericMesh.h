@@ -417,8 +417,10 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		unsigned decimStep = 1;
 		//! Wireframe (never with LOD)
 		bool showWired = false;
-		//! Whether the vertices have a visibility table
-		bool visibilityFiltering = false;
+		//! Whether the draw must hide the triangles with a hidden vertex (the vertices have a visibility table)
+		/** The table has one entry per vertex, or more. A shorter table (points added after it) hides nothing.
+		 **/
+		bool filterHiddenVertices = false;
 		//! Whether materials are applied
 		bool applyMaterials = false;
 		//! Whether materials are applied and all triangles share one material
@@ -447,12 +449,17 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		/** Also in entity picking: there, glParams.showSF stays on for a SF with hidden values.
 		 **/
 		bool filterHiddenSF = false;
-		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the hidden SF reason)
-		bool cacheRefused = false;
-		//! Whether the draw must use the immediate mode (glBegin)
-		/** Always cacheRefused || filterHiddenSF.
+		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the filter reasons)
+		/** The filters (filterHiddenSF, filterHiddenVertices) do not refuse the cache: its kept kinds hide the same triangles.
 		 **/
-		bool fallBackDisplay = false;
+		bool cacheRefused = false;
+
+		//! Whether a draw from RAM must use the immediate mode (glBegin): the cache is refused, or a filter is on
+		/** Computed from the flags: it cannot disagree with them. **/
+		bool fallBackDisplay() const
+		{
+			return cacheRefused || filterHiddenSF || filterHiddenVertices;
+		}
 	};
 
 	//! Evaluates the display flags of one draw (for internal use)

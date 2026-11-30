@@ -168,7 +168,34 @@ class TestMeshDrawStats : public QObject
 		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
 
 		QVERIFY2(!image.isNull(), "view rule or GL failed");
-		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback); // hidden vertices refuse the cache (#7)
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback); // the cache is off: a mesh with hidden vertices draws with glBegin
+		QCOMPARE(stats.meshDrawCalls, std::uint64_t(1));
+		QCOMPARE(stats.trianglesSent, kept);
+	}
+
+	//! The cached draw of a mesh with hidden vertices: one GL call, the kept triangles only (#7)
+	void cachedDrawSkipsHiddenTriangles()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+		grid.mesh->setName(QString());
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+
+		const std::uint64_t kept = KeptTriangles(*grid.mesh, *grid.cloud);
+		QVERIFY(kept > 0);
+		QVERIFY(kept < SmallTriangleCount);
+
+		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLDrawStats stats;
+		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
+
+		QVERIFY2(!image.isNull(), "view rule or GL failed");
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 		QCOMPARE(stats.meshDrawCalls, std::uint64_t(1));
 		QCOMPARE(stats.trianglesSent, kept);
 	}

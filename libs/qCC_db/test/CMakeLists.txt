@@ -323,10 +323,15 @@ set( CC_SMOKE_MS "culling=0 ms=[0-9.]+" )
 cc_bench_mesh_smoke( grid
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0.*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0.*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048"
     2048 3 scene=grid )
-# 30 % hidden: the cache refuses the mesh (#7); 614 of the 2048 triangles keep three visible vertices
+# 30 % hidden: the cache draws the kept triangles (#7); 614 of the 2048 triangles keep three visible vertices.
+# With the cache off, the mesh takes the glBegin path
 cc_bench_mesh_smoke( hidden30
-    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 "
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*static perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 "
     2048 3 scene=hidden30 )
+# a table change before each frame: the cached path makes the kept list again (vertex 0 hidden in the last frame)
+cc_bench_mesh_smoke( tablechange
+    "dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*table cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=61[0-3] "
+    2048 3 scene=hidden30 tablechange=1 )
 cc_bench_mesh_smoke( materials16
     "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 "
     2048 3 Texture scene=materials16 )

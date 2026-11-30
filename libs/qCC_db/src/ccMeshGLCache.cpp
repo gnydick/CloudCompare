@@ -43,7 +43,7 @@ static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned) && size
 
 // the kinds of each cache are next to each other (ccMeshCacheCore maps a kind to a slot by its offset)
 static_assert(static_cast<unsigned>(ccMeshBufferKind::IdxPosition) == 0 && ccMeshVertexKindCount == 10, "the vertex kinds are the first 10 kinds");
-static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpandedSF) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 8, "the index kinds are the last 8 kinds");
+static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpandedKept) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 8, "the index kinds are the last 8 kinds");
 // a mask of ccMeshBufferBit values is an unsigned
 static_assert(static_cast<unsigned>(ccMeshBufferKind::Count) <= 32, "every kind has a bit in an unsigned");
 
@@ -58,9 +58,9 @@ namespace
 
 	constexpr unsigned ExpandedVertexKinds = ccMeshBufferBit(Kind::ExpPosition) | ccMeshBufferBit(Kind::ExpRGBA) | ccMeshBufferBit(Kind::ExpSFColor)
 	                                         | ccMeshBufferBit(Kind::ExpVertexNormal) | ccMeshBufferBit(Kind::ExpTriNormal) | ccMeshBufferBit(Kind::ExpTexCoord);
-	//! The index kinds of the kept triangles (they read the displayed SF)
-	constexpr unsigned SFIndexKinds = ccMeshBufferBit(Kind::TrianglesIndexedSF) | ccMeshBufferBit(Kind::TrianglesExpandedSF)
-	                                  | ccMeshBufferBit(Kind::WireIndexedSF) | ccMeshBufferBit(Kind::WireExpandedSF);
+	//! The index kinds of the kept triangles (they read the kept list: the filters of the hidden SF values and of the hidden vertices)
+	constexpr unsigned KeptIndexKinds = ccMeshBufferBit(Kind::TrianglesIndexedKept) | ccMeshBufferBit(Kind::TrianglesExpandedKept)
+	                                  | ccMeshBufferBit(Kind::WireIndexedKept) | ccMeshBufferBit(Kind::WireExpandedKept);
 
 	//! Reads the displayed SF of a cloud, and the stamps of the SF and of the color scale that a fill reads
 	/** The one reader of the displayed SF for both caches. The cloud keeps the SF alive during a 'prepare' call.
@@ -113,12 +113,12 @@ namespace
 		case Kind::WireIndexed:
 		case Kind::WireExpanded:
 			return "wireframe indexes";
-		case Kind::TrianglesIndexedSF:
-		case Kind::TrianglesExpandedSF:
-			return "triangle indexes of the shown scalar values";
-		case Kind::WireIndexedSF:
-		case Kind::WireExpandedSF:
-			return "wireframe indexes of the shown scalar values";
+		case Kind::TrianglesIndexedKept:
+		case Kind::TrianglesExpandedKept:
+			return "triangle indexes of the shown triangles";
+		case Kind::WireIndexedKept:
+		case Kind::WireExpandedKept:
+			return "wireframe indexes of the shown triangles";
 		case Kind::Count:
 			break;
 		}
@@ -137,6 +137,8 @@ namespace
 			return "the normals table has less entries than the cloud has points";
 		case SourceCheck::ShortSF:
 			return "the displayed scalar field has less values than the cloud has points";
+		case SourceCheck::ShortVisibility:
+			return "the visibility table has less entries than the cloud has points";
 		case SourceCheck::ShortTriNormalIndexes:
 			return "the table of triangle normal indexes has less entries than the mesh has triangles";
 		case SourceCheck::ShortTexCoordIndexes:
@@ -807,12 +809,15 @@ struct ccMeshIndexCache::Sources
 	const ccSubMesh* sub    = nullptr; //!< the owner, if it is a ccSubMesh
 	const ccMesh*    parent = nullptr; //!< the mesh that holds the triangle array
 	ccPointCloud*    cloud  = nullptr;
-	ccScalarField*   sf     = nullptr; //!< the displayed scalar field of the cloud (read by the SF kinds only)
+	ccScalarField*   sf     = nullptr; //!< the displayed scalar field of the cloud (read by the kept kinds with the SF filter only)
+	//! The visibility table of the cloud, read through a const reference: a read never touches its stamp
+	const ccGenericPointCloud::VisibilityTableType* visibility = nullptr;
 
-	std::uint64_t triangles = 0;
-	std::uint64_t subMesh   = 0;
-	std::uint64_t sfStamp   = 0;
-	std::uint64_t scale     = 0;
+	std::uint64_t triangles  = 0;
+	std::uint64_t subMesh    = 0;
+	std::uint64_t sfStamp    = 0;
+	std::uint64_t scale      = 0;
+	std::uint64_t visibilityStamp = 0;
 
 	std::size_t cloudSize     = 0;
 	std::size_t triangleCount = 0; //!< of the owner
@@ -823,15 +828,15 @@ struct ccMeshIndexCache::Sources
 		return Values{triangles, subMesh, 0, 0, 0, 0};
 	}
 
-	//! The plan of a kind. The SF kinds read the kept list (made for these sources by updateKeptList).
+	//! The plan of a kind. The kept kinds read the kept list (made for these sources by updateKeptList).
 	Plan plan(Kind kind, const KeptList& kept) const
 	{
-		const bool wire = (kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF);
-		if (SFIndexKinds & ccMeshBufferBit(kind))
+		const bool wire = (kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedKept || kind == Kind::WireExpandedKept);
+		if (KeptIndexKinds & ccMeshBufferBit(kind))
 		{
-			// the stamps that the kept list was made for: the list and its buffers cannot disagree
+			// the identity of the kept list (new for each list): the list and its buffers cannot disagree
 			assert(kept.valid);
-			return Plan{Stamps{kept.trianglesStamp, kept.subMeshStamp, kept.sfStamp, kept.scaleStamp}, (wire ? 6 : 3) * kept.triangles.size(), sizeof(GLuint)};
+			return Plan{Stamps{kept.identity, 0, 0, 0}, (wire ? 6 : 3) * kept.triangles.size(), sizeof(GLuint)};
 		}
 
 		const bool        expanded = (kind == Kind::TrianglesExpanded || kind == Kind::WireExpanded);
@@ -851,6 +856,11 @@ struct ccMeshIndexCache::Sources
 		{
 			// the SF (or its absence) and the cloud's size
 			return Values{sfStamp, cloudSize, 0, 0, 0, 0};
+		}
+		if (check == SourceCheck::ShortVisibility)
+		{
+			// the visibility table and the cloud's size
+			return Values{visibilityStamp, cloudSize, 0, 0, 0, 0};
 		}
 		return Values{triangles, subMesh, cloudSize, 0, 0, 0};
 	}
@@ -890,6 +900,10 @@ ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 	if (s.cloud)
 	{
 		ReadDisplayedSF(*s.cloud, s.sf, s.sfStamp, s.scale);
+		// the stamp before the table; both through const access (a non-const access counts as a write)
+		const ccPointCloud& cloud = *s.cloud;
+		s.visibilityStamp         = cloud.visibilityStamp().current();
+		s.visibility              = &cloud.getTheVisibilityArray();
 	}
 	s.cloudSize     = s.cloud ? s.cloud->size() : 0;
 	s.triangleCount = m_owner.size();
@@ -897,30 +911,48 @@ ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 	return s;
 }
 
-bool ccMeshIndexCache::updateKeptList(const Sources& s)
+bool ccMeshIndexCache::updateKeptList(const Sources& s, const ccMeshKeepFilters& filters)
 {
-	assert(s.sf);
-	if (m_kept.valid && m_kept.trianglesStamp == s.triangles && m_kept.subMeshStamp == s.subMesh && m_kept.sfStamp == s.sfStamp && m_kept.scaleStamp == s.scale)
+	// the stamps of a filter that is off are not read: a change of a source that no filter reads keeps the list
+	const std::uint64_t sfStamp         = filters.hiddenSF ? s.sfStamp : 0;
+	const std::uint64_t scaleStamp      = filters.hiddenSF ? s.scale : 0;
+	const std::uint64_t visibilityStamp = filters.hiddenVertices ? s.visibilityStamp : 0;
+	if (m_kept.valid
+	    && m_kept.filters.hiddenSF == filters.hiddenSF
+	    && m_kept.filters.hiddenVertices == filters.hiddenVertices
+	    && m_kept.trianglesStamp == s.triangles
+	    && m_kept.subMeshStamp == s.subMesh
+	    && m_kept.sfStamp == sfStamp
+	    && m_kept.scaleStamp == scaleStamp
+	    && m_kept.visibilityStamp == visibilityStamp)
 	{
 		return true;
 	}
 
-	// the old list is dropped first: a failure leaves no list
+	// the checks of 'prepare' passed: each filter that is on has its source
+	assert(!filters.hiddenSF || s.sf);
+	assert(!filters.hiddenVertices || s.visibility);
+	const ccScalarField*                            sf         = filters.hiddenSF ? s.sf : nullptr;
+	const ccGenericPointCloud::VisibilityTableType* visibility = filters.hiddenVertices ? s.visibility : nullptr;
+
+	// the old list is dropped first: a failure leaves no list (the new list has a new identity)
 	m_kept = KeptList();
 	try
 	{
-		ccMeshBufferFill::KeptTriangles(m_owner, *s.sf, m_kept.triangles, ccParallel::Mode::Parallel);
+		ccMeshBufferFill::KeptTriangles(m_owner, sf, visibility, m_kept.triangles, ccParallel::Mode::Parallel);
 	}
 	catch (const std::bad_alloc&)
 	{
 		m_kept = KeptList();
 		return false;
 	}
-	m_kept.trianglesStamp = s.triangles;
-	m_kept.subMeshStamp   = s.subMesh;
-	m_kept.sfStamp        = s.sfStamp;
-	m_kept.scaleStamp     = s.scale;
-	m_kept.valid          = true;
+	m_kept.filters         = filters;
+	m_kept.trianglesStamp  = s.triangles;
+	m_kept.subMeshStamp    = s.subMesh;
+	m_kept.sfStamp         = sfStamp;
+	m_kept.scaleStamp      = scaleStamp;
+	m_kept.visibilityStamp = visibilityStamp;
+	m_kept.valid           = true;
 	return true;
 }
 
@@ -1065,10 +1097,10 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	case Kind::WireExpanded:
 		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
 		                      { ccMeshBufferFill::FillWire(*owner, Layout::Expanded, static_cast<unsigned*>(dst), Mode::Parallel); });
-	case Kind::TrianglesIndexedSF:
-	case Kind::TrianglesExpandedSF:
-	case Kind::WireIndexedSF:
-	case Kind::WireExpandedSF:
+	case Kind::TrianglesIndexedKept:
+	case Kind::TrianglesExpandedKept:
+	case Kind::WireIndexedKept:
+	case Kind::WireExpandedKept:
 	{
 		// no kept triangle: nothing to draw, and no GL buffer
 		if (entryCount == 0)
@@ -1077,8 +1109,8 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 			return ccGLBufferSlot::Result::Ok;
 		}
 		const std::vector<unsigned>* kept   = &m_kept.triangles;
-		const Layout                 layout = (kind == Kind::TrianglesExpandedSF || kind == Kind::WireExpandedSF) ? Layout::Expanded : Layout::Indexed;
-		if (kind == Kind::WireIndexedSF || kind == Kind::WireExpandedSF)
+		const Layout                 layout = (kind == Kind::TrianglesExpandedKept || kind == Kind::WireExpandedKept) ? Layout::Expanded : Layout::Indexed;
+		if (kind == Kind::WireIndexedKept || kind == Kind::WireExpandedKept)
 		{
 			return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
 			                      { ccMeshBufferFill::FillKeptWire(*owner, *kept, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
@@ -1094,7 +1126,7 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	return ccGLBufferSlot::Result::AllocationFailed;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning)
 {
 	if (m_core.isMarked(s.markValues()))
 	{
@@ -1130,13 +1162,15 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	// index ranges and, for the SF kinds, the SF size, before any fill or upload (O(1) while no stamp changes)
+	// index ranges and, for the kept kinds, the sources of the filters, before any fill or upload (O(1) while no stamp changes)
 	updateMaxIndexes(s);
-	const bool        withSF = (kindBits & SFIndexKinds) != 0;
-	const SourceCheck check  = ccMeshBufferFill::CheckSources(m_owner,
+	const bool     withKept = (kindBits & KeptIndexKinds) != 0;
+	const unsigned needs    = (withKept && filters.hiddenSF ? ccMeshBufferFill::NeedSF : 0u)
+	                       | (withKept && filters.hiddenVertices ? ccMeshBufferFill::NeedVisibility : 0u);
+	const SourceCheck check = ccMeshBufferFill::CheckSources(m_owner,
 	                                                         *s.cloud,
 	                                                         s.sf,
-	                                                         withSF ? ccMeshBufferFill::NeedSF : 0,
+	                                                         needs,
 	                                                         m_max.hasVertex ? m_max.vertex : 0,
 	                                                         ccMeshBufferFill::ParentMaxVertex(),
 	                                                         m_max.hasTriangle ? m_max.triangle : 0);
@@ -1149,8 +1183,8 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	// the kept list of the SF kinds (made again when one of its stamps differs)
-	if (withSF && !updateKeptList(s))
+	// the kept list of the kept kinds (made again when its filters or one of its stamps differ)
+	if (withKept && !updateKeptList(s, filters))
 	{
 		return m_core.allocationFailed(m_owner, s.markValues(), "not enough memory for the list of the shown triangles", warning);
 	}
@@ -1158,11 +1192,11 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 	return ccMeshCachePrepare::Ready;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, std::uint64_t& peak, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshKeepFilters& filters, std::uint64_t& peak, QString& warning)
 {
 	warning.clear();
 	const Sources            s       = readSources();
-	const ccMeshCachePrepare checked = checks(s, kindBits, warning);
+	const ccMeshCachePrepare checked = checks(s, kindBits, filters, warning);
 	if (checked != ccMeshCachePrepare::Ready)
 	{
 		return checked;
@@ -1171,14 +1205,14 @@ ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, std::uint64_t&
 	return ccMeshCachePrepare::Ready;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning)
 {
 	warning.clear();
 	assert(gl);
 	const ccGLBindingReset bindingReset(gl);
 
 	const Sources            s       = readSources();
-	const ccMeshCachePrepare checked = checks(s, kindBits, warning);
+	const ccMeshCachePrepare checked = checks(s, kindBits, filters, warning);
 	if (checked != ccMeshCachePrepare::Ready)
 	{
 		return checked;

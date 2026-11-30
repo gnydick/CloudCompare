@@ -35,6 +35,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using ccMeshBufferFill::Layout;
@@ -199,6 +200,8 @@ namespace
 		SubMeshTriangleEqualsParentSize,
 		ParentShrinksUnderSubMesh,
 		ParentVertexOutsideSubMesh,
+		ShortVisibility,
+		FullVisibility,
 	};
 
 	constexpr unsigned AllNeeds = ccMeshBufferFill::NeedRGBA
@@ -220,6 +223,35 @@ namespace
 			{
 				kept.push_back(l);
 			}
+		}
+		return kept;
+	}
+
+	//! Kept triangles of a mesh or a sub-mesh, with a plain serial loop: the test of the glBegin path, written again here
+	/** A null filter is off. The visibility first (each vertex POINT_VISIBLE), then the SF (each vertex has a color).
+	 **/
+	std::vector<unsigned> ScanKeptTriangles(const ccGenericMesh&                             mesh,
+	                                        const ccMesh&                                    parent,
+	                                        const ccSubMesh*                                 sub,
+	                                        const ccScalarField*                             sf,
+	                                        const ccGenericPointCloud::VisibilityTableType* visibility)
+	{
+		std::vector<unsigned> kept;
+		for (unsigned l = 0; l < mesh.size(); ++l)
+		{
+			const unsigned                    g  = sub ? sub->getTriGlobalIndex(l) : l;
+			const CCCoreLib::VerticesIndexes* ti = parent.getTriangleVertIndexes(g);
+			if (visibility
+			    && ((*visibility)[ti->i1] != CCCoreLib::POINT_VISIBLE || (*visibility)[ti->i2] != CCCoreLib::POINT_VISIBLE
+			        || (*visibility)[ti->i3] != CCCoreLib::POINT_VISIBLE))
+			{
+				continue;
+			}
+			if (sf && !(sf->getValueColor(ti->i1) && sf->getValueColor(ti->i2) && sf->getValueColor(ti->i3)))
+			{
+				continue;
+			}
+			kept.push_back(l);
 		}
 		return kept;
 	}
@@ -899,6 +931,11 @@ class TestMeshBufferFill : public QObject
 		QTest::newRow("parent vertex out of range outside the sub-mesh, indexed") << Break::ParentVertexOutsideSubMesh << true << unsigned(NeedRGBA | NeedVertexNormals | NeedSF) << SourceCheck::Ok;
 		// a source that no buffer needs is not checked
 		QTest::newRow("short RGBA table, not needed") << Break::ShortRGBA << false << unsigned(NeedVertexNormals | NeedSF) << SourceCheck::Ok;
+		// the vertex filter reads one visibility entry per cloud vertex
+		QTest::newRow("no visibility table") << Break::Nothing << false << unsigned(NeedVisibility) << SourceCheck::ShortVisibility;
+		QTest::newRow("short visibility table") << Break::ShortVisibility << false << unsigned(NeedVisibility) << SourceCheck::ShortVisibility;
+		QTest::newRow("full visibility table") << Break::FullVisibility << false << unsigned(NeedVisibility) << SourceCheck::Ok;
+		QTest::newRow("short visibility table, not needed") << Break::ShortVisibility << false << AllNeeds << SourceCheck::Ok;
 	}
 
 	void sourceChecks()
@@ -966,6 +1003,13 @@ class TestMeshBufferFill : public QObject
 			// triangle 7 is not in the sub-mesh (every third triangle)
 			QVERIFY(7 % 3 != 0);
 			mesh.getTriangleVertIndexes(7)->i3 = cloud.size();
+			break;
+		case Break::ShortVisibility:
+			QVERIFY(cloud.resetVisibilityArray());
+			cloud.getTheVisibilityArray().resize(cloud.size() - 1);
+			break;
+		case Break::FullVisibility:
+			QVERIFY(cloud.resetVisibilityArray());
 			break;
 		}
 
@@ -1056,7 +1100,7 @@ class TestMeshBufferFill : public QObject
 		{
 			// the output is replaced, not appended to
 			std::vector<unsigned> kept{1234u, 5678u};
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, kept, mode);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, kept, mode);
 			QCOMPARE(kept, expected);
 		}
 	}
@@ -1074,12 +1118,110 @@ class TestMeshBufferFill : public QObject
 			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
 			std::vector<unsigned> parallelKept;
 			std::vector<unsigned> serialKept;
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, parallelKept, Mode::Parallel);
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, serialKept, Mode::Serial);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, parallelKept, Mode::Parallel);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, serialKept, Mode::Serial);
 			QVERIFY(!serialKept.empty());
 			QVERIFY(serialKept.size() < subject.size());
 			QCOMPARE(parallelKept, serialKept);
 			QCOMPARE(serialKept, ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, *grid.sf));
+		}
+	}
+
+	//! The vertex filter alone: 30 % of the vertices hidden; the list equals a plain loop; serial equals parallel (#7)
+	void keptHiddenVerticesEqualsBruteForce()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+		QVERIFY(grid.mesh->size() > 2 * ccParallel::DefaultBlockSize);
+		QVERIFY(grid.cloud->size() > ccParallel::DefaultBlockSize);
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&        subject  = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const std::vector<unsigned> expected = ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, nullptr, &visibility);
+			// the filter hides some triangles, not all
+			QVERIFY(!expected.empty());
+			QVERIFY(expected.size() < subject.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				// the output is replaced, not appended to
+				std::vector<unsigned> kept{1234u, 5678u};
+				ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, mode);
+				QCOMPARE(kept, expected);
+			}
+		}
+	}
+
+	//! Both filters: the list holds the triangles that pass both (hidden SF values and hidden vertices, #7)
+	void keptBothFiltersEqualsBruteForce()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		ApplyHide(Hide::BelowStart, grid);
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&        subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const ccSubMesh*            sub     = onSubMesh ? grid.sub.get() : nullptr;
+			const std::vector<unsigned> both    = ScanKeptTriangles(subject, *grid.mesh, sub, grid.sf, &visibility);
+			const std::vector<unsigned> sfOnly  = ScanKeptTriangles(subject, *grid.mesh, sub, grid.sf, nullptr);
+			const std::vector<unsigned> visOnly = ScanKeptTriangles(subject, *grid.mesh, sub, nullptr, &visibility);
+			// each filter hides triangles that the other one keeps: the test sees both
+			QVERIFY(!both.empty());
+			QVERIFY(both.size() < sfOnly.size());
+			QVERIFY(both.size() < visOnly.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				std::vector<unsigned> kept;
+				ccMeshBufferFill::KeptTriangles(subject, grid.sf, &visibility, kept, mode);
+				QCOMPARE(kept, both);
+			}
+		}
+	}
+
+	//! Every vertex hidden: no triangle is kept
+	void everyVertexHiddenKeepsNone()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		QVERIFY(MeshFixtures::HideVertices(grid, 1.0));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh& subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			QVERIFY(subject.size() != 0);
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				std::vector<unsigned> kept{1234u};
+				ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, mode);
+				QVERIFY(kept.empty());
+			}
+		}
+	}
+
+	//! Both filters off: every triangle is kept, in order
+	void noFilterKeepsEveryTriangle()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			std::vector<unsigned> expected(subject.size());
+			for (unsigned l = 0; l < subject.size(); ++l)
+			{
+				expected[l] = l;
+			}
+			std::vector<unsigned> kept;
+			ccMeshBufferFill::KeptTriangles(subject, nullptr, nullptr, kept, Mode::Parallel);
+			QCOMPARE(kept, expected);
 		}
 	}
 
@@ -1125,7 +1267,7 @@ class TestMeshBufferFill : public QObject
 		}
 
 		std::vector<unsigned> kept;
-		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		ccMeshBufferFill::KeptTriangles(*kc.subject, kc.grid.sf, nullptr, kept, Mode::Parallel);
 		QCOMPARE(kept, expectedKept);
 
 		for (Mode mode : {Mode::Parallel, Mode::Serial})
@@ -1167,7 +1309,7 @@ class TestMeshBufferFill : public QObject
 		KeptCase kc;
 		QVERIFY(kc.make(onSubMesh));
 		std::vector<unsigned> kept;
-		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		ccMeshBufferFill::KeptTriangles(*kc.subject, kc.grid.sf, nullptr, kept, Mode::Parallel);
 		QCOMPARE(kept.size(), onSubMesh ? size_t(2) : size_t(3));
 
 		for (Mode mode : {Mode::Parallel, Mode::Serial})

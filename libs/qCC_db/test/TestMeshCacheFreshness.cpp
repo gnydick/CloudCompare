@@ -47,6 +47,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace
@@ -279,10 +280,10 @@ namespace
 		                                      "TrianglesExpanded",
 		                                      "WireIndexed",
 		                                      "WireExpanded",
-		                                      "TrianglesIndexedSF",
-		                                      "TrianglesExpandedSF",
-		                                      "WireIndexedSF",
-		                                      "WireExpandedSF"};
+		                                      "TrianglesIndexedKept",
+		                                      "TrianglesExpandedKept",
+		                                      "WireIndexedKept",
+		                                      "WireExpandedKept"};
 		static_assert(sizeof(s_names) / sizeof(s_names[0]) == static_cast<std::size_t>(Kind::Count), "one name per kind");
 
 		QStringList names;
@@ -371,6 +372,7 @@ class TestMeshCacheFreshness : public QObject
 	void switchToSFWithoutHiddenUsesUnfilteredKind();
 	void drawDoesNotTouchVisibilityStamp_data();
 	void drawDoesNotTouchVisibilityStamp();
+	void hideOneMoreVertexNextFrame();
 
   private:
 	//! Builds the subject, sets the mode, sets the state before the first frame
@@ -1519,13 +1521,13 @@ void TestMeshCacheFreshness::switchToSFWithoutHiddenUsesUnfilteredKind()
 	const QImage unfiltered = Render(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
-	QCOMPARE(indexes.slot(Kind::TrianglesIndexedSF).rebuildCount(), 0u);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 0u);
 
 	// the SF with hidden values: the SF kind
 	grid.cloud->setCurrentDisplayedScalarField(firstSF);
 	const QImage filtered = Render(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	QCOMPARE(indexes.slot(Kind::TrianglesIndexedSF).rebuildCount(), 1u);
+	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 1u);
 	QVERIFY(filtered != unfiltered);
 
 	// back to the SF without hidden values: the unfiltered kind is drawn, and not built again
@@ -1611,6 +1613,65 @@ void TestMeshCacheFreshness::drawDoesNotTouchVisibilityStamp()
 		QVERIFY2(drawn > MinDrawnFraction, qPrintable(QString::number(drawn)));
 	}
 	QCOMPARE(grid.cloud->visibilityStamp().current(), before);
+}
+
+//! T4: one more hidden vertex shows in the next cached frame: the glBegin coverage, the colors of a fresh build (#7)
+void TestMeshCacheFreshness::hideOneMoreVertexNextFrame()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	// the SF colors, with no hidden value
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
+	grid.mesh->setName(QString()); // no PNG file
+	QVERIFY(MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::None));
+	QVERIFY(MeshFixtures::HideVertices(grid, 0.25));
+
+	const QImage first = RenderWithViewRule(h, *grid.mesh);
+	QVERIFY(!first.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const double drawn = GLTestHarness::DrawnFraction(first);
+	QVERIFY2(drawn > MinDrawnFraction, qPrintable(QString::number(drawn)));
+	const std::size_t keptBefore = grid.mesh->indexCache().keptTriangleCount();
+
+	// the change: one more vertex hidden, a vertex of a kept triangle in the middle of the mesh
+	const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+	unsigned                                        vertex     = grid.cloud->size();
+	for (unsigned t = grid.mesh->size() / 2; t < grid.mesh->size(); ++t)
+	{
+		const CCCoreLib::VerticesIndexes* tri = grid.mesh->getTriangleVertIndexes(t);
+		if (visibility[tri->i1] == CCCoreLib::POINT_VISIBLE && visibility[tri->i2] == CCCoreLib::POINT_VISIBLE
+		    && visibility[tri->i3] == CCCoreLib::POINT_VISIBLE)
+		{
+			vertex = tri->i1;
+			break;
+		}
+	}
+	QVERIFY(vertex < grid.cloud->size());
+	grid.cloud->getTheVisibilityArray()[vertex] = CCCoreLib::POINT_HIDDEN; // a non-const access counts as a write
+
+	// the next cached frame
+	const QImage cached = RenderWithViewRule(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(grid.mesh->indexCache().keptTriangleCount() < keptBefore);
+
+	// the references: the glBegin picture (its coverage), and the cache built again from nothing (its colors).
+	// On this flat grid the glBegin colors differ from the shader colors by 1 in a pixel, also before the change.
+	h.context().drawingFlags |= CC_NO_SHADER;
+	const QImage ref = RenderWithViewRule(h, *grid.mesh);
+	h.context().drawingFlags &= ~CC_NO_SHADER;
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const QImage rebuilt = CachedDrawTestHelpers::ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+
+	const int coverage = CachedDrawTestHelpers::DifferingCoverage(cached, ref);
+	QVERIFY2(coverage == 0, qPrintable(QString("cached frame: %1 of %2 pixels differ from the glBegin coverage").arg(coverage).arg(cached.width() * cached.height())));
+	const int stale = DifferingPixels(cached, rebuilt);
+	QVERIFY2(stale == 0, qPrintable(QString("cached frame: %1 of %2 pixels differ from a fresh build").arg(stale).arg(cached.width() * cached.height())));
+	QVERIFY2(CachedDrawTestHelpers::DifferingCoverage(ref, first) != 0, qPrintable("the change does not show in the reference"));
 }
 
 QTEST_MAIN(TestMeshCacheFreshness)

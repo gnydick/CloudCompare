@@ -24,6 +24,8 @@
 #include <ccLog.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
 #include <ccSubMesh.h>
 
 // Local
@@ -39,6 +41,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <utility>
 #include <vector>
 
 //! Helpers shared by the tests of the cached draw (rebuild counts, draws, sub-mesh display state)
@@ -239,20 +242,20 @@ namespace CachedDrawTestHelpers
 	}
 
 	//! The index kind that keeps only the triangles with no hidden SF value, for a shape
-	inline ccMeshBufferKind SFIndexKind(SFShape shape)
+	inline ccMeshBufferKind KeptIndexKind(SFShape shape)
 	{
 		switch (shape)
 		{
 		case SFShape::Indexed:
-			return ccMeshBufferKind::TrianglesIndexedSF;
+			return ccMeshBufferKind::TrianglesIndexedKept;
 		case SFShape::Expanded:
-			return ccMeshBufferKind::TrianglesExpandedSF;
+			return ccMeshBufferKind::TrianglesExpandedKept;
 		case SFShape::WireIndexed:
-			return ccMeshBufferKind::WireIndexedSF;
+			return ccMeshBufferKind::WireIndexedKept;
 		case SFShape::WireExpanded:
-			return ccMeshBufferKind::WireExpandedSF;
+			return ccMeshBufferKind::WireExpandedKept;
 		}
-		return ccMeshBufferKind::TrianglesIndexedSF;
+		return ccMeshBufferKind::TrianglesIndexedKept;
 	}
 
 	//! Sets the display state of the mesh for a shape (the SF shown, no PNG file)
@@ -329,56 +332,184 @@ namespace CachedDrawTestHelpers
 		return differing;
 	}
 
-	//! A mesh on the same cloud with only the triangles whose 3 vertices have a color of the SF (same order)
-	/** It also gets the per-triangle normals of the source mesh. The kept test is written here again,
-	    apart from the code of the caches: it is the reference of the filter.
-	    \return null if an allocation fails
+	//! A mesh on the same cloud with only the given triangles of 'source', in the same order
+	/** 'local' holds local triangle numbers of 'source' (for a sub-mesh: its own numbers).
+	    It also gets the per-triangle normals of the source mesh.
+	    \return null if 'local' is empty or an allocation fails
 	**/
-	inline std::unique_ptr<ccMesh> KeptTrianglesMesh(ccGenericMesh& source, const ccScalarField& sf)
+	inline std::unique_ptr<ccMesh> DrawnTrianglesMesh(ccGenericMesh& source, const std::vector<unsigned>& local)
 	{
-		std::unique_ptr<ccMesh> kept = std::make_unique<ccMesh>(source.getAssociatedCloud());
-		kept->setName(QString()); // no PNG file
-		std::vector<unsigned> triangles;
-		for (unsigned t = 0; t < source.size(); ++t)
-		{
-			const CCCoreLib::VerticesIndexes* tri = source.getTriangleVertIndexes(t);
-			if (sf.getValueColor(tri->i1) && sf.getValueColor(tri->i2) && sf.getValueColor(tri->i3))
-			{
-				triangles.push_back(t);
-			}
-		}
-		if (triangles.empty() || !kept->reserve(triangles.size()))
+		std::unique_ptr<ccMesh> drawn = std::make_unique<ccMesh>(source.getAssociatedCloud());
+		drawn->setName(QString()); // no PNG file
+		if (local.empty() || !drawn->reserve(static_cast<unsigned>(local.size())))
 		{
 			return nullptr;
 		}
-		for (unsigned t : triangles)
+		for (unsigned t : local)
 		{
 			const CCCoreLib::VerticesIndexes* tri = source.getTriangleVertIndexes(t);
-			kept->addTriangle(tri->i1, tri->i2, tri->i3);
+			drawn->addTriangle(tri->i1, tri->i2, tri->i3);
 		}
 		if (source.hasTriNormals())
 		{
-			kept->setTriNormsTable(source.getTriNormsTable());
-			if (!kept->reservePerTriangleNormalIndexes())
+			drawn->setTriNormsTable(source.getTriNormsTable());
+			if (!drawn->reservePerTriangleNormalIndexes())
 			{
 				return nullptr;
 			}
-			for (unsigned t : triangles)
+			for (unsigned t : local)
 			{
 				int i1 = -1;
 				int i2 = -1;
 				int i3 = -1;
 				source.getTriangleNormalIndexes(t, i1, i2, i3);
-				kept->addTriangleNormalIndexes(i1, i2, i3);
+				drawn->addTriangleNormalIndexes(i1, i2, i3);
 			}
 		}
-		return kept;
+		return drawn;
+	}
+
+	//! The local triangles of 'source' that the glBegin path draws, with a plain loop (the reference of the filters)
+	/** The kept test is written here again, apart from the code of the caches. A null filter is off.
+	    The visibility first (each vertex POINT_VISIBLE), then the SF (each vertex has a color).
+	**/
+	inline std::vector<unsigned> GlBeginTriangles(ccGenericMesh&                                  source,
+	                                              const ccScalarField*                            sf,
+	                                              const ccGenericPointCloud::VisibilityTableType* visibility)
+	{
+		std::vector<unsigned> triangles;
+		for (unsigned t = 0; t < source.size(); ++t)
+		{
+			const CCCoreLib::VerticesIndexes* tri = source.getTriangleVertIndexes(t);
+			if (visibility
+			    && ((*visibility)[tri->i1] != CCCoreLib::POINT_VISIBLE || (*visibility)[tri->i2] != CCCoreLib::POINT_VISIBLE
+			        || (*visibility)[tri->i3] != CCCoreLib::POINT_VISIBLE))
+			{
+				continue;
+			}
+			if (sf && !(sf->getValueColor(tri->i1) && sf->getValueColor(tri->i2) && sf->getValueColor(tri->i3)))
+			{
+				continue;
+			}
+			triangles.push_back(t);
+		}
+		return triangles;
+	}
+
+	//! A mesh on the same cloud with only the triangles whose 3 vertices have a color of the SF (same order)
+	/** \return null if no triangle is kept or an allocation fails
+	 **/
+	inline std::unique_ptr<ccMesh> KeptTrianglesMesh(ccGenericMesh& source, const ccScalarField& sf)
+	{
+		return DrawnTrianglesMesh(source, GlBeginTriangles(source, &sf, nullptr));
+	}
+
+	//! Draws the cache of a mesh again from nothing: releaseGLCache(), then a cached draw in the view rule (T3)
+	/** A sub-mesh also releases the caches of its parent (the vertex cache of the family).
+	    \return the image, or a null image when GL fails or the view rule does not hold
+	**/
+	inline QImage ReleaseAndRedraw(GLTestHarness& h, ccGenericMesh& mesh)
+	{
+		mesh.releaseGLCache();
+		if (ccSubMesh* sub = dynamic_cast<ccSubMesh*>(&mesh))
+		{
+			if (ccMesh* parent = sub->getAssociatedMesh())
+			{
+				parent->releaseGLCache();
+			}
+		}
+		ccGenericMesh::SetGLCacheEnabled(true);
+		return RenderWithViewRule(h, mesh);
+	}
+
+	//! The shader image (cache off) of a mesh made of the given triangles of 'drawn' only, in the view of 'drawn'
+	/** The drawn-triangles mesh has no filter: the hidden SF values show in grey and the visibility table of the cloud
+	    is set aside during its draw (both are restored; the visibility stamp changes).
+	    \param apply sets the display state of the drawn-triangles mesh, the same as 'drawn'
+	    \param why the failure, when the result is null
+	    \return the blank image for no triangle, else the image (null on a failure)
+	**/
+	template <class Apply>
+	QImage ShaderImageOfDrawn(GLTestHarness& h, ccGenericMesh& drawn, const std::vector<unsigned>& local, Apply apply, QString& why)
+	{
+		if (local.empty())
+		{
+			return GLTestHarness::BlankImage();
+		}
+		std::unique_ptr<ccMesh> mesh = DrawnTrianglesMesh(drawn, local);
+		if (!mesh || !apply(*mesh))
+		{
+			why = QString("the drawn-triangles mesh cannot be made");
+			return {};
+		}
+		ccPointCloud*  cloud = static_cast<ccPointCloud*>(mesh->getAssociatedCloud());
+		ccScalarField* sf    = cloud->getCurrentDisplayedScalarField().get();
+
+		const bool grey = sf && sf->areNaNValuesShownInGrey();
+		if (sf)
+		{
+			sf->showNaNValuesInGrey(true);
+		}
+		ccGenericPointCloud::VisibilityTableType visibility;
+		std::swap(visibility, cloud->getTheVisibilityArray());
+
+		ccGenericMesh::DisplayFlags flags;
+		ccGenericMesh::DrawPath     path = ccGenericMesh::DrawPath::None;
+		QImage                      ref;
+		{
+			FixedFrame frame(*mesh, drawn.getOwnBB());
+			flags = mesh->evaluateDisplayFlags(h.context(), *cloud, false);
+			ccGenericMesh::SetGLCacheEnabled(false);
+			ref  = RenderWithViewRule(h, frame);
+			path = mesh->lastDrawPath();
+		}
+
+		std::swap(visibility, cloud->getTheVisibilityArray());
+		if (sf)
+		{
+			sf->showNaNValuesInGrey(grey);
+		}
+
+		if (flags.filterHiddenSF || flags.filterHiddenVertices || path != ccGenericMesh::DrawPath::PerFrameShader)
+		{
+			why = QString("the drawn-triangles mesh is not drawn on the shader path with no filter");
+			return {};
+		}
+		if (ref.isNull())
+		{
+			why = QString("the drawn-triangles mesh gives no image (GL or the view rule)");
+		}
+		return ref;
+	}
+
+	//! Split check of a lit cached image (owner rulings of 2026-11-26 and 2026-11-29, "Keep shader look")
+	/** The glBegin path and the shader light a mesh differently, so the image is checked in two parts:
+	    - coverage: the drawn pixels are those of the glBegin image;
+	    - colors: every pixel equals the shader image of a mesh made of the drawn triangles only.
+	    \return empty when both parts hold, else the failure
+	**/
+	inline QString LitSplitCheck(const QImage& cached, const QImage& glBeginRef, const QImage& shaderOfDrawn)
+	{
+		const int pixelCount = cached.width() * cached.height();
+		if (shaderOfDrawn.isNull())
+		{
+			return QString("no shader image of the drawn triangles");
+		}
+		const int coverage = DifferingCoverage(cached, glBeginRef);
+		if (coverage != 0)
+		{
+			return QString("coverage: %1 of %2 pixels differ from the glBegin image").arg(coverage).arg(pixelCount);
+		}
+		const int colors = DifferingPixels(cached, shaderOfDrawn);
+		if (colors != 0)
+		{
+			return QString("colors: %1 of %2 pixels differ from the shader image of the drawn triangles").arg(colors).arg(pixelCount);
+		}
+		return QString();
 	}
 
 	//! Split check of a lit cached image of a mesh with hidden SF values (owner ruling of 2026-11-26)
-	/** The glBegin path and the shader light a mesh differently, so the image is checked in two parts:
-	    - coverage: the drawn pixels are those of the glBegin image;
-	    - colors: every pixel equals the shader image of a mesh made of the kept triangles only.
+	/** The overload above, with the shader image of the kept triangles (ShaderImageOfDrawn).
 	    The kept mesh shows the same SF with grey display on: no hidden value, so no filter and the shader path.
 	    Grey changes no drawn color (each vertex of a kept triangle is in the display range). The grey state is restored.
 	    \param drawn the mesh of the cached image (its own box is the view of the reference)
@@ -388,43 +519,18 @@ namespace CachedDrawTestHelpers
 	template <class Apply>
 	QString LitSplitCheck(GLTestHarness& h, const QImage& cached, const QImage& glBeginRef, ccGenericMesh& drawn, ccScalarField& sf, Apply apply)
 	{
-		const int pixelCount = cached.width() * cached.height();
-		const int coverage   = DifferingCoverage(cached, glBeginRef);
+		const int coverage = DifferingCoverage(cached, glBeginRef);
 		if (coverage != 0)
 		{
-			return QString("coverage: %1 of %2 pixels differ from the glBegin image").arg(coverage).arg(pixelCount);
+			return QString("coverage: %1 of %2 pixels differ from the glBegin image").arg(coverage).arg(cached.width() * cached.height());
 		}
-
-		std::unique_ptr<ccMesh> kept = KeptTrianglesMesh(drawn, sf);
-		if (!kept || !apply(*kept))
+		QString      why;
+		const QImage shader = ShaderImageOfDrawn(h, drawn, GlBeginTriangles(drawn, &sf, nullptr), apply, why);
+		if (shader.isNull())
 		{
-			return QString("the kept mesh cannot be made");
+			return why;
 		}
-		ccPointCloud* cloud = static_cast<ccPointCloud*>(kept->getAssociatedCloud());
-
-		const bool grey = sf.areNaNValuesShownInGrey();
-		sf.showNaNValuesInGrey(true);
-		bool                    filtered = true;
-		ccGenericMesh::DrawPath path     = ccGenericMesh::DrawPath::None;
-		QImage                  ref;
-		{
-			FixedFrame frame(*kept, drawn.getOwnBB());
-			filtered = kept->evaluateDisplayFlags(h.context(), *cloud, false).filterHiddenSF;
-			ref      = Render(h, frame, false);
-			path     = kept->lastDrawPath();
-		}
-		sf.showNaNValuesInGrey(grey);
-
-		if (filtered || path != ccGenericMesh::DrawPath::PerFrameShader)
-		{
-			return QString("the kept mesh is not drawn on the shader path with no filter");
-		}
-		const int colors = DifferingPixels(cached, ref);
-		if (colors != 0)
-		{
-			return QString("colors: %1 of %2 pixels differ from the shader image of the kept triangles").arg(colors).arg(pixelCount);
-		}
-		return QString();
+		return LitSplitCheck(cached, glBeginRef, shader);
 	}
 
 	//! Sets the mode on the parent and on the sub-mesh
