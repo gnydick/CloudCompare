@@ -996,8 +996,9 @@ class MeshGLBeginBlocks
 };
 
 //! The GL state of the runs of one cached draw: the material, the texture and the program of each run (#9)
-/** The state calls of the glBegin loop, run by run. 'applyGL' takes the arguments of the cached draw of one material
-    (owner ruling "Keep shader look"): a run with a texture skips the diffuse term.
+/** The state calls of the glBegin loop, run by run. With the light on, 'applyGL' takes the arguments of the cached draw of
+    one material (owner ruling "Keep shader look"): a run with a texture skips the diffuse term. With the light off, a run
+    with a texture applies its diffuse colour as glBegin does (R1: diffuse x texture).
     A material index below 0, or at or above the set size, applies the default material (as glBegin does for an index below 0).
     A run with a texture ID of 0 (or no texture shown) draws with GL_TEXTURE_2D off and the program without the texture attribute.
     Each run starts from the base state of the draw: a run that skips the diffuse term first sets the current color and the
@@ -1079,8 +1080,10 @@ class MeshRunState
 			m_bound = prog;
 		}
 
-		// the material, from the base state of the draw
-		const bool skipDiffuse = (texture != 0) || m_colorOverridden;
+		// the material, from the base state of the draw.
+		// Light on, a texture: no diffuse term (the shader look). Light off: glColor is the diffuse colour, as glBegin
+		// (GL_MODULATE gives diffuse x texture; the shader gives vColor x texture): R1
+		const bool skipDiffuse = (texture != 0 && m_light) || m_colorOverridden;
 		if (skipDiffuse)
 		{
 			m_glFunc->glColor4fv(m_baseColor);

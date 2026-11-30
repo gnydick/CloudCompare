@@ -361,6 +361,31 @@ namespace
 		ccGenericMesh::SetGLCacheEnabled(true);
 		return RenderWithViewRule(h, mesh);
 	}
+
+	//! Gives every textured material of a grid this diffuse colour (a copy of each material: the set holds const materials)
+	bool SetTexturedDiffuse(ccMesh& mesh, const ccColor::Rgbaf& diffuse)
+	{
+		const ccMaterialSet::Shared old = mesh.getMaterialSet();
+		if (!old)
+		{
+			return false;
+		}
+		auto materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.diffuse");
+		for (const ccMaterial::CShared& source : *old)
+		{
+			ccMaterial::Shared copy(new ccMaterial(*source));
+			if (copy->hasTexture())
+			{
+				copy->setDiffuse(diffuse);
+			}
+			if (materials->addMaterial(copy) < 0)
+			{
+				return false;
+			}
+		}
+		mesh.setMaterialSet(materials);
+		return true;
+	}
 } // namespace
 
 Q_DECLARE_METATYPE(MaterialRow)
@@ -380,6 +405,8 @@ class TestMeshMaterialDraw : public QObject
 
 	// several materials or textures on the cached path (#9, Task 9)
 	void materialsR1_data();
+	void texturedDiffuseR1_data();
+	void texturedDiffuseR1();
 	void materialsR1();
 	void materialsR2_data();
 	void materialsR2();
@@ -586,6 +613,52 @@ void TestMeshMaterialDraw::materialsR1()
 	QVERIFY(!cached.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached); // a fall back to glBegin would pass without testing the cache
 
+	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QVERIFY(rebuilt == cached);
+
+	const PixelDifference difference = MeasureDifference(cached, glBegin);
+	QVERIFY(difference.sameSize);
+	LogDifference(QTest::currentDataTag(), difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
+	QCOMPARE(difference.differing, 0);
+}
+
+void TestMeshMaterialDraw::texturedDiffuseR1_data()
+{
+	QTest::addColumn<unsigned>("materialCount");
+	QTest::addColumn<bool>("coloured");
+	QTest::newRow("1 textured material, diffuse 0.64 grey") << 1u << false;
+	QTest::newRow("1 textured material, coloured diffuse") << 1u << true;
+	QTest::newRow("2 textured materials, diffuse 0.64 grey") << 2u << false;
+	QTest::newRow("2 textured materials, coloured diffuse") << 2u << true;
+}
+
+//! R1 (light off) for textured materials whose diffuse colour is not white: glBegin draws diffuse x texture (GL_MODULATE)
+void TestMeshMaterialDraw::texturedDiffuseR1()
+{
+	QFETCH(unsigned, materialCount);
+	QFETCH(bool, coloured);
+
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, materialCount, grid));
+	QVERIFY(SetTexturedDiffuse(*grid.mesh, coloured ? ccColor::Rgbaf(0.9f, 0.5f, 0.2f, 1.0f) : ccColor::Rgbaf(0.64f, 0.64f, 0.64f, 1.0f)));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture)); // keeps the materials of the grid, light off
+	grid.mesh->setName(QString());
+	QVERIFY(!(h.context().drawingFlags & CC_LIGHT_ENABLED));
+	QCOMPARE(grid.mesh->hasUniqueMaterial(), materialCount == 1);
+
+	const QImage glBegin = GlBeginPicture(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
+
+	const QImage cached = CachedPicture(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
 	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
 	QVERIFY(rebuilt == cached);
