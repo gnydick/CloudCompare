@@ -17,24 +17,32 @@
 // qCC_db
 #include <ccGLDrawContext.h>
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryResidency.h>
 #include <ccGenericMesh.h>
+#include <ccLog.h>
 #include <ccMaterial.h>
+#include <ccMaterialDB.h>
 #include <ccMaterialSet.h>
 #include <ccMesh.h>
 #include <ccMeshBufferFill.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudGLCache.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QDir>
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QStringList>
+#include <QTemporaryDir>
 #include <QTest>
 
 // System
@@ -386,6 +394,129 @@ namespace
 		mesh.setMaterialSet(materials);
 		return true;
 	}
+
+	//! The process budget
+	ccGLMemoryBudget& Budget()
+	{
+		return ccGLProcessMemoryResidency().budget();
+	}
+
+	//! The texture database of the materials (one per process)
+	ccMaterialDB& TextureDB()
+	{
+		return *ccMaterial::GetTextureDB();
+	}
+
+	//! Bytes that a material texture of w x h texels counts in the budget (B-4, #122): 4 per texel
+	/** Written from the rule, not from the code under test. **/
+	std::uint64_t TextureBytes(std::uint64_t width, std::uint64_t height)
+	{
+		return width * height * 4;
+	}
+
+	//! Bytes of a 4 x 4 texture of MeshFixtures::SetMaterialBlocks
+	const std::uint64_t FixtureTextureBytes = TextureBytes(4, 4);
+
+	//! The picture of a mesh with its cache off (glBegin or the per-frame shader): it makes the textures, and the mesh holds no GPU buffer
+	QImage UncachedPicture(GLTestHarness& h, ccMesh& mesh)
+	{
+		ccGenericMesh::SetGLCacheEnabled(false);
+		return RenderWithViewRule(h, mesh);
+	}
+
+	//! Collects the texts of the texture budget log lines while it lives (it is the ccLog instance then)
+	class TextureLog : public ccLog
+	{
+	  public:
+		TextureLog()
+		{
+			ccLog::RegisterInstance(this);
+		}
+		~TextureLog() override
+		{
+			ccLog::RegisterInstance(nullptr);
+		}
+		void logMessage(const Message& message) override
+		{
+			if (message.text.contains(QStringLiteral("textures alone use")))
+			{
+				lines << message.text;
+			}
+		}
+		QStringList lines;
+	};
+
+	//! Cloud size of the budget tests: above the LOD minimum of the context, as in TestCloudBudget
+	constexpr unsigned CloudCount = 300000;
+
+	//! Bytes that a cloud with its colors shown holds when resident: positions and RGBA colors
+	std::uint64_t CloudResidentBytes(unsigned count)
+	{
+		return static_cast<std::uint64_t>(count) * (sizeof(CCVector3) + 4);
+	}
+
+	//! A cloud with its colors shown, in its own display (destroy it before the harness)
+	struct BudgetCloud
+	{
+		StubDisplay                   display;
+		std::unique_ptr<ccPointCloud> cloud;
+
+		bool create(unsigned count)
+		{
+			cloud = CloudFixtures::MakeCloud(count);
+			if (!cloud)
+			{
+				return false;
+			}
+			cloud->showColors(true);
+			cloud->setDisplay(&display);
+			return true;
+		}
+
+		//! One draw in the view rule, with the context of TestCloudBudget; the context of the caller is restored
+		bool draw(GLTestHarness& h)
+		{
+			CC_DRAW_CONTEXT&      ctx   = h.context();
+			const CC_DRAW_CONTEXT saved = ctx;
+			ctx.display                 = &display; // an entity draws only in its own display
+			ctx.drawingFlags            = CC_DRAW_3D;
+			ctx.decimateCloudOnMove     = true;
+			ctx.minLODPointCount        = 100000;
+			ctx.currentLODLevel         = 0;
+			ctx.stereoPassIndex         = 0;
+			ctx.cameraMoving            = false;
+			const bool drawn            = !RenderWithViewRule(h, *cloud).isNull();
+			ctx                         = saved;
+			return drawn;
+		}
+
+		//! Whether the cloud holds GPU buffers (its whole-cloud cache, or its old VBOs)
+		bool onGpu() const
+		{
+			return cloud->glCache().byteCount() > 0 || cloud->vboSize() > 0;
+		}
+
+		~BudgetCloud()
+		{
+			if (cloud)
+			{
+				cloud->setDisplay(nullptr);
+			}
+		}
+	};
+
+	//! Whether the residency asks a holder of the object to give back its bytes
+	bool EvictRequested(std::uint64_t ownerId)
+	{
+		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+		{
+			if (row.ownerId == ownerId && row.evictRequested)
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 } // namespace
 
 Q_DECLARE_METATYPE(MaterialRow)
@@ -416,6 +547,13 @@ class TestMeshMaterialDraw : public QObject
 	void materialIndexOutOfSetDrawsLikeGlBegin();
 	void blendedOverlapOrder();
 	void pickingOneRun();
+
+	// texture bytes in the GPU memory budget: counted, never evicted (B-4, #122, Task 10)
+	void texturedMeshAddsTextureBytes();
+	void sharedTextureCountsOnce();
+	void fileChangedGivesBackThenRecounts();
+	void textureFillingBudgetSendsCloudToRam();
+	void texturesAloneAboveBudgetLogOneLine();
 };
 
 void TestMeshMaterialDraw::init()
@@ -937,6 +1075,218 @@ void TestMeshMaterialDraw::pickingOneRun()
 	LogDifference("pickingOneRun", difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
 	QCOMPARE(difference.differing, 0);
 	ctx.drawingFlags &= ~CC_ENTITY_PICKING;
+}
+
+void TestMeshMaterialDraw::texturedMeshAddsTextureBytes()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+	QCOMPARE(TextureDB().textureBytes(), std::uint64_t(0)); // the harness of the last test released its textures
+	const std::uint64_t before = Budget().inUse();
+
+	const QImage first = UncachedPicture(h, *grid.mesh);
+	QVERIFY(GLTestHarness::DrawnFraction(first) > 0.1);
+	QVERIFY(grid.mesh->lastDrawPath() != ccGenericMesh::DrawPath::Cached); // no mesh buffer in the budget
+	QCOMPARE(TextureDB().textureBytes(), 2 * FixtureTextureBytes);
+	QCOMPARE(Budget().inUse() - before, 2 * FixtureTextureBytes);
+
+	// a second draw makes no texture: the count stays
+	QVERIFY(!UncachedPicture(h, *grid.mesh).isNull());
+	QCOMPARE(Budget().inUse() - before, 2 * FixtureTextureBytes);
+
+	// the release of the GL textures gives the bytes back
+	ccMaterial::ReleaseTextures();
+	QCOMPARE(TextureDB().textureBytes(), std::uint64_t(0));
+	QCOMPARE(Budget().inUse(), before);
+}
+
+void TestMeshMaterialDraw::sharedTextureCountsOnce()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+
+	// positive control: two file names count twice
+	QVERIFY(!UncachedPicture(h, *grid.mesh).isNull());
+	QCOMPARE(TextureDB().textureBytes(), 2 * FixtureTextureBytes);
+	ccMaterial::ReleaseTextures();
+	QCOMPARE(TextureDB().textureBytes(), std::uint64_t(0));
+
+	// two materials of one file name: one GL texture, counted once
+	const ccMaterialSet::Shared old = grid.mesh->getMaterialSet();
+	QVERIFY(old && old->size() == 2);
+	const ccMaterial::CShared first = old->at(0);
+	ccMaterial::Shared        second(new ccMaterial("TestMeshMaterialDraw.sharedTexture"));
+	second->setDiffuse(ccColor::Rgbaf(0.1f, 0.5f, 0.9f, 1.0f));
+	second->setTexture(first->getTexture(), first->getTextureFilename(), false);
+	QCOMPARE(second->getTextureFilename(), first->getTextureFilename());
+	auto materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.shared");
+	QVERIFY(materials->addMaterial(first) >= 0);
+	QVERIFY(materials->addMaterial(second) >= 0);
+	grid.mesh->setMaterialSet(materials);
+	QVERIFY(!grid.mesh->hasUniqueMaterial());
+
+	const std::uint64_t before = Budget().inUse();
+	QVERIFY(GLTestHarness::DrawnFraction(UncachedPicture(h, *grid.mesh)) > 0.1);
+	QCOMPARE(TextureDB().textureBytes(), FixtureTextureBytes);
+	QCOMPARE(Budget().inUse() - before, FixtureTextureBytes);
+}
+
+void TestMeshMaterialDraw::fileChangedGivesBackThenRecounts()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	QTemporaryDir dir;
+	QVERIFY(dir.isValid());
+	const QString path = dir.filePath("TestMeshMaterialDraw.fileChanged.png");
+	QImage        small(8, 4, QImage::Format_RGB32);
+	small.fill(qRgb(200, 60, 30));
+	QVERIFY(small.save(path));
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid));
+	ccMaterial::Shared material(new ccMaterial("TestMeshMaterialDraw.fileTexture"));
+	QVERIFY(material->loadAndSetTexture(path));
+	auto materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.file");
+	QVERIFY(materials->addMaterial(material) >= 0);
+	grid.mesh->setMaterialSet(materials);
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+
+	const std::uint64_t before = Budget().inUse();
+	QVERIFY(GLTestHarness::DrawnFraction(UncachedPicture(h, *grid.mesh)) > 0.1);
+	QCOMPARE(TextureDB().textureBytes(), TextureBytes(8, 4));
+	QCOMPARE(Budget().inUse() - before, TextureBytes(8, 4));
+
+	// the file changes on disk (the slot of the file watcher, called here: no event loop runs): its bytes go back
+	QImage large(16, 8, QImage::Format_RGB32);
+	large.fill(qRgb(30, 60, 200));
+	QVERIFY(large.save(path));
+	TextureDB().onFileChanged(path);
+	QCOMPARE(TextureDB().textureBytes(), std::uint64_t(0));
+	QCOMPARE(Budget().inUse(), before);
+
+	// the next bind counts the new texture
+	QVERIFY(GLTestHarness::DrawnFraction(UncachedPicture(h, *grid.mesh)) > 0.1);
+	QCOMPARE(TextureDB().textureBytes(), TextureBytes(16, 8));
+	QCOMPARE(Budget().inUse() - before, TextureBytes(16, 8));
+}
+
+void TestMeshMaterialDraw::textureFillingBudgetSendsCloudToRam()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+	const std::uint64_t savedLimit = Budget().limit();
+	const bool          savedCloud = ccPointCloud::IsGLCacheEnabled();
+	ccPointCloud::SetGLCacheEnabled(true);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+	const int   meshFlags = h.context().drawingFlags;
+	BudgetCloud c;
+	QVERIFY(c.create(CloudCount));
+
+	// room for the cloud alone
+	const std::uint64_t before = Budget().inUse();
+	Budget().setLimit(before + CloudResidentBytes(CloudCount));
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+	residency.beginFrame();
+	QVERIFY(c.draw(h));
+	QCOMPARE(c.cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QVERIFY(c.onGpu());
+
+	// the texture of the mesh is taken past the limit; the trim names the cloud
+	h.context().drawingFlags = meshFlags;
+	const QImage textured    = UncachedPicture(h, *grid.mesh);
+	QVERIFY(GLTestHarness::DrawnFraction(textured) > 0.1);
+	QCOMPARE(TextureDB().textureBytes(), FixtureTextureBytes);
+	QVERIFY(EvictRequested(c.cloud->getUniqueID()));
+	residency.endFrame();
+	residency.releaseRequested(); // the end of the paint: the cloud gives back its buffers
+	QVERIFY(!c.onGpu());
+
+	// the next frames: the cloud draws from RAM; the texture still draws
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		residency.beginFrame();
+		QVERIFY(c.draw(h));
+		QCOMPARE(c.cloud->lastDrawPath(), ccPointCloud::DrawPath::Old);
+		QVERIFY(!c.onGpu());
+		h.context().drawingFlags = meshFlags;
+		QVERIFY(UncachedPicture(h, *grid.mesh) == textured);
+		QCOMPARE(TextureDB().textureBytes(), FixtureTextureBytes);
+		residency.endFrame();
+		residency.releaseRequested();
+	}
+
+	// positive control: with the texture released, the cloud is resident again
+	ccMaterial::ReleaseTextures();
+	residency.beginFrame();
+	QVERIFY(c.draw(h));
+	QCOMPARE(c.cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QVERIFY(c.onGpu());
+	residency.endFrame();
+
+	c.cloud.reset();
+	Budget().setLimit(savedLimit);
+	ccPointCloud::SetGLCacheEnabled(savedCloud);
+}
+
+void TestMeshMaterialDraw::texturesAloneAboveBudgetLogOneLine()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+	const std::uint64_t savedLimit = Budget().limit();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+	const std::uint64_t before = Budget().inUse();
+	const std::uint64_t limit  = before + FixtureTextureBytes / 2;
+	Budget().setLimit(limit);
+
+	TextureLog   log;
+	const QImage textured = UncachedPicture(h, *grid.mesh);
+	QVERIFY(GLTestHarness::DrawnFraction(textured) > 0.1); // the texture draws
+	QCOMPARE(TextureDB().textureBytes(), FixtureTextureBytes);
+	QCOMPARE(log.lines.size(), 1);
+	QCOMPARE(log.lines[0], QString("[GPU memory] textures alone use %1 bytes, above the budget %2").arg(FixtureTextureBytes).arg(limit));
+
+	// no growth: no more line
+	QVERIFY(UncachedPicture(h, *grid.mesh) == textured);
+	QCOMPARE(log.lines.size(), 1);
+
+	ccMaterial::ReleaseTextures();
+	Budget().setLimit(savedLimit);
 }
 
 QTEST_MAIN(TestMeshMaterialDraw)

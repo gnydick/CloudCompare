@@ -50,6 +50,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccKdTree.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccLog.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterial.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.cpp

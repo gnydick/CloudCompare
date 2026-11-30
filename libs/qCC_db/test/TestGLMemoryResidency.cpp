@@ -1424,6 +1424,109 @@ class TestGLMemoryResidency : public QObject
 		residency.endFrame();
 		QVERIFY(!a.shown());
 	}
+
+	//! A pinned ask above the room is taken; the trim then names buffer holders, least important first (B-4, #122)
+	void pinnedAskAboveRoomSucceedsAndNamesTargets()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, 2);
+		ccGLMemoryReservation pinned(residency, 3);
+		pinned.setPinned(true);
+		residency.budget().setLimit(100);
+		residency.beginFrame();
+		MakeResident(high, 40, 1);
+		MakeResident(low, 40, 2);
+
+		// room 20: a growth of 30 is taken past the limit
+		QCOMPARE(pinned.reserveFor(30), ccGLReserveResult::Taken);
+		QCOMPARE(pinned.bytes(), std::uint64_t(30));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(110));
+		QVERIFY(low.evictRequested());   // 110 - 40 <= 100: the largest rank alone
+		QVERIFY(!high.evictRequested());
+		QVERIFY(!pinned.evictRequested());
+
+		// pinned bytes alone above the limit: every buffer holder is a target
+		QCOMPARE(pinned.reserveFor(150), ccGLReserveResult::Taken);
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(230));
+		QVERIFY(low.evictRequested());
+		QVERIFY(high.evictRequested());
+		QVERIFY(!pinned.evictRequested());
+
+		// a shrink is taken too
+		QCOMPARE(pinned.reserveFor(10), ccGLReserveResult::Taken);
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+
+		// positive control: the same ask from an unpinned holder is not taken
+		ccGLMemoryReservation plain(residency, 4);
+		plain.markDrawn(0, false);
+		QVERIFY(plain.reserveFor(150) != ccGLReserveResult::Taken);
+		QCOMPARE(plain.bytes(), std::uint64_t(0));
+	}
+
+	//! A pinned holder is never an eviction target: not of an asker, not of a trim, not of a release of its owner
+	void pinnedIsNeverTarget()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation pinned(residency, 1);
+		ccGLMemoryReservation asker(residency, 2);
+		pinned.setPinned(true);
+		residency.budget().setLimit(100);
+		residency.beginFrame();
+		QCOMPARE(pinned.reserveFor(60), ccGLReserveResult::Taken);
+		pinned.markDrawn(9, false); // no rank: the order never sees it
+
+		asker.markDrawn(1, false);
+		QVERIFY(!asker.canFit(50));
+		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Refused);
+		QVERIFY(!pinned.evictRequested());
+
+		residency.budget().setLimit(10);
+		residency.trimToLimit();
+		QVERIFY(!pinned.evictRequested());
+
+		residency.evictOwnerNow(1);
+		QVERIFY(!pinned.evictRequested());
+		QCOMPARE(pinned.bytes(), std::uint64_t(60));
+		QVERIFY(!residency.settlingIn(0));
+
+		// no rank: bottomRank and the rank index never saw rank 9
+		QCOMPARE(residency.bottomRank(), std::int64_t(2));
+		QVERIFY(!residency.rankTakenByOther(9, 100));
+
+		// positive control: unpinned, the same holder is a target of the same asker
+		pinned.setPinned(false);
+		residency.budget().setLimit(100);
+		pinned.markDrawn(9, false);
+		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Evicting);
+		QVERIFY(pinned.evictRequested());
+	}
+
+	//! A pinned holder has no row: snapshot() and owners() (the panel rows) do not list it; its bytes are in use
+	void pinnedHasNoRow()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation pinned(residency, 5);
+		ccGLMemoryReservation other(residency, 6);
+		pinned.setPinned(true);
+		residency.budget().setLimit(100);
+		residency.beginFrame();
+		QCOMPARE(pinned.reserveFor(30), ccGLReserveResult::Taken);
+		pinned.markDrawn(1, false);
+		MakeResident(other, 20, 2);
+
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
+		QVERIFY(!Find(residency.snapshot(), 5));
+		QVERIFY(Find(residency.snapshot(), 6));
+		QCOMPARE(residency.owners().count(5), std::size_t(0));
+		QCOMPARE(residency.owners().count(6), std::size_t(1));
+		QCOMPARE(residency.bytesOf(5), std::uint64_t(0));
+
+		// positive control: unpinned, it has its row
+		pinned.setPinned(false);
+		QVERIFY(Find(residency.snapshot(), 5));
+		QCOMPARE(residency.owners().at(5).bytes, std::uint64_t(30));
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

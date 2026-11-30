@@ -79,6 +79,12 @@ void ccGLMemoryBudget::release(std::uint64_t bytes)
 	m_inUse -= (bytes < m_inUse ? bytes : m_inUse);
 }
 
+void ccGLMemoryBudget::takeAboveLimit(std::uint64_t bytes)
+{
+	const std::uint64_t free = UINT64_MAX - m_inUse;
+	m_inUse += (bytes < free ? bytes : free);
+}
+
 ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId)
     : m_residency(residency)
     , m_ownerId(ownerId)
@@ -94,7 +100,10 @@ ccGLMemoryReservation::~ccGLMemoryReservation()
 		assert(m_bytes == 0);
 		return;
 	}
-	m_residency.remove(this);
+	if (listed())
+	{
+		m_residency.remove(this);
+	}
 	if (m_bytes != 0)
 	{
 		m_residency.budget().release(m_bytes);
@@ -103,7 +112,7 @@ ccGLMemoryReservation::~ccGLMemoryReservation()
 
 void ccGLMemoryReservation::setOwnerId(std::uint64_t ownerId)
 {
-	if (!m_registered)
+	if (!listed())
 	{
 		m_ownerId = ownerId;
 		return;
@@ -120,7 +129,35 @@ void ccGLMemoryReservation::registerOnce()
 	}
 	m_registered = true;
 	m_generation = m_residency.budget().generation();
-	m_residency.add(this);
+	if (listed())
+	{
+		m_residency.add(this);
+	}
+}
+
+void ccGLMemoryReservation::setPinned(bool pinned)
+{
+	if (pinned == m_pinned)
+	{
+		return;
+	}
+	if (listed())
+	{
+		m_residency.remove(this); // with its rank (the rank index reads m_ranked)
+	}
+	m_pinned = pinned;
+	// no rank, no claim, no request, not shown: as a holder never drawn. A pinned holder keeps this state
+	m_rank         = ccGLMemoryResidency::RankUnset;
+	m_ranked       = false;
+	m_selected     = false;
+	m_claimTotal   = 0;
+	m_refusedBytes = 0;
+	m_shownByDraw  = false;
+	dropEvictRequestLocked(); // in no list now: no residency path reads the request
+	if (listed())
+	{
+		m_residency.add(this);
+	}
 }
 
 const ccGLMemoryBudget& ccGLMemoryReservation::budget() const
@@ -173,9 +210,14 @@ bool ccGLMemoryReservation::resize(std::uint64_t bytes)
 {
 	registerOnce();
 	ccGLMemoryBudget& budget = m_residency.budget();
-	if (bytes > m_bytes)
+	const bool        grows  = bytes > m_bytes;
+	if (grows)
 	{
-		if (!budget.reserve(bytes - m_bytes))
+		if (m_pinned)
+		{
+			budget.takeAboveLimit(bytes - m_bytes);
+		}
+		else if (!budget.reserve(bytes - m_bytes))
 		{
 			return false;
 		}
@@ -185,6 +227,11 @@ bool ccGLMemoryReservation::resize(std::uint64_t bytes)
 		budget.release(m_bytes - bytes);
 	}
 	setBytes(bytes);
+	if (grows && m_pinned)
+	{
+		// the buffer holders give way, least important first (a pinned holder is in no list: never one of them)
+		m_residency.trimToLimit();
+	}
 	return true;
 }
 
@@ -206,12 +253,16 @@ void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 	{
 		m_outcome = ccGLHolderOutcome::Drawn;
 	}
+	if (m_pinned)
+	{
+		return; // no rank, no shown state: a pinned holder is in no list
+	}
 	m_residency.markDrawn(*this, rank, selected);
 }
 
 bool ccGLMemoryReservation::shown() const
 {
-	return m_registered && m_residency.shownOf(m_ownerId);
+	return listed() && m_residency.shownOf(m_ownerId);
 }
 
 void ccGLMemoryReservation::markAllocationFailed()
@@ -317,8 +368,8 @@ ccGLReserveResult ccGLMemoryReservation::reserveTogether(std::initializer_list<A
 
 bool ccGLMemoryReservation::fitsNow(std::uint64_t bytes) const
 {
-	// a shrink, or a growth that fits the room left by the claims of more important askers
-	return bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this);
+	// pinned (taken above the limit too), a shrink, or a growth that fits the room left by the claims of more important askers
+	return m_pinned || bytes <= m_bytes || bytes - m_bytes <= m_residency.roomFor(*this);
 }
 
 bool ccGLMemoryReservation::canFit(std::uint64_t bytes) const

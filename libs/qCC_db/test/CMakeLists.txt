@@ -669,7 +669,9 @@ set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )
 add_executable( TestMeshMaterialDraw
     TestMeshMaterialDraw.cpp
     CachedDrawTestHelpers.h
+    CloudFixtures.h
     MeshFixtures.h
+    StubDisplay.h
 )
 
 set_target_properties( TestMeshMaterialDraw PROPERTIES AUTOMOC ON )

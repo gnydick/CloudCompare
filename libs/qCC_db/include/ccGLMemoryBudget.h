@@ -39,6 +39,7 @@ class QOpenGLFunctions_2_1;
     A lower limit can leave inUse() above limit(). Every reserve() of more than 0 bytes
     is then refused until the holders release. generation() tells them to look: it grows
     each time the limit falls.
+    A pinned ccGLMemoryReservation also takes bytes above the limit (B-4, #122): the only caller of takeAboveLimit().
 **/
 class QCC_DB_LIB_API ccGLMemoryBudget
 {
@@ -80,6 +81,11 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 	}
 
   private:
+	friend class ccGLMemoryReservation;
+
+	//! Takes 'bytes' whatever the limit (a pinned reservation only). It never wraps: inUse() stops at its largest value
+	void takeAboveLimit(std::uint64_t bytes);
+
 	std::uint64_t m_limit      = FallbackLimit;
 	std::uint64_t m_inUse      = 0;
 	std::uint64_t m_generation = 0;
@@ -194,6 +200,23 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	/** It needs no GL call, or the caller's context is current. A holder with none is skipped. **/
 	void setOnEvict(std::function<void()> release);
 
+	//! Pins the holder, or makes it an ordinary holder again (B-4, #122: owner ruling "Count, never evict")
+	/** A pinned holder is in no list of the residency: so it is never an eviction target, has no rank, no claim, no
+	    shown state and no row (snapshot, owners). Its bytes count in budget().inUse().
+	    Each ask of a pinned holder is taken, above the limit too (fitsNow is true; reserveFor gives Taken). After a growth
+	    the residency names buffer holders down to the limit (trimToLimit); every buffer holder when the pinned bytes
+	    alone are above the limit.
+	    A change of the pin leaves the lists (with the rank), or enters them as a holder never drawn (no rank, no claim,
+	    no request). The bytes stay.
+	**/
+	void setPinned(bool pinned);
+
+	//! Whether the holder is pinned (see setPinned)
+	bool pinned() const
+	{
+		return m_pinned;
+	}
+
 	//! Bytes held
 	std::uint64_t bytes() const
 	{
@@ -235,6 +258,12 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Registers in the residency at the first use (the generation is stored then)
 	void registerOnce();
 
+	//! Whether the holder is in the lists of the residency: registered and not pinned (the one test of list membership)
+	bool listed() const
+	{
+		return m_registered && !m_pinned;
+	}
+
 	//! The one place that drops the eviction request, with what came with it (named for hidden, the namers)
 	/** Only ccGLMemoryResidency calls it, with its mutex held (dropEvictRequestOf is the entry for this class). **/
 	void dropEvictRequestLocked();
@@ -262,6 +291,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	bool                       m_namedForHidden = false;
 	std::vector<std::uint64_t> m_hiddenNamers; //!< the owner IDs of the askers that named it for hidden (their claims end too)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
+	bool                  m_pinned         = false; //!< see setPinned: a registered pinned holder is in no list (listed())
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()
 	std::function<void()> m_onEvict;

@@ -33,6 +33,7 @@
 #include <QCheckBox>
 #include <QDir>
 #include <QHeaderView>
+#include <QLabel>
 #include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
@@ -403,6 +404,28 @@ class TestGPUMemoryPanel : public QObject
 		}
 		panel.refresh();
 		QCOMPARE(Column(*tree, ColObject), QStringList({"stays"}));
+	}
+
+	//! A pinned holder (the material textures, B-4, #122) has no row; its bytes are in the total in use
+	void pinnedHolderHasNoRow()
+	{
+		ccHObject* object = newObject("T");
+		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->getUniqueID()));
+		ccGLMemoryReservation& pinned = *m_holders.back();
+		pinned.setPinned(true);
+		QCOMPARE(pinned.reserveFor(10 * MiB), ccGLReserveResult::Taken);
+
+		ccGPUMemoryPanel panel(root());
+		QTreeWidget*     tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
+		QLabel*          header = panel.findChild<QLabel*>("gpuMemoryHeaderLabel");
+		QVERIFY(tree && header);
+		QCOMPARE(tree->topLevelItemCount(), 0);
+		QVERIFY2(header->text().endsWith("in use 10.0 MiB"), qPrintable(header->text()));
+
+		// positive control: unpinned, the same holder has its row
+		pinned.setPinned(false);
+		panel.refresh();
+		QCOMPARE(Column(*tree, ColObject), QStringList({"T"}));
 	}
 
 	//! The reason of a RAM row: each value in its case (#112: Over budget, GPU error, GPU copy off, Not drawn, No fast path)

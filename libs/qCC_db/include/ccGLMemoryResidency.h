@@ -72,6 +72,9 @@ enum class ccGLReserveResult
     The budget, the bytes and the draw state of a holder stay GUI-thread only (all GL work is). The release callbacks
     run with the mutex free (a callback may destroy reservations).
     Every reservation must be destroyed before its residency.
+    A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: m_holders, the owner index and the rank
+    index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
+    budget: a pinned growth calls trimToLimit().
 **/
 class QCC_DB_LIB_API ccGLMemoryResidency
 {
