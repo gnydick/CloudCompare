@@ -16,6 +16,7 @@
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
 #include <ccGenericMesh.h>
@@ -111,7 +112,8 @@ class TestSubMeshCachedDraw : public QObject
 	void parentIndexCacheFailureLeavesSubMeshCached();
 	void parentShrinkUsesPerFramePath_data();
 	void parentShrinkUsesPerFramePath();
-	void multiMaterialSubMeshStaysOnFallback();
+	void oneMaterialSubMeshOfMultiMaterialParentIsCached();
+	void subMeshMaterialsR1();
 	void slowSubMeshKeepsParentResident();
 	void switchOffUsesPerFramePath();
 	void hiddenSFSubMesh_data();
@@ -578,7 +580,38 @@ void TestSubMeshCachedDraw::parentShrinkUsesPerFramePath()
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
 }
 
-void TestSubMeshCachedDraw::multiMaterialSubMeshStaysOnFallback()
+namespace
+{
+	//! Gives the parent of a grid two plain materials of distinct colours (no texture), all its triangles on the first one
+	/** \return false when an allocation fails **/
+	bool SetTwoPlainMaterials(MeshFixtures::Grid& grid)
+	{
+		auto               materials = std::make_shared<ccMaterialSet>("TestSubMeshCachedDraw.materials");
+		ccMaterial::Shared first(new ccMaterial("first"));
+		ccMaterial::Shared second(new ccMaterial("second"));
+		first->setDiffuse(ccColor::Rgbaf(0.8f, 0.2f, 0.1f, 1.0f));
+		second->setDiffuse(ccColor::Rgbaf(0.1f, 0.5f, 0.9f, 1.0f));
+		if (materials->addMaterial(first) != 0 || materials->addMaterial(second) != 1)
+		{
+			return false;
+		}
+		grid.mesh->setMaterialSet(materials);
+		return grid.mesh->hasMaterials();
+	}
+
+	//! The glBegin picture of a mesh or sub-mesh (CC_NO_SHADER, no cache), in the view rule
+	QImage GlBeginPicture(GLTestHarness& h, ccGenericMesh& mesh)
+	{
+		ccGenericMesh::SetGLCacheEnabled(false);
+		h.context().drawingFlags |= CC_NO_SHADER;
+		const QImage image = RenderWithViewRule(h, mesh);
+		h.context().drawingFlags &= ~CC_NO_SHADER;
+		return image;
+	}
+} // namespace
+
+//! A sub-mesh whose triangles all have one material, of a parent with two: the cached path, one run (#9)
+void TestSubMeshCachedDraw::oneMaterialSubMeshOfMultiMaterialParentIsCached()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -589,34 +622,74 @@ void TestSubMeshCachedDraw::multiMaterialSubMeshStaysOnFallback()
 	ccSubMesh& sub = *grid.sub;
 	// the per-triangle material indexes (all 0), and the materials shown
 	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::Texture));
-	QVERIFY(sub.hasUniqueMaterial());
-
-	// the parent gets two materials: one triangle of the sub-mesh uses the second one
-	auto materials = std::make_shared<ccMaterialSet>("TestSubMeshCachedDraw.materials");
-	materials->addMaterial(ccMaterial::CShared(new ccMaterial("first")));
-	materials->addMaterial(ccMaterial::CShared(new ccMaterial("second")));
-	QCOMPARE(materials->size(), std::size_t(2));
-	grid.mesh->setMaterialSet(materials);
-	grid.mesh->setTriangleMtlIndex(sub.getTriGlobalIndex(1), 1);
-	QVERIFY(sub.hasMaterials());
-	QVERIFY(sub.materialsShown());
+	QVERIFY(SetTwoPlainMaterials(grid));
+	// triangle 1 is not in the sub-mesh (every third triangle): the parent has two materials, the sub-mesh one
+	QVERIFY(sub.getTriGlobalIndex(1) != 1u);
+	grid.mesh->setTriangleMtlIndex(1, 1);
+	QVERIFY(!grid.mesh->hasUniqueMaterial());
+	// ccSubMesh::hasUniqueMaterial gives the parent's answer: the flags say "several materials" for the sub-mesh too
 	QVERIFY(!sub.hasUniqueMaterial());
+	for (unsigned l = 0; l < sub.size(); ++l)
+	{
+		QCOMPARE(sub.getTriangleMtlIndex(l), 0);
+	}
 
-	const QImage ref = Render(h, sub, false);
+	const QImage ref = GlBeginPicture(h, sub);
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
 	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinSubMeshFraction);
 
-	const QImage img = Render(h, sub, true);
-	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
-	QVERIFY(img == ref);
+	ccGLDrawStats stats;
+	h.context().drawStats = &stats;
+	ccGenericMesh::SetGLCacheEnabled(true);
+	const QImage img      = RenderWithViewRule(h, sub);
+	h.context().drawStats = nullptr;
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(stats.meshRuns, std::uint64_t(1));
+	const int differing = DifferingPixels(img, ref);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(ref.width() * ref.height())));
 
-	// the fallback path builds no GPU buffer
-	QCOMPARE(Total(IndexRebuildCounts(sub)), 0u);
-	QCOMPARE(Total(VertexRebuildCounts(*grid.mesh)), 0u);
+	// T3: after a release and a rebuild
+	QVERIFY(ReleaseAndRedraw(h, sub) == img);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
 }
 
-//! A family with one slow member (#112 Task 8 fix round 2): the sub-mesh shows its materials (two in its triangles: the
-//! per-frame path), the parent hides them (the cached path). Over 10 paints the parent builds its buffers once, and the
+//! R1: a sub-mesh with two materials in its own triangles draws from the cache as glBegin does (#9)
+void TestSubMeshCachedDraw::subMeshMaterialsR1()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	ccSubMesh& sub = *grid.sub;
+	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::Texture));
+	QVERIFY(SetTwoPlainMaterials(grid));
+	// the second material on the second half of the sub-mesh's triangles
+	for (unsigned l = sub.size() / 2; l < sub.size(); ++l)
+	{
+		grid.mesh->setTriangleMtlIndex(sub.getTriGlobalIndex(l), 1);
+	}
+	QVERIFY(sub.materialsShown());
+	QVERIFY(!sub.hasUniqueMaterial());
+
+	const QImage ref = GlBeginPicture(h, sub);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinSubMeshFraction);
+
+	ccGenericMesh::SetGLCacheEnabled(true);
+	const QImage img = RenderWithViewRule(h, sub);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+	const int differing = DifferingPixels(img, ref);
+	QVERIFY2(differing == 0, qPrintable(QString("%1 of %2 pixels differ").arg(differing).arg(ref.width() * ref.height())));
+
+	// T3: after a release and a rebuild
+	QVERIFY(ReleaseAndRedraw(h, sub) == img);
+	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
+}
+
+//! A family with one slow member (#112 Task 8 fix round 2): the sub-mesh draws with CC_NO_SHADER (the glBegin path; several
+//! materials no longer make a slow member, #9), the parent on the cached path. Over 10 paints the parent builds its buffers once, and the
 //! slow sub-mesh holds no byte; the sub-mesh draws first in each paint (it would release before the parent draws)
 void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
 {
@@ -628,20 +701,19 @@ void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
 	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
 	ccSubMesh& sub = *grid.sub;
 	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::Texture));
-	auto materials = std::make_shared<ccMaterialSet>("TestSubMeshCachedDraw.slowMember");
-	materials->addMaterial(ccMaterial::CShared(new ccMaterial("first")));
-	materials->addMaterial(ccMaterial::CShared(new ccMaterial("second")));
-	grid.mesh->setMaterialSet(materials);
-	grid.mesh->setTriangleMtlIndex(sub.getTriGlobalIndex(1), 1);
-	grid.mesh->showMaterials(false); // the parent only
-	QVERIFY(sub.materialsShown());
-	QVERIFY(!sub.hasUniqueMaterial());
+	// the slow member: each draw of the sub-mesh has CC_NO_SHADER (the cache refused, the glBegin path)
+	const auto renderSlowSub = [&]()
+	{
+		h.context().drawingFlags |= CC_NO_SHADER;
+		Render(h, sub, true);
+		h.context().drawingFlags &= ~CC_NO_SHADER;
+	};
 
 	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 	residency.beginFrame();
 	Render(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached); // positive control: the parent is on the cached path
-	Render(h, sub, true);
+	renderSlowSub();
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback); // positive control: the sub-mesh is not
 	const unsigned parentBuilds = Total(VertexRebuildCounts(*grid.mesh)) + Total(IndexRebuildCounts(*grid.mesh));
 	QVERIFY(parentBuilds > 0u);
@@ -651,7 +723,7 @@ void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
 	for (int paint = 0; paint < 10; ++paint)
 	{
 		residency.beginFrame();
-		Render(h, sub, true);
+		renderSlowSub();
 		QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
 		QCOMPARE(sub.indexCache().reservedBytes(), std::uint64_t(0));
 		Render(h, *grid.mesh, true);

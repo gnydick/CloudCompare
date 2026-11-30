@@ -317,7 +317,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	//! A draw of one member of the family on the cached path: 'memberId' (its unique ID) at the residency frame 'frame'
 	void noteCachedDraw(unsigned memberId, std::uint64_t frame);
 
-	//! A draw of the member 'memberId' on the per-frame path (no GPU buffer: materials, textures, no shader...)
+	//! A draw of the member 'memberId' on the per-frame path (no GPU buffer: no shader, a failed normal LUT or VBO...)
 	/** The member draws from RAM and holds no byte of its own: its index cache ('indexes') gives back its buffers and
 	    notes the outcome NoFastPath (ccGLMemoryReservation::markNoFastPath, the panel reason "No fast path", #112).
 	    The vertex cache is shared by the family. Another member that drew on the cached path in the last

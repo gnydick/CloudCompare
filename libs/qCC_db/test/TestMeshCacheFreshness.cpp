@@ -373,6 +373,7 @@ class TestMeshCacheFreshness : public QObject
 	void drawDoesNotTouchVisibilityStamp_data();
 	void drawDoesNotTouchVisibilityStamp();
 	void hideOneMoreVertexNextFrame();
+	void changeOneTriangleMaterialNextFrame();
 
   private:
 	//! Builds the subject, sets the mode, sets the state before the first frame
@@ -1672,6 +1673,48 @@ void TestMeshCacheFreshness::hideOneMoreVertexNextFrame()
 	const int stale = DifferingPixels(cached, rebuilt);
 	QVERIFY2(stale == 0, qPrintable(QString("cached frame: %1 of %2 pixels differ from a fresh build").arg(stale).arg(cached.width() * cached.height())));
 	QVERIFY2(CachedDrawTestHelpers::DifferingCoverage(ref, first) != 0, qPrintable("the change does not show in the reference"));
+}
+
+//! T4: the material of one triangle changes; the next cached frame shows it (#9: the run table follows the material stamp)
+void TestMeshCacheFreshness::changeOneTriangleMaterialNextFrame()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture)); // keeps the 2 textured materials, light off
+	grid.mesh->setName(QString()); // no PNG file
+
+	const QImage first = RenderWithViewRule(h, *grid.mesh);
+	QVERIFY(!first.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY2(GLTestHarness::DrawnFraction(first) > MinDrawnFraction, qPrintable(QString::number(GLTestHarness::DrawnFraction(first))));
+	const std::vector<unsigned> builds = CachedDrawTestHelpers::RebuildCounts(*grid.mesh);
+
+	// the change: one triangle in the middle of the first material's block takes the second material
+	const unsigned triangle = TriangleCount / 4;
+	QCOMPARE(grid.mesh->getTriangleMtlIndex(triangle), 0);
+	grid.mesh->setTriangleMtlIndex(triangle, 1);
+
+	// the next cached frame: no GPU buffer is built again (the run table is a CPU table)
+	const QImage cached = RenderWithViewRule(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(CachedDrawTestHelpers::RebuildCounts(*grid.mesh), builds);
+
+	// the references: the glBegin picture (R1, light off), and the cache built again from nothing
+	h.context().drawingFlags |= CC_NO_SHADER;
+	const QImage ref = RenderWithViewRule(h, *grid.mesh);
+	h.context().drawingFlags &= ~CC_NO_SHADER;
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const QImage rebuilt = CachedDrawTestHelpers::ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+
+	const int differing = DifferingPixels(cached, ref);
+	QVERIFY2(differing == 0, qPrintable(QString("cached frame: %1 of %2 pixels differ from the glBegin picture").arg(differing).arg(cached.width() * cached.height())));
+	QVERIFY(rebuilt == cached);
+	QVERIFY2(DifferingPixels(ref, first) != 0, qPrintable("the change does not show in the reference"));
 }
 
 QTEST_MAIN(TestMeshCacheFreshness)

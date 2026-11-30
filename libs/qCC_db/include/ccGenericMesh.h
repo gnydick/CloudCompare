@@ -451,16 +451,24 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		/** Also in entity picking: there, glParams.showSF stays on for a SF with hidden values.
 		 **/
 		bool filterHiddenSF = false;
-		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the filter reasons)
+		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the filter and material reasons)
 		/** The filters (filterHiddenSF, filterHiddenVertices) do not refuse the cache: its kept kinds hide the same triangles.
+		    Several materials do not refuse it either: its run table changes the material at each run (#9).
 		 **/
 		bool cacheRefused = false;
 
-		//! Whether a draw from RAM must use the immediate mode (glBegin): the cache is refused, or a filter is on
+		//! Whether materials or textures are shown and the triangles do not share one material
+		/** The per-frame shader path applies one material: a draw from RAM then uses the immediate mode. **/
+		bool severalMaterials() const
+		{
+			return (applyMaterials || showTextures) && !uniqueMaterial;
+		}
+
+		//! Whether a draw from RAM must use the immediate mode (glBegin): the cache is refused, a filter is on, or several materials
 		/** Computed from the flags: it cannot disagree with them. **/
 		bool fallBackDisplay() const
 		{
-			return cacheRefused || filterHiddenSF || filterHiddenVertices;
+			return cacheRefused || filterHiddenSF || filterHiddenVertices || severalMaterials();
 		}
 	};
 
@@ -542,16 +550,21 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	**/
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
-	//! Draws from the GPU caches (the program is bound). Leaves both buffer bindings at 0.
-	/** \param stats the record of the draw statistics (null: nothing is counted) **/
-	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw, ccGLDrawStats* stats);
+	//! Draws the sequence of a cached draw from the GPU caches: one draw call per run and per range, in sequence order
+	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run of 'draw.runs' first makes the state calls
+	    of its material: the material (the default one for an index outside the set), the texture and the program.
+	    No run table: one run of the whole sequence, with no material state. Leaves both buffer bindings at 0.
+	    The draw statistics go to context.drawStats (null: nothing is counted).
+	**/
+	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw);
 
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal
 	{
 		LayoutMismatch,
 		ShortExpandedBuffer,
-		ShortIndexedBuffer
+		ShortIndexedBuffer,
+		RunTableMismatch
 	};
 
 	//! Logs a warning for a refused cached draw, once per mesh and per reason

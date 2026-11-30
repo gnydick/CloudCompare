@@ -90,6 +90,7 @@ class TestMeshDisplayFlags : public QObject
 	void plainModesGiveNoFallback();
 	void fallbackReasons_data();
 	void fallbackReasons();
+	void severalMaterialsKeepTheCache();
 	void pickingTurnsOffColorsNormalsAndLight();
 	void pickingKeepsSFWithHiddenValues();
 	void hiddenSFSetsFilterOnly();
@@ -265,9 +266,10 @@ void TestMeshDisplayFlags::fallbackReasons()
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 
 	QVERIFY(flags.fallBackDisplay());
-	// only the filters (hidden SF values, hidden vertices) leave the cache open: its kept kinds hide the same triangles
+	// the filters (hidden SF values, hidden vertices) and several materials leave the cache open: its kept kinds hide the
+	// same triangles, and its run table changes the material at each run (#9)
 	QCOMPARE(flags.filterHiddenSF, reason == Reason::HiddenSFValues);
-	QCOMPARE(flags.cacheRefused, reason != Reason::HiddenSFValues && reason != Reason::VisibilityTable);
+	QCOMPARE(flags.cacheRefused, reason == Reason::NoShader);
 	QCOMPARE(flags.filterHiddenVertices, reason == Reason::VisibilityTable);
 	QCOMPARE(flags.sfMayHaveHiddenValues, reason == Reason::HiddenSFValues);
 	if (reason == Reason::TwoMaterials)
@@ -276,6 +278,31 @@ void TestMeshDisplayFlags::fallbackReasons()
 		QVERIFY(flags.showTextures);
 		QVERIFY(!flags.uniqueMaterial);
 	}
+}
+
+//! Several materials shown no longer refuse the cache (#9); a draw from RAM still takes the glBegin path
+void TestMeshDisplayFlags::severalMaterialsKeepTheCache()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 4, false));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::Texture)); // keeps the 4 materials of the grid
+	QVERIFY(!grid.mesh->hasUniqueMaterial());
+
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(flags.applyMaterials);
+	QVERIFY(flags.showTextures);
+	QVERIFY(!flags.uniqueMaterial);
+	QVERIFY(!flags.cacheRefused);
+	// the per-frame shader path draws one material: a draw from RAM keeps the glBegin path
+	QVERIFY(flags.fallBackDisplay());
+
+	// positive control: the materials hidden, nothing asks for glBegin
+	grid.mesh->showMaterials(false);
+	const auto hidden = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!hidden.applyMaterials);
+	QVERIFY(!hidden.fallBackDisplay());
 }
 
 void TestMeshDisplayFlags::pickingTurnsOffColorsNormalsAndLight()

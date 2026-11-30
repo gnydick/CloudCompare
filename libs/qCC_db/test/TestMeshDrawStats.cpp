@@ -200,18 +200,23 @@ class TestMeshDrawStats : public QObject
 		QCOMPARE(stats.trianglesSent, kept);
 	}
 
-	//! The glBegin path: one call per run of equal materials (blocks: 16; alternating: one per triangle)
-	void fallbackDrawCountsOneCallPerMaterialRun_data()
+	//! One call per run of equal materials (blocks: 16; alternating: one per triangle), on the cached path and on glBegin
+	/** The cached path counts each run it sends (meshRuns); glBegin counts no run (#9). **/
+	void materialDrawCountsOneCallPerRun_data()
 	{
 		QTest::addColumn<bool>("alternate");
+		QTest::addColumn<bool>("cache");
 		QTest::addColumn<unsigned>("calls");
-		QTest::newRow("16 blocks") << false << 16u;
-		QTest::newRow("alternating") << true << SmallTriangleCount;
+		QTest::newRow("16 blocks, cached") << false << true << 16u;
+		QTest::newRow("alternating, cached") << true << true << SmallTriangleCount;
+		QTest::newRow("16 blocks, glBegin") << false << false << 16u;
+		QTest::newRow("alternating, glBegin") << true << false << SmallTriangleCount;
 	}
 
-	void fallbackDrawCountsOneCallPerMaterialRun()
+	void materialDrawCountsOneCallPerRun()
 	{
 		QFETCH(bool, alternate);
+		QFETCH(bool, cache);
 		QFETCH(unsigned, calls);
 
 		GLTestHarness h;
@@ -223,14 +228,19 @@ class TestMeshDrawStats : public QObject
 		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, alternate));
 		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture)); // keeps the materials of the grid
 		grid.mesh->setName(QString());
+		ccGenericMesh::SetGLCacheEnabled(cache);
 
 		ccGLDrawStats stats;
 		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
 
 		QVERIFY2(!image.isNull(), "view rule or GL failed");
-		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback); // several materials refuse the cache (#9)
+		// several materials draw from the cache (#9); with the cache off they take the glBegin path
+		QCOMPARE(grid.mesh->lastDrawPath(), cache ? DrawPath::Cached : DrawPath::Fallback);
 		QCOMPARE(stats.meshDrawCalls, std::uint64_t(calls));
 		QCOMPARE(stats.trianglesSent, std::uint64_t(SmallTriangleCount));
+		QCOMPARE(stats.meshRuns, std::uint64_t(cache ? calls : 0u));
+		QCOMPARE(stats.meshBlocksDrawn, std::uint64_t(cache ? 1u : 0u));
+		QCOMPARE(stats.meshBlocksTotal, std::uint64_t(cache ? 1u : 0u));
 	}
 
 	//! The per-frame path: one call per chunk, every triangle; no run or block counts

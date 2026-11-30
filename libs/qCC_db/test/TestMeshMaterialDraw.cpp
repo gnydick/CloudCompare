@@ -16,10 +16,14 @@
 
 // qCC_db
 #include <ccGLDrawContext.h>
+#include <ccGLDrawStats.h>
 #include <ccGenericMesh.h>
 #include <ccMaterial.h>
 #include <ccMaterialSet.h>
 #include <ccMesh.h>
+#include <ccMeshBufferFill.h>
+#include <ccMeshGLCache.h>
+#include <ccPointCloud.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
@@ -34,7 +38,10 @@
 #include <QTest>
 
 // System
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using namespace CachedDrawTestHelpers;
@@ -122,7 +129,241 @@ namespace
 		mesh.resetHasUniqueMaterial();
 		return mesh.hasMaterials() && !mesh.hasUniqueMaterial();
 	}
+
+	//! The meshes of the multi-material picture tests (#9, Task 9)
+	enum class MaterialRow
+	{
+		TwoPlain,         //!< 2 materials with no texture (the texture coordinates of the grid stay: texture ID 0)
+		TwoTextures,      //!< 2 textured materials in 2 blocks
+		MinusOne,         //!< 2 textured materials, and a block of triangles with the index -1
+		TextureIdZero,    //!< a textured material, then a material with no texture (texture ID 0)
+		PlainThenTexture, //!< TextureIdZero with the two blocks swapped: a textured run after a run that sets a diffuse colour
+		Wire,             //!< TextureIdZero as a wire
+		HiddenVertices,   //!< TextureIdZero with a quarter of the vertices hidden (the Kept sequence)
+		HiddenSF,         //!< TextureIdZero with the SF shown and NaN values hidden (the Kept sequence)
+	};
+
+	//! Replaces the second material of a 2-material textured grid with a material with no texture
+	bool SetPlainSecondMaterial(ccMesh& mesh)
+	{
+		const ccMaterialSet::Shared old = mesh.getMaterialSet();
+		if (!old || old->size() != 2)
+		{
+			return false;
+		}
+		auto               materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.mixed");
+		ccMaterial::Shared plain(new ccMaterial("TestMeshMaterialDraw.plainSecond"));
+		plain->setDiffuse(ccColor::Rgbaf(0.1f, 0.5f, 0.9f, 1.0f));
+		if (materials->addMaterial(old->at(0)) < 0 || materials->addMaterial(plain) < 0)
+		{
+			return false;
+		}
+		mesh.setMaterialSet(materials);
+		return materials->at(0)->hasTexture() && !materials->at(1)->hasTexture();
+	}
+
+	//! Builds the mesh of a row, materials shown; 'light' also shows the vertex normals with the light on
+	bool MakeRowGrid(MaterialRow row, CC_DRAW_CONTEXT& ctx, bool light, MeshFixtures::Grid& grid)
+	{
+		bool made = false;
+		switch (row)
+		{
+		case MaterialRow::TwoPlain:
+			made = MeshFixtures::MakeGrid(TriangleCount, grid) && SetPlainMaterialBlocks(grid);
+			break;
+		case MaterialRow::TwoTextures:
+		case MaterialRow::MinusOne:
+			made = MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid);
+			break;
+		case MaterialRow::TextureIdZero:
+		case MaterialRow::PlainThenTexture:
+		case MaterialRow::Wire:
+		case MaterialRow::HiddenVertices:
+		case MaterialRow::HiddenSF:
+			made = MeshFixtures::MakeTexturedGrid(TriangleCount, 2, grid) && SetPlainSecondMaterial(*grid.mesh);
+			break;
+		}
+		if (!made || !applyMode(*grid.mesh, ctx, Mode::Texture)) // keeps the materials of the grid
+		{
+			return false;
+		}
+		ccMesh& mesh = *grid.mesh;
+		if (light)
+		{
+			mesh.showNormals(true);
+			mesh.showTriNorms(false);
+			ctx.drawingFlags |= CC_LIGHT_ENABLED;
+		}
+		switch (row)
+		{
+		case MaterialRow::MinusOne:
+			// a block of 256 triangles in the first material's half
+			for (unsigned t = TriangleCount / 4; t < TriangleCount / 4 + 256; ++t)
+			{
+				mesh.setTriangleMtlIndex(t, -1);
+			}
+			break;
+		case MaterialRow::PlainThenTexture:
+			for (unsigned t = 0; t < mesh.size(); ++t)
+			{
+				mesh.setTriangleMtlIndex(t, 1 - mesh.getTriangleMtlIndex(t));
+			}
+			break;
+		case MaterialRow::Wire:
+			mesh.showWired(true);
+			break;
+		case MaterialRow::HiddenVertices:
+			if (!MeshFixtures::HideVertices(grid, 0.25))
+			{
+				return false;
+			}
+			break;
+		case MaterialRow::HiddenSF:
+			mesh.showSF(true);
+			if (!MeshFixtures::HideSFValues(grid, MeshFixtures::SFHiding::NaN))
+			{
+				return false;
+			}
+			break;
+		default:
+			break;
+		}
+		mesh.setName(QString()); // no PNG file
+		return mesh.hasMaterials() && !mesh.hasUniqueMaterial();
+	}
+
+	void AddMaterialRows()
+	{
+		QTest::addColumn<MaterialRow>("row");
+		QTest::newRow("2 materials no texture") << MaterialRow::TwoPlain;
+		QTest::newRow("2 textures") << MaterialRow::TwoTextures;
+		QTest::newRow("a triangle with index -1") << MaterialRow::MinusOne;
+		QTest::newRow("a material with texture ID 0") << MaterialRow::TextureIdZero;
+		QTest::newRow("a texture after a plain material") << MaterialRow::PlainThenTexture;
+		QTest::newRow("with wire") << MaterialRow::Wire;
+		QTest::newRow("with hidden vertices") << MaterialRow::HiddenVertices;
+		QTest::newRow("with hidden SF values") << MaterialRow::HiddenSF;
+	}
+
+	//! A single-material mesh on the same cloud: the given triangles of 'source', their texture coordinates, one material
+	/** 'material' null: the triangles keep the index -1 (no material; the default material draws them).
+	    \return null when an allocation fails
+	**/
+	std::unique_ptr<ccMesh> SingleMaterialMesh(ccGenericMesh& source, const std::vector<unsigned>& local, const ccMaterial::CShared& material)
+	{
+		std::unique_ptr<ccMesh> mesh = DrawnTrianglesMesh(source, local);
+		if (!mesh)
+		{
+			return nullptr;
+		}
+		if (source.hasPerTriangleTexCoordIndexes() && source.getTexCoordinatesTable())
+		{
+			mesh->setTexCoordinatesTable(source.getTexCoordinatesTable());
+			if (!mesh->reservePerTriangleTexCoordIndexes())
+			{
+				return nullptr;
+			}
+			for (unsigned t : local)
+			{
+				int i1 = -1;
+				int i2 = -1;
+				int i3 = -1;
+				source.getTriangleTexCoordinatesIndexes(t, i1, i2, i3);
+				mesh->addTriangleTexCoordIndexes(i1, i2, i3);
+			}
+		}
+		auto materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.single");
+		if (materials->addMaterial(material ? material : ccMaterial::CShared(new ccMaterial("TestMeshMaterialDraw.none"))) < 0)
+		{
+			return nullptr;
+		}
+		mesh->setMaterialSet(materials);
+		if (!mesh->reservePerTriangleMtlIndexes())
+		{
+			return nullptr;
+		}
+		for (std::size_t i = 0; i < local.size(); ++i)
+		{
+			mesh->addTriangleMtlIndex(material ? 0 : -1);
+		}
+		mesh->resetHasUniqueMaterial();
+		mesh->showColors(source.colorsShown());
+		mesh->showSF(source.sfShown());
+		mesh->showNormals(source.normalsShown());
+		mesh->showTriNorms(source.triNormsShown());
+		mesh->showMaterials(true);
+		mesh->showWired(source.isShownAsWire());
+		return mesh;
+	}
+
+	//! The R2 colour reference of a multi-material mesh: each run's triangles as a single-material cached mesh, in sequence order
+	/** The runs are found here with a plain loop over the drawn triangles (GlBeginTriangles), apart from the code of the caches.
+	    A pixel that two runs draw keeps the first run's colour: the depth test (GL_LESS) of one draw keeps the first fragment
+	    at an equal depth (the shared edges of a wire).
+	    \param why the failure, when the result is null
+	**/
+	QImage RunsReference(GLTestHarness& h, ccMesh& mesh, QString& why)
+	{
+		ccPointCloud&                     cloud = *static_cast<ccPointCloud*>(mesh.getAssociatedCloud());
+		const ccGenericMesh::DisplayFlags flags = mesh.evaluateDisplayFlags(h.context(), cloud, false);
+		const ccMaterialSet::Shared       set   = mesh.getMaterialSet();
+		const ccScalarField*              sf    = flags.filterHiddenSF ? flags.displayedSF.get() : nullptr;
+		const auto*                       vis   = flags.filterHiddenVertices ? &std::as_const(cloud).getTheVisibilityArray() : nullptr;
+		const std::vector<unsigned>       drawn = GlBeginTriangles(mesh, sf, vis);
+		QImage                            composite = GLTestHarness::BlankImage();
+		const QImage                      blank     = GLTestHarness::BlankImage();
+		std::size_t                       begin     = 0;
+		while (begin < drawn.size())
+		{
+			const int   index = mesh.getTriangleMtlIndex(drawn[begin]);
+			std::size_t end   = begin + 1;
+			while (end < drawn.size() && mesh.getTriangleMtlIndex(drawn[end]) == index)
+			{
+				++end;
+			}
+			const std::vector<unsigned> local(drawn.begin() + static_cast<std::ptrdiff_t>(begin), drawn.begin() + static_cast<std::ptrdiff_t>(end));
+			const bool                  valid = (index >= 0 && set && static_cast<std::size_t>(index) < set->size());
+			std::unique_ptr<ccMesh>     part  = SingleMaterialMesh(mesh, local, valid ? set->at(static_cast<std::size_t>(index)) : ccMaterial::CShared());
+			if (!part)
+			{
+				why = QString("the single-material mesh cannot be made");
+				return {};
+			}
+			QImage image;
+			{
+				FixedFrame frame(*part, mesh.getOwnBB());
+				ccGenericMesh::SetGLCacheEnabled(true);
+				image = RenderWithViewRule(h, frame);
+			}
+			if (image.isNull() || part->lastDrawPath() != ccGenericMesh::DrawPath::Cached)
+			{
+				why = QString("the single-material mesh is not drawn on the cached path");
+				return {};
+			}
+			for (int y = 0; y < image.height(); ++y)
+			{
+				for (int x = 0; x < image.width(); ++x)
+				{
+					if (image.pixel(x, y) != blank.pixel(x, y) && composite.pixel(x, y) == blank.pixel(x, y))
+					{
+						composite.setPixel(x, y, image.pixel(x, y));
+					}
+				}
+			}
+			begin = end;
+		}
+		return composite;
+	}
+
+	//! The cached picture of a mesh (cache on, no release first)
+	QImage CachedPicture(GLTestHarness& h, ccMesh& mesh)
+	{
+		ccGenericMesh::SetGLCacheEnabled(true);
+		return RenderWithViewRule(h, mesh);
+	}
 } // namespace
+
+Q_DECLARE_METATYPE(MaterialRow)
 
 //! Pictures of textured and multi-material meshes, shader against glBegin, light off (#9)
 class TestMeshMaterialDraw : public QObject
@@ -136,6 +377,18 @@ class TestMeshMaterialDraw : public QObject
 	void measureDifferenceCountsRawSteps();
 	void texturedOneMaterialShaderEqualsGlBegin();
 	void twoMaterialsNoTextureShaderEqualsGlBegin();
+
+	// several materials or textures on the cached path (#9, Task 9)
+	void materialsR1_data();
+	void materialsR1();
+	void materialsR2_data();
+	void materialsR2();
+	void materialsPathIsCached();
+	void materialsRunCount_data();
+	void materialsRunCount();
+	void materialIndexOutOfSetDrawsLikeGlBegin();
+	void blendedOverlapOrder();
+	void pickingOneRun();
 };
 
 void TestMeshMaterialDraw::init()
@@ -302,6 +555,315 @@ void TestMeshMaterialDraw::twoMaterialsNoTextureShaderEqualsGlBegin()
 	LogDifference("twoMaterialsNoTexture", difference, ccGenericMesh::DrawPath::PerFrameShader, glBeginPath);
 	QCOMPARE(difference.differing, DifferingPixels(composite, glBegin));
 	QCOMPARE(difference.differing, 0);
+}
+
+void TestMeshMaterialDraw::materialsR1_data()
+{
+	AddMaterialRows();
+}
+
+//! R1 (light off): the cached picture of a multi-material mesh equals the glBegin picture (T3: also after a release)
+void TestMeshMaterialDraw::materialsR1()
+{
+	QFETCH(MaterialRow, row);
+
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MakeRowGrid(row, h.context(), false, grid));
+	QVERIFY(!(h.context().drawingFlags & CC_LIGHT_ENABLED));
+
+	const QImage glBegin = GlBeginPicture(h, *grid.mesh);
+	QVERIFY(!glBegin.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
+
+	const QImage cached = CachedPicture(h, *grid.mesh);
+	QVERIFY(!cached.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached); // a fall back to glBegin would pass without testing the cache
+
+	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QVERIFY(rebuilt == cached);
+
+	const PixelDifference difference = MeasureDifference(cached, glBegin);
+	QVERIFY(difference.sameSize);
+	LogDifference(QTest::currentDataTag(), difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
+	QCOMPARE(difference.differing, 0);
+}
+
+void TestMeshMaterialDraw::materialsR2_data()
+{
+	AddMaterialRows();
+}
+
+//! R2 (light on): the coverage equals the glBegin picture; the colours equal the runs as single-material cached meshes
+void TestMeshMaterialDraw::materialsR2()
+{
+	QFETCH(MaterialRow, row);
+
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MakeRowGrid(row, h.context(), true, grid));
+	QVERIFY(h.context().drawingFlags & CC_LIGHT_ENABLED);
+
+	const QImage glBegin = GlBeginPicture(h, *grid.mesh);
+	QVERIFY(!glBegin.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
+
+	const QImage cached = CachedPicture(h, *grid.mesh);
+	QVERIFY(!cached.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QVERIFY(grid.mesh->evaluateDisplayFlags(h.context(), *grid.cloud, false).lightIsEnabled);
+
+	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QVERIFY(rebuilt == cached);
+
+	QString      why;
+	const QImage reference = RunsReference(h, *grid.mesh, why);
+	QVERIFY2(!reference.isNull(), qPrintable(why));
+	DumpImage(cached, QString("materialsR2.cached.%1").arg(QTest::currentDataTag()));
+	DumpImage(reference, QString("materialsR2.reference.%1").arg(QTest::currentDataTag()));
+
+	const PixelDifference colours = MeasureDifference(cached, reference);
+	LogDifference(QTest::currentDataTag(), colours, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Cached);
+	const QString failure = LitSplitCheck(cached, glBegin, reference);
+	QVERIFY2(failure.isEmpty(), qPrintable(failure));
+}
+
+//! A multi-material mesh draws from its GPU cache, and a second frame builds nothing
+void TestMeshMaterialDraw::materialsPathIsCached()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MakeRowGrid(MaterialRow::TwoTextures, h.context(), false, grid));
+
+	const QImage first = CachedPicture(h, *grid.mesh);
+	QVERIFY(!first.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	const std::vector<unsigned> builds = RebuildCounts(*grid.mesh);
+	QVERIFY(Total(builds) > 0u);
+	QVERIFY(grid.mesh->vertexCacheForDraw()->reservedBytes() > 0u);
+
+	const QImage second = CachedPicture(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QCOMPARE(RebuildCounts(*grid.mesh), builds);
+	QVERIFY(second == first);
+}
+
+void TestMeshMaterialDraw::materialsRunCount_data()
+{
+	QTest::addColumn<bool>("alternate");
+	QTest::newRow("16 blocks") << false;
+	QTest::newRow("alternating") << true;
+}
+
+//! The cached draw sends one draw call per run of the run table (meshRuns)
+void TestMeshMaterialDraw::materialsRunCount()
+{
+	QFETCH(bool, alternate);
+
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, alternate));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture));
+	grid.mesh->setName(QString());
+
+	ccGLDrawStats stats;
+	h.context().drawStats = &stats;
+	const QImage image    = CachedPicture(h, *grid.mesh);
+	h.context().drawStats = nullptr;
+	QVERIFY(!image.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+
+	const std::vector<ccMeshBufferFill::Run>* runs = grid.mesh->indexCache().runs(ccMeshSequence::Full, ccMeshKeepFilters{});
+	QVERIFY(runs);
+	QCOMPARE(runs->size(), std::size_t(alternate ? TriangleCount : 16u));
+	QCOMPARE(stats.meshRuns, std::uint64_t(runs->size()));
+	QCOMPARE(stats.meshDrawCalls, std::uint64_t(runs->size()));
+	QCOMPARE(stats.trianglesSent, std::uint64_t(TriangleCount));
+}
+
+//! Review Focus 2: an index at or above the set size draws as glBegin draws the index -1 (the default material)
+void TestMeshMaterialDraw::materialIndexOutOfSetDrawsLikeGlBegin()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MakeRowGrid(MaterialRow::TextureIdZero, h.context(), false, grid));
+	ccMesh&        mesh  = *grid.mesh;
+	const int      size  = static_cast<int>(mesh.getMaterialSet()->size());
+	const unsigned first = TriangleCount / 4;
+	const unsigned last  = first + 256;
+
+	// the bad indexes: the set size, and far above it
+	for (unsigned t = first; t < last; ++t)
+	{
+		mesh.setTriangleMtlIndex(t, (t % 2 == 0) ? size : 1000);
+	}
+	const QImage cached = CachedPicture(h, mesh);
+	QVERIFY(!cached.isNull());
+	QCOMPARE(mesh.lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	const QImage rebuilt = ReleaseAndRedraw(h, mesh);
+	QVERIFY(rebuilt == cached);
+
+	// the reference: glBegin with the index -1 in their place (glBegin itself reads out of the set with a bad index)
+	for (unsigned t = first; t < last; ++t)
+	{
+		mesh.setTriangleMtlIndex(t, -1);
+	}
+	const QImage glBegin = GlBeginPicture(h, mesh);
+	QCOMPARE(mesh.lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
+
+	const PixelDifference difference = MeasureDifference(cached, glBegin);
+	QVERIFY(difference.sameSize);
+	LogDifference("materialIndexOutOfSet", difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
+	QCOMPARE(difference.differing, 0);
+}
+
+//! Two overlapping blended materials: the runs draw in sequence order, so the blend equals glBegin (R1)
+void TestMeshMaterialDraw::blendedOverlapOrder()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+	// the blend function of the 3D view
+	h.gl()->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	// two layers of the same 16 x 16 quads: z = 0 (material 0, drawn first), then z = 1 (material 1, nearer the camera)
+	constexpr unsigned Side   = 16;
+	ccPointCloud*      cloud  = new ccPointCloud("blend.vertices");
+	auto               mesh   = std::make_unique<ccMesh>(cloud);
+	mesh->addChild(cloud);
+	QVERIFY(cloud->reserve(2 * (Side + 1) * (Side + 1)));
+	for (unsigned layer = 0; layer < 2; ++layer)
+	{
+		for (unsigned i = 0; i < (Side + 1) * (Side + 1); ++i)
+		{
+			cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(i % (Side + 1)), static_cast<PointCoordinateType>(i / (Side + 1)), static_cast<PointCoordinateType>(layer)));
+		}
+	}
+	QVERIFY(mesh->reserve(2 * 2 * Side * Side));
+	for (unsigned layer = 0; layer < 2; ++layer)
+	{
+		const unsigned base = layer * (Side + 1) * (Side + 1);
+		for (unsigned q = 0; q < Side * Side; ++q)
+		{
+			const unsigned v00 = base + (q / Side) * (Side + 1) + q % Side;
+			mesh->addTriangle(v00, v00 + 1, v00 + Side + 2);
+			mesh->addTriangle(v00, v00 + Side + 2, v00 + Side + 1);
+		}
+	}
+	auto               materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.blend");
+	ccMaterial::Shared below(new ccMaterial("TestMeshMaterialDraw.below"));
+	ccMaterial::Shared above(new ccMaterial("TestMeshMaterialDraw.above"));
+	below->setDiffuse(ccColor::Rgbaf(0.9f, 0.2f, 0.1f, 0.5f));
+	above->setDiffuse(ccColor::Rgbaf(0.1f, 0.3f, 0.9f, 0.5f));
+	QVERIFY(materials->addMaterial(below) == 0);
+	QVERIFY(materials->addMaterial(above) == 1);
+	mesh->setMaterialSet(materials);
+	QVERIFY(mesh->reservePerTriangleMtlIndexes());
+	for (unsigned t = 0; t < mesh->size(); ++t)
+	{
+		mesh->addTriangleMtlIndex(t < 2 * Side * Side ? 0 : 1);
+	}
+	mesh->resetHasUniqueMaterial();
+	mesh->showMaterials(true);
+	cloud->setEnabled(false);
+	QVERIFY(!mesh->hasUniqueMaterial());
+
+	const QImage glBegin = GlBeginPicture(h, *mesh);
+	QCOMPARE(mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.5);
+
+	const QImage cached = CachedPicture(h, *mesh);
+	QCOMPARE(mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	const QImage rebuilt = ReleaseAndRedraw(h, *mesh);
+	QVERIFY(rebuilt == cached);
+
+	// positive control: the centre pixel is a blend, not one of the two colours alone
+	const QRgb centre = cached.pixel(cached.width() / 2, cached.height() / 2);
+	QVERIFY(qRed(centre) != 0 && qBlue(centre) != 0);
+
+	const PixelDifference difference = MeasureDifference(cached, glBegin);
+	QVERIFY(difference.sameSize);
+	LogDifference("blendedOverlapOrder", difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
+	QCOMPARE(difference.differing, 0);
+}
+
+//! R5: entity picking of a multi-material mesh is one run, and equals the glBegin picking draw
+void TestMeshMaterialDraw::pickingOneRun()
+{
+	GLTestHarness h;
+	if (!h.create())
+	{
+		CC_GL_SKIP();
+	}
+
+	MeshFixtures::Grid grid;
+	CC_DRAW_CONTEXT&   ctx = h.context();
+	QVERIFY(MakeRowGrid(MaterialRow::TwoTextures, ctx, false, grid));
+	// each draw sets the state again: the picking table restarts, so the picking color is the same
+	const auto pickingState = [&]()
+	{
+		const bool ok = applyMode(*grid.mesh, ctx, Mode::Texture);
+		grid.mesh->setName(QString());
+		ctx.drawingFlags |= CC_ENTITY_PICKING;
+		return ok;
+	};
+
+	QVERIFY(pickingState());
+	const QImage glBegin = GlBeginPicture(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
+	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
+
+	QVERIFY(pickingState());
+	ccGLDrawStats stats;
+	ctx.drawStats       = &stats;
+	const QImage cached = CachedPicture(h, *grid.mesh);
+	ctx.drawStats       = nullptr;
+	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
+	QCOMPARE(stats.meshRuns, std::uint64_t(1));
+	QCOMPARE(stats.meshDrawCalls, std::uint64_t(1));
+
+	QVERIFY(pickingState());
+	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
+	QVERIFY(rebuilt == cached);
+
+	const PixelDifference difference = MeasureDifference(cached, glBegin);
+	QVERIFY(difference.sameSize);
+	LogDifference("pickingOneRun", difference, ccGenericMesh::DrawPath::Cached, ccGenericMesh::DrawPath::Fallback);
+	QCOMPARE(difference.differing, 0);
+	ctx.drawingFlags &= ~CC_ENTITY_PICKING;
 }
 
 QTEST_MAIN(TestMeshMaterialDraw)

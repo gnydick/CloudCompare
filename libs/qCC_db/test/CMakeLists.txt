@@ -332,11 +332,12 @@ cc_bench_mesh_smoke( hidden30
 cc_bench_mesh_smoke( tablechange
     "dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*table cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=61[0-3] "
     2048 3 scene=hidden30 tablechange=1 )
+# several materials draw from the cache, one call per run (#9); with the cache off they take the glBegin path
 cc_bench_mesh_smoke( materials16
-    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 "
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=16 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 "
     2048 3 Texture scene=materials16 )
 cc_bench_mesh_smoke( materialsAlt
-    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 "
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 "
     2048 3 Texture scene=materialsAlt )
 cc_bench_mesh_smoke( planes
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 meshBlocksDrawn=100 meshBlocksTotal=100 meshRuns=100 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 "
