@@ -1596,9 +1596,18 @@ void TestMeshCachedDraw::shortTableDrawsFull()
 	QCOMPARE(indexes.slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
 	QCOMPARE(indexes.slot(Kind::TrianglesIndexedKept).rebuildCount(), 1u);
 
+	// T3 with the short table: the glBegin picture (its coverage) and the cache built again from nothing (its colors).
+	// With RGBA colors the glBegin colors differ from the shader colors by 1 in one channel of a few pixels, also with no
+	// filter (an owner question): the colors are compared with the fresh build, exactly
+	const QImage glBeginShort = GlBeginImage(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
+	const int coverage = CachedDrawTestHelpers::DifferingCoverage(shortTable, glBeginShort);
+	QVERIFY2(coverage == 0, qPrintable(QString("%1 of %2 pixels differ from the glBegin coverage").arg(coverage).arg(shortTable.width() * shortTable.height())));
+	const QImage rebuilt = ReleaseAndRedraw(h, *grid.mesh);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(DifferingPixels(shortTable, rebuilt), 0);
+
 	// the reference: the same mesh with no table, cached and on the per-frame shader path
-	// (not glBegin: with RGBA colors the glBegin picture differs from the shader picture by 1 in one channel of a few
-	// pixels, also with no filter)
 	cloud.unallocateVisibilityArray();
 	const QImage noTable = RenderInView(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
