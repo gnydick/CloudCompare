@@ -20,6 +20,7 @@
 // Local
 #include "../include/ccChunk.h"
 #include "../include/ccColorScalesManager.h"
+#include "../include/ccGLDrawStats.h"
 #include "../include/ccGLMemoryResidency.h"
 #include "../include/ccGLObjectPriority.h"
 #include "../include/ccGLSLHelper.h"
@@ -845,8 +846,88 @@ void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
 	ccLog::Warning(QString("[Mesh GPU cache] Mesh '%1' is drawn without GPU cache: %2").arg(getName(), reason));
 }
 
-void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw)
+// The mesh counters of the draw statistics ('stats' null: nothing is counted).
+// CountMeshDraw is the only writer of meshDrawCalls and trianglesSent: DrawMeshArrays, DrawMeshElements and
+// MeshGLBeginBlocks call it. Every GL draw call of this file goes through one of them; nothing stops a new raw
+// glDraw* or glBegin call from skipping the count (TestMeshDrawStats covers the calls of today, one per path).
+static void CountMeshDraw(ccGLDrawStats* stats, std::uint64_t triangles)
 {
+	if (stats)
+	{
+		stats->meshDrawCalls += 1;
+		stats->trianglesSent += triangles;
+	}
+}
+
+//! glDrawArrays of a mesh, counted ('triangles': the triangles whose vertices the call sends)
+static void DrawMeshArrays(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLsizei count, std::uint64_t triangles)
+{
+	glFunc->glDrawArrays(mode, 0, count);
+	CountMeshDraw(stats, triangles);
+}
+
+//! glDrawElements of a mesh (32-bit indexes), counted ('triangles': the triangles whose vertices the call sends)
+static void DrawMeshElements(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLsizei count, const void* indexes, std::uint64_t triangles)
+{
+	glFunc->glDrawElements(mode, count, GL_UNSIGNED_INT, indexes);
+	CountMeshDraw(stats, triangles);
+}
+
+namespace
+{
+//! The glBegin/glEnd pairs of the glBegin path, counted: a pair that holds a triangle is one draw call
+/** The path opens and closes its pairs through begin() and end() only, and calls triangle() once per triangle it sends.
+ **/
+class MeshGLBeginBlocks
+{
+  public:
+	MeshGLBeginBlocks(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum type)
+	    : m_glFunc(glFunc)
+	    , m_stats(stats)
+	    , m_type(type)
+	{
+	}
+
+	MeshGLBeginBlocks(const MeshGLBeginBlocks&)            = delete;
+	MeshGLBeginBlocks& operator=(const MeshGLBeginBlocks&) = delete;
+
+	void begin()
+	{
+		m_glFunc->glBegin(m_type);
+		m_triangles = 0;
+	}
+
+	void triangle()
+	{
+		++m_triangles;
+	}
+
+	void end()
+	{
+		m_glFunc->glEnd();
+		if (m_triangles != 0)
+		{
+			CountMeshDraw(m_stats, m_triangles);
+		}
+		m_triangles = 0;
+	}
+
+  private:
+	QOpenGLFunctions_2_1* m_glFunc;
+	ccGLDrawStats*        m_stats;
+	GLenum                m_type;
+	std::uint64_t         m_triangles = 0;
+};
+} // namespace
+
+void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw, ccGLDrawStats* stats)
+{
+	// one sequence, one run of draw state and one block, until the cached draw has runs (#9) and blocks (#19)
+	if (stats)
+	{
+		stats->meshBlocksTotal += 1;
+	}
+
 	if (draw.count == 0)
 	{
 		// every triangle is hidden: the index buffer has no GL buffer, and there is nothing to draw.
@@ -877,13 +958,20 @@ void ccGenericMesh::DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDra
 	assert(bound);
 	if (bound)
 	{
+		// a wire index buffer has 6 entries per triangle (3 edges), a triangle draw 3
+		const std::uint64_t triangles = static_cast<std::uint64_t>(draw.count) / (draw.primitive == GL_LINES ? 6u : 3u);
 		if (draw.indexes)
 		{
-			glFunc->glDrawElements(draw.primitive, draw.count, GL_UNSIGNED_INT, nullptr);
+			DrawMeshElements(glFunc, stats, draw.primitive, draw.count, nullptr, triangles);
 		}
 		else
 		{
-			glFunc->glDrawArrays(draw.primitive, 0, draw.count);
+			DrawMeshArrays(glFunc, stats, draw.primitive, draw.count, triangles);
+		}
+		if (stats)
+		{
+			stats->meshBlocksDrawn += 1;
+			stats->meshRuns += 1;
 		}
 	}
 
@@ -1200,7 +1288,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// a mesh on the cached path draws from its GPU buffers, and skips the chunk loop
 		if (cachedDraw)
 		{
-			DrawFromCaches(glFunc, cachedDrawData);
+			DrawFromCaches(glFunc, cachedDrawData, context.drawStats);
 		}
 
 		// we can scan and process each chunk separately in an optimized way
@@ -1400,13 +1488,15 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			}
 
 			// draw
+			// the chunk sends the vertices of vertexCount / 3 triangles (as triangles, lines or L.O.D. points)
+			const std::uint64_t chunkTriangles = vertexCount / 3;
 			if (!showWired)
 			{
-				glFunc->glDrawArrays(lodEnabled ? GL_POINTS : GL_TRIANGLES, 0, static_cast<GLint>(vertexCount));
+				DrawMeshArrays(glFunc, context.drawStats, lodEnabled ? GL_POINTS : GL_TRIANGLES, static_cast<GLsizei>(vertexCount), chunkTriangles);
 			}
 			else
 			{
-				glFunc->glDrawElements(GL_LINES, (static_cast<int>(chunkSize) / decimStep) * 6, GL_UNSIGNED_INT, GetWireVertexIndexes());
+				DrawMeshElements(glFunc, context.drawStats, GL_LINES, (static_cast<int>(chunkSize) / decimStep) * 6, GetWireVertexIndexes(), chunkTriangles);
 			}
 
 			// cleanup per-chunk state
@@ -1475,7 +1565,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		GLenum triangleDisplayType = (lodEnabled ? GL_POINTS : showWired ? GL_LINE_LOOP
 		                                                                 : GL_TRIANGLES);
-		glFunc->glBegin(triangleDisplayType);
+		MeshGLBeginBlocks blocks(glFunc, context.drawStats, triangleDisplayType);
+		blocks.begin();
 
 		// loop on all triangles
 		for (size_t n = 0; n < triNum; ++n)
@@ -1553,7 +1644,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 				if (lasMtlIndex != newMatlIndex)
 				{
 					assert(newMatlIndex < static_cast<int>(materials->size()));
-					glFunc->glEnd();
+					blocks.end();
 					if (showTextures)
 					{
 						if (newMatlIndex >= 0) // valid material index
@@ -1595,7 +1686,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 					else
 						context.defaultMat->applyGL(context.qGLContext, lightIsEnabled, false);
 
-					glFunc->glBegin(triangleDisplayType);
+					blocks.begin();
 					lasMtlIndex = newMatlIndex;
 				}
 
@@ -1608,8 +1699,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 			if (showWired)
 			{
-				glFunc->glEnd();
-				glFunc->glBegin(triangleDisplayType);
+				blocks.end();
+				blocks.begin();
 			}
 
 			// vertex 1
@@ -1644,9 +1735,10 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			if (Tx3)
 				glFunc->glTexCoord2fv(Tx3->t);
 			ccGL::Vertex3v(glFunc, vertices->getPoint(tsi->i3)->u);
+			blocks.triangle();
 		}
 
-		glFunc->glEnd();
+		blocks.end();
 
 		if (showTextures)
 		{

@@ -46,6 +46,7 @@ class ccMeshVertexCache;
 class ccPointCloud;
 class ccScalarField;
 class QOpenGLFunctions_2_1;
+struct ccGLDrawStats;
 
 namespace ccMeshBufferFill
 {
@@ -533,7 +534,8 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
 	//! Draws from the GPU caches (the program is bound). Leaves both buffer bindings at 0.
-	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw);
+	/** \param stats the record of the draw statistics (null: nothing is counted) **/
+	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw, ccGLDrawStats* stats);
 
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal

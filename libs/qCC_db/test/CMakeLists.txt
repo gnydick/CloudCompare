@@ -304,6 +304,23 @@ target_link_libraries( TestCloudDrawStats
 
 add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
 
+# Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshDrawStats
+    TestMeshDrawStats.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshDrawStats PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshDrawStats
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshDrawStats COMMAND TestMeshDrawStats )
+
 # Asynchronous depth read (needs an OpenGL 2.1 compatibility context)
 add_executable( TestGLAsyncDepthRead
     TestGLAsyncDepthRead.cpp

@@ -41,6 +41,11 @@
 	X(std::uint64_t, bytesStreamUploads) \
 	X(std::uint64_t, bytesIndexLists) \
 	X(std::uint64_t, lodPasses) /* LOD passes of the clouds: draws through an LOD index map */ \
+	X(std::uint64_t, meshDrawCalls) /* GL draw calls of the meshes (a glBegin path call: one glBegin/glEnd pair with a triangle) */ \
+	X(std::uint64_t, trianglesSent) /* triangles of those calls */ \
+	X(std::uint64_t, meshBlocksDrawn) /* cached draws only: blocks drawn (1 per cached draw with a call, until the meshes have blocks) */ \
+	X(std::uint64_t, meshBlocksTotal) /* cached draws only: blocks of the drawn sequences (1 per cached draw, until the meshes have blocks) */ \
+	X(std::uint64_t, meshRuns) /* cached draws only: runs of equal draw state (1 per cached draw with a call, until the meshes have runs) */ \
 	X(std::uint32_t, buildsPosition) \
 	X(std::uint32_t, buildsColor) \
 	X(std::uint32_t, buildsSF) \
@@ -57,7 +62,7 @@
 	X(std::int64_t, lodUploadNs) \
 	X(std::int64_t, lodDrawNs)
 
-//! Per-paint counters of the point cloud draw path
+//! Per-paint counters of the point cloud and mesh draw paths
 /** One record per paint. Every counter is zero until the draw path counts into it.
     The draw path counts only when the display context points at a record
     (ccGLDrawContext::drawStats), which the window sets only when IsEnabled().

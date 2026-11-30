@@ -18,12 +18,20 @@
 
 // qCC_db
 #include <ccAdvancedTypes.h>
+#include <ccMaterial.h>
+#include <ccMaterialSet.h>
 #include <ccMesh.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
 #include <ccSubMesh.h>
 
+// Qt
+#include <QImage>
+#include <QString>
+
 // System
+#include <cmath>
+#include <cstdint>
 #include <limits>
 #include <memory>
 
@@ -239,5 +247,75 @@ namespace MeshFixtures
 			sf.setMaxDisplayed(middle);
 		}
 		return sf.mayHaveHiddenValues() == (hiding != SFHiding::None);
+	}
+
+	//! Hides a share of the vertices of a grid, spread evenly (deterministic)
+	/** Vertex i is hidden when floor((i + 1) * share) > floor(i * share): every k-th vertex for share = 1/k,
+	    and exactly floor(vertexCount * share) hidden vertices for any share.
+	    \param share the hidden share, in ]0, 1]
+	    \return false when the share is out of range or the visibility table cannot be allocated
+	**/
+	inline bool HideVertices(Grid& grid, double share)
+	{
+		if (!(share > 0.0 && share <= 1.0) || !grid.cloud->resetVisibilityArray())
+		{
+			return false;
+		}
+		ccGenericPointCloud::VisibilityTableType& visibility = grid.cloud->getTheVisibilityArray();
+		unsigned                                  hidden     = 0;
+		for (unsigned i = 0; i < grid.cloud->size(); ++i)
+		{
+			if (std::floor((i + 1.0) * share) > std::floor(i * share))
+			{
+				visibility[i] = CCCoreLib::POINT_HIDDEN;
+				++hidden;
+			}
+		}
+		return hidden == static_cast<unsigned>(std::floor(grid.cloud->size() * share));
+	}
+
+	//! Gives a grid 'materialCount' textured materials, one per triangle (deterministic)
+	/** Each material has its own 4 x 4 texture of one color (texture name "MeshFixtures.material.<i>").
+	    'alternate' false: the triangles form 'materialCount' blocks in triangle order (triangle t has material t * materialCount / size).
+	    'alternate' true: the material changes at each triangle (triangle t has material t % materialCount).
+	    The materials are not shown: the caller turns them on (showMaterials, or the Texture mode of GLTestHarness).
+	    \return false when materialCount is 0, the grid already has materials, or an allocation fails
+	**/
+	inline bool SetMaterialBlocks(Grid& grid, unsigned materialCount, bool alternate)
+	{
+		ccMesh& mesh = *grid.mesh;
+		if (materialCount == 0 || mesh.hasMaterials() || mesh.hasPerTriangleMtlIndexes())
+		{
+			return false;
+		}
+
+		auto materials = std::make_shared<ccMaterialSet>("MeshFixtures.materials");
+		for (unsigned m = 0; m < materialCount; ++m)
+		{
+			QImage texture(4, 4, QImage::Format_RGB32);
+			texture.fill(qRgb(static_cast<int>((40 + m * 53) % 256), static_cast<int>((200 + m * 97) % 256), static_cast<int>((90 + m * 31) % 256)));
+			const QString   name = QString("MeshFixtures.material.%1").arg(m);
+			ccMaterial::Shared material(new ccMaterial(name));
+			material->setTexture(texture, name, false);
+			if (materials->addMaterial(material) < 0)
+			{
+				return false;
+			}
+		}
+		mesh.setMaterialSet(materials);
+
+		const unsigned triangleCount = mesh.size();
+		if (!mesh.reservePerTriangleMtlIndexes())
+		{
+			return false;
+		}
+		for (unsigned t = 0; t < triangleCount; ++t)
+		{
+			const unsigned index = alternate ? t % materialCount
+			                                 : static_cast<unsigned>((static_cast<std::uint64_t>(t) * materialCount) / triangleCount);
+			mesh.addTriangleMtlIndex(static_cast<int>(index));
+		}
+		mesh.resetHasUniqueMaterial();
+		return mesh.hasMaterials() && (materialCount == 1 || !mesh.hasUniqueMaterial());
 	}
 } // namespace MeshFixtures
