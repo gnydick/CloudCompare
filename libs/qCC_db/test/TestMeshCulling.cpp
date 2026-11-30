@@ -314,6 +314,7 @@ class TestMeshCulling : public QObject
 	void withMaterials();
 	void movingFrame();
 	void moveVertexOutOfBoxNextFrame();
+	void pointsChangingEachFrameScanNoBox();
 	void noBoxTableDrawsEveryBlock();
 	void nanVertex_data();
 	void nanVertex();
@@ -412,6 +413,35 @@ void TestMeshCulling::zoomedInSkipsBlocks()
 	QCOMPARE(r.stats.meshDrawCalls, std::uint64_t(1));
 	QVERIFY(r.stats.trianglesSent < subject.size());
 	QVERIFY(r.stats.trianglesSent <= r.stats.meshBlocksDrawn * B);
+
+	if (shape == Shape::SubMesh)
+	{
+		// T3 (M-5): the three draws of the view: culled cached, glBegin, culled cached after a release and a rebuild
+		const OrthoViewVolume view = ZoomedView(h, subject, QuarterZoom, ok);
+		QVERIFY2(ok, "view rule or GL failed");
+		const ccGLMatrixd projection = OrthoProjectionOf(view);
+		const ccGLMatrixd modelView;
+
+		h.context().drawingFlags |= CC_NO_SHADER;
+		const QImage glBegin = h.renderWithView(subject, projection, modelView);
+		h.context().drawingFlags &= ~CC_NO_SHADER;
+		QCOMPARE(subject.lastDrawPath(), DrawPath::Fallback);
+		// the glBegin coverage. Its RGBA colors differ from the shader colors by 1 in one channel of a few pixels, culled or
+		// not (as TestMeshCachedDraw notes; an owner question): the colors are compared with the rebuilt cache, exactly
+		// The sub-mesh row: every third triangle leaves gaps, so the coverage can differ (the zoomed full grid covers the view)
+		const double drawn = GLTestHarness::DrawnFraction(glBegin);
+		QVERIFY2(drawn > 0.0 && drawn < 1.0, qPrintable(QString::number(drawn)));
+		QCOMPARE(CachedDrawTestHelpers::DifferingCoverage(glBegin, r.culled), 0);
+
+		subject.releaseGLCache();
+		ccGLDrawStats again;
+		h.context().drawStats = &again;
+		const QImage rebuilt  = h.renderWithView(subject, projection, modelView);
+		h.context().drawStats = nullptr;
+		QCOMPARE(subject.lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(again.meshBlocksDrawn, std::uint64_t(blocksDrawn));
+		QCOMPARE(DifferingPixels(rebuilt, r.culled), 0);
+	}
 }
 
 //! A view that holds no triangle: no block, no draw call; the mesh stays on the cached path (the cull is after the residency calls)
@@ -709,11 +739,68 @@ void TestMeshCulling::moveVertexOutOfBoxNextFrame()
 	*const_cast<CCVector3*>(grid.cloud->getPoint(0)) = CCVector3(static_cast<PointCoordinateType>(pivot.x), static_cast<PointCoordinateType>(pivot.y), 4);
 	grid.cloud->pointsHaveChanged();
 
+	// the first frame after the move: the points stamp of the box table is new, so its key is not settled: every block
+	const CullCompare moved = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
+	CC_CHECK_CULLED_DRAW(h, moved);
+	QCOMPARE(moved.stats.meshBlocksDrawn, std::uint64_t(4));
+
+	// the next frame (no change): the table is made for the new points, and the block of the moved vertex is drawn
 	const CullCompare after = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
 	CC_CHECK_CULLED_DRAW(h, after);
 	QCOMPARE(after.stats.meshBlocksDrawn, std::uint64_t(3));
 	// positive control: the moved triangle shows in the view
 	QVERIFY(DifferingPixels(before.unculled, after.unculled) > 0);
+	QCOMPARE(DifferingPixels(moved.culled, after.culled), 0);
+}
+
+//! M-4: points that change at each frame scan no box: each frame draws every block; one frame with no change, then the cull
+void TestMeshCulling::pointsChangingEachFrameScanNoBox()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(GridTriangles, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	bool                  ok   = false;
+	const OrthoViewVolume view = ZoomedView(h, *grid.mesh, QuarterZoom, ok);
+	QVERIFY2(ok, "view rule or GL failed");
+	const ccGLMatrixd projection = OrthoProjectionOf(view);
+	const ccGLMatrixd modelView;
+
+	const CullCompare still = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
+	CC_CHECK_CULLED_DRAW(h, still);
+	QCOMPARE(still.stats.meshBlocksDrawn, std::uint64_t(2));
+
+	// the observer of a box scan: the next scan consumes the hook (and fails as with std::bad_alloc)
+	ccGLBufferTestHooks::failNextBoxTable = true;
+	CCVector3* const moved  = const_cast<CCVector3*>(grid.cloud->getPoint(0));
+	const CCVector3  origin = *moved;
+	for (int frame = 0; frame < 3; ++frame)
+	{
+		// one vertex moves in place at each frame, as the bench 'dynamic' series does
+		moved->z = origin.z + ((frame % 2 == 0) ? 0.5f : 0.25f);
+		grid.cloud->pointsHaveChanged();
+		const CullCompare r = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
+		CC_CHECK_CULLED_DRAW(h, r);
+		QCOMPARE(r.stats.meshBlocksTotal, std::uint64_t(4));
+		QCOMPARE(r.stats.meshBlocksDrawn, std::uint64_t(4));
+		QVERIFY(ccGLBufferTestHooks::failNextBoxTable); // no scan
+	}
+
+	// positive control of the observer: the first frame with no change scans (here: the hook fails it, every block)
+	const CullCompare settled = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
+	CC_CHECK_CULLED_DRAW(h, settled);
+	QVERIFY(!ccGLBufferTestHooks::failNextBoxTable);
+	QCOMPARE(settled.stats.meshBlocksDrawn, std::uint64_t(4));
+
+	// and the next one culls again
+	const CullCompare culled = DrawCulledAndNot(h, *grid.mesh, &projection, &modelView);
+	CC_CHECK_CULLED_DRAW(h, culled);
+	QCOMPARE(culled.stats.meshBlocksDrawn, std::uint64_t(2));
 }
 
 //! No box table (an allocation failure): every block is drawn, never none
@@ -756,11 +843,11 @@ void TestMeshCulling::nanVertex_data()
 {
 	QTest::addColumn<int>("nanCorner"); // the vertex of the out-of-view triangle that is NaN (-1: none)
 	QTest::addColumn<int>("blocksDrawn");
-	// the first point of a block gives its box its first values: a NaN there makes the box NaN, and a NaN box is never skipped
+	// a NaN anywhere in a block makes its box NaN (M-2), and a NaN box is never skipped
 	QTest::newRow("NaN first vertex: the box is NaN, drawn") << 0 << 2;
 	QTest::newRow("no NaN: positive control, not drawn") << -1 << 1;
-	// a NaN after the first point leaves the box finite (std::min and std::max keep the finite value): measured, R4 asserted
-	QTest::newRow("NaN second vertex: the box is finite") << 1 << -1;
+	QTest::newRow("NaN second vertex: the box is NaN, drawn") << 1 << 2;
+	QTest::newRow("NaN third vertex: the box is NaN, drawn") << 2 << 2;
 }
 
 //! A block with a NaN vertex: a NaN box is drawn; the picture equals culling off
@@ -804,11 +891,7 @@ void TestMeshCulling::nanVertex()
 	CC_CHECK_CULLED_DRAW(h, r);
 	QVERIFY(GLTestHarness::DrawnFraction(r.unculled) > 0.0);
 	QCOMPARE(r.stats.meshBlocksTotal, std::uint64_t(3));
-	qInfo("blocks drawn: %llu", static_cast<unsigned long long>(r.stats.meshBlocksDrawn));
-	if (blocksDrawn >= 0)
-	{
-		QCOMPARE(r.stats.meshBlocksDrawn, std::uint64_t(blocksDrawn));
-	}
+	QCOMPARE(r.stats.meshBlocksDrawn, std::uint64_t(blocksDrawn));
 }
 
 QTEST_MAIN(TestMeshCulling)

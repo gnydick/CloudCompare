@@ -46,7 +46,7 @@ namespace ccBlockBoxes
 	};
 
 	//! One box per block of blockSize points of 'points' (count entries): block b covers [b * blockSize, min((b + 1) * blockSize, count))
-	/** 'boxes' is replaced. The table is equal in Serial and Parallel mode.
+	/** 'boxes' is replaced. The table is equal in Serial and Parallel mode. A block with a NaN coordinate has a box of NaN values.
 	    No box (in debug and release builds alike) when count or blockSize is 0.
 	    May throw std::bad_alloc (then 'boxes' is untouched).
 	**/
@@ -56,7 +56,7 @@ namespace ccBlockBoxes
 	/** The box of a block holds the 3 vertices of each of its triangles (the same scan as Compute: one source for both).
 	    'triangleVertices': 3 vertex numbers per triangle, in sequence order (3 * triangleCount entries).
 	    Unchecked: each vertex number must be below the size of 'points' (a mesh cache checks it first, as for its fills).
-	    'boxes' is replaced. The table is equal in Serial and Parallel mode.
+	    'boxes' is replaced. The table is equal in Serial and Parallel mode. A block with a NaN coordinate has a box of NaN values.
 	    No box (in debug and release builds alike) when triangleCount or blockSize is 0.
 	    May throw std::bad_alloc (then 'boxes' is untouched).
 	**/
@@ -71,6 +71,8 @@ namespace ccBlockBoxes
 	      - top:    (1 + marginY) w - y < 0
 	    Each test is linear in the position: if it fails at all 8 corners, it fails in the whole box, whatever the sign of w.
 	    So a box behind the camera or crossing the eye plane is never wrongly skipped.
+	    Each test is evaluated at its largest corner only: it fails at all 8 corners exactly when it fails there.
+	    A NaN corner value or matrix value keeps the box.
 	    No near, far or user clip plane is tested.
 	    \param marginX half the point size in NDC: the point size in pixels over the viewport width (1 pixel is 2 / width in NDC)
 	    \param marginY the same, over the viewport height
@@ -149,11 +151,8 @@ namespace ccBlockBoxes
 		//! From the GL_VIEWPORT, GL_PROJECTION_MATRIX and GL_MODELVIEW_MATRIX of the current GL context, with a margin in pixels
 		static std::optional<ViewTest> FromGLForPixels(QOpenGLFunctions_2_1* gl, double marginPixels);
 
-		//! MayBeVisible with the matrices and margins of this draw
-		bool mayBeVisible(const Box& box) const
-		{
-			return MayBeVisible(box, m_mvp, m_marginX, m_marginY);
-		}
+		//! MayBeVisible with the matrices and margins of this draw (the same decision; its 4 tests are made once, here)
+		bool mayBeVisible(const Box& box) const;
 		double marginX() const
 		{
 			return m_marginX;
@@ -176,6 +175,8 @@ namespace ccBlockBoxes
 		static GLView ReadGLView(QOpenGLFunctions_2_1* gl);
 
 		double m_mvp[16] = {};
+		//! The 4 linear tests of MayBeVisible for m_mvp and the margins (one source: MakeTests)
+		double m_tests[4][4] = {};
 		double m_marginX = 0.0;
 		double m_marginY = 0.0;
 	};

@@ -534,109 +534,9 @@ struct ccGenericMesh::CachedDraw
 	//! The blocks of the sequence that the draw sends (#19): one source for the draw calls and for the block counts
 	ccBlockBoxes::Selection blocks = ccBlockBoxes::Selection::All(0);
 
-	//! The draw calls of the drawn blocks: one multi-draw call per run that holds a drawn block, in sequence order
-	/** 'build' is the only writer: the calls send the triangles of the drawn blocks of the selection, each one once, in
-	    sequence order, each with the material of its run (ccMeshBufferFill::CutAtRuns). A default object has no call.
-	**/
-	class Calls
-	{
-	  public:
-		//! The triangles of one run that the draw sends: one multi-draw call
-		struct Part
-		{
-			int           material;  //!< the material index of the run (below 0: no material)
-			std::size_t   begin;     //!< first range of the part in the arrays
-			std::size_t   end;       //!< one past its last range
-			std::uint64_t triangles; //!< triangles of the part
-		};
-
-		//! The calls of the drawn blocks of 'blocks' (blocks of ccMeshBlockTriangles triangles of a sequence of 'sequenceTriangles')
-		/** 'runs': the material runs of the sequence; null: one run of the whole sequence, with no material (-1).
-		    'entries': index entries (or vertices) per triangle. 'indexed': the draw reads an index buffer (glMultiDrawElements).
-		    	hrows std::bad_alloc (then the object has no call)
-		**/
-		void build(const ccBlockBoxes::Selection&            blocks,
-		           const std::vector<ccMeshBufferFill::Run>* runs,
-		           std::size_t                               sequenceTriangles,
-		           unsigned                                  entries,
-		           bool                                      indexed)
-		{
-			m_parts.clear();
-			m_counts.clear();
-			m_firsts.clear();
-			m_offsets.clear();
-			try
-			{
-				std::vector<ccBlockBoxes::Range> ranges;
-				blocks.ranges(ccMeshBlockTriangles, sequenceTriangles, ranges);
-				std::vector<ccMeshBufferFill::Run> whole;
-				if (!runs && sequenceTriangles != 0)
-				{
-					whole.push_back(ccMeshBufferFill::Run{0u, static_cast<unsigned>(sequenceTriangles), -1});
-				}
-				std::vector<ccMeshBufferFill::RunRanges> cut;
-				ccMeshBufferFill::CutAtRuns(runs ? *runs : whole, ranges, cut);
-
-				for (const ccMeshBufferFill::RunRanges& run : cut)
-				{
-					Part part{run.material, m_counts.size(), m_counts.size() + run.ranges.size(), 0};
-					for (const ccBlockBoxes::Range& range : run.ranges)
-					{
-						// a range is inside the sequence, whose entries fit a GLsizei (ccGLBufferSlot::MaxEntryCount)
-						const std::size_t first = static_cast<std::size_t>(range.first);
-						const std::size_t count = static_cast<std::size_t>(range.count);
-						m_counts.push_back(static_cast<GLsizei>(count * entries));
-						if (indexed)
-						{
-							m_offsets.push_back(reinterpret_cast<const void*>(static_cast<std::uintptr_t>(first * entries * sizeof(GLuint))));
-						}
-						else
-						{
-							m_firsts.push_back(static_cast<GLint>(first * entries));
-						}
-						part.triangles += count;
-					}
-					m_parts.push_back(part);
-				}
-			}
-			catch (const std::bad_alloc&)
-			{
-				m_parts.clear();
-				m_counts.clear();
-				m_firsts.clear();
-				m_offsets.clear();
-				throw;
-			}
-		}
-
-		const std::vector<Part>& parts() const
-		{
-			return m_parts;
-		}
-		//! The entry count of each range of a part
-		const GLsizei* counts(const Part& part) const
-		{
-			return m_counts.data() + part.begin;
-		}
-		//! The first vertex of each range of a part (a draw with no index buffer)
-		const GLint* firsts(const Part& part) const
-		{
-			return m_firsts.data() + part.begin;
-		}
-		//! The byte offset of each range of a part in the index buffer
-		const void* const* offsets(const Part& part) const
-		{
-			return m_offsets.data() + part.begin;
-		}
-
-	  private:
-		std::vector<Part>        m_parts;
-		std::vector<GLsizei>     m_counts;
-		std::vector<GLint>       m_firsts;
-		std::vector<const void*> m_offsets;
-	};
-	//! The draw calls of 'blocks'
-	Calls calls;
+	//! The draw calls of 'blocks' (the ranges of its drawn blocks): the mesh's own, set by prepareCachedDraw from 'blocks'
+	/** Null when the draw has none (prepareCachedDraw returned false). **/
+	ccMeshBufferFill::RunCuts* cuts = nullptr;
 };
 
 //! Index entries per triangle of a cached draw: 6 for a wire (3 edges), 3 for triangles (also the vertices of glDrawArrays)
@@ -648,7 +548,8 @@ static unsigned EntriesPerTriangle(GLenum primitive)
 //! The blocks of ccMeshBlockTriangles triangles of a cached draw that its view may show (#19)
 /** One source for the draw and for its counts. Every block is drawn when culling is off (ccGenericMesh::SetBlockCullingEnabled),
     when no view test exists (no viewport, or a line width that is not finite), and when the index cache gives no box table
-    (null: an allocation failure, a failed index check, a sequence too large for the draw ranges): null never means "draw nothing".
+    (null: a box key that is not settled, as with points that change at each frame; an allocation failure, a failed index
+    check, a sequence too large for the draw ranges): null never means "draw nothing".
     The view test reads the matrices that GL holds now (they include the GL transformation of the entity, and the picking view
     in picking mode) and the viewport. Margin: ccBlockBoxes::TriangleMarginPixels for triangles,
     ccBlockBoxes::WireMarginPixels of GL_LINE_WIDTH for a wire.
@@ -1032,7 +933,13 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	draw.blocks                  = SelectMeshBlocks(glFunc, *indexes, draw.sequence, filters, draw.primitive, blockCount);
 	try
 	{
-		draw.calls.build(draw.blocks, draw.runs, sequenceTriangles, EntriesPerTriangle(draw.primitive), draw.indexes != nullptr);
+		// the storage of the last frame is reused: no allocation once it has held as many ranges
+		if (!m_drawCuts)
+		{
+			m_drawCuts = std::make_unique<ccMeshBufferFill::RunCuts>();
+		}
+		m_drawCuts->set(draw.blocks, ccMeshBlockTriangles, sequenceTriangles, EntriesPerTriangle(draw.primitive));
+		draw.cuts = m_drawCuts.get();
 	}
 	catch (const std::bad_alloc&)
 	{
@@ -1311,15 +1218,13 @@ class MeshRunState
 void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw)
 {
 	ccGLDrawStats* const stats = context.drawStats;
-	// the blocks of the sequence, and those sent (#19): the selection that made the calls
+	// the blocks of the sequence (#19); those sent are counted once the bind is known
 	if (stats)
 	{
 		stats->meshBlocksTotal += draw.blocks.blockCount();
-		stats->meshBlocksDrawn += draw.blocks.drawnCount();
 	}
 
-	const std::vector<CachedDraw::Calls::Part>& parts = draw.calls.parts();
-	if (parts.empty())
+	if (!draw.cuts || draw.cuts->ranges().empty())
 	{
 		// no visible block, or every triangle is hidden (then the index buffer has no GL buffer): nothing to draw.
 		// 'prepareCachedDraw' left both buffer bindings at 0.
@@ -1365,25 +1270,47 @@ void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CON
 			                                       draw.lutTex.data());
 		}
 
-		for (const CachedDraw::Calls::Part& part : parts)
-		{
-			if (state)
-			{
-				state->apply(part.material);
-			}
-			const GLsizei rangeCount = static_cast<GLsizei>(part.end - part.begin);
-			if (draw.indexes)
-			{
-				DrawMeshMultiElements(glFunc, stats, draw.primitive, draw.calls.counts(part), draw.calls.offsets(part), rangeCount, part.triangles);
-			}
-			else
-			{
-				DrawMeshMultiArrays(glFunc, stats, draw.primitive, draw.calls.firsts(part), draw.calls.counts(part), rangeCount, part.triangles);
-			}
-		}
+		// the blocks that the calls below send: the selection that set the cuts
 		if (stats)
 		{
-			stats->meshRuns += parts.size();
+			stats->meshBlocksDrawn += draw.blocks.drawnCount();
+		}
+		// no run table: one run of the whole sequence
+		const unsigned               entries = EntriesPerTriangle(draw.primitive);
+		const ccMeshBufferFill::Run  whole{0u, static_cast<unsigned>(static_cast<std::size_t>(draw.count) / entries), -1};
+		const ccMeshBufferFill::Run* runs     = draw.runs ? draw.runs->data() : &whole;
+		const std::size_t            runCount = draw.runs ? draw.runs->size() : 1;
+		std::uint64_t                runsSent = 0;
+		draw.cuts->forEachRun(runs,
+		                      runCount,
+		                      [&](const ccMeshBufferFill::RunCuts::Call& call)
+		                      {
+			                      if (state)
+			                      {
+				                      state->apply(call.material);
+			                      }
+			                      // one range (every block visible, or one visible range in the run): the plain call
+			                      if (draw.indexes && call.rangeCount == 1)
+			                      {
+				                      DrawMeshElements(glFunc, stats, draw.primitive, call.counts[0], call.offsets[0], call.triangles);
+			                      }
+			                      else if (draw.indexes)
+			                      {
+				                      DrawMeshMultiElements(glFunc, stats, draw.primitive, call.counts, call.offsets, call.rangeCount, call.triangles);
+			                      }
+			                      else if (call.rangeCount == 1)
+			                      {
+				                      DrawMeshArrays(glFunc, stats, draw.primitive, call.firsts[0], call.counts[0], call.triangles);
+			                      }
+			                      else
+			                      {
+				                      DrawMeshMultiArrays(glFunc, stats, draw.primitive, call.firsts, call.counts, call.rangeCount, call.triangles);
+			                      }
+			                      ++runsSent;
+		                      });
+		if (stats)
+		{
+			stats->meshRuns += runsSent;
 		}
 	}
 

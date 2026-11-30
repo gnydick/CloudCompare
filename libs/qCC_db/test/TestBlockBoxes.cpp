@@ -566,6 +566,66 @@ class TestBlockBoxes : public QObject
 		QVERIFY(std::memcmp(s.data(), p.data(), s.size() * sizeof(ccBlockBoxes::Box)) == 0);
 	}
 
+	void nanAnywhereMakesTheBoxNaN_data()
+	{
+		QTest::addColumn<int>("position"); // the point (or triangle vertex entry) of block 1 that holds the NaN; -1: none
+		QTest::addColumn<int>("axis");
+		QTest::newRow("none: positive control") << -1 << 0;
+		QTest::newRow("first point, x") << 0 << 0;
+		QTest::newRow("second point, y") << 1 << 1;
+		QTest::newRow("middle point, z") << 777 << 2;
+		QTest::newRow("last point, x") << 1023 << 0;
+	}
+
+	//! M-2 of #19: a NaN coordinate anywhere in a block makes its box NaN, so the view test never skips it (points and triangles)
+	void nanAnywhereMakesTheBoxNaN()
+	{
+		QFETCH(int, position);
+		QFETCH(int, axis);
+		constexpr std::size_t Block = 1024;
+		// 2 blocks of points at x in [10, 11]: right of a view of [-1, 1]
+		std::vector<CCVector3> pts(2 * Block);
+		for (std::size_t i = 0; i < pts.size(); ++i)
+		{
+			pts[i] = CCVector3(10.0f + static_cast<float>(i % 2), 0.5f, 0.0f);
+		}
+		if (position >= 0)
+		{
+			pts[Block + static_cast<std::size_t>(position)].u[axis] = std::numeric_limits<float>::quiet_NaN();
+		}
+		// triangle t has the vertices t, t, t: the triangle blocks follow the point blocks
+		std::vector<unsigned> vertices(3 * pts.size());
+		for (std::size_t e = 0; e < vertices.size(); ++e)
+		{
+			vertices[e] = static_cast<unsigned>(e / 3);
+		}
+		double identity[16];
+		Translate(0, 0, 0, identity);
+		const int viewport[4] = {0, 0, 100, 100};
+		const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::MakeForPixels(identity, identity, viewport, 1.0);
+		QVERIFY(test);
+
+		for (const ccParallel::Mode mode : {ccParallel::Mode::Serial, ccParallel::Mode::Parallel})
+		{
+			std::vector<ccBlockBoxes::Box> points;
+			std::vector<ccBlockBoxes::Box> triangles;
+			ccBlockBoxes::Compute(pts.data(), pts.size(), Block, points, mode);
+			ccBlockBoxes::ComputeTriangles(pts.data(), vertices.data(), pts.size(), Block, triangles, mode);
+			for (const std::vector<ccBlockBoxes::Box>* boxes : {&points, &triangles})
+			{
+				QCOMPARE(boxes->size(), std::size_t(2));
+				// block 0 has no NaN: out of view
+				QVERIFY(!test->mayBeVisible((*boxes)[0]));
+				QCOMPARE(test->mayBeVisible((*boxes)[1]), position >= 0);
+				for (int d = 0; d < 3; ++d)
+				{
+					QCOMPARE(std::isnan((*boxes)[1].min[d]), position >= 0);
+					QCOMPARE(std::isnan((*boxes)[1].max[d]), position >= 0);
+				}
+			}
+		}
+	}
+
 	void pixelMarginViewTest()
 	{
 		double identity[16];

@@ -369,9 +369,10 @@ cc_bench_mesh_smoke( culling1Share
     "culling=1.*share blockTriangles=65536 zoom=16 blocksTotal=1 blocksSkipped=0 skippedShare=0.0000.*share blockTriangles=16384 zoom=16 blocksTotal=4 blocksSkipped=2 skippedShare=0.5000"
     65536 3 culling=1 zoom=16 )
 # culling=1 draws the culled frames: 262,144 triangles are 4 blocks of 128 rows; zoomed 16 times, the view holds the rows
-# around row 256, in blocks 1 and 2 (one range: one call). The per-frame series never cull.
+# around row 256, in blocks 1 and 2 (one range: one call). The per-frame series never cull. The dynamic series moves a
+# vertex before each frame: the box table is never settled, so every block is drawn and no box is scanned (#19 M-4).
 cc_bench_mesh_smoke( culling1Draw
-    "static cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 meshRuns=1 .*static perframe path=PerFrameShader culling=1 ms=[0-9.]+ meshDrawCalls=[0-9]+ trianglesSent=262144 meshBlocksDrawn=0 meshBlocksTotal=0 .*dynamic cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 "
+    "static cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 meshRuns=1 .*static perframe path=PerFrameShader culling=1 ms=[0-9.]+ meshDrawCalls=[0-9]+ trianglesSent=262144 meshBlocksDrawn=0 meshBlocksTotal=0 .*dynamic cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 "
     262144 3 culling=1 zoom=16 )
 # culling=0 at the same view: every block is drawn
 cc_bench_mesh_smoke( culling0Zoom

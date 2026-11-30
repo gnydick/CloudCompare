@@ -441,12 +441,14 @@ class QCC_DB_LIB_API ccMeshIndexCache
 
 	//! The boxes of the blocks of a draw sequence (ccBlockBoxes::ComputeTriangles, blocks of ccMeshBlockTriangles), made on demand. No GL call.
 	/** The box of a block holds the cloud vertices of its triangles: the vertex numbers of the TrianglesIndexed fill.
-	    The table is made again when a value that it was made for differs.
-	    Full: the triangles stamp, the sub-mesh stamp and the points stamp of the cloud.
+	    The key of the table: Full: the triangles stamp, the sub-mesh stamp and the points stamp of the cloud.
 	    Kept: the identity of the kept list (made again first, as 'runs' does) and the points stamp.
+	    A table is given only for the key of this call (never a stale one). It is made only for a settled key
+	    (ccSettledKeyedTable): while the key changes at each call (points that move at each frame), no box is scanned
+	    and the result is null; the first call with the key of the call before makes it (#19).
 	    \param filters the filters of the kept list (read with Kept only)
 	    \return the boxes, valid until the next call of blockBoxes or releaseAll of this cache.
-	    Null when an allocation fails; when the vertices are not a ccPointCloud; when the index check of 'prepare' fails
+	    Null when the key is not settled; when an allocation fails; when the vertices are not a ccPointCloud; when the index check of 'prepare' fails
 	    (a vertex number not below the cloud's size, a global triangle number not below the parent's size);
 	    when ccBlockBoxes::RangesFit is false for the 3 index entries per triangle of the sequence;
 	    and for Kept when a filter that is on has no source (no displayed SF).
@@ -549,8 +551,8 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	RunTable m_fullRuns;
 	RunTable m_keptRuns;
 
-	//! The block boxes of one sequence. Key: the key of the sequence, then the points stamp of the cloud.
-	using BoxTable = ccKeyedTable<std::vector<ccBlockBoxes::Box>, TableKey>;
+	//! The block boxes of one sequence. Key: the key of the sequence, then the points stamp of the cloud. Made for a settled key only.
+	using BoxTable = ccSettledKeyedTable<std::vector<ccBlockBoxes::Box>, TableKey>;
 	BoxTable m_fullBoxes;
 	BoxTable m_keptBoxes;
 };

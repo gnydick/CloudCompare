@@ -56,8 +56,49 @@ class ccKeyedTable
 		return &m_value;
 	}
 
+	//! The stored table when it was made for 'k', else null (never makes one)
+	const T* find(const Key& k) const
+	{
+		return (m_valid && m_key == k) ? &m_value : nullptr;
+	}
+
   private:
 	bool m_valid = false;
 	Key  m_key{};
 	T    m_value;
+};
+
+//! A ccKeyedTable that is made again only for a settled key: the key of the request before, or the key of the first request
+/** For a table whose sources can change at each request (each frame), when a request may go without it: while the key
+    changes at each request, no table is made, and each request gets null. The request after the first one with an
+    unchanged key makes it (one make per settled key). A table made for 'k' is given for 'k' at every request.
+    A default-constructed object holds no table and has had no request.
+**/
+template <class T, class Key>
+class ccSettledKeyedTable
+{
+  public:
+	using KeyType = Key;
+
+	//! The table for 'k': the stored one when it was made for 'k'; else made first when 'k' is settled; else null
+	/** make: void(T&), as ccKeyedTable::get (std::bad_alloc: null, no table). Each call is a request.
+	    The result is valid until the next call of get or the next assignment.
+	**/
+	template <class Make>
+	const T* get(const Key& k, const Make& make)
+	{
+		const bool settled = !m_asked || m_lastAsked == k;
+		m_asked            = true;
+		m_lastAsked        = k;
+		if (const T* stored = m_table.find(k))
+		{
+			return stored;
+		}
+		return settled ? m_table.get(k, make) : nullptr;
+	}
+
+  private:
+	ccKeyedTable<T, Key> m_table;
+	bool                 m_asked = false; //!< whether a request came
+	Key                  m_lastAsked{};   //!< the key of the last request
 };

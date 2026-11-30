@@ -29,7 +29,8 @@ namespace
 {
 	//! The one scan of Compute and ComputeTriangles: one box per block of blockSize items
 	/** Item i has PointsPerItem points: pointOf(i, k) for k in [0, PointsPerItem). The box of a block starts at the first
-	    point of its first item and grows with each other point, in item order.
+	    point of its first item and grows with each other point, in item order. A block with a NaN coordinate anywhere
+	    has a box of NaN values (MayBeVisible never skips it).
 	    No box when itemCount or blockSize is 0. May throw std::bad_alloc (then 'boxes' is untouched).
 	**/
 	template <unsigned PointsPerItem, class PointOf>
@@ -56,6 +57,8 @@ namespace
 				    box.min[d] = first.u[d];
 				    box.max[d] = first.u[d];
 			    }
+			    // std::min and std::max keep the finite value of a NaN pair: a NaN anywhere is noted apart
+			    bool nan = (first.x != first.x) || (first.y != first.y) || (first.z != first.z);
 			    for (std::size_t i = begin; i < end; ++i)
 			    {
 				    for (unsigned k = (i == begin ? 1u : 0u); k < PointsPerItem; ++k)
@@ -63,15 +66,65 @@ namespace
 					    const CCVector3& p = pointOf(i, k);
 					    for (int d = 0; d < 3; ++d)
 					    {
+						    nan |= (p.u[d] != p.u[d]);
 						    box.min[d] = std::min(box.min[d], p.u[d]);
 						    box.max[d] = std::max(box.max[d], p.u[d]);
 					    }
+				    }
+			    }
+			    if (nan)
+			    {
+				    // a NaN box: MayBeVisible never skips it
+				    for (int d = 0; d < 3; ++d)
+				    {
+					    box.min[d] = std::numeric_limits<float>::quiet_NaN();
+					    box.max[d] = std::numeric_limits<float>::quiet_NaN();
 				    }
 			    }
 		    },
 		    mode);
 
 		boxes.swap(table);
+	}
+
+	//! The 4 linear tests of MayBeVisible: test i fails at a position p when tests[i][0..2] . p + tests[i][3] < 0
+	/** Left: x + (1 + marginX) w; right: (1 + marginX) w - x; bottom and top: the same with y and marginY.
+	    Row r of the clip coordinates is mvp[r], mvp[4 + r], mvp[8 + r], mvp[12 + r]; x is row 0, y row 1, w row 3.
+	**/
+	void MakeTests(const double mvp[16], double marginX, double marginY, double tests[4][4])
+	{
+		const double kx = 1.0 + marginX;
+		const double ky = 1.0 + marginY;
+		for (int c = 0; c < 4; ++c)
+		{
+			tests[0][c] = mvp[4 * c + 0] + kx * mvp[4 * c + 3];
+			tests[1][c] = kx * mvp[4 * c + 3] - mvp[4 * c + 0];
+			tests[2][c] = mvp[4 * c + 1] + ky * mvp[4 * c + 3];
+			tests[3][c] = ky * mvp[4 * c + 3] - mvp[4 * c + 1];
+		}
+	}
+
+	//! False only when one test fails in the whole box
+	/** A linear test fails at all 8 corners exactly when it fails at the corner where it is largest: on each axis the max
+	    side for a coefficient >= 0, the min side else. One corner per test, not 8 (#19: the cull cost of each frame).
+	    A NaN coordinate or coefficient gives a NaN value: '< 0' is false, so the box is kept.
+	**/
+	bool PassesTests(const ccBlockBoxes::Box& box, const double tests[4][4])
+	{
+		for (int i = 0; i < 4; ++i)
+		{
+			const double* c       = tests[i];
+			double        largest = c[3];
+			for (int d = 0; d < 3; ++d)
+			{
+				largest += c[d] * static_cast<double>(c[d] >= 0.0 ? box.max[d] : box.min[d]);
+			}
+			if (largest < 0.0)
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 } // namespace
 
@@ -89,42 +142,14 @@ namespace ccBlockBoxes
 
 	bool MayBeVisible(const Box& box, const double mvp[16], double marginX, double marginY)
 	{
-		enum : unsigned
-		{
-			Left   = 1,
-			Right  = 2,
-			Bottom = 4,
-			Top    = 8
-		};
-		unsigned allOut = Left | Right | Bottom | Top; // the tests that failed at every corner so far
+		double tests[4][4];
+		MakeTests(mvp, marginX, marginY, tests);
+		return PassesTests(box, tests);
+	}
 
-		for (int corner = 0; corner < 8; ++corner)
-		{
-			const double px = (corner & 1) ? box.max[0] : box.min[0];
-			const double py = (corner & 2) ? box.max[1] : box.min[1];
-			const double pz = (corner & 4) ? box.max[2] : box.min[2];
-
-			const double x = mvp[0] * px + mvp[4] * py + mvp[8] * pz + mvp[12];
-			const double y = mvp[1] * px + mvp[5] * py + mvp[9] * pz + mvp[13];
-			const double w = mvp[3] * px + mvp[7] * py + mvp[11] * pz + mvp[15];
-
-			unsigned out = 0;
-			if (x + (1.0 + marginX) * w < 0.0)
-				out |= Left;
-			if ((1.0 + marginX) * w - x < 0.0)
-				out |= Right;
-			if (y + (1.0 + marginY) * w < 0.0)
-				out |= Bottom;
-			if ((1.0 + marginY) * w - y < 0.0)
-				out |= Top;
-
-			allOut &= out;
-			if (allOut == 0)
-			{
-				return true;
-			}
-		}
-		return false;
+	bool ViewTest::mayBeVisible(const Box& box) const
+	{
+		return PassesTests(box, m_tests);
 	}
 
 	bool RangesFit(std::size_t total)
@@ -232,6 +257,7 @@ namespace ccBlockBoxes
 		// one pixel is 2 / size in NDC
 		test.m_marginX = marginPixels * 2.0 / viewport[2];
 		test.m_marginY = marginPixels * 2.0 / viewport[3];
+		MakeTests(test.m_mvp, test.m_marginX, test.m_marginY, test.m_tests);
 		return test;
 	}
 

@@ -26,6 +26,8 @@
 #include "qCC_db.h"
 
 // System
+#include <algorithm>
+#include <cstdint>
 #include <vector>
 
 class ccGenericMesh;
@@ -142,25 +144,115 @@ namespace ccMeshBufferFill
 	**/
 	QCC_DB_LIB_API void MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode);
 
-	//! The draw ranges of one run: the triangles of the run that a draw sends, with the material of the run
-	struct RunRanges
-	{
-		//! The material index of the run (below 0: no material)
-		int material;
-		//! Ranges of positions in the sequence (in triangles), ascending, each one inside the run, never empty
-		std::vector<ccBlockBoxes::Range> ranges;
-	};
-
-	//! The triangles of 'ranges', cut at the borders of 'runs': one entry per run that holds one of them, in sequence order
-	/** 'runs': the runs of a sequence (MaterialRuns): in sequence order, each one starting where the one before ends.
-	    'ranges': positions in the sequence (in triangles), ascending, no two overlapping (ccBlockBoxes::Selection::ranges).
-	    'out' is replaced. It holds the positions that are both in a run and in a range, each one once, in sequence order:
-	    the entries follow the runs, the ranges of an entry follow the positions. No entry has no range; no range is empty.
-	    A range with a negative 'count' holds no position; no run holds a negative position. No range names a position at or above the largest GLint
-	    (ccBlockBoxes::RangesFit: a draw sequence never has one).
-	    	hrows std::bad_alloc when 'out' cannot be allocated
+	//! The draw calls of the drawn triangles of a sequence: one multi-draw call per run that holds one, in sequence order (#19)
+	/** 'set' gives the drawn ranges (positions in the sequence, in triangles); 'forEachRun' cuts them at the run borders.
+	    The storage is kept from one 'set' to the next: once it has held as many ranges, 'set' and 'forEachRun' allocate
+	    nothing (no allocation per frame, and none in proportion to the runs). 'forEachRun' never allocates: 'set' sizes
+	    the arrays of a call to the range count, and the ranges of one run are distinct ranges.
+	    A default object holds no range.
 	**/
-	QCC_DB_LIB_API void CutAtRuns(const std::vector<Run>& runs, const std::vector<ccBlockBoxes::Range>& ranges, std::vector<RunRanges>& out);
+	class QCC_DB_LIB_API RunCuts
+	{
+	  public:
+		//! One multi-draw call: the drawn triangles of one run, as index entries (or vertices) of the draw
+		struct Call
+		{
+			int                 material;   //!< the material index of the run (below 0: no material)
+			GLsizei             rangeCount; //!< ranges of the call (at least 1)
+			const GLsizei*      counts;     //!< the entry count of each range (never 0)
+			const GLint*        firsts;     //!< the first entry of each range (glMultiDrawArrays)
+			const void* const*  offsets;    //!< the byte offset of each range in a GLuint index buffer (glMultiDrawElements)
+			std::uint64_t       triangles;  //!< triangles of the call
+		};
+
+		//! The drawn ranges of 'blocks' (blocks of 'blockSize' triangles of a sequence of 'sequenceTriangles'), 'entries' per triangle
+		/** ccBlockBoxes::Selection::ranges: every block gives one range of the whole sequence.
+		    \throws std::bad_alloc when the storage cannot grow (then the object holds no range)
+		**/
+		void set(const ccBlockBoxes::Selection& blocks, std::size_t blockSize, std::size_t sequenceTriangles, unsigned entries);
+		//! The ranges of 'ranges', 'entries' per triangle
+		/** 'ranges': ascending, no two overlapping. A range with a 'count' of 0 or less holds no position; the part of a range
+		    below 0 or at or above the largest GLint holds none (ccBlockBoxes::RangesFit: a draw sequence has no such part).
+		    \throws std::bad_alloc when the storage cannot grow (then the object holds no range)
+		**/
+		void set(const std::vector<ccBlockBoxes::Range>& ranges, unsigned entries);
+
+		//! The ranges that 'set' gave, positive and in ascending order
+		const std::vector<ccBlockBoxes::Range>& ranges() const
+		{
+			return m_ranges;
+		}
+
+		//! Calls visit(const Call&) once per run that holds a position of a range, in sequence order. Allocates nothing.
+		/** 'runs', 'runCount': the runs of the sequence (MaterialRuns): in sequence order, each one starting where the one
+		    before ends. The ranges of a call are the positions that are both in its run and in a range, ascending; each
+		    position is sent once. A Call is valid during its visit only. The cost is in the ranges and the runs that hold
+		    one: a binary search skips the runs with no position of a range.
+		    (The parameter is not named "emit": Qt defines that word as an empty macro, and the call would vanish.)
+		**/
+		template <class Visit>
+		void forEachRun(const Run* runs, std::size_t runCount, const Visit& visit)
+		{
+			const Run* const runEnd = runs + runCount;
+			const Run*       run    = runs;
+			std::size_t      r      = 0;
+			while (r < m_ranges.size() && run != runEnd)
+			{
+				// the first run that ends after the start of range r (the run ends ascend)
+				const std::int64_t rangeFirst = m_ranges[r].first;
+				if (RunEnd(*run) <= rangeFirst)
+				{
+					run = std::upper_bound(run, runEnd, rangeFirst, [](std::int64_t p, const Run& x) { return p < RunEnd(x); });
+					if (run == runEnd)
+					{
+						break;
+					}
+				}
+				const std::int64_t runFirst = run->first;
+				const std::int64_t runLast  = RunEnd(*run);
+				GLsizei            n        = 0;
+				std::uint64_t      triangles = 0;
+				for (std::size_t k = r; k < m_ranges.size() && m_ranges[k].first < runLast; ++k)
+				{
+					const std::int64_t first = std::max<std::int64_t>(m_ranges[k].first, runFirst);
+					const std::int64_t end   = std::min<std::int64_t>(static_cast<std::int64_t>(m_ranges[k].first) + m_ranges[k].count, runLast);
+					if (first < end)
+					{
+						// n < m_ranges.size(): the arrays have that size ('set')
+						m_counts[n]  = static_cast<GLsizei>((end - first) * m_entries);
+						m_firsts[n]  = static_cast<GLint>(first * m_entries);
+						m_offsets[n] = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(first) * m_entries * sizeof(GLuint));
+						++n;
+						triangles += static_cast<std::uint64_t>(end - first);
+					}
+				}
+				if (n != 0)
+				{
+					visit(Call{run->material, n, m_counts.data(), m_firsts.data(), m_offsets.data(), triangles});
+				}
+				// the ranges that end in this run are done; one that goes on stays for the next run
+				while (r < m_ranges.size() && static_cast<std::int64_t>(m_ranges[r].first) + m_ranges[r].count <= runLast)
+				{
+					++r;
+				}
+				++run;
+			}
+		}
+
+	  private:
+		static std::int64_t RunEnd(const Run& run)
+		{
+			return static_cast<std::int64_t>(run.first) + run.count;
+		}
+		//! Sizes the arrays of a call to the ranges (the one place that sizes them)
+		void sizeCallArrays(unsigned entries);
+
+		std::vector<ccBlockBoxes::Range> m_ranges;  //!< positive, ascending, not overlapping
+		unsigned                         m_entries = 3;
+		std::vector<GLsizei>             m_counts;  //!< one entry per range
+		std::vector<GLint>               m_firsts;  //!< one entry per range
+		std::vector<const void*>         m_offsets; //!< one entry per range
+	};
 
 	//! Largest cloud vertex number used by the mesh's triangles. False when the mesh is empty.
 	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.

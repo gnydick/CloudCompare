@@ -1648,34 +1648,46 @@ class TestMeshBufferFill : public QObject
 			}
 		}
 
-		std::vector<ccMeshBufferFill::RunRanges> out{{7, {{1, 1}}}}; // replaced
-		ccMeshBufferFill::CutAtRuns(runs, ranges, out);
+		// the calls of the cut, decoded: 3 entries per triangle (the arrays name entries; the offsets are bytes of GLuint)
+		ccMeshBufferFill::RunCuts cuts;
+		cuts.set(std::vector<Range>{{0, 50}, {60, 7}}, 3); // replaced
+		cuts.set(ranges, 3);
 
 		std::vector<std::pair<long long, int>> got;
 		std::size_t                            runIndex = 0;
-		for (const ccMeshBufferFill::RunRanges& entry : out)
-		{
-			QVERIFY(!entry.ranges.empty());
-			// the entry belongs to one run, after the run of the entry before
-			while (runIndex < runs.size() && runs[runIndex].first + runs[runIndex].count <= static_cast<unsigned>(entry.ranges.front().first))
-			{
-				++runIndex;
-			}
-			QVERIFY(runIndex < runs.size());
-			const ccMeshBufferFill::Run& run = runs[runIndex];
-			QCOMPARE(entry.material, run.material);
-			for (const Range& range : entry.ranges)
-			{
-				QVERIFY(range.count > 0);
-				QVERIFY(range.first >= static_cast<GLint>(run.first));
-				QVERIFY(static_cast<long long>(range.first) + range.count <= static_cast<long long>(run.first) + run.count);
-				for (GLint p = range.first; p < range.first + range.count; ++p)
-				{
-					got.emplace_back(p, entry.material);
-				}
-			}
-			++runIndex;
-		}
+		bool                                   inOrder  = true;
+		cuts.forEachRun(runs.data(),
+		                runs.size(),
+		                [&](const ccMeshBufferFill::RunCuts::Call& call)
+		                {
+			                inOrder = inOrder && call.rangeCount > 0;
+			                // the call belongs to one run, after the run of the call before
+			                const long long callFirst = call.firsts[0] / 3;
+			                while (runIndex < runs.size() && runs[runIndex].first + runs[runIndex].count <= static_cast<unsigned>(callFirst))
+			                {
+				                ++runIndex;
+			                }
+			                inOrder                         = inOrder && runIndex < runs.size();
+			                const ccMeshBufferFill::Run run = runIndex < runs.size() ? runs[runIndex] : ccMeshBufferFill::Run{0u, 0u, 0};
+			                inOrder                         = inOrder && call.material == run.material;
+			                std::uint64_t triangles         = 0;
+			                for (GLsizei i = 0; i < call.rangeCount; ++i)
+			                {
+				                const long long first = call.firsts[i] / 3;
+				                const long long count = call.counts[i] / 3;
+				                inOrder = inOrder && count > 0 && call.firsts[i] % 3 == 0 && call.counts[i] % 3 == 0;
+				                inOrder = inOrder && reinterpret_cast<std::uintptr_t>(call.offsets[i]) == static_cast<std::uintptr_t>(first) * 3 * sizeof(GLuint);
+				                inOrder = inOrder && first >= static_cast<long long>(run.first) && first + count <= static_cast<long long>(run.first) + run.count;
+				                for (long long p = first; p < first + count; ++p)
+				                {
+					                got.emplace_back(p, call.material);
+				                }
+				                triangles += static_cast<std::uint64_t>(count);
+			                }
+			                inOrder = inOrder && triangles == call.triangles;
+			                ++runIndex;
+		                });
+		QVERIFY(inOrder);
 		QVERIFY(got == expected);
 	}
 
@@ -1695,20 +1707,26 @@ class TestMeshBufferFill : public QObject
 		ccBlockBoxes::MergeVisible(visible, 65536, BigTriangleCount, ranges);
 		QCOMPARE(ranges.size(), std::size_t(2));
 
-		std::vector<ccMeshBufferFill::RunRanges> out;
-		ccMeshBufferFill::CutAtRuns(runs, ranges, out);
+		ccMeshBufferFill::RunCuts cuts;
+		cuts.set(ranges, 3);
 		std::vector<unsigned> got;
-		for (const ccMeshBufferFill::RunRanges& entry : out)
-		{
-			for (const ccBlockBoxes::Range& range : entry.ranges)
-			{
-				for (GLint p = range.first; p < range.first + range.count; ++p)
-				{
-					QCOMPARE(entry.material, grid.mesh->getTriangleMtlIndex(static_cast<unsigned>(p)));
-					got.push_back(static_cast<unsigned>(p));
-				}
-			}
-		}
+		bool                  materials = true;
+		std::size_t           calls     = 0;
+		cuts.forEachRun(runs.data(),
+		                runs.size(),
+		                [&](const ccMeshBufferFill::RunCuts::Call& call)
+		                {
+			                ++calls;
+			                for (GLsizei i = 0; i < call.rangeCount; ++i)
+			                {
+				                for (GLint p = call.firsts[i] / 3; p < (call.firsts[i] + call.counts[i]) / 3; ++p)
+				                {
+					                materials = materials && call.material == grid.mesh->getTriangleMtlIndex(static_cast<unsigned>(p));
+					                got.push_back(static_cast<unsigned>(p));
+				                }
+			                }
+		                });
+		QVERIFY(materials);
 		std::vector<unsigned> expected;
 		for (unsigned t = 0; t < BigTriangleCount; ++t)
 		{
@@ -1718,8 +1736,47 @@ class TestMeshBufferFill : public QObject
 			}
 		}
 		QVERIFY(got == expected);
-		// the runs in block 1 only are not sent: fewer entries than runs
-		QVERIFY(out.size() < runs.size());
+		// the runs in block 1 only are not sent: fewer calls than runs
+		QVERIFY(calls < runs.size());
+	}
+
+	//! I-1 of #19: the cuts reuse their storage from one frame to the next (no allocation per frame); a run with no
+	//! drawn position makes no call
+	void runCutsReuseTheirStorage()
+	{
+		using Range = ccBlockBoxes::Range;
+		// one run per triangle (as the bench scene materialsAlt): 1,000,000 runs
+		Runs runs;
+		for (unsigned t = 0; t < 1000000; ++t)
+		{
+			runs.push_back(ccMeshBufferFill::Run{t, 1u, static_cast<int>(t % 2)});
+		}
+		ccMeshBufferFill::RunCuts cuts;
+		const GLsizei*            firstFrame = nullptr;
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			// frame 0: 3 ranges; then 2 (fewer): the arrays stay where they are
+			cuts.set(frame == 0 ? std::vector<Range>{{10, 2}, {500000, 3}, {999990, 10}} : std::vector<Range>{{20, 1}, {999999, 1}}, 3);
+			std::size_t    calls   = 0;
+			const GLsizei* storage = nullptr;
+			cuts.forEachRun(runs.data(),
+			                runs.size(),
+			                [&](const ccMeshBufferFill::RunCuts::Call& call)
+			                {
+				                ++calls;
+				                storage = call.counts;
+			                });
+			// one call per drawn triangle (each one is a run): 2 + 3 + 10, then 1 + 1
+			QCOMPARE(calls, std::size_t(frame == 0 ? 15 : 2));
+			if (frame == 0)
+			{
+				firstFrame = storage;
+			}
+			else
+			{
+				QCOMPARE(storage, firstFrame);
+			}
+		}
 	}
 };
 

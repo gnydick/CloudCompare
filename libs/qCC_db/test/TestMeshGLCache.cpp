@@ -1863,6 +1863,8 @@ void TestMeshGLCache::blockBoxesFollowTheStamps()
 		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
 		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : mesh;
 
+		// the first call with the new points stamp: its key is not settled, no scan (#19 M-4); the next call makes the table
+		QVERIFY(!cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
 		const auto* boxes = cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
 		QVERIFY(boxes);
 		QCOMPARE(boxes->front().max[2], 1000.0f);
@@ -1876,6 +1878,7 @@ void TestMeshGLCache::blockBoxesFollowTheStamps()
 		ccMeshIndexCache& cache = onSubMesh ? *c.subIndex : *c.meshIndex;
 		ccGenericMesh&    owner = onSubMesh ? static_cast<ccGenericMesh&>(*c.grid.sub) : mesh;
 
+		QVERIFY(!cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
 		const auto* boxes = cache.blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
 		QVERIFY(boxes);
 		QVERIFY(SameBoxes(*boxes, ScanBoxes(owner, cloud, nullptr)));
@@ -1885,6 +1888,7 @@ void TestMeshGLCache::blockBoxesFollowTheStamps()
 	// the sub-mesh: its first triangle is now the last triangle of the mesh (the one with vertex 0)
 	ccSubMesh& sub = *c.grid.sub;
 	sub.setTriangleIndex(0, mesh.size() - 1);
+	QVERIFY(!c.subIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{}));
 	const auto* subBoxes = c.subIndex->blockBoxes(ccMeshSequence::Full, ccMeshKeepFilters{});
 	QVERIFY(subBoxes);
 	QCOMPARE(subBoxes->front().max[2], 1000.0f);
@@ -1930,6 +1934,7 @@ void TestMeshGLCache::keptBlockBoxesReadTheKeptList()
 	// a lower start shows more triangles: the kept list and its boxes follow
 	const std::size_t before = c.meshIndex->keptTriangleCount();
 	c.grid.sf->setMinDisplayed(c.grid.sf->displayRange().min() + (c.grid.sf->displayRange().max() - c.grid.sf->displayRange().min()) / 4);
+	QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter)); // a new kept list: the key is not settled yet
 	const auto* boxes = c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter);
 	QVERIFY(boxes);
 	QVERIFY(c.meshIndex->keptTriangleCount() > before);
@@ -1941,6 +1946,7 @@ void TestMeshGLCache::keptBlockBoxesReadTheKeptList()
 	const unsigned moved = c.grid.mesh->getTriangleVertIndexes(kept.front())->i[0];
 	const_cast<CCVector3*>(cloud.getPoint(moved))->z = -1000;
 	cloud.pointsHaveChanged();
+	QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter));
 	boxes = c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter);
 	QVERIFY(boxes);
 	QCOMPARE(boxes->front().min[2], -1000.0f);
@@ -1949,7 +1955,8 @@ void TestMeshGLCache::keptBlockBoxesReadTheKeptList()
 	// the SF filter with no displayed SF: no kept list, no boxes
 	c.grid.cloud->setCurrentDisplayedScalarField(-1);
 	QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Kept, SFFilter));
-	// the Full boxes do not read the SF
+	// the Full boxes do not read the SF (the points moved since the last Full call: the second call makes the table)
+	QVERIFY(!c.meshIndex->blockBoxes(ccMeshSequence::Full, SFFilter));
 	QVERIFY(c.meshIndex->blockBoxes(ccMeshSequence::Full, SFFilter));
 }
 
