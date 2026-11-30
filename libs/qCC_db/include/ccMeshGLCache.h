@@ -22,6 +22,7 @@
 #include "ccBlockBoxes.h"
 #include "ccChangeStamp.h"
 #include "ccChunk.h"
+#include "ccKeyedTable.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
 #include "ccGLMemoryBudget.h"
@@ -507,41 +508,6 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	/** Kept: the kept list is made again first, as 'prepare' does (its filters or one of its stamps differ). **/
 	SequenceRef resolveSequence(const Sources& sources, ccMeshSequence sequence, const ccMeshKeepFilters& filters);
 
-	//! A table made from sources, and the values it was made for
-	template <class T>
-	struct KeyedTable
-	{
-		using Key = std::array<std::uint64_t, 3>;
-
-		bool valid = false;
-		Key  key{};
-		T    value;
-
-		//! The table for 'k': the stored one when it was made for 'k', else make(value) first
-		/** The old table is dropped before the make: when make throws std::bad_alloc, no table is stored and the result is null. **/
-		template <class Make>
-		const T* get(const Key& k, const Make& make)
-		{
-			if (valid && key == k)
-			{
-				return &value;
-			}
-			valid = false;
-			try
-			{
-				make(value);
-			}
-			catch (const std::bad_alloc&)
-			{
-				value = T();
-				return nullptr;
-			}
-			key   = k;
-			valid = true;
-			return &value;
-		}
-	};
-
 	ccGenericMesh&                        m_owner;
 	ccMeshCacheCore<ccMeshBufferKind::TrianglesIndexed, ccMeshIndexKindCount> m_core;
 
@@ -577,12 +543,14 @@ class QCC_DB_LIB_API ccMeshIndexCache
 
 	//! The material runs of one sequence. Key: the key of the sequence, then the materialIndexStamp of the ccMesh
 	//! that holds the table (0 when there is none).
-	using RunTable = KeyedTable<std::vector<ccMeshBufferFill::Run>>;
+	//! The key of the tables of a sequence: the 2 values of the sequence, then the stamp of the table's other source
+	using TableKey = std::array<std::uint64_t, 3>;
+	using RunTable = ccKeyedTable<std::vector<ccMeshBufferFill::Run>, TableKey>;
 	RunTable m_fullRuns;
 	RunTable m_keptRuns;
 
 	//! The block boxes of one sequence. Key: the key of the sequence, then the points stamp of the cloud.
-	using BoxTable = KeyedTable<std::vector<ccBlockBoxes::Box>>;
+	using BoxTable = ccKeyedTable<std::vector<ccBlockBoxes::Box>, TableKey>;
 	BoxTable m_fullBoxes;
 	BoxTable m_keptBoxes;
 };

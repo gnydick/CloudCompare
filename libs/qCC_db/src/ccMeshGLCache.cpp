@@ -1008,7 +1008,7 @@ const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence 
 	}
 
 	RunTable& table = (sequence == ccMeshSequence::Kept) ? m_keptRuns : m_fullRuns;
-	return table.get(RunTable::Key{seq.key[0], seq.key[1], s.materialIndexes},
+	return table.get(TableKey{seq.key[0], seq.key[1], s.materialIndexes},
 	                 [this, &seq](std::vector<ccMeshBufferFill::Run>& runs)
 	                 { ccMeshBufferFill::MaterialRuns(m_owner, seq.triangles, runs, ccParallel::Mode::Parallel); });
 }
@@ -1044,7 +1044,7 @@ const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequenc
 	}
 
 	BoxTable& table = (sequence == ccMeshSequence::Kept) ? m_keptBoxes : m_fullBoxes;
-	return table.get(BoxTable::Key{seq.key[0], seq.key[1], s.points},
+	return table.get(TableKey{seq.key[0], seq.key[1], s.points},
 	                 [this, &s, &seq](std::vector<ccBlockBoxes::Box>& boxes)
 	                 {
 		                 const CCVector3* points = (s.cloudSize != 0) ? s.cloud->getPoint(0) : nullptr;
