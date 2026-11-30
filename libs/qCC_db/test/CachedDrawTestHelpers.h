@@ -125,12 +125,24 @@ namespace CachedDrawTestHelpers
 		int maxChannel = 0;
 		//! Pixels with a channel that differs by more than 1
 		int overOneStep = 0;
+		//! False when the two images differ in size (the counts then say 'every pixel differs')
+		bool sameSize = true;
 	};
 
 	//! Compares two images of the same size and reports the raw counts (see PixelDifference)
 	inline PixelDifference MeasureDifference(const QImage& a, const QImage& b)
 	{
 		PixelDifference result;
+		if (a.size() != b.size())
+		{
+			// no pixel pairs: the images differ at every pixel of the larger one, by the largest step
+			const int pixels  = std::max(a.width() * a.height(), b.width() * b.height());
+			result.differing   = std::max(pixels, 1);
+			result.maxChannel  = 255;
+			result.overOneStep = result.differing;
+			result.sameSize    = false;
+			return result;
+		}
 		for (int y = 0; y < a.height(); ++y)
 		{
 			for (int x = 0; x < a.width(); ++x)

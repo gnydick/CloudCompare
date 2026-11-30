@@ -172,6 +172,12 @@ void TestMeshMaterialDraw::measureDifferenceCountsRawSteps()
 	QCOMPARE(twoPixels.differing, 2);
 	QCOMPARE(twoPixels.maxChannel, 8);
 	QCOMPARE(twoPixels.overOneStep, 1);
+
+	// images of two sizes are never equal
+	const PixelDifference sizes = MeasureDifference(a, QImage());
+	QVERIFY(!sizes.sameSize);
+	QVERIFY(sizes.differing > 0);
+	QVERIFY(same.sameSize);
 }
 
 void TestMeshMaterialDraw::texturedOneMaterialShaderEqualsGlBegin()
@@ -192,6 +198,7 @@ void TestMeshMaterialDraw::texturedOneMaterialShaderEqualsGlBegin()
 	const QImage shader     = ReleaseAndRedraw(h, *grid.mesh);
 	const auto   shaderPath = grid.mesh->lastDrawPath();
 	QVERIFY(!shader.isNull());
+	QCOMPARE(shaderPath, ccGenericMesh::DrawPath::Cached); // a fall back to glBegin would pass the comparison without testing the cache
 
 	grid.mesh->setName("texturedOneMaterial.glBegin");
 	const QImage glBegin     = GlBeginPicture(h, *grid.mesh);
@@ -204,6 +211,7 @@ void TestMeshMaterialDraw::texturedOneMaterialShaderEqualsGlBegin()
 	QVERIFY(GLTestHarness::DrawnFraction(shader) > 0.1);
 
 	const PixelDifference difference = MeasureDifference(shader, glBegin);
+	QVERIFY(difference.sameSize);
 	LogDifference("texturedOneMaterial", difference, shaderPath, glBeginPath);
 	QCOMPARE(difference.differing, DifferingPixels(shader, glBegin));
 	QCOMPARE(difference.differing, 0);
@@ -290,6 +298,7 @@ void TestMeshMaterialDraw::twoMaterialsNoTextureShaderEqualsGlBegin()
 
 	QVERIFY(GLTestHarness::DrawnFraction(composite) > 0.1);
 	const PixelDifference difference = MeasureDifference(composite, glBegin);
+	QVERIFY(difference.sameSize);
 	LogDifference("twoMaterialsNoTexture", difference, ccGenericMesh::DrawPath::PerFrameShader, glBeginPath);
 	QCOMPARE(difference.differing, DifferingPixels(composite, glBegin));
 	QCOMPARE(difference.differing, 0);
