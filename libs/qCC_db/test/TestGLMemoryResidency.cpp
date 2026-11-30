@@ -918,6 +918,80 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(high.reserveFor(60), ccGLReserveResult::Taken);
 		QVERIFY(!residency.settlingIn(ViewA));
 	}
+
+	//! The holders of one owner follow an owner change (#116: the owner index)
+	void ownerIndexFollowsOwnerChange()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation h(residency, 1);
+		residency.beginFrame();
+		MakeResident(h, 40, 5);
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(40)); // positive control: the old owner holds the bytes
+
+		h.setOwnerId(2);
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(2), std::uint64_t(40));
+
+		// the other reads for one owner follow too
+		residency.setRankOf(1, 7);
+		QCOMPARE(residency.snapshot().front().rank, std::int64_t(5));
+		residency.setRankOf(2, 8);
+		QCOMPARE(residency.snapshot().front().rank, std::int64_t(8));
+		residency.evictOwnerNow(1);
+		QVERIFY(!h.evictRequested());
+		residency.evictOwnerNow(2);
+		QVERIFY(h.evictRequested());
+	}
+
+	//! A destroyed holder leaves its owner's holders (#116)
+	void ownerIndexDropsDestroyedHolder()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation kept(residency, 1);
+		auto                  gone = std::make_unique<ccGLMemoryReservation>(residency, 1);
+		residency.beginFrame();
+		MakeResident(kept, 30, 5);
+		MakeResident(*gone, 20, 5);
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(50)); // positive control: both count
+
+		gone.reset();
+		QCOMPARE(residency.bytesOf(1), std::uint64_t(30));
+	}
+
+	//! setRankOf gives the rank to every holder of the owner, and to no other (#116)
+	void setRankOfReachesEveryHolderOfOwner()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 1);
+		ccGLMemoryReservation c(residency, 1);
+		ccGLMemoryReservation other(residency, 2);
+		residency.beginFrame();
+		a.markDrawn(5, false);
+		b.markDrawn(5, false);
+		c.markDrawn(5, false);
+		other.markDrawn(6, false);
+
+		residency.setRankOf(1, 3);
+		int ownerRows = 0;
+		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
+		{
+			if (row.ownerId == 1)
+			{
+				QCOMPARE(row.rank, std::int64_t(3));
+				++ownerRows;
+			}
+			else
+			{
+				QCOMPARE(row.rank, std::int64_t(6));
+			}
+		}
+		QCOMPARE(ownerRows, 3);
+		QVERIFY(!residency.rankTakenByOther(5, 2)); // the rank index follows: no holder keeps rank 5
+		QVERIFY(residency.rankTakenByOther(3, 2));
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

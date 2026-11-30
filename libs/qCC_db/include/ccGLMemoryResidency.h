@@ -212,6 +212,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void indexAddLocked(const ccGLMemoryReservation& holder);
 	void indexRemoveLocked(const ccGLMemoryReservation& holder);
 
+	//! The owner index: a registered holder enters it under its owner ID, and leaves it (#116)
+	/** Only add, remove and setOwnerOf call them, in the critical section that changes m_holders or the owner ID. **/
+	void ownerAddLocked(ccGLMemoryReservation* holder);
+	void ownerRemoveLocked(ccGLMemoryReservation* holder);
+	//! The registered holders of the owner (empty when none), in the order they entered the owner index
+	const std::vector<ccGLMemoryReservation*>& holdersOfLocked(std::uint64_t ownerId) const;
+
 	// the bodies of the public functions, with m_mutex held
 	void          noteRankLocked(std::int64_t rank);
 	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder) const;
@@ -226,8 +233,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::vector<ccGLMemoryReservation*> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
 
 	ccGLMemoryBudget                    m_budget;
-	mutable std::mutex                  m_mutex; //!< guards m_holders, m_rankOwners and the seen ranks
+	mutable std::mutex                  m_mutex; //!< guards m_holders, m_ownerHolders, m_rankOwners and the seen ranks
 	std::vector<ccGLMemoryReservation*> m_holders;
+	//! owner ID -> its registered holders: exactly the holders of m_holders with that m_ownerId (#116)
+	/** So a read for one owner (bytesOf, setRankOf, evictOwnerNow, a whole-object target) costs the holders of that
+	    owner, not a scan of every holder.
+	**/
+	std::unordered_map<std::uint64_t, std::vector<ccGLMemoryReservation*>> m_ownerHolders;
 	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
 	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
 	std::atomic<std::uint64_t>          m_outcomeStamps{0}; //!< the last stamp given (ccGLMemoryReservation::setOutcome)

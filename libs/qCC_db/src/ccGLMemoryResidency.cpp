@@ -19,6 +19,7 @@
 // System
 #include <algorithm>
 #include <cassert>
+#include <unordered_set>
 
 void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 {
@@ -46,6 +47,7 @@ void ccGLMemoryResidency::add(ccGLMemoryReservation* holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	m_holders.push_back(holder);
+	ownerAddLocked(holder);
 	if (holder->m_ranked)
 	{
 		indexAddLocked(*holder);
@@ -61,10 +63,45 @@ void ccGLMemoryResidency::remove(ccGLMemoryReservation* holder)
 		return;
 	}
 	m_holders.erase(it);
+	ownerRemoveLocked(holder);
 	if (holder->m_ranked)
 	{
 		indexRemoveLocked(*holder);
 	}
+}
+
+void ccGLMemoryResidency::ownerAddLocked(ccGLMemoryReservation* holder)
+{
+	m_ownerHolders[holder->m_ownerId].push_back(holder);
+}
+
+void ccGLMemoryResidency::ownerRemoveLocked(ccGLMemoryReservation* holder)
+{
+	const auto byOwner = m_ownerHolders.find(holder->m_ownerId);
+	if (byOwner == m_ownerHolders.end())
+	{
+		assert(false);
+		return;
+	}
+	std::vector<ccGLMemoryReservation*>& holders = byOwner->second;
+	const auto                           it      = std::find(holders.begin(), holders.end(), holder);
+	if (it == holders.end())
+	{
+		assert(false);
+		return;
+	}
+	holders.erase(it);
+	if (holders.empty())
+	{
+		m_ownerHolders.erase(byOwner);
+	}
+}
+
+const std::vector<ccGLMemoryReservation*>& ccGLMemoryResidency::holdersOfLocked(std::uint64_t ownerId) const
+{
+	static const std::vector<ccGLMemoryReservation*> None;
+	const auto                                       byOwner = m_ownerHolders.find(ownerId);
+	return byOwner != m_ownerHolders.end() ? byOwner->second : None;
 }
 
 void ccGLMemoryResidency::indexAddLocked(const ccGLMemoryReservation& holder)
@@ -107,7 +144,9 @@ void ccGLMemoryResidency::setOwnerOf(ccGLMemoryReservation& holder, std::uint64_
 	{
 		indexRemoveLocked(holder);
 	}
+	ownerRemoveLocked(&holder);
 	holder.m_ownerId = ownerId;
+	ownerAddLocked(&holder);
 	if (holder.m_ranked)
 	{
 		indexAddLocked(holder);
@@ -199,9 +238,9 @@ std::int64_t ccGLMemoryResidency::topRank() const
 void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	for (ccGLMemoryReservation* h : m_holders)
+	for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 	{
-		if (h->m_ownerId == ownerId && !(h->m_ranked && h->m_rank == rank))
+		if (!(h->m_ranked && h->m_rank == rank))
 		{
 			if (h->m_ranked)
 			{
@@ -270,16 +309,17 @@ std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMe
 	const std::uint64_t                 missing = growth - room;
 	std::uint64_t                       freed   = 0;
 	std::vector<ccGLMemoryReservation*> targets;
+	std::unordered_set<std::uint64_t>   named; // the owners already named
 	for (const ccGLMemoryReservation* c : candidates)
 	{
-		if (std::find(targets.begin(), targets.end(), c) != targets.end())
+		if (!named.insert(c->m_ownerId).second)
 		{
 			// named with an earlier holder of its owner
 			continue;
 		}
-		for (ccGLMemoryReservation* h : m_holders)
+		for (ccGLMemoryReservation* h : holdersOfLocked(c->m_ownerId))
 		{
-			if (h->m_ownerId == c->m_ownerId && h->m_bytes > 0)
+			if (h->m_bytes > 0)
 			{
 				targets.push_back(h);
 				freed += h->m_bytes;
@@ -332,10 +372,9 @@ void ccGLMemoryResidency::trimToLimit()
 			continue;
 		}
 		// a target is a whole object: every holder of its owner that holds bytes
-		const std::uint64_t ownerId = c->m_ownerId;
-		for (ccGLMemoryReservation* h : m_holders)
+		for (ccGLMemoryReservation* h : holdersOfLocked(c->m_ownerId))
 		{
-			if (h->m_ownerId == ownerId && h->m_bytes > 0 && !h->m_evictRequested)
+			if (h->m_bytes > 0 && !h->m_evictRequested)
 			{
 				h->m_evictRequested = true;
 				freed += h->m_bytes;
@@ -348,12 +387,9 @@ std::uint64_t ccGLMemoryResidency::bytesOf(std::uint64_t ownerId) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	std::uint64_t bytes = 0;
-	for (const ccGLMemoryReservation* h : m_holders)
+	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 	{
-		if (h->m_ownerId == ownerId)
-		{
-			bytes += h->m_bytes;
-		}
+		bytes += h->m_bytes;
 	}
 	return bytes;
 }
@@ -364,9 +400,9 @@ void ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
 	std::vector<ccGLMemoryReservation*> targets;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
-		for (ccGLMemoryReservation* h : m_holders)
+		for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 		{
-			if (h->m_ownerId == ownerId && h->m_bytes > 0)
+			if (h->m_bytes > 0)
 			{
 				h->m_evictRequested = true;
 				targets.push_back(h);
