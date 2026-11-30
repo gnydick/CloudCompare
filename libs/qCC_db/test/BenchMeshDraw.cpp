@@ -46,7 +46,9 @@
       zoom=<factor>       the view zooms toward the pivot (the centre of the scene box) by this factor (default 1:
                           the view holds the scene)
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
-      limit=<triangles>   triangles drawn while moving (refused until the mesh moving limit exists, spec technique 4)
+      limit=<triangles>   triangles drawn while moving (CC_DRAW_CONTEXT::movingMeshTriangleCount, #118), 1 or more; needs
+                          moving=1. Default: ccGLDefaultMovingMeshTriangleCount. A cached mesh above the limit sends every
+                          N-th triangle, N = ceil(triangles / limit) (the Moving sequence; 'trianglesSent' shows it)
       culling=0|1         the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
                           The per-frame series never cull. With 1, before the series, for each block size
                           (ccMeshBlockTriangles, then 16384) one line on stdout:
@@ -63,6 +65,7 @@
 
 // qCC_db
 #include <ccBlockBoxes.h>
+#include <ccGLDecimStep.h>
 #include <ccGLDrawStats.h>
 #include <ccMeshBufferFill.h>
 #include <ccGenericMesh.h>
@@ -179,6 +182,8 @@ namespace
 		bool          normals       = false;
 		bool          tableChange   = false;
 		bool          culling       = false;
+		//! the limit of the Moving sequence (limit=); empty: the default
+		std::optional<unsigned long> limit;
 	};
 
 	//! The meshes of a scene (the grids own their meshes; the planes are owned here)
@@ -585,9 +590,14 @@ namespace
 		}
 		if (key == "limit")
 		{
-			// a value the draw would not read would label a measurement with a setting it did not have
-			std::fprintf(stderr, "BenchMeshDraw: limit: the draw has no mesh moving limit yet (spec technique 4); the option is refused\n");
-			return false;
+			// the most triangles that a moving frame of a cached mesh sends (#118)
+			unsigned long limit = 0;
+			if (!ParseUnsigned(value, limit) || limit == 0 || limit > 0xFFFFFFFFul)
+			{
+				return false;
+			}
+			o.limit = limit;
+			return true;
 		}
 		return false;
 	}
@@ -627,6 +637,12 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "BenchMeshDraw: tablechange=1 needs scene=hidden30\n");
 		ok = false;
 	}
+	if (ok && o.limit && !o.moving)
+	{
+		// a still frame never reads the limit (R3): the run would be labelled with a setting it did not have
+		std::fprintf(stderr, "BenchMeshDraw: limit= needs moving=1\n");
+		ok = false;
+	}
 	if (ok && o.scene == Scene::TriNormals)
 	{
 		// the scene is the display mode TriNormals; another mode would label the run with a scene it does not draw
@@ -636,9 +652,9 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0|1] [tablechange=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [limit=<triangles>] [normals=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "limit= is refused until its feature exists; culling=1 also prints the share of skipped blocks)\n");
+		                     "limit= needs moving=1; culling=1 also prints the share of skipped blocks)\n");
 		return 2;
 	}
 
@@ -675,15 +691,17 @@ int main(int argc, char** argv)
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
 		}
+		// the setting "Triangles drawn while moving" (#118): read by a moving frame only
+		ctx.movingMeshTriangleCount = o.limit ? static_cast<unsigned>(*o.limit) : ccGLDefaultMovingMeshTriangleCount;
 
 		unsigned long long triangles = 0;
 		for (ccMesh* mesh : s.meshes)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d normals=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d limit=%u normals=%d culling=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, o.normals ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.movingMeshTriangleCount, o.normals ? 1 : 0, o.culling ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use
 		QOpenGLFramebufferObjectFormat fboFormat;

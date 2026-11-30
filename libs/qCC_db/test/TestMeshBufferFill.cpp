@@ -15,6 +15,7 @@
 // ##########################################################################
 
 // qCC_db
+#include <ccGLDecimStep.h>
 #include <ccMesh.h>
 #include <ccMeshBufferFill.h>
 #include <ccParallelBlocks.h>
@@ -1777,6 +1778,62 @@ class TestMeshBufferFill : public QObject
 				QCOMPARE(storage, firstFrame);
 			}
 		}
+	}
+
+	//! The Moving sequence is every N-th entry of its source, from entry 0 (#118): Full (no list) and Kept (a list)
+	void strideIsEveryNth()
+	{
+		// a plain loop is the reference, apart from the code under test
+		const std::vector<unsigned> kept{3, 4, 9, 10, 11, 20, 21, 40, 41, 42, 43};
+		for (unsigned step : {0u, 1u, 2u, 3u, 4u, 10u, 11u, 12u, 1000u})
+		{
+			for (std::size_t count : {std::size_t(0), std::size_t(1), std::size_t(7), std::size_t(11), std::size_t(12)})
+			{
+				const unsigned n = std::max(step, 1u);
+				// Full: the local numbers 0 to count - 1
+				std::vector<unsigned> full;
+				for (std::size_t i = 0; i < count; i += n)
+				{
+					full.push_back(static_cast<unsigned>(i));
+				}
+				std::vector<unsigned> out{77u, 78u}; // replaced
+				ccMeshBufferFill::StrideTriangles(count, nullptr, step, out);
+				QCOMPARE(out, full);
+
+				// Kept: the entries of the list; a count past its size reads the list only
+				std::vector<unsigned> fromList;
+				for (std::size_t i = 0; i < std::min(count, kept.size()); i += n)
+				{
+					fromList.push_back(kept[i]);
+				}
+				out = {77u};
+				ccMeshBufferFill::StrideTriangles(count, &kept, step, out);
+				QCOMPARE(out, fromList);
+			}
+		}
+	}
+
+	//! N = ccGLDecimStepExact(count, limit): the Moving sequence holds ceil(count / N) triangles, at or below the limit
+	void strideCountAtOrBelowLimit()
+	{
+		for (unsigned count : {1u, 2u, 99u, 100u, 101u, 65536u, 200001u})
+		{
+			for (unsigned limit : {1u, 2u, 3u, 50u, 100u, 65535u, 100000u, 4000000000u})
+			{
+				const unsigned        n = ccGLMovingLimit::Of(limit).step(count);
+				std::vector<unsigned> out;
+				ccMeshBufferFill::StrideTriangles(count, nullptr, n, out);
+				QCOMPARE(n, ccGLDecimStepExact(count, limit));
+				QCOMPARE(out.size(), static_cast<std::size_t>((static_cast<std::uint64_t>(count) + n - 1) / n));
+				QVERIFY2(out.size() <= limit, qPrintable(QString("count %1, limit %2: %3 entries").arg(count).arg(limit).arg(out.size())));
+				// the largest stride that stays at or below the limit: one step less would pass it
+				QVERIFY(n == 1 || (static_cast<std::uint64_t>(count) + (n - 1) - 1) / (n - 1) > limit);
+			}
+		}
+		// no limit: every triangle
+		QCOMPARE(ccGLMovingLimit::None().step(65536u), 1u);
+		QVERIFY(!ccGLMovingLimit::None().any());
+		QVERIFY(ccGLMovingLimit::Of(0).any());
 	}
 };
 

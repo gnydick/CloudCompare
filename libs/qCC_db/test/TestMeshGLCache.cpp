@@ -64,6 +64,8 @@ namespace
 	const unsigned SubIndexKinds  = MeshIndexKinds | Bit(Kind::TrianglesExpanded);
 	//! The kept-triangle kinds (SF values that hide triangles). A ccMesh holds all four.
 	const unsigned KeptIndexKinds = Bit(Kind::TrianglesIndexedKept) | Bit(Kind::TrianglesExpandedKept) | Bit(Kind::WireIndexedKept) | Bit(Kind::WireExpandedKept);
+	//! The kinds of the Moving sequence (#118). A ccMesh holds all four.
+	const unsigned MovingIndexKinds = Bit(Kind::TrianglesIndexedMoving) | Bit(Kind::TrianglesExpandedMoving) | Bit(Kind::WireIndexedMoving) | Bit(Kind::WireExpandedMoving);
 	//! The filters of the kept kinds in these tests: the hidden SF values only (the vertices have no visibility table)
 	const ccMeshKeepFilters SFFilter{true, false};
 
@@ -528,8 +530,8 @@ void TestMeshGLCache::entryCountsAndByteCounts()
 		}
 		else
 		{
-			// the kept-triangle kinds were not asked for (see sfKindEntryCountFollowsKeptList)
-			QVERIFY(KeptIndexKinds & Bit(kind));
+			// the kept-triangle kinds and the Moving kinds were not asked for (see sfKindEntryCountFollowsKeptList, TestMeshMovingDraw)
+			QVERIFY((KeptIndexKinds | MovingIndexKinds) & Bit(kind));
 			QCOMPARE(c.meshIndex->slot(kind).rebuildCount(), 0u);
 			QCOMPARE(c.subIndex->slot(kind).rebuildCount(), 0u);
 		}

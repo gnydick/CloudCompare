@@ -366,6 +366,18 @@ ccGLReserveResult ccGLMemoryReservation::reserveTogether(std::initializer_list<A
 	return ccGLReserveResult::Taken;
 }
 
+bool ccGLMemoryReservation::reserveOptional(std::uint64_t bytes)
+{
+	registerOnce();	// the room of an optional ask: the room left by the claims (Task 16, B-3: also the unused kinds of the other holders).
+	// No target, no claim, no refused bytes: a refusal leaves the holder and the residency as they were
+	if (!fitsNow(bytes))
+	{
+		return false;
+	}
+	// resize can still refuse a growth that the budget does not hold (a limit below the bytes in use)
+	return resize(bytes);
+}
+
 bool ccGLMemoryReservation::fitsNow(std::uint64_t bytes) const
 {
 	// pinned (taken above the limit too), a shrink, or a growth that fits the room left by the claims of more important askers

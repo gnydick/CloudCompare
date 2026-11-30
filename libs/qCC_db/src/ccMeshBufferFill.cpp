@@ -583,6 +583,20 @@ void ccMeshBufferFill::FillKeptWire(const ccGenericMesh& mesh, const std::vector
 	FillWireOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
 }
 
+void ccMeshBufferFill::StrideTriangles(std::size_t sourceCount, const std::vector<unsigned>* source, unsigned step, std::vector<unsigned>& out)
+{
+	const std::size_t n     = std::max(step, 1u);
+	const std::size_t count = source ? std::min(sourceCount, source->size()) : sourceCount;
+	// ceil(count / n) entries; entry e is source entry e * n (at most count - 1: no product wraps)
+	const std::size_t size = (count == 0) ? 0 : (count - 1) / n + 1;
+	out.clear();
+	out.resize(size);
+	for (std::size_t e = 0; e < size; ++e)
+	{
+		out[e] = source ? (*source)[e * n] : static_cast<unsigned>(e * n);
+	}
+}
+
 void ccMeshBufferFill::MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode)
 {
 	runs.clear();

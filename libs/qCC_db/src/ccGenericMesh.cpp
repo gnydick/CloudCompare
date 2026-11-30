@@ -316,6 +316,13 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 
 	// color-based entity picking
 	flags.entityPickingMode = MACRO_EntityPicking(context);
+
+	// the Moving sequence of a cached draw (#118): a moving frame only (R3), never in entity picking (R5), and
+	// "Decimate meshes on move" gates it (as decimateCloudOnMove gates the clouds)
+	flags.movingLimit = (context.cameraMoving && context.decimateMeshOnMove && !flags.entityPickingMode)
+	                        ? ccGLMovingLimit::Of(context.movingMeshTriangleCount)
+	                        : ccGLMovingLimit::None();
+
 	if (flags.entityPickingMode)
 	{
 		// minimal display for picking mode!
@@ -554,12 +561,12 @@ static unsigned EntriesPerTriangle(GLenum primitive)
     in picking mode) and the viewport. Margin: ccBlockBoxes::TriangleMarginPixels for triangles,
     ccBlockBoxes::WireMarginPixels of GL_LINE_WIDTH for a wire.
 **/
-static ccBlockBoxes::Selection SelectMeshBlocks(QOpenGLFunctions_2_1*    glFunc,
-                                                ccMeshIndexCache&        indexes,
-                                                ccMeshSequence           sequence,
-                                                const ccMeshKeepFilters& filters,
-                                                GLenum                   primitive,
-                                                std::size_t              blockCount)
+static ccBlockBoxes::Selection SelectMeshBlocks(QOpenGLFunctions_2_1*       glFunc,
+                                                ccMeshIndexCache&           indexes,
+                                                ccMeshSequence              sequence,
+                                                const ccMeshSequenceInputs& inputs,
+                                                GLenum                      primitive,
+                                                std::size_t                 blockCount)
 {
 	if (blockCount == 0 || !ccGenericMesh::IsBlockCullingEnabled())
 	{
@@ -577,7 +584,7 @@ static ccBlockBoxes::Selection SelectMeshBlocks(QOpenGLFunctions_2_1*    glFunc,
 	{
 		return ccBlockBoxes::Selection::All(blockCount);
 	}
-	const std::vector<ccBlockBoxes::Box>* boxes = indexes.blockBoxes(sequence, filters);
+	const std::vector<ccBlockBoxes::Box>* boxes = indexes.blockBoxes(sequence, inputs);
 	if (!boxes)
 	{
 		return ccBlockBoxes::Selection::All(blockCount);
@@ -770,23 +777,20 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		vertexBits |= ccMeshBufferBit(wanted[i].kind);
 	}
 
-	// a ccMesh draws the triangles of its expanded set with glDrawArrays: no index buffer.
-	// A sub-mesh draws them with glDrawElements: its index buffer gives the entries of its triangles in the parent's expanded set.
-	// With a filter (hidden SF values, hidden vertices), the kept kind holds the kept triangles only: a ccMesh then also
-	// draws its expanded set with glDrawElements.
-	const ccMeshKeepFilters filters{flags.filterHiddenSF, flags.filterHiddenVertices};
-	const bool              filtered = filters.any();
-	const bool hasIndexKind = flags.showWired || !expanded || subMesh || filtered;
-	Kind       indexKind    = Kind::TrianglesIndexed;
-	if (flags.showWired)
+	// The sequence of the draw: Full, or Kept with a filter (hidden SF values, hidden vertices: the kept kind holds the kept
+	// triangles only), or Moving in a moving frame (#118: every N-th triangle of the still sequence).
+	// A ccMesh draws the Full triangles of its expanded set with glDrawArrays: no index kind. A sub-mesh draws them with
+	// glDrawElements: its index buffer gives the entries of its triangles in the parent's expanded set. Every other sequence
+	// of a ccMesh draws its expanded set with glDrawElements too.
+	const ccMeshSequenceInputs     inputs{ccMeshKeepFilters{flags.filterHiddenSF, flags.filterHiddenVertices}, flags.movingLimit};
+	const ccMeshBufferFill::Layout layout      = expanded ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
+	auto                           indexBitsOf = [&](ccMeshSequence sequence) -> unsigned
 	{
-		indexKind = expanded ? (filtered ? Kind::WireExpandedKept : Kind::WireExpanded) : (filtered ? Kind::WireIndexedKept : Kind::WireIndexed);
-	}
-	else
-	{
-		indexKind = expanded ? (filtered ? Kind::TrianglesExpandedKept : Kind::TrianglesExpanded) : (filtered ? Kind::TrianglesIndexedKept : Kind::TrianglesIndexed);
-	}
-	const unsigned indexBits    = hasIndexKind ? ccMeshBufferBit(indexKind) : 0;
+		const bool arrays = (sequence == ccMeshSequence::Full && expanded && !flags.showWired && !subMesh);
+		return arrays ? 0u : ccMeshBufferBit(ccMeshIndexKind(sequence, flags.showWired, layout));
+	};
+	const ccMeshSequence stillSequence = inputs.stillSequence();
+	const unsigned       stillBits     = indexBitsOf(stillSequence);
 
 	// the checks and the bytes of both caches, before any build: the index cache first (it checks the vertex numbers
 	// that the vertex cache relies on); the vertex number check of the vertex cache covers every triangle of its owner
@@ -795,7 +799,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const ccMeshBufferFill::ParentMaxVertex parentMax  = ownerIndexes->parentMaxVertex();
 	std::uint64_t                           indexPeak  = 0;
 	std::uint64_t                           vertexPeak = 0;
-	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(indexBits, filters, indexPeak, warning);
+	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(stillBits, inputs, indexPeak, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -825,10 +829,26 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		return false;
 	}
 
+	// the Moving sequence of a moving frame (#118): N > 1 only (else the Moving list is the still sequence), and only when its
+	// kinds fit the room now (B5: optional, never an eviction target; the still kinds above stay resident). Else the draw
+	// sends the still sequence
+	ccMeshSequence sequence  = stillSequence;
+	unsigned       indexBits = stillBits;
+	if (flags.movingLimit.any() && indexes->movingStep(inputs) > 1)
+	{
+		const unsigned movingBits = indexBitsOf(ccMeshSequence::Moving);
+		if (indexes->reserveOptional(stillBits | movingBits, inputs))
+		{
+			sequence  = ccMeshSequence::Moving;
+			indexBits = stillBits | movingBits;
+		}
+	}
+	const unsigned drawBits = indexBitsOf(sequence);
+
 	// the builds: each cache holds its peak, so no 'prepare' asks the budget.
 	// Each 'prepare' leaves both buffer bindings at 0, also when it fails.
 	// A failed build of either cache: all or none, every holder of the family gives back its bytes (the failed mark stays).
-	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, filters, warning);
+	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, inputs, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -892,9 +912,9 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		}
 	}
 
-	if (hasIndexKind)
+	if (drawBits != 0)
 	{
-		draw.indexes   = &indexes->slot(indexKind);
+		draw.indexes   = &indexes->slot(ccMeshIndexKind(sequence, flags.showWired, layout));
 		draw.primitive = flags.showWired ? GL_LINES : GL_TRIANGLES;
 		// an entry count is never above ccGLBufferSlot::MaxEntryCount
 		draw.count = static_cast<GLsizei>(draw.indexes->entryCount());
@@ -906,14 +926,14 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		draw.count     = static_cast<GLsizei>(expandedCount);
 	}
 
-	// the sequence, its material runs and its ranges (#9): a filtered draw draws the kept list
-	draw.sequence                       = filtered ? ccMeshSequence::Kept : ccMeshSequence::Full;
+	// the sequence, its material runs and its ranges (#9)
+	draw.sequence                       = sequence;
 	const std::size_t sequenceTriangles = static_cast<std::size_t>(draw.count) / EntriesPerTriangle(draw.primitive);
 	draw.runs                           = nullptr;
 	if (flags.applyMaterials || flags.showTextures)
 	{
-		// the same kept list as the kept buffers: 'prepare' made it fresh for these filters
-		draw.runs = indexes->runs(draw.sequence, filters);
+		// the same list as the buffers of the sequence (kept, Moving): 'prepare' made it fresh for these inputs
+		draw.runs = indexes->runs(draw.sequence, inputs);
 		if (!draw.runs)
 		{
 			// no memory for the run table: the mesh draws from RAM in this frame
@@ -930,7 +950,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	// the blocks that the view may show (#19), and their calls. After the residency calls above: a mesh out of view
 	// is still drawn for the budget (B-2), it only sends no triangle
 	const std::size_t blockCount = (sequenceTriangles + ccMeshBlockTriangles - 1) / ccMeshBlockTriangles;
-	draw.blocks                  = SelectMeshBlocks(glFunc, *indexes, draw.sequence, filters, draw.primitive, blockCount);
+	draw.blocks                  = SelectMeshBlocks(glFunc, *indexes, draw.sequence, inputs, draw.primitive, blockCount);
 	try
 	{
 		// the storage of the last frame is reused: no allocation once it has held as many ranges

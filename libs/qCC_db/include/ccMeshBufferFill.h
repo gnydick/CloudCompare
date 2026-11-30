@@ -114,6 +114,14 @@ namespace ccMeshBufferFill
 	//! Fills the wire index buffer of the kept triangles (6 values per entry of 'kept', as FillWire)
 	QCC_DB_LIB_API void FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
 
+	//! Every step-th entry of a draw sequence, from entry 0: the Moving sequence (#118)
+	/** The source holds local triangle numbers: a null 'source' is every triangle in order, 0 to sourceCount - 1 (Full);
+	    else the entries of 'source' (a kept list), of which the first min(sourceCount, source->size()) are read.
+	    'out' is replaced by the entries 0, step, 2 * step... of the source: ceil(count / step) entries. A step of 0 is taken as 1.
+	    \throws std::bad_alloc when 'out' cannot be allocated
+	**/
+	QCC_DB_LIB_API void StrideTriangles(std::size_t sourceCount, const std::vector<unsigned>* source, unsigned step, std::vector<unsigned>& out);
+
 	//! A range of a draw sequence whose triangles have one material index
 	struct Run
 	{

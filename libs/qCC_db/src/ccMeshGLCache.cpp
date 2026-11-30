@@ -35,6 +35,9 @@
 #include <cassert>
 #include <limits>
 
+// a switch over ccMeshSequence or ccMeshBufferKind below has a case for each value (no default arm): a new value does not compile
+#include "../include/ccSwitchCoversEnum.h"
+
 // direct uploads: the source array already has the layout of the buffer
 static_assert(sizeof(PointCoordinateType) == sizeof(float), "the position buffer holds GL_FLOAT values");
 static_assert(sizeof(CCVector3) == 3 * sizeof(PointCoordinateType), "the point array is uploaded as it is: 3 coordinates per point");
@@ -43,7 +46,7 @@ static_assert(sizeof(CCCoreLib::VerticesIndexes) == 3 * sizeof(unsigned) && size
 
 // the kinds of each cache are next to each other (ccMeshCacheCore maps a kind to a slot by its offset)
 static_assert(static_cast<unsigned>(ccMeshBufferKind::IdxPosition) == 0 && ccMeshVertexKindCount == 10, "the vertex kinds are the first 10 kinds");
-static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpandedKept) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 8, "the index kinds are the last 8 kinds");
+static_assert(static_cast<unsigned>(ccMeshBufferKind::WireExpandedMoving) + 1 == static_cast<unsigned>(ccMeshBufferKind::Count) && ccMeshIndexKindCount == 12, "the index kinds are the last 12 kinds");
 // a mask of ccMeshBufferBit values is an unsigned
 static_assert(static_cast<unsigned>(ccMeshBufferKind::Count) <= 32, "every kind has a bit in an unsigned");
 
@@ -58,9 +61,111 @@ namespace
 
 	constexpr unsigned ExpandedVertexKinds = ccMeshBufferBit(Kind::ExpPosition) | ccMeshBufferBit(Kind::ExpRGBA) | ccMeshBufferBit(Kind::ExpSFColor)
 	                                         | ccMeshBufferBit(Kind::ExpVertexNormal) | ccMeshBufferBit(Kind::ExpTriNormal) | ccMeshBufferBit(Kind::ExpTexCoord);
+
+	//! What an index kind draws: its sequence, triangles or wire, and its layout (the inverse of ccMeshIndexKind)
+	struct IndexKindParts
+	{
+		bool           index    = false; //!< false: a kind of the vertex cache (the other members are not read)
+		ccMeshSequence sequence = ccMeshSequence::Full;
+		bool           wire     = false;
+		Layout         layout   = Layout::Indexed;
+	};
+
+	constexpr IndexKindParts PartsOf(Kind kind)
+	{
+		switch (kind)
+		{
+		case Kind::IdxPosition:
+		case Kind::IdxRGBA:
+		case Kind::IdxSFColor:
+		case Kind::IdxVertexNormal:
+		case Kind::ExpPosition:
+		case Kind::ExpRGBA:
+		case Kind::ExpSFColor:
+		case Kind::ExpVertexNormal:
+		case Kind::ExpTriNormal:
+		case Kind::ExpTexCoord:
+		case Kind::Count:
+			return IndexKindParts{};
+		case Kind::TrianglesIndexed:
+			return IndexKindParts{true, ccMeshSequence::Full, false, Layout::Indexed};
+		case Kind::TrianglesExpanded:
+			return IndexKindParts{true, ccMeshSequence::Full, false, Layout::Expanded};
+		case Kind::WireIndexed:
+			return IndexKindParts{true, ccMeshSequence::Full, true, Layout::Indexed};
+		case Kind::WireExpanded:
+			return IndexKindParts{true, ccMeshSequence::Full, true, Layout::Expanded};
+		case Kind::TrianglesIndexedKept:
+			return IndexKindParts{true, ccMeshSequence::Kept, false, Layout::Indexed};
+		case Kind::TrianglesExpandedKept:
+			return IndexKindParts{true, ccMeshSequence::Kept, false, Layout::Expanded};
+		case Kind::WireIndexedKept:
+			return IndexKindParts{true, ccMeshSequence::Kept, true, Layout::Indexed};
+		case Kind::WireExpandedKept:
+			return IndexKindParts{true, ccMeshSequence::Kept, true, Layout::Expanded};
+		case Kind::TrianglesIndexedMoving:
+			return IndexKindParts{true, ccMeshSequence::Moving, false, Layout::Indexed};
+		case Kind::TrianglesExpandedMoving:
+			return IndexKindParts{true, ccMeshSequence::Moving, false, Layout::Expanded};
+		case Kind::WireIndexedMoving:
+			return IndexKindParts{true, ccMeshSequence::Moving, true, Layout::Indexed};
+		case Kind::WireExpandedMoving:
+			return IndexKindParts{true, ccMeshSequence::Moving, true, Layout::Expanded};
+		}
+		return IndexKindParts{};
+	}
+
+	//! Whether PartsOf and ccMeshIndexKind are inverse maps: every index kind, and only those, goes there and back
+	constexpr bool IndexKindsRoundTrip()
+	{
+		for (unsigned k = 0; k < static_cast<unsigned>(Kind::Count); ++k)
+		{
+			const Kind           kind  = static_cast<Kind>(k);
+			const IndexKindParts parts = PartsOf(kind);
+			if (parts.index != (k >= ccMeshVertexKindCount))
+			{
+				return false;
+			}
+			if (parts.index && ccMeshIndexKind(parts.sequence, parts.wire, parts.layout) != kind)
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+	static_assert(IndexKindsRoundTrip(), "ccMeshIndexKind maps the sequences one-to-one onto the index kinds");
+
+	//! N of the Moving sequence of a source of 'count' triangles (the one call of ccGLMovingLimit::step of this file)
+	unsigned MovingStepOf(ccGLMovingLimit limit, std::size_t count)
+	{
+		// a sequence holds at most the triangles of its owner: an unsigned count
+		return limit.step(static_cast<unsigned>(std::min<std::size_t>(count, std::numeric_limits<unsigned>::max())));
+	}
+
+	//! The index kinds of a sequence (a mask of ccMeshBufferBit values)
+	constexpr unsigned IndexKindsOf(ccMeshSequence sequence)
+	{
+		unsigned bits = 0;
+		for (unsigned k = 0; k < static_cast<unsigned>(Kind::Count); ++k)
+		{
+			const IndexKindParts parts = PartsOf(static_cast<Kind>(k));
+			if (parts.index && parts.sequence == sequence)
+			{
+				bits |= ccMeshBufferBit(static_cast<Kind>(k));
+			}
+		}
+		return bits;
+	}
 	//! The index kinds of the kept triangles (they read the kept list: the filters of the hidden SF values and of the hidden vertices)
-	constexpr unsigned KeptIndexKinds = ccMeshBufferBit(Kind::TrianglesIndexedKept) | ccMeshBufferBit(Kind::TrianglesExpandedKept)
-	                                  | ccMeshBufferBit(Kind::WireIndexedKept) | ccMeshBufferBit(Kind::WireExpandedKept);
+	constexpr unsigned KeptIndexKinds = IndexKindsOf(ccMeshSequence::Kept);
+	//! The index kinds of the Moving sequence (they read the Moving list, #118)
+	constexpr unsigned MovingIndexKinds = IndexKindsOf(ccMeshSequence::Moving);
+	static_assert(KeptIndexKinds == (ccMeshBufferBit(Kind::TrianglesIndexedKept) | ccMeshBufferBit(Kind::TrianglesExpandedKept)
+	                                 | ccMeshBufferBit(Kind::WireIndexedKept) | ccMeshBufferBit(Kind::WireExpandedKept)),
+	              "four kept kinds");
+	static_assert(MovingIndexKinds == (ccMeshBufferBit(Kind::TrianglesIndexedMoving) | ccMeshBufferBit(Kind::TrianglesExpandedMoving)
+	                                   | ccMeshBufferBit(Kind::WireIndexedMoving) | ccMeshBufferBit(Kind::WireExpandedMoving)),
+	              "four Moving kinds");
 
 	//! Reads the displayed SF of a cloud, and the stamps of the SF and of the color scale that a fill reads
 	/** The one reader of the displayed SF for both caches. The cloud keeps the SF alive during a 'prepare' call.
@@ -82,6 +187,7 @@ namespace
 	constexpr int NoMeshCode      = -2;
 	constexpr int KindNotHeldCode = -3;
 	constexpr int UnmapCode       = -4;
+	constexpr int NoMovingLimit   = -5;
 
 	const char* KindName(Kind kind)
 	{
@@ -119,6 +225,12 @@ namespace
 		case Kind::WireIndexedKept:
 		case Kind::WireExpandedKept:
 			return "wireframe indexes of the shown triangles";
+		case Kind::TrianglesIndexedMoving:
+		case Kind::TrianglesExpandedMoving:
+			return "triangle indexes drawn while moving";
+		case Kind::WireIndexedMoving:
+		case Kind::WireExpandedMoving:
+			return "wireframe indexes drawn while moving";
 		case Kind::Count:
 			break;
 		}
@@ -830,25 +942,41 @@ struct ccMeshIndexCache::Sources
 		return Values{triangles, subMesh, 0, 0, 0, 0};
 	}
 
-	//! The plan of a kind. The kept kinds read the kept list (made for these sources by updateKeptList).
-	Plan plan(Kind kind, const KeptList& kept) const
+	//! The plan of a kind. The kept kinds read the kept list (made for these sources by updateKeptList), the Moving kinds
+	//! the Moving list (updateMovingList).
+	Plan plan(Kind kind, const KeptList& kept, const MovingList& moving) const
 	{
-		const bool wire = (kind == Kind::WireIndexed || kind == Kind::WireExpanded || kind == Kind::WireIndexedKept || kind == Kind::WireExpandedKept);
-		if (KeptIndexKinds & ccMeshBufferBit(kind))
+		const IndexKindParts parts = PartsOf(kind);
+		if (!parts.index)
 		{
+			// 'checks' refuses a kind of the vertex cache
+			assert(false);
+			return Plan{};
+		}
+		const std::size_t perTriangle = parts.wire ? 6 : 3;
+		switch (parts.sequence)
+		{
+		case ccMeshSequence::Full:
+		{
+			const std::size_t count = perTriangle * triangleCount;
+			// the expanded index buffers of a sub-mesh hold triangle numbers only: they do not read the parent's triangles
+			if (sub && parts.layout == Layout::Expanded)
+			{
+				return Plan{Stamps{subMesh, 0, 0, 0}, count, sizeof(GLuint)};
+			}
+			return Plan{Stamps{triangles, subMesh, 0, 0}, count, sizeof(GLuint)};
+		}
+		case ccMeshSequence::Kept:
 			// the identity of the kept list (new for each list): the list and its buffers cannot disagree
 			assert(kept.valid);
-			return Plan{Stamps{kept.identity, 0, 0, 0}, (wire ? 6 : 3) * kept.triangles.size(), sizeof(GLuint)};
+			return Plan{Stamps{kept.identity, 0, 0, 0}, perTriangle * kept.triangles.size(), sizeof(GLuint)};
+		case ccMeshSequence::Moving:
+			// the identity of the Moving list (new for each list: it stands for its source, the key of the source and N)
+			assert(moving.valid);
+			return Plan{Stamps{moving.identity, 0, 0, 0}, perTriangle * moving.triangles.size(), sizeof(GLuint)};
 		}
-
-		const bool        expanded = (kind == Kind::TrianglesExpanded || kind == Kind::WireExpanded);
-		const std::size_t count    = (wire ? 6 : 3) * triangleCount;
-		// the expanded index buffers of a sub-mesh hold triangle numbers only: they do not read the parent's triangles
-		if (sub && expanded)
-		{
-			return Plan{Stamps{subMesh, 0, 0, 0}, count, sizeof(GLuint)};
-		}
-		return Plan{Stamps{triangles, subMesh, 0, 0}, count, sizeof(GLuint)};
+		assert(false);
+		return Plan{};
 	}
 
 	//! Values that a new warning for a failed check waits for
@@ -965,9 +1093,53 @@ std::size_t ccMeshIndexCache::keptTriangleCount() const
 	return m_kept.triangles.size();
 }
 
-ccMeshIndexCache::SequenceRef ccMeshIndexCache::resolveSequence(const Sources& s, ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+bool ccMeshIndexCache::updateMovingList(const Sources& s, const ccMeshSequenceInputs& inputs)
 {
-	SequenceRef ref;
+	if (!inputs.moving.any())
+	{
+		return false;
+	}
+	// the source: the sequence of a still frame (Kept made again first, as 'prepare' does)
+	const ccMeshSequence source = inputs.stillSequence();
+	const SequenceRef    from   = resolveSequence(s, source, inputs);
+	if (!from.valid)
+	{
+		m_moving = MovingList();
+		return false;
+	}
+	const unsigned step = MovingStepOf(inputs.moving, from.count);
+	if (m_moving.valid
+	    && m_moving.source == source
+	    && m_moving.sourceKey[0] == from.key[0]
+	    && m_moving.sourceKey[1] == from.key[1]
+	    && m_moving.step == step)
+	{
+		return true;
+	}
+
+	// the old list is dropped first: a failure leaves no list (the new list has a new identity)
+	m_moving = MovingList();
+	try
+	{
+		ccMeshBufferFill::StrideTriangles(from.count, from.triangles, step, m_moving.triangles);
+	}
+	catch (const std::bad_alloc&)
+	{
+		m_moving = MovingList();
+		return false;
+	}
+	m_moving.source       = source;
+	m_moving.sourceKey[0] = from.key[0];
+	m_moving.sourceKey[1] = from.key[1];
+	m_moving.step         = step;
+	m_moving.valid        = true;
+	return true;
+}
+
+ccMeshIndexCache::SequenceRef ccMeshIndexCache::resolveSequence(const Sources& s, ccMeshSequence sequence, const ccMeshSequenceInputs& inputs)
+{
+	SequenceRef              ref;
+	const ccMeshKeepFilters& filters = inputs.filters;
 	switch (sequence)
 	{
 	case ccMeshSequence::Full:
@@ -993,27 +1165,67 @@ ccMeshIndexCache::SequenceRef ccMeshIndexCache::resolveSequence(const Sources& s
 		ref.key[0] = m_kept.identity;
 		ref.valid  = true;
 		break;
+	case ccMeshSequence::Moving:
+		// the Moving list of 'prepare' (its source resolved first): the tables of the sequence and the Moving buffers read one list
+		if (!updateMovingList(s, inputs))
+		{
+			break;
+		}
+		ref.triangles = &m_moving.triangles;
+		ref.count     = m_moving.triangles.size();
+		// the identity of the list stands for its source, the key of the source and N
+		ref.key[0] = m_moving.identity;
+		ref.valid  = true;
+		break;
 	}
-	// a sequence with no case above stays invalid (the switch has no default: a compiler with -Wswitch names it)
 	return ref;
 }
 
-const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+ccMeshIndexCache::SequenceTables& ccMeshIndexCache::tablesOf(ccMeshSequence sequence)
+{
+	switch (sequence)
+	{
+	case ccMeshSequence::Full:
+		return m_fullTables;
+	case ccMeshSequence::Kept:
+		return m_keptTables;
+	case ccMeshSequence::Moving:
+		return m_movingTables;
+	}
+	// a value outside the enum: no table of a sequence is ever given for it
+	assert(false);
+	return m_fullTables;
+}
+
+unsigned ccMeshIndexCache::movingStep(const ccMeshSequenceInputs& inputs)
+{
+	if (!inputs.moving.any())
+	{
+		return 1;
+	}
+	const SequenceRef from = resolveSequence(readSources(), inputs.stillSequence(), inputs);
+	if (!from.valid)
+	{
+		return 1;
+	}
+	return MovingStepOf(inputs.moving, from.count);
+}
+
+const std::vector<ccMeshBufferFill::Run>* ccMeshIndexCache::runs(ccMeshSequence sequence, const ccMeshSequenceInputs& inputs)
 {
 	const Sources     s   = readSources();
-	const SequenceRef seq = resolveSequence(s, sequence, filters);
+	const SequenceRef seq = resolveSequence(s, sequence, inputs);
 	if (!seq.valid)
 	{
 		return nullptr;
 	}
 
-	RunTable& table = (sequence == ccMeshSequence::Kept) ? m_keptRuns : m_fullRuns;
-	return table.get(TableKey{seq.key[0], seq.key[1], s.materialIndexes},
-	                 [this, &seq](std::vector<ccMeshBufferFill::Run>& runs)
-	                 { ccMeshBufferFill::MaterialRuns(m_owner, seq.triangles, runs, ccParallel::Mode::Parallel); });
+	return tablesOf(sequence).runs.get(TableKey{seq.key[0], seq.key[1], s.materialIndexes},
+	                                   [this, &seq](std::vector<ccMeshBufferFill::Run>& runs)
+	                                   { ccMeshBufferFill::MaterialRuns(m_owner, seq.triangles, runs, ccParallel::Mode::Parallel); });
 }
 
-const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequence sequence, const ccMeshKeepFilters& filters)
+const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequence sequence, const ccMeshSequenceInputs& inputs)
 {
 	const Sources s = readSources();
 	if (!s.cloud || (!s.mesh && !s.sub))
@@ -1035,7 +1247,7 @@ const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequenc
 		return nullptr;
 	}
 
-	const SequenceRef seq = resolveSequence(s, sequence, filters);
+	const SequenceRef seq = resolveSequence(s, sequence, inputs);
 	// the draw ranges of the boxes name index entries: 3 per triangle
 	// (a wire draw has 6, but a wire buffer above the GL range is never built: ccGLBufferSlot refuses it)
 	if (!seq.valid || seq.count > std::numeric_limits<std::size_t>::max() / 3 || !ccBlockBoxes::RangesFit(3 * seq.count))
@@ -1043,8 +1255,7 @@ const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequenc
 		return nullptr;
 	}
 
-	BoxTable& table = (sequence == ccMeshSequence::Kept) ? m_keptBoxes : m_fullBoxes;
-	return table.get(TableKey{seq.key[0], seq.key[1], s.points},
+	return tablesOf(sequence).boxes.get(TableKey{seq.key[0], seq.key[1], s.points},
 	                 [this, &s, &seq](std::vector<ccBlockBoxes::Box>& boxes)
 	                 {
 		                 if (ccGLBufferTestHooks::failNextBoxTable)
@@ -1061,7 +1272,8 @@ const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequenc
 			                 ccBlockBoxes::ComputeTriangles(points, vertices, seq.count, ccMeshBlockTriangles, boxes, ccParallel::Mode::Parallel);
 			                 return;
 		                 }
-		                 // the vertex numbers of the TrianglesIndexed (or TrianglesIndexedKept) fill: one source for the buffer and the boxes
+		                 // the vertex numbers of the TrianglesIndexed (or TrianglesIndexedKept, TrianglesIndexedMoving) fill: one source
+		                 // for the buffer and the boxes
 		                 std::vector<unsigned> vertices(3 * seq.count); // may throw std::bad_alloc: no table
 		                 if (seq.triangles)
 		                 {
@@ -1137,11 +1349,11 @@ ccGLBufferSlot& ccMeshIndexCache::slot(ccMeshBufferKind kind)
 void ccMeshIndexCache::releaseAll()
 {
 	m_core.releaseAll();
-	m_kept      = KeptList();
-	m_fullRuns  = RunTable();
-	m_keptRuns  = RunTable();
-	m_fullBoxes = BoxTable();
-	m_keptBoxes = BoxTable();
+	m_kept         = KeptList();
+	m_moving       = MovingList();
+	m_fullTables   = SequenceTables();
+	m_keptTables   = SequenceTables();
+	m_movingTables = SequenceTables();
 }
 
 void ccMeshIndexCache::setOwnerId(std::uint64_t ownerId)
@@ -1219,24 +1431,41 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	case Kind::TrianglesExpandedKept:
 	case Kind::WireIndexedKept:
 	case Kind::WireExpandedKept:
+	case Kind::TrianglesIndexedMoving:
+	case Kind::TrianglesExpandedMoving:
+	case Kind::WireIndexedMoving:
+	case Kind::WireExpandedMoving:
 	{
-		// no kept triangle: nothing to draw, and no GL buffer
+		// no triangle in the list: nothing to draw, and no GL buffer
 		if (entryCount == 0)
 		{
 			target.makeEmpty(stamps);
 			return ccGLBufferSlot::Result::Ok;
 		}
-		const std::vector<unsigned>* kept   = &m_kept.triangles;
-		const Layout                 layout = (kind == Kind::TrianglesExpandedKept || kind == Kind::WireExpandedKept) ? Layout::Expanded : Layout::Indexed;
-		if (kind == Kind::WireIndexedKept || kind == Kind::WireExpandedKept)
+		// the list of the kind's sequence (the plan read the same list)
+		const IndexKindParts         parts  = PartsOf(kind);
+		const std::vector<unsigned>* list   = (parts.sequence == ccMeshSequence::Moving) ? &m_moving.triangles : &m_kept.triangles;
+		const Layout                 layout = parts.layout;
+		if (parts.wire)
 		{
 			return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-			                      { ccMeshBufferFill::FillKeptWire(*owner, *kept, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+			                      { ccMeshBufferFill::FillKeptWire(*owner, *list, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
 		}
 		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillKeptTriangles(*owner, *kept, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+		                      { ccMeshBufferFill::FillKeptTriangles(*owner, *list, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
 	}
-	default:
+	// the vertex cache builds these: 'checks' refuses them here
+	case Kind::IdxPosition:
+	case Kind::IdxRGBA:
+	case Kind::IdxSFColor:
+	case Kind::IdxVertexNormal:
+	case Kind::ExpPosition:
+	case Kind::ExpRGBA:
+	case Kind::ExpSFColor:
+	case Kind::ExpVertexNormal:
+	case Kind::ExpTriNormal:
+	case Kind::ExpTexCoord:
+	case Kind::Count:
 		break;
 	}
 
@@ -1244,8 +1473,9 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 	return ccGLBufferSlot::Result::AllocationFailed;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning)
 {
+	const ccMeshKeepFilters& filters = inputs.filters;
 	if (m_core.isMarked(s.markValues()))
 	{
 		return ccMeshCachePrepare::Marked;
@@ -1280,9 +1510,21 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	// index ranges and, for the kept kinds, the sources of the filters, before any fill or upload (O(1) while no stamp changes)
+	// a Moving kind needs the limit that gives its N
+	const bool withMoving = (kindBits & MovingIndexKinds) != 0;
+	if (withMoving && !inputs.moving.any())
+	{
+		if (m_core.warningIsDue(NoMovingLimit, Values{kindBits, 0, 0, 0, 0, 0}))
+		{
+			warning = Warning(m_owner, "a buffer of the triangles drawn while moving was asked with no limit");
+		}
+		return ccMeshCachePrepare::SourceCheckFailed;
+	}
+
+	// index ranges and, for the kinds that read the kept list, the sources of the filters, before any fill or upload
+	// (O(1) while no stamp changes). The Moving kinds read it when their source is Kept
 	updateMaxIndexes(s);
-	const bool     withKept = (kindBits & KeptIndexKinds) != 0;
+	const bool     withKept = (kindBits & KeptIndexKinds) != 0 || (withMoving && inputs.stillSequence() == ccMeshSequence::Kept);
 	const unsigned needs    = (withKept && filters.hiddenSF ? ccMeshBufferFill::NeedSF : 0u)
 	                       | (withKept && filters.hiddenVertices ? ccMeshBufferFill::NeedVisibility : 0u);
 	const SourceCheck check = ccMeshBufferFill::CheckSources(m_owner,
@@ -1306,31 +1548,58 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 	{
 		return m_core.allocationFailed(m_owner, s.markValues(), "not enough memory for the list of the shown triangles", warning);
 	}
+	// the Moving list of the Moving kinds (made again when its source, the key of the source or N differ). A draw made it
+	// first in reserveOptional, where a failure only leaves the Moving kinds out: here it is fresh
+	if (withMoving && !updateMovingList(s, inputs))
+	{
+		return m_core.allocationFailed(m_owner, s.markValues(), "not enough memory for the list of the triangles drawn while moving", warning);
+	}
 
 	return ccMeshCachePrepare::Ready;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshKeepFilters& filters, std::uint64_t& peak, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning)
 {
 	warning.clear();
 	const Sources            s       = readSources();
-	const ccMeshCachePrepare checked = checks(s, kindBits, filters, warning);
+	const ccMeshCachePrepare checked = checks(s, kindBits, inputs, warning);
 	if (checked != ccMeshCachePrepare::Ready)
 	{
 		return checked;
 	}
-	peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept); });
+	peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept, m_moving); });
 	return ccMeshCachePrepare::Ready;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshKeepFilters& filters, QString& warning)
+bool ccMeshIndexCache::reserveOptional(unsigned kindBits, const ccMeshSequenceInputs& inputs)
+{
+	const Sources s = readSources();
+	// the Moving list first, out of 'checks': a list that cannot be made leaves the optional kinds out, with no failed mark
+	// (an optional kind never sends the mesh to the per-frame path)
+	if ((kindBits & MovingIndexKinds) && !resolveSequence(s, ccMeshSequence::Moving, inputs).valid)
+	{
+		return false;
+	}
+	// the checks of the draw's own kinds passed before (peakBytes): a failed check here says nothing new
+	QString                  warning;
+	const ccMeshCachePrepare checked = checks(s, kindBits, inputs, warning);
+	if (checked != ccMeshCachePrepare::Ready)
+	{
+		return false;
+	}
+	const std::uint64_t peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept, m_moving); });
+	// the room only: no eviction target, no claim (B5)
+	return m_core.reservation().reserveOptional(std::max(peak, m_core.reservation().bytes()));
+}
+
+ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning)
 {
 	warning.clear();
 	assert(gl);
 	const ccGLBindingReset bindingReset(gl);
 
 	const Sources            s       = readSources();
-	const ccMeshCachePrepare checked = checks(s, kindBits, filters, warning);
+	const ccMeshCachePrepare checked = checks(s, kindBits, inputs, warning);
 	if (checked != ccMeshCachePrepare::Ready)
 	{
 		return checked;
@@ -1341,7 +1610,7 @@ ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned 
 	    kindBits,
 	    s.markValues(),
 	    [this, &s](Kind kind)
-	    { return s.plan(kind, m_kept); },
+	    { return s.plan(kind, m_kept, m_moving); },
 	    [this, gl, &s](ccGLBufferSlot& target, Kind kind, const Plan& plan)
 	    { return build(gl, target, kind, s, plan); },
 	    warning);

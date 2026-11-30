@@ -181,6 +181,15 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	[[nodiscard]] static ccGLReserveResult reserveTogether(std::initializer_list<Ask> asks);
 
+	//! Holds 'bytes' only when that is possible now with no eviction: an optional buffer (B5, #118)
+	/** True: the bytes are held, as a Taken reserveFor (a shrink, or a growth within ccGLMemoryResidency::roomFor: fitsNow).
+	    False: nothing changes (no refused bytes, no claim, no outcome event). In both cases no eviction target is named:
+	    an optional ask never makes another holder give way.
+	    The room of an optional ask is the room left by the claims (roomFor). Task 16 (B-3, #29 item 3) adds the unused kinds
+	    of the other holders to it, here: the one place that decides what an optional ask may take.
+	**/
+	[[nodiscard]] bool reserveOptional(std::uint64_t bytes);
+
 	//! Whether reserveFor(bytes) would be taken now: a shrink, or a growth within ccGLMemoryResidency::roomFor (no side effect)
 	bool fitsNow(std::uint64_t bytes) const;
 

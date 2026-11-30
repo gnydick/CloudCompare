@@ -1527,6 +1527,48 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(Find(residency.snapshot(), 5));
 		QCOMPARE(residency.owners().at(5).bytes, std::uint64_t(30));
 	}
+
+	//! B5 (#118): an optional ask takes the room, as a Taken reserveFor
+	void optionalReserveTakesRoom()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		residency.beginFrame();
+		MakeResident(a, 40, 1);
+		QVERIFY(a.reserveOptional(90));
+		QCOMPARE(a.bytes(), std::uint64_t(90));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+		QCOMPARE(a.outcome(), ccGLHolderOutcome::Held);
+	}
+
+	//! B5 (#118): an optional ask above the room names no target, makes no claim, and changes nothing
+	void optionalReserveNeverNamesTargets()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		ccGLMemoryReservation asker(residency, 2);
+		residency.beginFrame();
+		MakeResident(low, 60, 9);
+		MakeResident(asker, 30, 1);
+		const std::uint64_t stamp = asker.outcomeStamp();
+
+		residency.beginFrame();
+		asker.markDrawn(1, false);
+		QVERIFY(!asker.reserveOptional(50)); // 20 more fit, 20 do not
+		QVERIFY(!low.evictRequested());
+		QCOMPARE(asker.bytes(), std::uint64_t(30));
+		QCOMPARE(low.bytes(), std::uint64_t(60));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+		QCOMPARE(asker.outcomeStamp(), stamp);
+		// no claim: the room stays for the less important holder
+		QCOMPARE(residency.roomFor(low), std::uint64_t(10));
+
+		// positive control: reserveFor of the same bytes names the less important holder
+		QCOMPARE(asker.reserveFor(50), ccGLReserveResult::Evicting);
+		QVERIFY(low.evictRequested());
+	}
 };
 
 QTEST_MAIN(TestGLMemoryResidency)

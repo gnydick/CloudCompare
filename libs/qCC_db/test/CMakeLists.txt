@@ -357,6 +357,11 @@ cc_bench_mesh_smoke( trinormals
 cc_bench_mesh_smoke( moving
     "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 )
+# moving with a limit (#118): the cached series send the Moving sequence, every 3rd triangle (N = ceil(2048 / 1000) = 3,
+# ceil(2048 / 3) = 683); the per-frame series draw every triangle (the mesh is below the L.O.D. threshold)
+cc_bench_mesh_smoke( movingLimit
+    "moving=1 limit=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 "
+    2048 3 moving=1 limit=1000 )
 cc_bench_mesh_smoke( zoom
     "zoom=4.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 zoom=4 )
@@ -378,7 +383,8 @@ cc_bench_mesh_smoke( culling1Draw
 cc_bench_mesh_smoke( culling0Zoom
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=1 "
     262144 3 culling=0 zoom=16 )
-cc_bench_mesh_smoke( limitRefused "limit: the draw has no mesh moving limit yet .*the option is refused" 2048 3 limit=10000000 )
+# a still frame never reads the limit (R3): limit= without moving=1 is refused, so no run is labelled with it
+cc_bench_mesh_smoke( limitNeedsMoving "limit= needs moving=1" 2048 3 limit=10000000 )
 
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats
@@ -716,3 +722,21 @@ target_link_libraries( TestMeshCulling
 )
 
 add_test( NAME TestMeshCulling COMMAND TestMeshCulling )
+
+# The Moving sequence of a cached mesh draw: every N-th triangle while the camera moves (#118; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshMovingDraw
+    TestMeshMovingDraw.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshMovingDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshMovingDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshMovingDraw COMMAND TestMeshMovingDraw )
