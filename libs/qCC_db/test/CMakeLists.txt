@@ -288,6 +288,56 @@ target_link_libraries( BenchMeshDraw
         QCC_DB_LIB
 )
 
+# Smoke runs of BenchMeshDraw: tiny sizes, 3 frames; each one checks the result lines (not a measurement).
+# The bench runs only through these tests. A run without GL prints "(skip)" and is skipped.
+# 'regex' must match the whole output; '.*' also crosses lines.
+function( cc_bench_mesh_smoke name regex )
+    add_test( NAME BenchMeshDrawSmoke_${name} COMMAND BenchMeshDraw ${ARGN} )
+    set_tests_properties( BenchMeshDrawSmoke_${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${regex}"
+        SKIP_REGULAR_EXPRESSION "no OpenGL 2.1 compatibility context \\(skip\\)"
+        TIMEOUT 120
+    )
+endfunction()
+
+# the four series of a run print in this order: static cached, static perframe, dynamic cached, dynamic perframe
+set( CC_SMOKE_MS "culling=0 ms=[0-9.]+" )
+cc_bench_mesh_smoke( grid
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0.*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0.*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048"
+    2048 3 scene=grid )
+# 30 % hidden: the cache refuses the mesh (#7); 614 of the 2048 triangles keep three visible vertices
+cc_bench_mesh_smoke( hidden30
+    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 "
+    2048 3 scene=hidden30 )
+cc_bench_mesh_smoke( materials16
+    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 "
+    2048 3 Texture scene=materials16 )
+cc_bench_mesh_smoke( materialsAlt
+    "static cached path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 "
+    2048 3 Texture scene=materialsAlt )
+cc_bench_mesh_smoke( planes
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 meshBlocksDrawn=100 meshBlocksTotal=100 meshRuns=100 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 "
+    2 3 scene=planes count=100 )
+cc_bench_mesh_smoke( count4
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=4 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 "
+    2048 3 count=4 )
+# the timed frame draws the mesh and the normal lines of its 257 x 5 = 1285 vertices (and the points of those vertices)
+cc_bench_mesh_smoke( normals
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9]"
+    2048 3 normals=1 )
+# moving: the camera flags are set; at 2048 triangles no mesh is above the L.O.D. threshold (2,500,000)
+cc_bench_mesh_smoke( moving
+    "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 )
+cc_bench_mesh_smoke( zoom
+    "zoom=4.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 zoom=4 )
+cc_bench_mesh_smoke( culling0
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 "
+    2048 3 culling=0 full )
+cc_bench_mesh_smoke( culling1Refused "culling: the draw has no mesh block culling yet .*the option is refused" 2048 3 culling=1 )
+cc_bench_mesh_smoke( limitRefused "limit: the draw has no mesh moving limit yet .*the option is refused" 2048 3 limit=10000000 )
+
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats
     TestCloudDrawStats.cpp

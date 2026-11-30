@@ -7548,8 +7548,18 @@ void ccPointCloud::setNormalLineColor(int colorIdx)
 	}
 }
 
+//! Counts the normal lines of one draw call ('stats' null: nothing is counted); the only writer of normalLinesSent
+static void CountNormalLines(ccGLDrawStats* stats, std::uint64_t lines)
+{
+	if (stats)
+	{
+		stats->normalLinesSent += lines;
+	}
+}
+
 //! Draws the normals as lines without the geometry shader (OpenGL 2.1 is enough, as on macOS)
 static void DrawNormalsAsLinesWithoutShader(QOpenGLFunctions_2_1*         glFunc,
+                                            ccGLDrawStats*                stats,
                                             const std::vector<CCVector3>& points,
                                             const std::vector<CCVector3>& normals,
                                             PointCoordinateType           length,
@@ -7581,6 +7591,7 @@ static void DrawNormalsAsLinesWithoutShader(QOpenGLFunctions_2_1*         glFunc
 		}
 
 		glFunc->glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(2 * (stopIndex - startIndex)));
+		CountNormalLines(stats, stopIndex - startIndex);
 	}
 
 	glFunc->glDisableClientState(GL_VERTEX_ARRAY);
@@ -7594,7 +7605,7 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
 	if (!InitProgramDrawNormals(context.qGLContext))
 	{
 		// the reason has already been logged once, we draw the lines without the shader
-		DrawNormalsAsLinesWithoutShader(glFunc, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
+		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
 		return;
 	}
 
@@ -7624,6 +7635,7 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
 	s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
 
 	glFunc->glDrawArrays(GL_POINTS, 0, size());
+	CountNormalLines(context.drawStats, size()); // the geometry shader makes one line of each point
 
 	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
 	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);

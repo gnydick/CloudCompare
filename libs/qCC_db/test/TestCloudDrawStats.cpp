@@ -215,6 +215,41 @@ class TestCloudDrawStats : public QObject
 		cloud.setDisplay(nullptr);
 	}
 
+	//! The normals drawn as lines: one line per point; none with the lines off (positive control)
+	void normalLinesAreCounted()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		constexpr unsigned count = 5000;
+		ccPointCloud       cloud("cloud");
+		BuildColoredCloud(cloud, count);
+		QVERIFY(cloud.reserveTheNormsTable());
+		for (unsigned i = 0; i < count; ++i)
+		{
+			cloud.addNorm(CCVector3(0, 0, 1));
+		}
+		cloud.showNormals(false);
+
+		ccGLDrawStats off;
+		h.context().drawStats = &off;
+		const QImage imageOff = RenderWithViewRule(h, cloud);
+		h.context().drawStats = nullptr;
+		QVERIFY2(!imageOff.isNull(), "view rule or GL failed");
+		QCOMPARE(off.normalLinesSent, std::uint64_t(0));
+
+		cloud.showNormalsAsLines(true);
+		ccGLDrawStats on;
+		h.context().drawStats = &on;
+		const QImage imageOn = RenderWithViewRule(h, cloud);
+		h.context().drawStats = nullptr;
+		QVERIFY2(!imageOn.isNull(), "view rule or GL failed");
+		QCOMPARE(on.normalLinesSent, std::uint64_t(count));
+		QCOMPARE(on.pointsSent, std::uint64_t(count)); // the points draw too
+	}
+
 	void viewRuleCheckCanFail()
 	{
 		// red-check of the helper: a volume that misses the box, or is off its centre, is refused

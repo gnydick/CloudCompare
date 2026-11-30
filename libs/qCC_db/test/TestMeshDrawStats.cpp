@@ -230,22 +230,46 @@ class TestMeshDrawStats : public QObject
 		QCOMPARE(stats.meshBlocksTotal, std::uint64_t(0));
 	}
 
-	//! No record: the draw counts nothing and draws the same picture
+	//! No record: the draw counts nothing, and the next draw with a record counts as a first draw would
+	/** One row per path. The record of the second draw must hold the counts of one draw of that path,
+	    and its picture must equal the picture of the draw with no record.
+	**/
+	void noRecordCountsNothing_data()
+	{
+		QTest::addColumn<int>("path");
+		QTest::addColumn<unsigned>("triangles");
+		QTest::addColumn<unsigned>("calls");
+		QTest::addColumn<unsigned>("runs");
+		QTest::newRow("cached") << static_cast<int>(DrawPath::Cached) << SmallTriangleCount << 1u << 1u;
+		QTest::newRow("per-frame") << static_cast<int>(DrawPath::PerFrameShader) << ChunkedTriangleCount << 3u << 0u;
+		QTest::newRow("fallback") << static_cast<int>(DrawPath::Fallback) << SmallTriangleCount << 1u << 0u;
+	}
+
 	void noRecordCountsNothing()
 	{
+		QFETCH(int, path);
+		QFETCH(unsigned, triangles);
+		QFETCH(unsigned, calls);
+		QFETCH(unsigned, runs);
+		const DrawPath expected = static_cast<DrawPath>(path);
+
 		GLTestHarness h;
 		if (!h.create())
 			CC_GL_SKIP();
 
 		MeshFixtures::Grid grid;
-		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		QVERIFY(MeshFixtures::MakeGrid(triangles, grid));
 		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
 		grid.mesh->setName(QString());
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGenericMesh::SetGLCacheEnabled(expected == DrawPath::Cached);
+		if (expected == DrawPath::Fallback)
+		{
+			h.context().drawingFlags |= CC_NO_SHADER;
+		}
 
 		const QImage without = DrawCounted(h, *grid.mesh, nullptr);
 		QVERIFY2(!without.isNull(), "view rule or GL failed");
-		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(grid.mesh->lastDrawPath(), expected);
 		QVERIFY(GLTestHarness::DrawnFraction(without) > 0.0);
 
 		// a record set after the draw stays at zero: the draw kept no count to give it
@@ -256,13 +280,17 @@ class TestMeshDrawStats : public QObject
 		CC_GL_DRAW_STATS_FIELDS(CC_CHECK_ZERO)
 #undef CC_CHECK_ZERO
 
-		// positive control: the next draw counts into that record, and draws the same picture
+		// the next draw counts into that record the counts of one draw, and draws the same picture
 		const QImage image = RenderWithViewRule(h, *grid.mesh);
 		h.context().drawStats = nullptr;
 		QVERIFY(!image.isNull());
+		QCOMPARE(grid.mesh->lastDrawPath(), expected);
 		QVERIFY(image == without);
-		QCOMPARE(after.meshDrawCalls, std::uint64_t(1));
-		QCOMPARE(after.trianglesSent, std::uint64_t(SmallTriangleCount));
+		QCOMPARE(after.meshDrawCalls, std::uint64_t(calls));
+		QCOMPARE(after.trianglesSent, std::uint64_t(triangles));
+		QCOMPARE(after.meshRuns, std::uint64_t(runs));
+		QCOMPARE(after.meshBlocksDrawn, std::uint64_t(runs));
+		QCOMPARE(after.meshBlocksTotal, std::uint64_t(runs));
 	}
 
 	void logLineNamesMeshFields()

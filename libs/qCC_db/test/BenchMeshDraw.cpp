@@ -16,12 +16,15 @@
 
 //! Draw-time benchmark of a mesh scene: cached GPU buffers against the per-frame shader path
 /** Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [key=value ...]
+    Without an OpenGL 2.1 context it prints "no OpenGL 2.1 compatibility context (skip)" and returns 1
+    (ctest skips the smoke runs on that line), unless CC_TEST_REQUIRE_GL is "1" (then the line has no "(skip)").
     It prints four lines on stdout, one per series:
-      <static|dynamic> <cached|perframe> path=<path> ms=<median> meshDrawCalls=<n> trianglesSent=<n>
-          meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n>
+      <static|dynamic> <cached|perframe> path=<path> culling=0 ms=<median> meshDrawCalls=<n> trianglesSent=<n>
+          meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n> cloudDrawCalls=<n> normalLinesSent=<n>
     'ms' is the median time of one frame (the draw() call of every mesh; no glFinish inside the timed region).
     'path' is the draw path of every mesh in every timed frame, or "Mixed" when they differ.
     The counters are those of the last frame (ccGLDrawStats, summed over the meshes of the scene).
+    cloudDrawCalls and normalLinesSent come from the vertices clouds (0 unless normals=1).
     'mode': a display mode name of GLTestHarness (modeName), default RGB.
     'full': glFinish goes inside the timed region (full frame time, GPU included).
     'static': nothing changes between frames. 'dynamic': before each frame, one vertex of the first mesh moves
@@ -41,7 +44,8 @@
                           the view holds the scene)
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
       limit=<triangles>   triangles drawn while moving (refused until the mesh moving limit exists, spec technique 4)
-      culling=0|1         mesh block culling (refused until mesh block culling exists, spec technique 5)
+      culling=0           no mesh block culling: the only state today (culling=1 is refused until mesh block
+                          culling exists, spec technique 5)
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
 **/
 
@@ -376,11 +380,14 @@ namespace
 	void PrintSeries(const char* change, const char* cache, const Series& r)
 	{
 		const ccGLDrawStats& c = r.last;
-		std::printf("%s %s path=%s ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu\n",
+		// culling=0: the draw has no mesh block culling yet (the option accepts no other value)
+		std::printf("%s %s path=%s culling=0 ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu"
+		            " cloudDrawCalls=%llu normalLinesSent=%llu\n",
 		            change, cache, r.path.c_str(), r.medianMs,
 		            static_cast<unsigned long long>(c.meshDrawCalls), static_cast<unsigned long long>(c.trianglesSent),
 		            static_cast<unsigned long long>(c.meshBlocksDrawn), static_cast<unsigned long long>(c.meshBlocksTotal),
-		            static_cast<unsigned long long>(c.meshRuns));
+		            static_cast<unsigned long long>(c.meshRuns), static_cast<unsigned long long>(c.cloudDrawCalls),
+		            static_cast<unsigned long long>(c.normalLinesSent));
 	}
 
 	bool ParseUnsigned(const char* text, unsigned long& value)
@@ -451,6 +458,11 @@ namespace
 		{
 			return ParseFlag(value, o.normals);
 		}
+		if (key == "culling" && std::strcmp(value, "0") == 0)
+		{
+			// the true state of the draw today: no mesh block culling
+			return true;
+		}
 		if (key == "limit" || key == "culling")
 		{
 			// a value the draw would not read would label a measurement with a setting it did not have
@@ -493,16 +505,18 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "limit= and culling= are refused until their features exist)\n");
+		                     "limit= and culling=1 are refused until their features exist)\n");
 		return 2;
 	}
 
 	GLTestHarness h;
 	if (!h.create())
 	{
-		std::fprintf(stderr, "BenchMeshDraw: no OpenGL 2.1 compatibility context\n");
+		// "(skip)": ctest skips a smoke run on this line (SKIP_REGULAR_EXPRESSION), except when GL is required
+		const bool required = (qgetenv("CC_TEST_REQUIRE_GL") == "1");
+		std::fprintf(stderr, "BenchMeshDraw: no OpenGL 2.1 compatibility context%s\n", required ? ", and CC_TEST_REQUIRE_GL is 1" : " (skip)");
 		return 1;
 	}
 	{
@@ -536,7 +550,7 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d normals=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d normals=%d culling=0\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
 		             o.moving ? 1 : 0, o.normals ? 1 : 0);
 
