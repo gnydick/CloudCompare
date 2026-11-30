@@ -394,6 +394,15 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Returns whether meshes draw from their per-mesh GPU caches
 	static bool IsGLCacheEnabled();
 
+	//! Sets whether the cached draws skip the blocks of ccMeshBlockTriangles triangles that are outside the view (default: true)
+	/** Read at each cached draw (#19). Off: every block is drawn. The draw of the visible blocks equals the draw of every block
+	    in every pixel (R4): the same triangles of the view, in the same order, with the same state.
+	**/
+	static void SetBlockCullingEnabled(bool state);
+
+	//! Returns whether the cached draws skip the blocks outside the view
+	static bool IsBlockCullingEnabled();
+
 	//! Vertex cache to draw from. Default: nullptr (the mesh uses the per-frame shader path).
 	virtual ccMeshVertexCache* vertexCacheForDraw();
 
@@ -550,10 +559,11 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	**/
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
-	//! Draws the sequence of a cached draw from the GPU caches: one draw call per run and per range, in sequence order
-	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run of 'draw.runs' first makes the state calls
+	//! Draws the visible blocks of the sequence of a cached draw from the GPU caches: one multi-draw call per run, in sequence order
+	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run with a visible triangle first makes the state calls
 	    of its material: the material (the default one for an index outside the set), the texture and the program.
-	    No run table: one run of the whole sequence, with no material state. Leaves both buffer bindings at 0.
+	    No run table: one run of the whole sequence, with no material state. No visible block: no draw call.
+	    Leaves both buffer bindings at 0.
 	    The draw statistics go to context.drawStats (null: nothing is counted).
 	**/
 	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw);

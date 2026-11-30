@@ -19,7 +19,7 @@
     Without an OpenGL 2.1 context it prints "no OpenGL 2.1 compatibility context (skip)" and returns 1
     (ctest skips the smoke runs on that line), unless CC_TEST_REQUIRE_GL is "1" (then the line has no "(skip)").
     It prints four lines on stdout, one per series:
-      <static|dynamic> <cached|perframe> path=<path> culling=0 ms=<median> meshDrawCalls=<n> trianglesSent=<n>
+      <static|dynamic> <cached|perframe> path=<path> culling=<0|1> ms=<median> meshDrawCalls=<n> trianglesSent=<n>
           meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n> cloudDrawCalls=<n> normalLinesSent=<n> layout=<layout>
     'ms' is the median time of one frame (the draw() call of every mesh; no glFinish inside the timed region).
     'path' is the draw path of every mesh in every timed frame, or "Mixed" when they differ.
@@ -47,9 +47,9 @@
                           the view holds the scene)
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
       limit=<triangles>   triangles drawn while moving (refused until the mesh moving limit exists, spec technique 4)
-      culling=0|1         0: no mesh block culling (the state of the draw today), default 0.
-                          1: no frame is drawn or timed (the draw has no mesh block culling yet, spec technique 5).
-                          For each block size (ccMeshBlockTriangles, then 16384) one line on stdout:
+      culling=0|1         the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
+                          The per-frame series never cull. With 1, before the series, for each block size
+                          (ccMeshBlockTriangles, then 16384) one line on stdout:
                             share blockTriangles=<n> zoom=<factor> blocksTotal=<n> blocksSkipped=<n> skippedShare=<fraction>
                           The blocks are ranges of each mesh's triangles in mesh order (ccBlockBoxes::ComputeTriangles),
                           summed over the meshes; a block is skipped when the view test of the view of the run rejects its
@@ -454,10 +454,9 @@ namespace
 	void PrintSeries(const char* change, const char* cache, const Series& r, const char* layout)
 	{
 		const ccGLDrawStats& c = r.last;
-		// culling=0: the draw has no mesh block culling yet (the option accepts no other value)
-		std::printf("%s %s path=%s culling=0 ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu"
+		std::printf("%s %s path=%s culling=%d ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu"
 		            " cloudDrawCalls=%llu normalLinesSent=%llu layout=%s\n",
-		            change, cache, r.path.c_str(), r.medianMs,
+		            change, cache, r.path.c_str(), ccGenericMesh::IsBlockCullingEnabled() ? 1 : 0, r.medianMs,
 		            static_cast<unsigned long long>(c.meshDrawCalls), static_cast<unsigned long long>(c.trianglesSent),
 		            static_cast<unsigned long long>(c.meshBlocksDrawn), static_cast<unsigned long long>(c.meshBlocksTotal),
 		            static_cast<unsigned long long>(c.meshRuns), static_cast<unsigned long long>(c.cloudDrawCalls),
@@ -581,7 +580,7 @@ namespace
 		}
 		if (key == "culling")
 		{
-			// 1 prints the share of skipped blocks and times no frame: the draw has no mesh block culling yet
+			// 1: the cached draws cull, and the share of skipped blocks is printed first
 			return ParseFlag(value, o.culling);
 		}
 		if (key == "limit")
@@ -639,7 +638,7 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
 		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [normals=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "limit= is refused until its feature exists; culling=1 prints the share of skipped blocks only)\n");
+		                     "limit= is refused until its feature exists; culling=1 also prints the share of skipped blocks)\n");
 		return 2;
 	}
 
@@ -700,12 +699,16 @@ int main(int argc, char** argv)
 
 		if (o.culling)
 		{
-			// the share of skipped blocks only: the draw has no mesh block culling yet (Task 12 of #19)
+			// the share of skipped blocks of the view, before the timed series
 			const bool shown = PrintSkippedShare(*h.gl(), s, ccMeshBlockTriangles, o.zoom) && PrintSkippedShare(*h.gl(), s, 16384, o.zoom);
-			std::fflush(stdout);
-			fbo.release();
-			return shown ? 0 : 1;
+			if (!shown)
+			{
+				fbo.release();
+				return 1;
+			}
 		}
+		// the cached series cull or not (the library default is on: culling=0 turns it off)
+		ccGenericMesh::SetBlockCullingEnabled(o.culling);
 
 		Series         staticCached, staticPerFrame, dynamicCached, dynamicPerFrame;
 		const unsigned n = static_cast<unsigned>(o.frames);

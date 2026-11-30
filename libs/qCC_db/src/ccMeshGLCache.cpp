@@ -1047,6 +1047,12 @@ const std::vector<ccBlockBoxes::Box>* ccMeshIndexCache::blockBoxes(ccMeshSequenc
 	return table.get(TableKey{seq.key[0], seq.key[1], s.points},
 	                 [this, &s, &seq](std::vector<ccBlockBoxes::Box>& boxes)
 	                 {
+		                 if (ccGLBufferTestHooks::failNextBoxTable)
+		                 {
+			                 // the tests of an allocation failure: no table, as with std::bad_alloc
+			                 ccGLBufferTestHooks::failNextBoxTable = false;
+			                 throw std::bad_alloc();
+		                 }
 		                 const CCVector3* points = (s.cloudSize != 0) ? s.cloud->getPoint(0) : nullptr;
 		                 if (s.mesh && !seq.triangles)
 		                 {

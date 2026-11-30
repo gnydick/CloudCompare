@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 static_assert(sizeof(PointCoordinateType) == sizeof(float), "the position buffer holds floats");
@@ -667,6 +668,45 @@ void ccMeshBufferFill::MaterialRuns(const ccGenericMesh& mesh, const std::vector
 		    }
 	    },
 	    mode);
+}
+
+void ccMeshBufferFill::CutAtRuns(const std::vector<Run>& runs, const std::vector<ccBlockBoxes::Range>& ranges, std::vector<RunRanges>& out)
+{
+	// two cursors, one on the runs and one on the ranges: both lists are in sequence order
+	std::vector<RunRanges> result;
+	std::size_t            r = 0;
+	for (const Run& run : runs)
+	{
+		const std::int64_t runFirst = run.first;
+		const std::int64_t runEnd   = runFirst + run.count;
+		RunRanges          entry{run.material, {}};
+		// the ranges that end before the run hold none of its positions (nor of a later run's)
+		while (r < ranges.size() && static_cast<std::int64_t>(ranges[r].first) + std::max<GLsizei>(ranges[r].count, 0) <= runFirst)
+		{
+			++r;
+		}
+		for (std::size_t k = r; k < ranges.size(); ++k)
+		{
+			const std::int64_t first = std::max<std::int64_t>(ranges[k].first, runFirst);
+			const std::int64_t end   = std::min({static_cast<std::int64_t>(ranges[k].first) + std::max<GLsizei>(ranges[k].count, 0),
+                                                runEnd,
+                                                static_cast<std::int64_t>(std::numeric_limits<GLint>::max())});
+			if (static_cast<std::int64_t>(ranges[k].first) >= runEnd)
+			{
+				break;
+			}
+			if (first < end)
+			{
+				// 0 <= first < end <= the largest GLint: both values fit
+				entry.ranges.push_back(ccBlockBoxes::Range{static_cast<GLint>(first), static_cast<GLsizei>(end - first)});
+			}
+		}
+		if (!entry.ranges.empty())
+		{
+			result.push_back(std::move(entry));
+		}
+	}
+	out.swap(result);
 }
 
 bool ccMeshBufferFill::MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode)

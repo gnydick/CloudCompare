@@ -363,11 +363,20 @@ cc_bench_mesh_smoke( zoom
 cc_bench_mesh_smoke( culling0
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 "
     2048 3 culling=0 full )
-# culling=1 prints the share of skipped blocks only (#19). 65,536 triangles: 128 rows of 256 quads; blocks of 16,384 are
+# culling=1 prints the share of skipped blocks first (#19). 65,536 triangles: 128 rows of 256 quads; blocks of 16,384 are
 # 4 bands of 32 rows. Zoomed 16 times toward the centre, the view holds about 8 rows around the border of bands 2 and 3.
 cc_bench_mesh_smoke( culling1Share
     "culling=1.*share blockTriangles=65536 zoom=16 blocksTotal=1 blocksSkipped=0 skippedShare=0.0000.*share blockTriangles=16384 zoom=16 blocksTotal=4 blocksSkipped=2 skippedShare=0.5000"
     65536 3 culling=1 zoom=16 )
+# culling=1 draws the culled frames: 262,144 triangles are 4 blocks of 128 rows; zoomed 16 times, the view holds the rows
+# around row 256, in blocks 1 and 2 (one range: one call). The per-frame series never cull.
+cc_bench_mesh_smoke( culling1Draw
+    "static cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 meshRuns=1 .*static perframe path=PerFrameShader culling=1 ms=[0-9.]+ meshDrawCalls=[0-9]+ trianglesSent=262144 meshBlocksDrawn=0 meshBlocksTotal=0 .*dynamic cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 "
+    262144 3 culling=1 zoom=16 )
+# culling=0 at the same view: every block is drawn
+cc_bench_mesh_smoke( culling0Zoom
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=1 "
+    262144 3 culling=0 zoom=16 )
 cc_bench_mesh_smoke( limitRefused "limit: the draw has no mesh moving limit yet .*the option is refused" 2048 3 limit=10000000 )
 
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
@@ -688,3 +697,21 @@ target_link_libraries( TestMeshMaterialDraw
 )
 
 add_test( NAME TestMeshMaterialDraw COMMAND TestMeshMaterialDraw )
+
+# Frustum culling of the blocks of a cached mesh draw: culled pictures equal unculled ones (#19; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshCulling
+    TestMeshCulling.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshCulling PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshCulling
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshCulling COMMAND TestMeshCulling )

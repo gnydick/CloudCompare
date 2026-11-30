@@ -43,9 +43,9 @@
 	X(std::uint64_t, lodPasses) /* LOD passes of the clouds: draws through an LOD index map */ \
 	X(std::uint64_t, meshDrawCalls) /* GL draw calls of the meshes (a glBegin path call: one glBegin/glEnd pair with a triangle) */ \
 	X(std::uint64_t, trianglesSent) /* triangles of those calls */ \
-	X(std::uint64_t, meshBlocksDrawn) /* cached draws only: blocks drawn (1 per cached draw with a call, until the meshes have blocks) */ \
-	X(std::uint64_t, meshBlocksTotal) /* cached draws only: blocks of the drawn sequences (1 per cached draw, until the meshes have blocks) */ \
-	X(std::uint64_t, meshRuns) /* cached draws only: runs sent (one per material run of the drawn sequence; 1 when no material is shown) */ 	X(std::uint64_t, normalLinesSent) /* normals drawn as lines by the clouds (one line per point) */ \
+	X(std::uint64_t, meshBlocksDrawn) /* cached draws only: blocks of ccMeshBlockTriangles triangles sent (the view may show them, #19) */ \
+	X(std::uint64_t, meshBlocksTotal) /* cached draws only: blocks of the drawn sequences (none for a sequence of no triangle) */ \
+	X(std::uint64_t, meshRuns) /* cached draws only: runs sent (one per material run that holds a sent block; one run when no material is shown) */ 	X(std::uint64_t, normalLinesSent) /* normals drawn as lines by the clouds (one line per point) */ \
 	X(std::uint32_t, buildsPosition) \
 	X(std::uint32_t, buildsColor) \
 	X(std::uint32_t, buildsSF) \

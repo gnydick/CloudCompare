@@ -398,6 +398,8 @@ Q_DECLARE_METATYPE(Break)
 Q_DECLARE_METATYPE(Hide)
 Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
 Q_DECLARE_METATYPE(MaterialLayout)
+Q_DECLARE_METATYPE(std::vector<ccMeshBufferFill::Run>)
+Q_DECLARE_METATYPE(std::vector<ccBlockBoxes::Range>)
 
 class TestMeshBufferFill : public QObject
 {
@@ -1602,6 +1604,122 @@ class TestMeshBufferFill : public QObject
 			ccMeshBufferFill::MaterialRuns(*empty.sub, nullptr, runs, mode);
 			QVERIFY(runs.empty());
 		}
+	}
+
+	void cutAtRunsKeepsTriangleSet_data()
+	{
+		using Range = ccBlockBoxes::Range;
+		QTest::addColumn<Runs>("runs");
+		QTest::addColumn<std::vector<Range>>("ranges");
+		const Runs three{{0u, 10u, 0}, {10u, 5u, 1}, {15u, 20u, 2}};
+		QTest::newRow("no range") << three << std::vector<Range>{};
+		QTest::newRow("no run") << Runs{} << std::vector<Range>{{0, 5}};
+		QTest::newRow("one range, the whole sequence") << three << std::vector<Range>{{0, 35}};
+		QTest::newRow("one range across every border") << three << std::vector<Range>{{3, 30}};
+		QTest::newRow("a range inside one run") << three << std::vector<Range>{{16, 4}};
+		QTest::newRow("ranges that skip a run") << three << std::vector<Range>{{0, 4}, {20, 3}, {30, 5}};
+		QTest::newRow("ranges at the run borders") << three << std::vector<Range>{{9, 1}, {10, 1}, {14, 2}};
+		QTest::newRow("a range past the sequence end") << three << std::vector<Range>{{33, 10}, {50, 5}};
+		QTest::newRow("negative and empty ranges") << three << std::vector<Range>{{-4, 6}, {5, 0}, {7, -2}, {12, 1}};
+		QTest::newRow("a run with a negative material") << Runs{{0u, 4u, -1}, {4u, 4u, 3}} << std::vector<Range>{{2, 4}};
+	}
+
+	//! The cut ranges hold the triangles that are both in a run and in a range, in sequence order, each with its run's material (#19)
+	void cutAtRunsKeepsTriangleSet()
+	{
+		using Range = ccBlockBoxes::Range;
+		QFETCH(Runs, runs);
+		QFETCH(std::vector<Range>, ranges);
+
+		// brute force: every position in sequence order, with the material of its run, kept when a range holds it
+		std::vector<std::pair<long long, int>> expected;
+		for (const ccMeshBufferFill::Run& run : runs)
+		{
+			for (long long p = run.first; p < static_cast<long long>(run.first) + run.count; ++p)
+			{
+				for (const Range& range : ranges)
+				{
+					if (range.count > 0 && p >= range.first && p < static_cast<long long>(range.first) + range.count)
+					{
+						expected.emplace_back(p, run.material);
+						break;
+					}
+				}
+			}
+		}
+
+		std::vector<ccMeshBufferFill::RunRanges> out{{7, {{1, 1}}}}; // replaced
+		ccMeshBufferFill::CutAtRuns(runs, ranges, out);
+
+		std::vector<std::pair<long long, int>> got;
+		std::size_t                            runIndex = 0;
+		for (const ccMeshBufferFill::RunRanges& entry : out)
+		{
+			QVERIFY(!entry.ranges.empty());
+			// the entry belongs to one run, after the run of the entry before
+			while (runIndex < runs.size() && runs[runIndex].first + runs[runIndex].count <= static_cast<unsigned>(entry.ranges.front().first))
+			{
+				++runIndex;
+			}
+			QVERIFY(runIndex < runs.size());
+			const ccMeshBufferFill::Run& run = runs[runIndex];
+			QCOMPARE(entry.material, run.material);
+			for (const Range& range : entry.ranges)
+			{
+				QVERIFY(range.count > 0);
+				QVERIFY(range.first >= static_cast<GLint>(run.first));
+				QVERIFY(static_cast<long long>(range.first) + range.count <= static_cast<long long>(run.first) + run.count);
+				for (GLint p = range.first; p < range.first + range.count; ++p)
+				{
+					got.emplace_back(p, entry.material);
+				}
+			}
+			++runIndex;
+		}
+		QVERIFY(got == expected);
+	}
+
+	//! The ranges of the visible blocks of a mesh with 16 materials, cut at its runs: the same triangles, in order (#19)
+	void cutAtRunsOfAMesh()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+		Runs runs;
+		ccMeshBufferFill::MaterialRuns(*grid.mesh, nullptr, runs, Mode::Parallel);
+		QCOMPARE(runs.size(), std::size_t(16));
+
+		// blocks 0 and 2 of 3 (block 2 is short): two ranges
+		std::vector<char>                visible{1, 0, 1};
+		std::vector<ccBlockBoxes::Range> ranges;
+		ccBlockBoxes::MergeVisible(visible, 65536, BigTriangleCount, ranges);
+		QCOMPARE(ranges.size(), std::size_t(2));
+
+		std::vector<ccMeshBufferFill::RunRanges> out;
+		ccMeshBufferFill::CutAtRuns(runs, ranges, out);
+		std::vector<unsigned> got;
+		for (const ccMeshBufferFill::RunRanges& entry : out)
+		{
+			for (const ccBlockBoxes::Range& range : entry.ranges)
+			{
+				for (GLint p = range.first; p < range.first + range.count; ++p)
+				{
+					QCOMPARE(entry.material, grid.mesh->getTriangleMtlIndex(static_cast<unsigned>(p)));
+					got.push_back(static_cast<unsigned>(p));
+				}
+			}
+		}
+		std::vector<unsigned> expected;
+		for (unsigned t = 0; t < BigTriangleCount; ++t)
+		{
+			if (t < 65536 || t >= 2 * 65536)
+			{
+				expected.push_back(t);
+			}
+		}
+		QVERIFY(got == expected);
+		// the runs in block 1 only are not sent: fewer entries than runs
+		QVERIFY(out.size() < runs.size());
 	}
 };
 

@@ -20,6 +20,7 @@
 
 // Local
 #include "ccBasicTypes.h"
+#include "ccBlockBoxes.h"
 #include "ccColorTypes.h"
 #include "ccParallelBlocks.h"
 #include "qCC_db.h"
@@ -33,7 +34,7 @@ class ccPointCloud;
 class ccScalarField;
 class ccSubMesh;
 
-//! CPU side of the mesh GPU buffers: fills and source checks (no GL call, no GL header)
+//! CPU side of the mesh GPU buffers: fills, source checks and the draw ranges of the runs (no GL call)
 /** A fill writes every entry of its destination. The caller sizes the destination.
     A fill reads its sources with no range check on vertex numbers and per-vertex tables:
     call CheckSources first, and fill only when it returns SourceCheck::Ok.
@@ -140,6 +141,26 @@ namespace ccMeshBufferFill
 	    \throws std::bad_alloc when a work array or 'runs' cannot be allocated
 	**/
 	QCC_DB_LIB_API void MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode);
+
+	//! The draw ranges of one run: the triangles of the run that a draw sends, with the material of the run
+	struct RunRanges
+	{
+		//! The material index of the run (below 0: no material)
+		int material;
+		//! Ranges of positions in the sequence (in triangles), ascending, each one inside the run, never empty
+		std::vector<ccBlockBoxes::Range> ranges;
+	};
+
+	//! The triangles of 'ranges', cut at the borders of 'runs': one entry per run that holds one of them, in sequence order
+	/** 'runs': the runs of a sequence (MaterialRuns): in sequence order, each one starting where the one before ends.
+	    'ranges': positions in the sequence (in triangles), ascending, no two overlapping (ccBlockBoxes::Selection::ranges).
+	    'out' is replaced. It holds the positions that are both in a run and in a range, each one once, in sequence order:
+	    the entries follow the runs, the ranges of an entry follow the positions. No entry has no range; no range is empty.
+	    A range with a negative 'count' holds no position; no run holds a negative position. No range names a position at or above the largest GLint
+	    (ccBlockBoxes::RangesFit: a draw sequence never has one).
+	    	hrows std::bad_alloc when 'out' cannot be allocated
+	**/
+	QCC_DB_LIB_API void CutAtRuns(const std::vector<Run>& runs, const std::vector<ccBlockBoxes::Range>& ranges, std::vector<RunRanges>& out);
 
 	//! Largest cloud vertex number used by the mesh's triangles. False when the mesh is empty.
 	/** For a ccMesh, the result is also the largest vertex number that a fill of its expanded set reads.
