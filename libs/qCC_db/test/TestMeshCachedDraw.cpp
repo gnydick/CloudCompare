@@ -17,6 +17,7 @@
 // qCC_db
 #include <ccGLBufferSlot.h>
 #include <ccGLMemoryResidency.h>
+#include <ccGLProgramUniforms.h>
 #include <ccGLObjectPriority.h>
 #include <ccGLObjectResidency.h>
 #include <ccGenericGLDisplay.h>
@@ -25,6 +26,7 @@
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
+#include <ccPlane.h>
 #include <ccPointCloudGLCache.h>
 #include <ccScalarField.h>
 
@@ -39,10 +41,13 @@
 #include <QFont>
 #include <QImage>
 #include <QObject>
+#include <QOpenGLFunctions_2_1>
+#include <QOpenGLShaderProgram>
 #include <QStringList>
 #include <QTest>
 
 // System
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <utility>
@@ -166,6 +171,45 @@ namespace
 		}
 		return false;
 	}
+
+	//! A scene of many small meshes (#59): 'count' planes of 1 x 1 on a square grid of spacing 2, children of one group
+	/** A plane is a ccMesh: it has its own vertex cache and index cache. 'mixed': the planes take turns over 3 looks
+	    (lit; lit with colours; unlit with colours), so consecutive draws change program. Else every plane is lit, with no colour.
+	    No name: no PNG file. **/
+	std::unique_ptr<ccHObject> MakePlaneScene(unsigned count, bool mixed)
+	{
+		std::unique_ptr<ccHObject> group(new ccHObject(QString()));
+		const unsigned             side = static_cast<unsigned>(std::ceil(std::sqrt(static_cast<double>(count))));
+		for (unsigned i = 0; i < count; ++i)
+		{
+			ccGLMatrix trans;
+			trans.setTranslation(CCVector3(2.0f * static_cast<float>(i % side), 2.0f * static_cast<float>(i / side), 0.0f));
+			ccPlane* plane = new ccPlane(1, 1, &trans, QString());
+			if (mixed)
+			{
+				const unsigned look = i % 3;
+				plane->setColor(ccColor::Rgb(static_cast<ColorCompType>(40 + 3 * i), 200, static_cast<ColorCompType>(250 - 3 * i)));
+				plane->showColors(look != 0);
+				plane->showNormals(look != 2);
+			}
+			group->addChild(plane);
+		}
+		return group;
+	}
+
+	//! Whether every plane of a scene of MakePlaneScene drew on the path 'path' in its last draw
+	bool AllPlanesDrew(const ccHObject& scene, DrawPath path)
+	{
+		for (unsigned i = 0; i < scene.getChildrenNumber(); ++i)
+		{
+			const ccPlane* plane = static_cast<const ccPlane*>(scene.getChild(i));
+			if (plane->lastDrawPath() != path)
+			{
+				return false;
+			}
+		}
+		return scene.getChildrenNumber() != 0;
+	}
 } // namespace
 
 //! Cached draw of a mesh and the frame order, in an offscreen GL context
@@ -222,6 +266,9 @@ class TestMeshCachedDraw : public QObject
 	void indexBuildFailureReleasesFamily();
 	void vertexBuildFailureReleasesFamily();
 	void repeatedUnmapFailureReleasesFamilyWarnsOnce();
+	void smallMeshesPinLiveBufferCount();
+	void manySmallMeshesCacheOnOffEqual();
+	void programUniformsWriteOnlyChanges();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -2151,6 +2198,151 @@ void TestMeshCachedDraw::placementWinsWhateverDrawOrder()
 		}
 	}
 	h.context().display = nullptr;
+}
+
+//! #59: each small mesh holds its own GL buffers; the live count of the slots grows by the buffers of each plane, and falls back
+void TestMeshCachedDraw::smallMeshesPinLiveBufferCount()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	h.context().drawingFlags = CC_DRAW_3D | CC_LIGHT_ENABLED;
+
+	constexpr unsigned Planes = 16;
+	// a lit plane draws its 2 triangles expanded (per-triangle normals, glDrawArrays): a position buffer and a normal buffer,
+	// no index buffer
+	constexpr std::uint64_t BuffersPerPlane = 2;
+
+	const std::uint64_t        before = ccGLBufferSlot::LiveBufferCount();
+	std::unique_ptr<ccHObject> scene  = MakePlaneScene(Planes, false);
+	QVERIFY(!RenderInView(h, *scene, true).isNull());
+	QVERIFY(AllPlanesDrew(*scene, DrawPath::Cached));
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount() - before, Planes * BuffersPerPlane);
+
+	// a second frame makes no buffer
+	QVERIFY(!RenderInView(h, *scene, true).isNull());
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount() - before, Planes * BuffersPerPlane);
+
+	// the planes free their buffers (the context is current: the GL buffers go at once)
+	h.makeCurrent();
+	scene.reset();
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), before);
+}
+
+//! #59 stage 6a: 64 small meshes that change program from one draw to the next: the cached picture equals the per-frame picture
+//! in every pixel and channel (R1), and a second cached frame writes no uniform (each program holds the values of the first)
+void TestMeshCachedDraw::manySmallMeshesCacheOnOffEqual()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	h.context().drawingFlags = CC_DRAW_3D | CC_LIGHT_ENABLED;
+
+	std::unique_ptr<ccHObject> scene = MakePlaneScene(64, true);
+
+	const QImage off = RenderInView(h, *scene, false);
+	QVERIFY(!off.isNull());
+	QVERIFY(AllPlanesDrew(*scene, DrawPath::PerFrameShader));
+	// the reference has content: two blank images would also be equal
+	QVERIFY(GLTestHarness::DrawnFraction(off) > 0.05);
+
+	const QImage on = RenderInView(h, *scene, true);
+	QVERIFY(!on.isNull());
+	QVERIFY(AllPlanesDrew(*scene, DrawPath::Cached));
+	QCOMPARE(DifferingPixels(on, off), 0);
+
+	// a lit plane sets 6 uniforms at its bind (3 of the light, 3 of the normal LUT); an unlit plane with colours sets none
+	constexpr std::uint64_t LitPlanes = 64 - 21; // every third plane is unlit
+	const std::uint64_t     writes    = ccGLProgramUniforms::WriteCount();
+	const std::uint64_t     skips     = ccGLProgramUniforms::SkipCount();
+	const QImage            again     = RenderInView(h, *scene, true);
+	QVERIFY(AllPlanesDrew(*scene, DrawPath::Cached));
+	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes);
+	QCOMPARE(ccGLProgramUniforms::SkipCount() - skips, 6 * LitPlanes);
+	QCOMPARE(DifferingPixels(again, off), 0);
+
+	h.makeCurrent();
+	scene.reset();
+}
+
+
+//! The table of a program writes a uniform only when the program does not hold the value; the program holds each value written.
+//! Each program has its own table: a value written to one program is not taken as held by the other.
+void TestMeshCachedDraw::programUniformsWriteOnlyChanges()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	h.makeCurrent();
+	QOpenGLFunctions_2_1* gl = h.gl();
+
+	// two programs that read an int, a float and a vec3 uniform
+	const char* const vertexSrc =
+	    "#version 120\n"
+	    "void main() { gl_Position = ftransform(); }\n";
+	const char* const fragmentSrc =
+	    "#version 120\n"
+	    "uniform int uFlag;\n"
+	    "uniform float uScale;\n"
+	    "uniform vec3 uTint;\n"
+	    "void main() { gl_FragColor = vec4(uTint * uScale, float(uFlag)); }\n";
+	QOpenGLShaderProgram progA;
+	QOpenGLShaderProgram progB;
+	for (QOpenGLShaderProgram* prog : {&progA, &progB})
+	{
+		QVERIFY(prog->addShaderFromSourceCode(QOpenGLShader::Vertex, vertexSrc));
+		QVERIFY(prog->addShaderFromSourceCode(QOpenGLShader::Fragment, fragmentSrc));
+		QVERIFY(prog->link());
+	}
+	const auto readInt = [gl](QOpenGLShaderProgram& prog)
+	{
+		GLint value = -1;
+		gl->glGetUniformiv(prog.programId(), prog.uniformLocation("uFlag"), &value);
+		return value;
+	};
+	const auto readFloats = [gl](QOpenGLShaderProgram& prog, const char* name)
+	{
+		std::vector<GLfloat> value(3, -1.0f);
+		gl->glGetUniformfv(prog.programId(), prog.uniformLocation(name), value.data());
+		return value;
+	};
+
+	QVERIFY(progA.bind());
+	ccGLProgramUniforms& tableA = ccGLProgramUniforms::Of(progA);
+	QCOMPARE(&ccGLProgramUniforms::Of(progA), &tableA); // one table per program
+	std::uint64_t writes = ccGLProgramUniforms::WriteCount();
+	tableA.setInt(gl, "uFlag", 1);
+	tableA.setFloat(gl, "uScale", 0.5f);
+	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 0.75f);
+	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 3);
+	QCOMPARE(readInt(progA), 1);
+	QCOMPARE(readFloats(progA, "uScale")[0], 0.5f);
+	QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 0.75f}));
+	progA.release();
+
+	// the program keeps its values while it is not bound: the same values make no write
+	QVERIFY(progA.bind());
+	writes = ccGLProgramUniforms::WriteCount();
+	tableA.setInt(gl, "uFlag", 1);
+	tableA.setFloat(gl, "uScale", 0.5f);
+	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 0.75f);
+	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes);
+
+	// a changed value (one component of the vec3) is written, and the program holds it
+	tableA.setInt(gl, "uFlag", 0);
+	tableA.setVec3(gl, "uTint", 0.25f, 0.5f, 1.0f);
+	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 2);
+	QCOMPARE(readInt(progA), 0);
+	QCOMPARE(readFloats(progA, "uTint"), (std::vector<GLfloat>{0.25f, 0.5f, 1.0f}));
+	progA.release();
+
+	// the other program has its own table: the value that program A holds is written to B
+	QVERIFY(progB.bind());
+	writes = ccGLProgramUniforms::WriteCount();
+	ccGLProgramUniforms::Of(progB).setInt(gl, "uFlag", 0);
+	QCOMPARE(ccGLProgramUniforms::WriteCount(), writes + 1);
+	QCOMPARE(readInt(progB), 0);
+	progB.release();
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

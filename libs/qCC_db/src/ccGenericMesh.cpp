@@ -482,6 +482,11 @@ static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 
 //! Binds a display program and sets its uniforms: the texture on unit 0 (a program with the texture attribute),
 //! the light and the normal LUT on unit 1 (when 'lutTex' is not null). The one place that sets them.
+/** The bind (glUseProgram) is made at each draw: the draw releases its program at its end, so the draws that follow
+    (bounding boxes, labels, other entities) never draw with it (#59: a skip that changes a pixel is not done).
+    The uniforms cost no GL call when the program already holds their values: a program keeps them while it is not
+    bound (ccGLProgramUniforms, through the ccGLSL setters).
+**/
 static void UseDisplayProgram(QOpenGLFunctions_2_1* glFunc, QOpenGLShaderProgram& prog, bool textured, QOpenGLTexture* lutTex)
 {
 	prog.bind();

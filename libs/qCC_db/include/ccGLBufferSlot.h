@@ -148,13 +148,54 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		return m_rebuildCount;
 	}
 
+	//! Number of GL buffer objects that slots hold: created by a slot, not yet destroyed by it (#59)
+	/** Every slot of the process counts (mesh, cloud and spare slots). A buffer counts from its creation until
+	    release(), the next creation of its slot, or the end of its slot. A buffer that Qt freed with its share group
+	    counts until then too. GL thread only, like the slots; the counter itself is atomic.
+	**/
+	static std::uint64_t LiveBufferCount();
+
   private:
 	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
 	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
 	//! Stores the description of a finished build
 	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);
 
-	QOpenGLBuffer m_buffer;
+	//! The GL buffer of a slot: the one place that creates and destroys it, so LiveBufferCount follows each creation and end
+	class QCC_DB_LIB_API CountedBuffer
+	{
+	  public:
+		CountedBuffer() = default;
+		~CountedBuffer();
+
+		CountedBuffer(const CountedBuffer&)            = delete;
+		CountedBuffer& operator=(const CountedBuffer&) = delete;
+
+		//! Destroys the held buffer, then creates a buffer of 'type' (needs a current context). False: no buffer.
+		bool create(QOpenGLBuffer::Type type);
+		//! Destroys the held buffer (QOpenGLBuffer::destroy)
+		void destroy();
+
+		bool isCreated() const
+		{
+			return m_buffer.isCreated();
+		}
+		QOpenGLBuffer::Type type() const
+		{
+			return m_buffer.type();
+		}
+		bool bind()
+		{
+			return m_buffer.bind();
+		}
+
+	  private:
+		QOpenGLBuffer m_buffer;
+		//! Whether m_buffer is in LiveBufferCount (set by a successful create, cleared by destroy)
+		bool m_counted = false;
+	};
+
+	CountedBuffer m_buffer;
 	//! Share group of the context that created the buffer (compared, never dereferenced)
 	const QOpenGLContextGroup* m_shareGroup;
 	Stamps                     m_stamps;

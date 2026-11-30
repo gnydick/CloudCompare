@@ -26,6 +26,7 @@
 #include <ccGenericMesh.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
+#include <ccPlane.h>
 #include <ccPointCloud.h>
 #include <ccSubMesh.h>
 
@@ -74,9 +75,33 @@ namespace
 		}
 	};
 
-	//! Draws the mesh with the given matrices (or the fit view when 'projection' is null), culling on, then off. The cache is on.
+	//! Whether the last draw of the entity was on the cached path: the entity's own (a mesh), or that of each of its child meshes
+	bool DrewCached(const ccHObject& entity)
+	{
+		if (entity.isKindOf(CC_TYPES::MESH))
+		{
+			return static_cast<const ccGenericMesh&>(entity).lastDrawPath() == DrawPath::Cached;
+		}
+		unsigned meshes = 0;
+		for (unsigned i = 0; i < entity.getChildrenNumber(); ++i)
+		{
+			const ccHObject* child = entity.getChild(i);
+			if (child->isKindOf(CC_TYPES::MESH))
+			{
+				if (static_cast<const ccGenericMesh*>(child)->lastDrawPath() != DrawPath::Cached)
+				{
+					return false;
+				}
+				++meshes;
+			}
+		}
+		return meshes != 0;
+	}
+
+	//! Draws the entity (a mesh, or a group of meshes) with the given matrices (or the fit view when 'projection' is null),
+	//! culling on, then off. The cache is on.
 	/** The picking table of the context is reset before each draw, so the picking colors are equal. **/
-	CullCompare DrawCulledAndNot(GLTestHarness& h, ccGenericMesh& mesh, const ccGLMatrixd* projection, const ccGLMatrixd* modelView)
+	CullCompare DrawCulledAndNot(GLTestHarness& h, ccHObject& mesh, const ccGLMatrixd* projection, const ccGLMatrixd* modelView)
 	{
 		CullCompare    result;
 		WarningCounter glErrors(QStringLiteral("[ccMesh::cached.draw]"));
@@ -87,7 +112,7 @@ namespace
 		h.context().entityPicking.reset();
 		h.context().drawStats = &result.stats;
 		result.culled         = draw();
-		result.cachedPath     = (mesh.lastDrawPath() == DrawPath::Cached);
+		result.cachedPath     = DrewCached(mesh);
 		h.context().drawStats = nullptr;
 
 		ccGenericMesh::SetBlockCullingEnabled(false);
@@ -100,7 +125,7 @@ namespace
 
 	//! Renders the fit view (asserting the view rule), then gives the view zoomed in toward its pivot by 'factor'
 	/** 'ok' is false when the view rule or GL fails. **/
-	OrthoViewVolume ZoomedView(GLTestHarness& h, ccGenericMesh& mesh, double factor, bool& ok)
+	OrthoViewVolume ZoomedView(GLTestHarness& h, ccHObject& mesh, double factor, bool& ok)
 	{
 		h.context().drawStats = nullptr;
 		h.context().entityPicking.reset();
@@ -109,7 +134,7 @@ namespace
 	}
 
 	//! The fit view, zoomed by 'factor', drawn with culling on and off
-	CullCompare PartialCulledAndNot(GLTestHarness& h, ccGenericMesh& mesh, double factor, bool& ok)
+	CullCompare PartialCulledAndNot(GLTestHarness& h, ccHObject& mesh, double factor, bool& ok)
 	{
 		const OrthoViewVolume view = ZoomedView(h, mesh, factor, ok);
 		if (!ok)
@@ -304,6 +329,7 @@ class TestMeshCulling : public QObject
 	void zoomedInSkipsBlocks_data();
 	void zoomedInSkipsBlocks();
 	void emptyViewNoDrawCall();
+	void smallMeshOutOfViewNoDrawCall();
 	void emptySequenceMakesNoDrawCall_data();
 	void emptySequenceMakesNoDrawCall();
 	void triangleCrossesViewEdge();
@@ -467,6 +493,39 @@ void TestMeshCulling::emptyViewNoDrawCall()
 	QCOMPARE(r.stats.meshDrawCalls, std::uint64_t(0));
 	QCOMPARE(r.stats.trianglesSent, std::uint64_t(0));
 	QCOMPARE(r.stats.meshRuns, std::uint64_t(0));
+}
+
+//! #59 stage 6a: a small mesh is one block; out of view, it makes no draw call, and a small mesh in view makes one
+void TestMeshCulling::smallMeshOutOfViewNoDrawCall()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	h.context().drawingFlags = CC_DRAW_3D;
+
+	// 3 planes of 1 x 1 along X (a plane is a ccMesh of 2 triangles): the view zoomed in by half holds the middle one only
+	ccHObject group{QString()};
+	for (int i = -1; i <= 1; ++i)
+	{
+		ccGLMatrix trans;
+		trans.setTranslation(CCVector3(10.0f * static_cast<float>(i), 0.0f, 0.0f));
+		ccPlane* plane = new ccPlane(1, 1, &trans, QString());
+		plane->setColor(ccColor::Rgb(250, static_cast<ColorCompType>(100 + 50 * i), 80));
+		plane->showColors(true);
+		group.addChild(plane);
+	}
+
+	bool              ok = false;
+	const CullCompare r  = PartialCulledAndNot(h, group, 0.5, ok);
+	QVERIFY2(ok, "view rule or GL failed");
+	CC_CHECK_CULLED_DRAW(h, r);
+	QVERIFY(GLTestHarness::DrawnFraction(r.unculled) > 0.0);
+	QCOMPARE(r.stats.meshBlocksTotal, std::uint64_t(3));
+	QCOMPARE(r.stats.meshBlocksDrawn, std::uint64_t(1));
+	QCOMPARE(r.stats.meshDrawCalls, std::uint64_t(1));
+	QCOMPARE(r.stats.trianglesSent, std::uint64_t(2));
+
+	h.makeCurrent(); // the planes free their GL buffers at the end of the scope
 }
 
 void TestMeshCulling::emptySequenceMakesNoDrawCall_data()

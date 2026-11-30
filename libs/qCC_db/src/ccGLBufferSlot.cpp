@@ -24,6 +24,7 @@
 
 // System
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
@@ -59,6 +60,49 @@ namespace
 		}
 	}
 } // namespace
+
+namespace
+{
+	//! GL buffer objects that slots hold (ccGLBufferSlot::LiveBufferCount): written by CountedBuffer only
+	std::atomic<std::uint64_t> s_liveBuffers{0};
+} // namespace
+
+std::uint64_t ccGLBufferSlot::LiveBufferCount()
+{
+	return s_liveBuffers.load(std::memory_order_relaxed);
+}
+
+ccGLBufferSlot::CountedBuffer::~CountedBuffer()
+{
+	// the QOpenGLBuffer member frees the GL buffer (see ~ccGLBufferSlot)
+	if (m_counted)
+	{
+		s_liveBuffers.fetch_sub(1, std::memory_order_relaxed);
+	}
+}
+
+bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
+{
+	destroy();
+	m_buffer = QOpenGLBuffer(type);
+	if (!m_buffer.create())
+	{
+		return false;
+	}
+	m_counted = true;
+	s_liveBuffers.fetch_add(1, std::memory_order_relaxed);
+	return true;
+}
+
+void ccGLBufferSlot::CountedBuffer::destroy()
+{
+	m_buffer.destroy();
+	if (m_counted)
+	{
+		m_counted = false;
+		s_liveBuffers.fetch_sub(1, std::memory_order_relaxed);
+	}
+}
 
 ccGLBufferSlot::ccGLBufferSlot()
     : m_shareGroup(nullptr)
@@ -147,8 +191,7 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 	if (!m_buffer.isCreated() || m_shareGroup != group || m_buffer.type() != type)
 	{
 		release();
-		m_buffer = QOpenGLBuffer(type);
-		if (!m_buffer.create())
+		if (!m_buffer.create(type))
 		{
 			release();
 			return Result::AllocationFailed;

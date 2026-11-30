@@ -96,6 +96,9 @@ class ccGLSL
 	**/
 	static QSharedPointer<QOpenGLTexture> GetNormalLUTTexture(QOpenGLFunctions_2_1* glFunc);
 
+	// The Set*Uniforms functions are the only writers of the uniforms of the display programs. Each writes through the table
+	// of its program (ccGLProgramUniforms): a value that the program holds already makes no GL call. The program is bound.
+
 	//! Sets the uniforms related to texture (for OpenGL rendering)
 	/** \param glFunc OpenGL functions (OpenGL 2.1)
 	    \param prog shader program
