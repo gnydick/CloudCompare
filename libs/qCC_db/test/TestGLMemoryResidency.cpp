@@ -1258,7 +1258,7 @@ class TestGLMemoryResidency : public QObject
 			QVERIFY(!residency.endFrame()); // A is hidden, with no bytes
 		}
 		{
-			// the refusal is ClaimExpiryFrames frames old
+			// the refused asker did not draw in this paint (fix round 1: the asker of the paint, not the age of the refusal)
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
 			ccGLMemoryReservation a(residency, 1);
@@ -1268,14 +1268,161 @@ class TestGLMemoryResidency : public QObject
 			b.markDrawn(5, false);
 			QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
 			residency.endFrame();
-			for (std::uint64_t i = 1; i < ccGLMemoryResidency::ClaimExpiryFrames; ++i)
-			{
-				residency.beginFrame(Other);
-				residency.endFrame();
-			}
 			residency.beginFrame(View);
+			QVERIFY(!residency.endFrame()); // A becomes hidden; B did not draw in this paint
+		}
+	}
+
+	//! A hide asks for the paint however old the refusal is: the refused asker drew in this paint (fix round 1, I-1)
+	void hideLongAfterRefusalAsksPaint()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		residency.beginFrame(View);
+		MakeResident(a, 60, 1);
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Refused);
+		QVERIFY(!residency.endFrame());
+		// more than ClaimExpiryFrames paints: both draw, B asks nothing (its budget mark holds, as a cache does)
+		for (std::uint64_t i = 0; i < ccGLMemoryResidency::ClaimExpiryFrames + 6; ++i)
+		{
+			residency.beginFrame(View);
+			a.markDrawn(1, false);
+			b.markDrawn(5, false);
 			QVERIFY(!residency.endFrame());
 		}
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QVERIFY(residency.endFrame()); // A became hidden, B drew in this paint and is still refused
+	}
+
+	//! A holder that gave back its bytes on a request, and asks nothing since (a budget mark holds: canFit only), is a
+	//! holder without room: a hide asks for the paint for it too (fix round 1, I-1; it has no refused bytes)
+	void hideAsksPaintForEvictedHolder()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		residency.beginFrame(View);
+		MakeResident(b, 60, 5);
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Evicting);
+		b.clear(); // B gives back its bytes on the request
+		QVERIFY(!residency.endFrame());
+		residency.beginFrame(View);
+		a.markDrawn(1, false);
+		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Taken);
+		b.markDrawn(5, false);
+		QVERIFY(!residency.endFrame());
+		QCOMPARE(b.outcome(), ccGLHolderOutcome::OverBudget); // positive control: without room, no refused bytes
+		QCOMPARE(Find(residency.snapshot(), 2)->refusedBytes, std::uint64_t(0));
+
+		residency.beginFrame(View);
+		b.markDrawn(5, false); // A is hidden in this paint
+		QVERIFY(residency.endFrame());
+	}
+
+	//! An object shown again in the paint in which an asker names it only because it is hidden keeps its bytes, and
+	//! the asker's claim ends: both draw orders give the same result (fix round 1, I-2)
+	void shownAgainInAskPaintKeepsBytesInBothOrders()
+	{
+		constexpr std::uintptr_t View = 1;
+		for (const bool askerFirst : {true, false})
+		{
+			const QString       label = QString("asker first %1").arg(askerFirst);
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation b(residency, 2);
+			a.setOnEvict([&a]() { a.clear(); });
+
+			residency.beginFrame(View);
+			MakeResident(a, 60, 1);
+			residency.endFrame();
+			residency.beginFrame(View);
+			residency.endFrame();
+			QVERIFY2(!a.shown(), qPrintable(label)); // A is hidden
+
+			// the paint in which A is shown again, and B asks
+			residency.beginFrame(View);
+			if (askerFirst)
+			{
+				b.markDrawn(5, false);
+				QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Evicting, qPrintable(label)); // positive control
+				QVERIFY2(a.evictRequested(), qPrintable(label));
+				a.markDrawn(1, false); // shown again: the request and the claim end
+			}
+			else
+			{
+				a.markDrawn(1, false);
+				b.markDrawn(5, false);
+				QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Refused, qPrintable(label));
+			}
+			QVERIFY2(!a.evictRequested(), qPrintable(label));
+			QVERIFY2(!residency.settlingIn(View), qPrintable(label)); // no claim, no request is open
+			QVERIFY2(b.fitsNow(0) && !b.canFit(60), qPrintable(label)); // the room of A is not kept for B
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY2(a.bytes() == 60, qPrintable(label));
+			QVERIFY2(b.bytes() == 0, qPrintable(label));
+
+			// the next paint: the same in both orders
+			residency.beginFrame(View);
+			a.markDrawn(1, false);
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Refused, qPrintable(label));
+		}
+	}
+
+	//! A hidden object that would be a target also when shown (a worse rank) stays a target when it draws again
+	void shownAgainWorseRankStaysTarget()
+	{
+		constexpr std::uintptr_t View = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation b(residency, 2);
+		residency.beginFrame(View);
+		MakeResident(a, 60, 9);
+		residency.endFrame();
+		residency.beginFrame(View);
+		residency.endFrame();
+		QVERIFY(!a.shown());
+		residency.beginFrame(View);
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Evicting);
+		a.markDrawn(9, false);
+		QVERIFY(a.evictRequested()); // its rank alone makes it a target of B
+		QVERIFY(residency.settlingIn(View));
+	}
+
+	//! A picking draw changes no shown state: an object drawn in view 1, picked while view 2 is the last view, stays
+	//! shown through the next paint of view 2 (fix round 1, M-1)
+	void pickingDrawKeepsShownInTwoViews()
+	{
+		constexpr std::uintptr_t View1 = 1;
+		constexpr std::uintptr_t View2 = 2;
+		ccGLMemoryResidency      residency;
+		ccGLMemoryReservation    a(residency, 1);
+		residency.beginFrame(View1);
+		a.markDrawn(1, false);
+		residency.endFrame();
+		residency.beginFrame(View2);
+		residency.endFrame();
+		a.markDrawn(1, false); // the picking draw: no residency frame is open
+		QVERIFY(a.shown());
+		residency.beginFrame(View2); // view 2 does not draw A
+		residency.endFrame();
+		QVERIFY(a.shown());
+		// positive control: a paint of view 1 without A hides it
+		residency.beginFrame(View1);
+		residency.endFrame();
+		QVERIFY(!a.shown());
 	}
 };
 

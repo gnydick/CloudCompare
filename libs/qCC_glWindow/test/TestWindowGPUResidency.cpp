@@ -372,20 +372,26 @@ class TestWindowGPUResidency : public QObject
 		settleCase("a mesh of 2,000,000 triangles and a cloud of 2,500,000 points", *grid.mesh, *cloud, {}, false);
 	}
 
+  private:
 	//! Hiding a resident object lets a refused shown object reach the cache with no input (B-2, #120; controller ruling:
 	//! the settle rule covers a hidden object). The hide asks for one paint (redraw, as the DB tree does); the view asks
 	//! for the paint that names the hidden object, then for the build paint; then it stops.
-	void hiddenObjectGivesWayWithoutInput()
+	//! 'paintsBeforeHide': paints of the view between the refusal and the hide (an orbit)
+	void hiddenCase(int paintsBeforeHide)
 	{
 		std::unique_ptr<ccPointCloud> a = GridCloud("hidden", 100, 2); // 20,000 points
-		std::unique_ptr<ccPointCloud> b = GridCloud("refused", 100, 2);
-		QVERIFY(a && b);
+		// 'b' is a mesh: a refused mesh asks again only through canFit while its budget mark holds (no reserve at each
+		// paint, unlike the old VBOs of a cloud), so the time of its refusal is old after many paints
+		MeshFixtures::Grid grid;
+		QVERIFY(a && MeshFixtures::MakeGrid(20000, grid));
+		grid.cloud->setVisible(false); // the vertices draw as the mesh only (as in the application)
+		ccMesh* const        b         = grid.mesh.get();
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
-		ccGLSetRankOrder({a.get(), b.get()}, residency); // a above b
+		ccGLSetRankOrder({a.get(), b}, residency); // a above b
 
 		View view(0);
 		view.add(a.get());
-		view.add(b.get());
+		view.add(b);
 		QVERIFY2(view.show(), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
@@ -414,6 +420,12 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(200);
 		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out while 'a' is shown");
+		for (int paint = 0; paint < paintsBeforeHide; ++paint)
+		{
+			QVERIFY(view.paintNow() > 0);
+		}
+		QTest::qWait(100);
+		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out after the paints before the hide");
 
 		a->setVisible(false);
 		const qsizetype before = view.paints();
@@ -422,7 +434,8 @@ class TestWindowGPUResidency : public QObject
 		                                     { return residency.bytesOf(b->getUniqueID()) == bytesB && residency.bytesOf(a->getUniqueID()) == 0; },
 		                                     WaitMs);
 		QTest::qWait(200); // then the view stops
-		const QString state = QString("'b' holds %1 of %2, hidden 'a' holds %3; %4 paints")
+		const QString state = QString("%1 paints before the hide: 'b' holds %2 of %3, hidden 'a' holds %4; %5 paints")
+		                          .arg(paintsBeforeHide)
 		                          .arg(residency.bytesOf(b->getUniqueID()))
 		                          .arg(bytesB)
 		                          .arg(residency.bytesOf(a->getUniqueID()))
@@ -433,6 +446,18 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY2(view.paints() - before == 3, qPrintable(state));
 		QVERIFY2(!residency.settlingIn(reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win))), qPrintable(state));
 		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+	}
+
+  private Q_SLOTS:
+	void hiddenObjectGivesWayWithoutInput()
+	{
+		hiddenCase(0);
+	}
+
+	//! The refusal is older than ClaimExpiryFrames paints at the hide (fix round 1, I-1)
+	void hiddenObjectGivesWayLongAfterRefusal()
+	{
+		hiddenCase(static_cast<int>(ccGLMemoryResidency::ClaimExpiryFrames) + 6);
 	}
 
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency

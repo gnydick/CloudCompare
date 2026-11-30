@@ -49,10 +49,20 @@ namespace
 		std::unique_ptr<ccGLMemoryReservation> vbos;
 	};
 
+	//! Bytes that each object asks in the cases with a budget (MedianFrameMs 'fitting' above 0)
+	constexpr std::uint64_t AskBytes = 1000;
+
 	//! Median frame time (ms) of the per-draw residency calls of 'count' objects (with the bytesOf of a mesh family: 'mesh')
-	double MedianFrameMs(int count, bool mesh)
+	/** 'fitting' above 0: the cache holder of each object asks AskBytes at each draw, and the budget holds 'fitting'
+	    of them; the others are refused at each frame (no holder is a target: the residents rank above them).
+	**/
+	double MedianFrameMs(int count, bool mesh, int fitting = 0, int frames = Frames)
 	{
 		ccGLMemoryResidency      residency;
+		if (fitting > 0)
+		{
+			residency.budget().setLimit(AskBytes * static_cast<std::uint64_t>(fitting));
+		}
 		std::vector<DrawnObject> objects;
 		objects.reserve(count);
 		for (int i = 0; i < count; ++i)
@@ -65,9 +75,9 @@ namespace
 		}
 
 		std::vector<double> frameMs;
-		frameMs.reserve(Frames);
+		frameMs.reserve(frames);
 		bool evicted = false;
-		for (int f = 0; f < Frames; ++f)
+		for (int f = 0; f < frames; ++f)
 		{
 			QElapsedTimer timer;
 			timer.start();
@@ -80,11 +90,18 @@ namespace
 				const std::int64_t rank = ccGLRankOf(*o.object, residency);
 				o.cache->markDrawn(rank, false);
 				evicted = evicted || o.cache->evictRequested();
+				if (fitting > 0)
+				{
+					// Taken for the residents, Refused for the others: no target, so no eviction
+					evicted = evicted || o.cache->reserveFor(AskBytes) == ccGLReserveResult::Evicting;
+				}
 				o.vbos->markDrawn(rank, false);
 				evicted = evicted || o.vbos->evictRequested();
 				if (mesh)
 				{
-					evicted = evicted || residency.bytesOf(id) != 0;
+					// no budget: no holder holds bytes. With a budget: a resident holds AskBytes, a refused one 0
+					const std::uint64_t held = residency.bytesOf(id);
+					evicted                  = evicted || (fitting > 0 ? (held != 0 && held != AskBytes) : held != 0);
 				}
 			}
 			// the end of the paint, as ccGLWindowInterface::endResidencyFrame ends it
@@ -110,19 +127,31 @@ class TestGLResidencyCost : public QObject
 	{
 		QTest::addColumn<int>("count");
 		QTest::addColumn<bool>("mesh");
-		QTest::newRow("1000 clouds") << 1000 << false;
-		QTest::newRow("4000 clouds") << 4000 << false;
-		QTest::newRow("1000 meshes") << 1000 << true;
-		QTest::newRow("4000 meshes") << 4000 << true;
+		QTest::addColumn<int>("fitting");
+		QTest::newRow("1000 clouds") << 1000 << false << 0;
+		QTest::newRow("4000 clouds") << 4000 << false << 0;
+		QTest::newRow("1000 meshes") << 1000 << true << 0;
+		QTest::newRow("4000 meshes") << 4000 << true << 0;
+		QTest::newRow("4000 meshes, 1000 fit") << 4000 << true << 1000;
 	}
 
 	void perFrameCost()
 	{
 		QFETCH(int, count);
 		QFETCH(bool, mesh);
-		const double ms = MedianFrameMs(count, mesh);
-		QVERIFY(ms >= 0.0); // no holder holds bytes: no eviction
-		qInfo("TestGLResidencyCost: %d %s (%d holders), median per-frame residency cost = %.4f ms over %d frames", count, mesh ? "meshes" : "clouds", 2 * count, ms, Frames);
+		QFETCH(int, fitting);
+		// the case with refused holders: each refused ask scans the list, so fewer frames
+		const int    frames = (fitting > 0) ? 21 : Frames;
+		const double ms     = MedianFrameMs(count, mesh, fitting, frames);
+		QVERIFY(ms >= 0.0); // no eviction
+		if (fitting > 0)
+		{
+			qInfo("TestGLResidencyCost: %d %s (%d holders), %d fit, %d refused per frame, median per-frame residency cost = %.4f ms over %d frames", count, mesh ? "meshes" : "clouds", 2 * count, fitting, count - fitting, ms, frames);
+		}
+		else
+		{
+			qInfo("TestGLResidencyCost: %d %s (%d holders), median per-frame residency cost = %.4f ms over %d frames", count, mesh ? "meshes" : "clouds", 2 * count, ms, frames);
+		}
 	}
 };
 

@@ -152,8 +152,15 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 			// given back for a more important holder, or for a lower limit
 			setOutcome(ccGLHolderOutcome::OverBudget);
 		}
-		m_evictRequested = false;
+		dropEvictRequest();
 	}
+}
+
+void ccGLMemoryReservation::dropEvictRequest()
+{
+	m_evictRequested = false;
+	m_namedForHidden = false;
+	m_hiddenNamers.clear();
 }
 
 void ccGLMemoryReservation::setOutcome(ccGLHolderOutcome outcome)
@@ -229,20 +236,15 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 		setOutcome(ccGLHolderOutcome::Held);
 		return ccGLReserveResult::Taken;
 	}
-	const std::vector<ccGLMemoryReservation*> targets = m_residency.targetsFor(*this, bytes - m_bytes);
+	const std::vector<ccGLMemoryResidency::Target> targets = m_residency.targetsFor(*this, bytes - m_bytes);
 	if (targets.empty())
 	{
 		m_refusedBytes = bytes;
-		m_refusedFrame = m_residency.frame();
-		m_refusedView  = m_residency.view();
 		m_claimTotal   = 0;
 		setOutcome(ccGLHolderOutcome::OverBudget);
 		return ccGLReserveResult::Refused;
 	}
-	for (ccGLMemoryReservation* t : targets)
-	{
-		t->m_evictRequested = true;
-	}
+	m_residency.nameTargets(*this, targets);
 	// not resident in this frame either: it draws from RAM until a later reserve is taken
 	m_refusedBytes = bytes;
 	setOutcome(ccGLHolderOutcome::OverBudget);

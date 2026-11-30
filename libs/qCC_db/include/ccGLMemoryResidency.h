@@ -134,10 +134,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	/** Call it once per paint that called beginFrame (not once per stereo eye), after the last draw of the paint and
 	    before releaseRequested(). The draw of a holder drawn in view() before this frame stops counting; so does a draw
 	    ClaimExpiryFrames frames or more behind frame() (its view never paints again). An object with no counting draw
-	    is hidden (shownOf). A draw with no residency frame (a picking draw) counts: no end of paint follows it.
-	    \return true when the view must paint once more: an object that holds bytes became hidden here, and an asker was
-	    refused in view() in this frame or in the last ClaimExpiryFrames frames (its next ask can name the hidden object).
-	    The caller asks for the paint as it does for settlingIn().
+	    is hidden (shownOf). A draw with no residency frame open (a picking draw) changes no shown state.
+	    \return true when the view must paint once more: an object that holds bytes became hidden here, and a holder
+	    without room drew in this paint (refused bytes, or the OverBudget outcome: refused, or evicted and kept out by
+	    its budget mark). Its next ask can name the hidden object. The caller asks for the paint as for settlingIn().
 	**/
 	bool endFrame();
 
@@ -249,11 +249,53 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! Whether the holder ranks above every other holder (focus on and selected)
 	bool focused(const ccGLMemoryReservation& holder) const;
-	//! Whether 'a' is less important than 'b' (its order key is larger)
-	bool lessImportant(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const;
+
+	//! The order key of a holder: (shown ? 0 : 1, focused ? 0 : 1, rank); a larger key is less important
+	struct OrderKey
+	{
+		int          shown;
+		int          focused;
+		std::int64_t rank;
+
+		//! Whether this key is larger (less important) than 'other'
+		bool lessImportantThan(const OrderKey& other) const
+		{
+			if (shown != other.shown)
+			{
+				return shown > other.shown;
+			}
+			if (focused != other.focused)
+			{
+				return focused > other.focused;
+			}
+			return rank > other.rank;
+		}
+	};
+	//! The key of a holder, with m_mutex held (one read of the owner index): compute it once per holder per scan
+	OrderKey keyOfLocked(const ccGLMemoryReservation& holder) const;
+
+	//! One target of an asker
+	struct Target
+	{
+		ccGLMemoryReservation* holder;
+		bool                   forHidden; //!< named only because its object is hidden (shown, it would not be a target)
+	};
 
 	//! Targets of 'asker' for 'growth' bytes, largest key first; empty when they cannot cover the growth
-	std::vector<ccGLMemoryReservation*> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
+	std::vector<Target> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
+
+	//! Makes each target an eviction target of 'asker' (ccGLMemoryReservation::reserveFor, Evicting)
+	void nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets);
+
+	//! The one place that sets an eviction request, with m_mutex held
+	/** 'hiddenNamer': the owner ID of an asker that names the holder only because it is hidden; null for a request of
+	    another reason (a rank, a lower limit, the release of a whole object), which a later draw does not end.
+	**/
+	void requestEvictLocked(ccGLMemoryReservation& holder, const std::uint64_t* hiddenNamer);
+
+	//! A holder of 'ownerId' named for hidden draws (shown again): the requests made for hidden end, and the claims made
+	//! in this frame by their askers end (so the draw order does not decide: the same as when it draws first)
+	void endHiddenNamingLocked(std::uint64_t ownerId);
 
 	ccGLMemoryBudget                    m_budget;
 	mutable std::mutex                  m_mutex; //!< guards m_holders, m_ownerHolders, m_rankOwners and the seen ranks
@@ -267,6 +309,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
 	std::atomic<std::uint64_t>          m_outcomeStamps{0}; //!< the last stamp given (ccGLMemoryReservation::setOutcome)
 	std::uint64_t                       m_frame          = 1;
+	//! between beginFrame and endFrame (true for frame 1). A draw outside it (a picking draw) changes no shown state
+	bool                                m_frameOpen      = true;
 	std::uintptr_t                      m_view           = 0;
 	bool                                m_focusSelection = false;
 	bool                                m_rankSeen       = false;

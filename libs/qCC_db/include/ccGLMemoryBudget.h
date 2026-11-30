@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <vector>
 
 class QOpenGLFunctions_2_1;
 
@@ -234,6 +235,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Registers in the residency at the first use (the generation is stored then)
 	void registerOnce();
 
+	//! The one place that drops the eviction request, with what came with it (named for hidden, the namers)
+	void dropEvictRequest();
+
 	//! The one writer of an outcome event: the value and the next stamp of the residency
 	void setOutcome(ccGLHolderOutcome outcome);
 
@@ -242,8 +246,6 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uint64_t         m_bytes          = 0;
 	std::uint64_t         m_generation     = 0;
 	std::uint64_t         m_refusedBytes   = 0;
-	std::uint64_t         m_refusedFrame   = 0;         //!< frame of the last Refused reserveFor (ccGLMemoryResidency::endFrame reads it)
-	std::uintptr_t        m_refusedView    = 0;         //!< view of that frame
 	std::int64_t          m_rank           = INT64_MAX; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
 	bool                  m_ranked         = false;     //!< a markDrawn gave the rank
 	std::uint64_t         m_claimTotal     = 0;         //!< bytes asked by the last Evicting reserveFor (0: no claim)
@@ -254,6 +256,10 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uintptr_t        m_shownView      = 0;         //!< view of that frame
 	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
+	//! the request was made only because the object was hidden (B-2 fix round 1, I-2): a draw of the object later in
+	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequest)
+	bool                       m_namedForHidden = false;
+	std::vector<std::uint64_t> m_hiddenNamers; //!< the owner IDs of the askers that named it for hidden (their claims end too)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()

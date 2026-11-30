@@ -36,16 +36,18 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 		}
 	}
 	++m_frame;
-	m_view = view;
+	m_view      = view;
+	m_frameOpen = true;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		h->m_evictRequested = false;
+		h->dropEvictRequest();
 	}
 }
 
 bool ccGLMemoryResidency::endFrame()
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
+	m_frameOpen = false;
 	// the paint of frame m_frame (view m_view) ends: the draw of a holder of that view that did not draw in it stops
 	// counting. The draw of a view that never paints again stops counting after ClaimExpiryFrames
 	std::vector<std::uint64_t> ended; // the owners of the draws that stop counting here
@@ -82,8 +84,10 @@ bool ccGLMemoryResidency::endFrame()
 	}
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		// still refused (a Taken ask sets the refused bytes to 0), in this view, not too long ago
-		if (h->m_refusedBytes != 0 && h->m_refusedFrame != 0 && h->m_refusedView == m_view && m_frame - h->m_refusedFrame < ClaimExpiryFrames)
+		// a holder without room that drew in this paint: refused (a Taken ask sets the refused bytes to 0), or kept out
+		// by the budget mark of its cache after it gave back its bytes (it asks through canFit only). However old
+		const bool withoutRoom = h->m_refusedBytes != 0 || h->m_outcome == ccGLHolderOutcome::OverBudget;
+		if (withoutRoom && h->m_shownByDraw && h->m_shownView == m_view && h->m_shownFrame == m_frame)
 		{
 			return true;
 		}
@@ -237,10 +241,19 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 		holder.m_ranked = true;
 		indexAddLocked(holder);
 	}
-	holder.m_selected   = selected;
-	holder.m_shownByDraw = true;
-	holder.m_shownFrame  = m_frame;
-	holder.m_shownView   = m_view;
+	holder.m_selected = selected;
+	if (m_frameOpen)
+	{
+		// shown again in a frame in which an asker named it only because it was hidden: that naming ends first
+		if (holder.m_evictRequested && holder.m_namedForHidden)
+		{
+			endHiddenNamingLocked(holder.m_ownerId);
+		}
+		holder.m_shownByDraw = true;
+		holder.m_shownFrame  = m_frame;
+		holder.m_shownView   = m_view;
+	}
+	// else a picking draw (no residency frame): the shown state stays as it is
 	if (holder.m_claimTotal != 0 && holder.m_claimFrame < m_frame)
 	{
 		// the asker's own next draw: its claim ends here; its reserve in this draw takes the bytes or asks again
@@ -254,23 +267,63 @@ bool ccGLMemoryResidency::focused(const ccGLMemoryReservation& holder) const
 	return m_focusSelection && holder.m_selected;
 }
 
-bool ccGLMemoryResidency::lessImportant(const ccGLMemoryReservation& a, const ccGLMemoryReservation& b) const
+ccGLMemoryResidency::OrderKey ccGLMemoryResidency::keyOfLocked(const ccGLMemoryReservation& holder) const
 {
-	// the order key: (shown ? 0 : 1, focused ? 0 : 1, rank), shown being of the object (B-2, #120). The VRAM of a
-	// hidden object draws nothing, also when it is selected: so shown comes before focus. Called with m_mutex held
-	const int sa = shownOfLocked(a.m_ownerId) ? 0 : 1;
-	const int sb = shownOfLocked(b.m_ownerId) ? 0 : 1;
-	if (sa != sb)
+	// shown is of the object (B-2, #120). The VRAM of a hidden object draws nothing, also when it is selected:
+	// so shown comes before focus
+	return OrderKey{shownOfLocked(holder.m_ownerId) ? 0 : 1, focused(holder) ? 0 : 1, holder.m_rank};
+}
+
+void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, const std::uint64_t* hiddenNamer)
+{
+	if (!hiddenNamer)
 	{
-		return sa > sb;
+		// a reason that a draw does not end
+		holder.m_namedForHidden = false;
+		holder.m_hiddenNamers.clear();
 	}
-	const int fa = focused(a) ? 0 : 1;
-	const int fb = focused(b) ? 0 : 1;
-	if (fa != fb)
+	else if (!holder.m_evictRequested || holder.m_namedForHidden)
 	{
-		return fa > fb;
+		holder.m_namedForHidden = true;
+		holder.m_hiddenNamers.push_back(*hiddenNamer);
 	}
-	return a.m_rank > b.m_rank;
+	holder.m_evictRequested = true;
+}
+
+void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	const std::uint64_t         namer = asker.m_ownerId;
+	for (const Target& t : targets)
+	{
+		if (isRegisteredLocked(t.holder))
+		{
+			requestEvictLocked(*t.holder, t.forHidden ? &namer : nullptr);
+		}
+	}
+}
+
+void ccGLMemoryResidency::endHiddenNamingLocked(std::uint64_t ownerId)
+{
+	std::vector<std::uint64_t> namers;
+	for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+	{
+		if (h->m_evictRequested && h->m_namedForHidden)
+		{
+			namers.insert(namers.end(), h->m_hiddenNamers.begin(), h->m_hiddenNamers.end());
+			h->dropEvictRequest();
+		}
+	}
+	for (const std::uint64_t namer : namers)
+	{
+		for (ccGLMemoryReservation* h : holdersOfLocked(namer))
+		{
+			if (h->m_claimTotal != 0 && h->m_claimFrame == m_frame)
+			{
+				h->m_claimTotal = 0;
+			}
+		}
+	}
 }
 
 void ccGLMemoryResidency::noteRank(std::int64_t rank)
@@ -347,12 +400,13 @@ std::uint64_t ccGLMemoryResidency::roomFor(const ccGLMemoryReservation& holder) 
 
 std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& holder) const
 {
-	std::uint64_t room = m_budget.room();
+	std::uint64_t  room = m_budget.room();
+	const OrderKey key  = keyOfLocked(holder);
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
 		// the open part of a claim: the bytes that the claimant asked and does not hold now
 		const std::uint64_t open = (h->m_claimTotal > h->m_bytes) ? h->m_claimTotal - h->m_bytes : 0;
-		if (h != &holder && open > 0 && lessImportant(holder, *h))
+		if (h != &holder && open > 0 && key.lessImportantThan(keyOfLocked(*h)))
 		{
 			room -= (open < room ? open : room);
 		}
@@ -360,7 +414,7 @@ std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& ho
 	return room;
 }
 
-std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const
+std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
@@ -370,35 +424,48 @@ std::vector<ccGLMemoryReservation*> ccGLMemoryResidency::targetsFor(const ccGLMe
 		return {};
 	}
 
+	// the key of the asker once, and of each candidate once (I-3): the sort compares the stored keys
+	const OrderKey askerKey = keyOfLocked(asker);
+	struct Candidate
+	{
+		OrderKey               key;
+		ccGLMemoryReservation* holder;
+	};
 	// the holders of the asker's own object are never its targets
-	std::vector<ccGLMemoryReservation*> candidates;
+	std::vector<Candidate> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		if (h->m_ownerId != asker.m_ownerId && h->m_bytes > 0 && lessImportant(*h, asker))
+		if (h->m_ownerId != asker.m_ownerId && h->m_bytes > 0)
 		{
-			candidates.push_back(h);
+			const OrderKey key = keyOfLocked(*h);
+			if (key.lessImportantThan(askerKey))
+			{
+				candidates.push_back({key, h});
+			}
 		}
 	}
 	// largest key first
-	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
+	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
 
 	// a target is a whole object: every holder of its owner that holds bytes
-	const std::uint64_t                 missing = growth - room;
-	std::uint64_t                       freed   = 0;
-	std::vector<ccGLMemoryReservation*> targets;
-	std::unordered_set<std::uint64_t>   named; // the owners already named
-	for (const ccGLMemoryReservation* c : candidates)
+	const std::uint64_t               missing = growth - room;
+	std::uint64_t                     freed   = 0;
+	std::vector<Target>               targets;
+	std::unordered_set<std::uint64_t> named; // the owners already named
+	for (const Candidate& c : candidates)
 	{
-		if (!named.insert(c->m_ownerId).second)
+		if (!named.insert(c.holder->m_ownerId).second)
 		{
 			// named with an earlier holder of its owner
 			continue;
 		}
-		for (ccGLMemoryReservation* h : holdersOfLocked(c->m_ownerId))
+		// shown, would the object still be a target? If not, it is named only because it is hidden
+		const bool forHidden = c.key.shown == 1 && !OrderKey{0, c.key.focused, c.key.rank}.lessImportantThan(askerKey);
+		for (ccGLMemoryReservation* h : holdersOfLocked(c.holder->m_ownerId))
 		{
 			if (h->m_bytes > 0)
 			{
-				targets.push_back(h);
+				targets.push_back({h, forHidden});
 				freed += h->m_bytes;
 			}
 		}
@@ -417,8 +484,13 @@ void ccGLMemoryResidency::trimToLimit()
 	const std::uint64_t limit = m_budget.limit();
 
 	// the targets already named count first: their bytes are on the way back
-	std::uint64_t                       freed = 0;
-	std::vector<ccGLMemoryReservation*> candidates;
+	struct Candidate
+	{
+		OrderKey               key;
+		ccGLMemoryReservation* holder;
+	};
+	std::uint64_t          freed = 0;
+	std::vector<Candidate> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
 		if (h->m_bytes == 0)
@@ -431,29 +503,29 @@ void ccGLMemoryResidency::trimToLimit()
 		}
 		else
 		{
-			candidates.push_back(h);
+			candidates.push_back({keyOfLocked(*h), h});
 		}
 	}
 	// largest key first
-	std::stable_sort(candidates.begin(), candidates.end(), [this](const ccGLMemoryReservation* a, const ccGLMemoryReservation* b) { return lessImportant(*a, *b); });
+	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
 
-	for (const ccGLMemoryReservation* c : candidates)
+	for (const Candidate& c : candidates)
 	{
 		if (inUse <= limit || inUse - limit <= freed)
 		{
 			return;
 		}
-		if (c->m_evictRequested)
+		if (c.holder->m_evictRequested)
 		{
 			// named with an earlier holder of its owner
 			continue;
 		}
-		// a target is a whole object: every holder of its owner that holds bytes
-		for (ccGLMemoryReservation* h : holdersOfLocked(c->m_ownerId))
+		// a target is a whole object: every holder of its owner that holds bytes (a lower limit: a draw does not end it)
+		for (ccGLMemoryReservation* h : holdersOfLocked(c.holder->m_ownerId))
 		{
 			if (h->m_bytes > 0 && !h->m_evictRequested)
 			{
-				h->m_evictRequested = true;
+				requestEvictLocked(*h, nullptr);
 				freed += h->m_bytes;
 			}
 		}
@@ -481,7 +553,7 @@ void ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
 		{
 			if (h->m_bytes > 0)
 			{
-				h->m_evictRequested = true;
+				requestEvictLocked(*h, nullptr);
 				targets.push_back(h);
 			}
 		}
