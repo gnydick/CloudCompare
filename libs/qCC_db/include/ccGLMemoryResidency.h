@@ -21,7 +21,9 @@
 #include "qCC_db.h"
 
 // System
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <mutex>
@@ -75,6 +77,19 @@ enum class ccGLReserveResult
     A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: m_holders, the owner index and the rank
     index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
     budget: a pinned growth calls trimToLimit().
+
+    Unused kinds (B-3, #29; owner: "Only when needed"): a holder can report the bytes of its buffer kinds that no draw
+    uses now, and release them (ccGLMemoryReservation::setUnused; ccGLKindUse says which kinds are used). They stay while
+    the budget has room. The room order of an asker:
+      1. the room (roomFor);
+      2. the unused kinds of its own object: released now, in the ask (they are its own buffers; the asker's context is
+         current). Each holder of the ask lowers its ask by the bytes it gave back (they were bytes that stay);
+      3. the unused kinds of every other holder, least important first, of any key: trim targets;
+      4. whole objects of a larger key (the targets above).
+    A trim target releases its unused kinds only (all or none stays: an object keeps every kind that its draws ask for),
+    with the timing of an eviction: at its next draw (ccGLMemoryReservation::markDrawn), or through releaseRequested() at
+    the end of the paint. beginFrame() drops the trim requests still open.
+    An optional ask (ccGLMemoryReservation::reserveOptional, B5) takes steps 1 to 3 only, with no claim.
 **/
 class QCC_DB_LIB_API ccGLMemoryResidency
 {
@@ -156,6 +171,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::uintptr_t view() const
 	{
 		return m_view;
+	}
+
+	//! Whether the paint of frame() runs: between beginFrame and endFrame (true before the first beginFrame)
+	/** A plain read, with no lock (GUI thread, as beginFrame and endFrame): an unused-bytes callback may call it. **/
+	bool frameOpen() const
+	{
+		return m_frameOpen;
 	}
 
 	//! Whether the selected holders rank above every other holder
@@ -244,7 +266,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	// the bodies of the public functions, with m_mutex held
 	void          noteRankLocked(std::int64_t rank);
-	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder) const;
+	//! roomFor, as if 'freed' more bytes were given back to the budget (the unused kinds of the asker's own object)
+	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder, std::uint64_t freed = 0) const;
 	bool          isRegisteredLocked(const ccGLMemoryReservation* holder) const;
 
 	//! The body of shownOf, with m_mutex held (a read of the owner index)
@@ -282,10 +305,35 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	{
 		ccGLMemoryReservation* holder;
 		bool                   forHidden; //!< named only because its object is hidden (shown, it would not be a target)
+		bool                   trimOnly;  //!< it gives back its unused kinds only (B-3); else all its bytes
 	};
 
-	//! Targets of 'asker' for 'growth' bytes, largest key first; empty when they cannot cover the growth
-	std::vector<Target> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
+	//! Whether targetsFor may name whole objects (an ask), or unused kinds only (an optional ask, B5)
+	enum class TargetScope
+	{
+		WholeObjects,
+		UnusedKindsOnly
+	};
+
+	//! Targets of 'asker' for 'growth' bytes, in the room order (see the class); empty when they cannot cover the growth
+	/** 'ownFreed': the bytes of the unused kinds of the asker's own object, counted as room (they are released in the ask
+	    itself, before any target is named; 0 once they are).
+	**/
+	std::vector<Target> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, std::uint64_t ownFreed, TargetScope scope) const;
+
+	//! The bytes of the unused kinds of a holder (its callback, at most its bytes; 0 without one), with m_mutex held
+	static std::uint64_t unusedOfLocked(const ccGLMemoryReservation& holder);
+	//! The bytes of the unused kinds of every holder of the owner, with m_mutex held
+	std::uint64_t unusedOfOwnerLocked(std::uint64_t ownerId) const;
+	//! The unused bytes of the owner's own object (ccGLMemoryReservation::canFit counts them as room)
+	std::uint64_t unusedOfOwner(std::uint64_t ownerId) const;
+	//! roomFor(holder) once 'freed' more bytes are given back to the budget (ccGLMemoryReservation::canFit)
+	std::uint64_t roomForAfter(const ccGLMemoryReservation& holder, std::uint64_t freed) const;
+	//! Releases the unused kinds of every holder of the owner now (their trim callbacks, with the mutex free)
+	/** \return the bytes given back **/
+	std::uint64_t trimUnusedOfOwnerNow(std::uint64_t ownerId);
+	//! Reads and drops the trim request of 'holder' under m_mutex. \return whether one was open
+	bool takeTrimRequest(ccGLMemoryReservation& holder);
 
 	//! Makes each target an eviction target of 'asker' (ccGLMemoryReservation::reserveFor, Evicting)
 	void nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets);
@@ -325,6 +373,54 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	bool                                m_rankSeen       = false;
 	std::int64_t                        m_smallestRank   = 0;
 	std::int64_t                        m_largestRank    = 0;
+};
+
+//! The buffer kinds that the draws of one cache asked for, per view: which kinds are used now (B-3, #29)
+/** Generic: a kind is a bit of an unsigned mask; the owner gives the bits.
+    Each cache notes the kinds of each ask (noteAsk) before it reserves their bytes, so a kind of an ask in progress is
+    always used: a trim never takes it.
+    A kind is used when a draw of the cache asked for it, in one view (owner ruling G2, 2026-11-30: "A buffer type counts
+    as used if any open view drew it in its last paint. No rebuild loop."):
+      - in the last ended paint of that view in which the cache drew;
+      - or in the paint of that view that runs now (ccGLMemoryResidency::frameOpen).
+    So two views that draw one family with different kinds keep both kinds: neither is trimmed, nothing is built again.
+    A view whose last ask is ClaimExpiryFrames frames or more behind frame() counts no more (a view that never paints
+    again, as the shown state of B-2 and the claims).
+    An ask with no paint running (a picking draw) adds its kinds to the record of the view and starts no paint.
+    Bound: MaxViews views per cache. The same result up to MaxViews views; with one more view, the view with the oldest
+    ask loses its record (its kinds can then be trimmed when room is needed, and its next paint builds them again).
+    GUI thread only. usedKinds reads the frame state of the residency with no lock: it may run under the residency mutex.
+**/
+class QCC_DB_LIB_API ccGLKindUse
+{
+  public:
+	//! Views per cache with a record (see the bound above)
+	static constexpr std::size_t MaxViews = 8;
+
+	//! A record of no ask, read against the frames of 'residency' (it must outlive this object)
+	explicit ccGLKindUse(const ccGLMemoryResidency& residency)
+	    : m_residency(residency)
+	{
+	}
+
+	//! A draw asks for 'kinds' now: in frame() of view() of the residency
+	void noteAsk(unsigned kinds);
+
+	//! The kinds that count as used now (see the class)
+	unsigned usedKinds() const;
+
+  private:
+	//! The asks of one view
+	struct ViewAsks
+	{
+		std::uintptr_t view   = 0;
+		std::uint64_t  frame  = 0; //!< the frame of the last paint of the view in which the cache asked (0: an empty record)
+		unsigned       asked  = 0; //!< the kinds asked in that paint
+		unsigned       before = 0; //!< the kinds asked in the paint of the view before it in which the cache asked
+	};
+
+	const ccGLMemoryResidency&     m_residency;
+	std::array<ViewAsks, MaxViews> m_views{};
 };
 
 //! The one residency of the process: its budget covers every GPU buffer that the caches hold

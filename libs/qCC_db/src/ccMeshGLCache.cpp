@@ -289,8 +289,43 @@ namespace
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
 ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(std::uint64_t ownerId)
-    : m_reservation(ccGLProcessMemoryResidency(), ownerId)
+    : m_use(ccGLProcessMemoryResidency())
+    , m_reservation(ccGLProcessMemoryResidency(), ownerId)
 {
+	// B-3: the kinds that no draw uses give their room first (no GL call: the slots release through QOpenGLBuffer)
+	m_reservation.setUnused([this]() { return unusedBytes(); }, [this]() { trimUnused(); });
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+std::uint64_t ccMeshCacheCore<First, SlotCount>::unusedBytes() const
+{
+	const unsigned used  = m_use.usedKinds();
+	std::uint64_t  bytes = 0;
+	for (std::size_t i = 0; i < SlotCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
+		if (!(used & ccMeshBufferBit(kind)))
+		{
+			bytes += m_slots[i].byteCount();
+		}
+	}
+	return bytes;
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+void ccMeshCacheCore<First, SlotCount>::trimUnused()
+{
+	const unsigned used = m_use.usedKinds();
+	for (std::size_t i = 0; i < SlotCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
+		if (!(used & ccMeshBufferBit(kind)))
+		{
+			// the kinds that a draw asks for stay: all or none holds for them
+			m_slots[i].release();
+		}
+	}
+	settleReservation();
 }
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
@@ -387,9 +422,11 @@ std::uint64_t ccMeshCacheCore<First, SlotCount>::planAll(unsigned kindBits, cons
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
 template <class PlanFn>
-std::uint64_t ccMeshCacheCore<First, SlotCount>::peakBytes(unsigned kindBits, const PlanFn& plan) const
+std::uint64_t ccMeshCacheCore<First, SlotCount>::peakBytes(unsigned kindBits, const PlanFn& plan)
 {
 	assert((kindBits & ~heldKinds()) == 0);
+	// B-3: asked now, before any reserve of these bytes (a trim never takes a kind of the ask)
+	m_use.noteAsk(kindBits);
 	std::array<Plan, SlotCount> plans{};
 	return planAll(kindBits, plan, plans);
 }
@@ -403,6 +440,7 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 
 	// the plans of the asked kinds, and the budget before any build
 	// (a draw reserves the peak of the whole object first: then nothing is asked here)
+	m_use.noteAsk(kindBits); // B-3: asked now, before the reserve
 	std::array<Plan, SlotCount> plans{};
 	const std::uint64_t         peakBytes = planAll(kindBits, plan, plans);
 	if (peakBytes > m_reservation.bytes())

@@ -20,6 +20,7 @@
 // qCC_db
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryResidency.h>
 #include <ccLog.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
@@ -217,6 +218,7 @@ class TestCloudGLCache : public QObject
 	void releaseGLCacheReleases();
 	void releaseNeedsNoContext();
 	void secondShareGroupRebuilds();
+	void unusedNormalKindGivesRoom();
 };
 
 void TestCloudGLCache::cleanup()
@@ -779,6 +781,57 @@ void TestCloudGLCache::secondShareGroupRebuilds()
 	}
 
 	cloud.reset();
+}
+
+//! B-3 (#29): the cloud cache has the unused kinds of the mesh caches. The normals stay while the budget has room, and
+//! they go (alone) when another holder needs the room; the positions that the draws ask for stay
+void TestCloudGLCache::unusedNormalKindGivesRoom()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr std::uintptr_t View      = 1;
+	ccGLMemoryResidency&     residency = ccGLProcessMemoryResidency();
+	const std::uint64_t      limit0    = residency.budget().limit();
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	ccPointCloudGLCache& cache       = cloud->glCache();
+	const unsigned       withNormals = ccCloudBufferBit(Kind::Position) | ccCloudBufferBit(Kind::NormalIndex);
+	const auto           paint       = [&](unsigned kinds) -> bool
+	{
+		residency.beginFrame(View);
+		cache.markDrawn(1, false);
+		const bool ready = cache.prepare(h.gl(), kinds, nullptr) == Prepare::Ready;
+		residency.endFrame();
+		residency.releaseRequested();
+		return ready;
+	};
+
+	QVERIFY(paint(withNormals));
+	// the normals hidden: from the second paint on they are unused; with room they stay
+	for (int i = 0; i < 3; ++i)
+	{
+		QVERIFY(paint(ccCloudBufferBit(Kind::Position)));
+		QCOMPARE(cache.entryCount(Kind::NormalIndex), static_cast<std::size_t>(PointCount));
+	}
+
+	// a less important holder asks for the bytes of the normals with no room: the normals go, the positions stay
+	const std::uint64_t   normalBytes = PointCount * BytesPerEntry(Kind::NormalIndex);
+	ccGLMemoryReservation other(residency, cloud->getUniqueID() + 1000000);
+	residency.budget().setLimit(residency.budget().inUse());
+	residency.beginFrame(View);
+	other.markDrawn(9, false);
+	const ccGLReserveResult asked = other.reserveFor(normalBytes);
+	residency.endFrame();
+	residency.releaseRequested();
+	residency.budget().setLimit(limit0);
+	QCOMPARE(asked, ccGLReserveResult::Evicting);
+	QCOMPARE(cache.entryCount(Kind::NormalIndex), std::size_t(0));
+	QCOMPARE(cache.entryCount(Kind::Position), static_cast<std::size_t>(PointCount));
+	QCOMPARE(cache.rebuildCount(Kind::Position), 1u);
+	QCOMPARE(static_cast<std::uint64_t>(cache.reservedBytes()), static_cast<std::uint64_t>(cache.byteCount()));
+	QVERIFY(!cache.hasFailedMark());
 }
 
 QTEST_MAIN(TestCloudGLCache)

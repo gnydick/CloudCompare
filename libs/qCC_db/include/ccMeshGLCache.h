@@ -27,6 +27,7 @@
 #include "ccGLCacheFailureState.h"
 #include "ccGLDecimStep.h"
 #include "ccGLMemoryBudget.h"
+#include "ccGLMemoryResidency.h"
 #include "ccMeshBufferFill.h"
 #include "qCC_db.h"
 
@@ -205,6 +206,11 @@ struct ccMeshBufferPlan
     GPU memory budget (#112): the core holds a reservation of ccGLProcessMemoryResidency().
     Outside buildStale its bytes are the byte counts of the built slots (each one entryCount * bytesPerEntry of its plan).
     The slots change only in this class, and each change ends with the reservation set again.
+
+    Unused kinds (B-3, #29): every peak of a set of kinds (peakBytes, buildStale) notes those kinds as asked (ccGLKindUse)
+    before any reserve: the one route from kinds to the bytes of an ask. So a kind of an ask in progress is never unused.
+    The reservation reports the bytes of the built slots of the unused kinds and releases them (setUnused): they stay
+    while the budget has room, and they go before any whole object when an asker needs room.
 **/
 template <ccMeshBufferKind First, std::size_t SlotCount>
 class ccMeshCacheCore
@@ -258,8 +264,9 @@ class ccMeshCacheCore
 	    The two callables are template parameters: a call allocates nothing.
 	**/
 	//! The bytes at the peak of the builds of a buildStale call with these kinds (no build, no GL call)
+	/** It notes the kinds as asked now (B-3): a draw computes the peak of its kinds before it reserves them. **/
 	template <class PlanFn>
-	std::uint64_t peakBytes(unsigned kindBits, const PlanFn& plan) const;
+	std::uint64_t peakBytes(unsigned kindBits, const PlanFn& plan);
 
 	template <class PlanFn, class BuildFn>
 	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
@@ -277,6 +284,10 @@ class ccMeshCacheCore
   private:
 	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
 	void settleReservation();
+	//! B-3: the bytes of the built slots of the kinds that no draw uses now (ccGLKindUse::usedKinds). No lock, no GL call
+	std::uint64_t unusedBytes() const;
+	//! B-3: releases the built slots of the unused kinds, then settles the reservation (a shrink). No GL call
+	void trimUnused();
 	//! The plans of the asked kinds (in 'plans'), and the bytes at the peak of their builds
 	template <class PlanFn>
 	std::uint64_t planAll(unsigned kindBits, const PlanFn& plan, std::array<ccMeshBufferPlan, SlotCount>& plans) const;
@@ -285,6 +296,8 @@ class ccMeshCacheCore
 	//! Never built: see slot()
 	ccGLBufferSlot          m_spare;
 	ccGLCacheFailureState m_failure;
+	//! The kinds that the draws asked for, per view (B-3); declared before the reservation, whose callbacks read it
+	ccGLKindUse m_use;
 	//! The bytes of the built slots in the budget (given back by releaseSlots and by the destructor)
 	ccGLMemoryReservation m_reservation;
 	//! Whether the refusal episode has its log line (cleared by a Taken reserve and by releaseAll)
@@ -536,8 +549,9 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	const std::vector<ccBlockBoxes::Box>* blockBoxes(ccMeshSequence sequence, const ccMeshSequenceInputs& inputs);
 
 	//! Holds the bytes of a 'prepare' of these kinds only when they fit the room now (B5, #118): the optional kinds
-	/** The checks and the peak of peakBytes, then ccGLMemoryReservation::reserveOptional of this cache: no eviction target
-	    is named and no claim is made. Call it after the reserve of the draw (ccMeshVertexCache::reserveForDraw) was Taken.
+	/** The checks and the peak of peakBytes, then ccGLMemoryReservation::reserveOptional of this cache: no whole object is
+	    named and no claim is made (the unused kinds of the family go first; those of other objects can be named, B-3).
+	    Call it after the reserve of the draw (ccMeshVertexCache::reserveForDraw) was Taken.
 	    True: the cache holds the peak; a 'prepare' of these kinds then asks the budget for nothing. False: nothing changed
 	    (the draw leaves the optional kinds out). A failed check is false.
 	**/

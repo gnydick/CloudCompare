@@ -41,6 +41,7 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 	for (ccGLMemoryReservation* h : m_holders)
 	{
 		h->dropEvictRequestLocked();
+		h->m_trimRequested = false;
 	}
 }
 
@@ -304,7 +305,16 @@ void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const 
 	const std::uint64_t         namer = asker.m_ownerId;
 	for (const Target& t : targets)
 	{
-		if (isRegisteredLocked(t.holder))
+		if (!isRegisteredLocked(t.holder))
+		{
+			continue;
+		}
+		if (t.trimOnly)
+		{
+			// B-3: its unused kinds only, at its next draw or at the end of the paint
+			t.holder->m_trimRequested = true;
+		}
+		else
 		{
 			requestEvictLocked(*t.holder, t.forHidden ? &namer : nullptr);
 		}
@@ -406,10 +416,12 @@ std::uint64_t ccGLMemoryResidency::roomFor(const ccGLMemoryReservation& holder) 
 	return roomForLocked(holder);
 }
 
-std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& holder) const
+std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& holder, std::uint64_t freed) const
 {
-	std::uint64_t  room = m_budget.room();
-	const OrderKey key  = keyOfLocked(holder);
+	// the room of the budget once 'freed' bytes are given back (no wrap: inUse() never goes below 0)
+	const std::uint64_t inUse = m_budget.inUse() - (freed < m_budget.inUse() ? freed : m_budget.inUse());
+	std::uint64_t       room  = (inUse < m_budget.limit()) ? m_budget.limit() - inUse : 0;
+	const OrderKey      key   = keyOfLocked(holder);
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
 		// the open part of a claim: the bytes that the claimant asked and does not hold now
@@ -422,15 +434,16 @@ std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& ho
 	return room;
 }
 
-std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const
+std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, std::uint64_t ownFreed, TargetScope scope) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
-	const std::uint64_t room = roomForLocked(asker);
+	const std::uint64_t room = roomForLocked(asker, ownFreed);
 	if (growth <= room)
 	{
 		return {};
 	}
+	const std::uint64_t missing = growth - room;
 
 	// the key of the asker once, and of each candidate once (I-3): the sort compares the stored keys
 	const OrderKey askerKey = keyOfLocked(asker);
@@ -438,33 +451,49 @@ std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const c
 	{
 		OrderKey               key;
 		ccGLMemoryReservation* holder;
+		std::uint64_t          unused; //!< the bytes of its unused kinds (B-3)
 	};
-	// the holders of the asker's own object are never its targets
+	// the holders of the asker's own object are never its targets (their unused kinds are 'ownFreed')
 	std::vector<Candidate> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
 		if (h->m_ownerId != asker.m_ownerId && h->m_bytes > 0)
 		{
-			const OrderKey key = keyOfLocked(*h);
-			if (key.lessImportantThan(askerKey))
-			{
-				candidates.push_back({key, h});
-			}
+			candidates.push_back({keyOfLocked(*h), h, unusedOfLocked(*h)});
 		}
 	}
 	// largest key first
 	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
 
-	// a target is a whole object: every holder of its owner that holds bytes
-	const std::uint64_t               missing = growth - room;
-	std::uint64_t                     freed   = 0;
-	std::vector<Target>               targets;
+	std::uint64_t       freed = 0;
+	std::vector<Target> targets;
+	// B-3: first the unused kinds of every other holder, least important first, whatever its key
+	for (const Candidate& c : candidates)
+	{
+		if (c.unused == 0)
+		{
+			continue;
+		}
+		targets.push_back({c.holder, false, true});
+		freed += c.unused;
+		if (freed >= missing)
+		{
+			return targets;
+		}
+	}
+	if (scope == TargetScope::UnusedKindsOnly)
+	{
+		// an optional ask never names a whole object (B5)
+		return {};
+	}
+
+	// then whole objects of a larger key: every holder of its owner that holds bytes (its unused bytes are counted above)
 	std::unordered_set<std::uint64_t> named; // the owners already named
 	for (const Candidate& c : candidates)
 	{
-		if (!named.insert(c.holder->m_ownerId).second)
+		if (!c.key.lessImportantThan(askerKey) || !named.insert(c.holder->m_ownerId).second)
 		{
-			// named with an earlier holder of its owner
+			// as important as the asker or more, or named with an earlier holder of its owner
 			continue;
 		}
 		// shown, would the object still be a target? If not, it is named only because it is hidden
@@ -473,8 +502,8 @@ std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const c
 		{
 			if (h->m_bytes > 0)
 			{
-				targets.push_back({h, forHidden});
-				freed += h->m_bytes;
+				targets.push_back({h, forHidden, false});
+				freed += h->m_bytes - unusedOfLocked(*h);
 			}
 		}
 		if (freed >= missing)
@@ -483,6 +512,78 @@ std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const c
 		}
 	}
 	return {};
+}
+
+std::uint64_t ccGLMemoryResidency::unusedOfLocked(const ccGLMemoryReservation& holder)
+{
+	if (!holder.m_unusedBytes || holder.m_bytes == 0)
+	{
+		return 0;
+	}
+	const std::uint64_t unused = holder.m_unusedBytes();
+	return unused < holder.m_bytes ? unused : holder.m_bytes;
+}
+
+std::uint64_t ccGLMemoryResidency::unusedOfOwnerLocked(std::uint64_t ownerId) const
+{
+	std::uint64_t unused = 0;
+	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+	{
+		unused += unusedOfLocked(*h);
+	}
+	return unused;
+}
+
+std::uint64_t ccGLMemoryResidency::unusedOfOwner(std::uint64_t ownerId) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return unusedOfOwnerLocked(ownerId);
+}
+
+std::uint64_t ccGLMemoryResidency::roomForAfter(const ccGLMemoryReservation& holder, std::uint64_t freed) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	return roomForLocked(holder, freed);
+}
+
+std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(std::uint64_t ownerId)
+{
+	// a copy: the callbacks run with the mutex free (each one resizes its reservation)
+	std::vector<ccGLMemoryReservation*> holders;
+	{
+		std::lock_guard<std::mutex> lock(m_mutex);
+		for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+		{
+			if (unusedOfLocked(*h) != 0)
+			{
+				holders.push_back(h);
+			}
+		}
+	}
+	std::uint64_t given = 0;
+	for (ccGLMemoryReservation* h : holders)
+	{
+		bool call = false;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			call = isRegisteredLocked(h);
+		}
+		if (call)
+		{
+			const std::uint64_t before = h->m_bytes;
+			h->m_trimUnused();
+			given += before > h->m_bytes ? before - h->m_bytes : 0;
+		}
+	}
+	return given;
+}
+
+bool ccGLMemoryResidency::takeTrimRequest(ccGLMemoryReservation& holder)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	const bool requested   = holder.m_trimRequested;
+	holder.m_trimRequested = false;
+	return requested;
 }
 
 void ccGLMemoryResidency::trimToLimit()
@@ -585,6 +686,7 @@ void ccGLMemoryResidency::releaseRequested()
 {
 	// a copy: a callback may destroy reservations (each one leaves m_holders). The callbacks run with the mutex free
 	std::vector<ccGLMemoryReservation*> targets;
+	std::vector<ccGLMemoryReservation*> trims; // B-3: the trim targets that no draw served
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (ccGLMemoryReservation* h : m_holders)
@@ -592,6 +694,10 @@ void ccGLMemoryResidency::releaseRequested()
 			if (h->m_evictRequested && h->m_onEvict)
 			{
 				targets.push_back(h);
+			}
+			if (h->m_trimRequested && h->m_trimUnused)
+			{
+				trims.push_back(h);
 			}
 		}
 	}
@@ -606,6 +712,23 @@ void ccGLMemoryResidency::releaseRequested()
 		if (call)
 		{
 			h->m_onEvict();
+		}
+	}
+	for (ccGLMemoryReservation* h : trims)
+	{
+		// still registered (a callback may destroy reservations), and still a trim target
+		bool call = false;
+		{
+			std::lock_guard<std::mutex> lock(m_mutex);
+			call = isRegisteredLocked(h) && h->m_trimRequested;
+			if (call)
+			{
+				h->m_trimRequested = false;
+			}
+		}
+		if (call)
+		{
+			h->m_trimUnused();
 		}
 	}
 }
@@ -650,12 +773,79 @@ bool ccGLMemoryResidency::settlingIn(std::uintptr_t view) const
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		if (h->m_evictRequested || (h->m_claimTotal != 0 && h->m_claimView == view))
+		if (h->m_evictRequested || h->m_trimRequested || (h->m_claimTotal != 0 && h->m_claimView == view))
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+void ccGLKindUse::noteAsk(unsigned kinds)
+{
+	const std::uint64_t  frame = m_residency.frame();
+	const std::uintptr_t view  = m_residency.view();
+	ViewAsks*            slot  = nullptr;
+	for (ViewAsks& v : m_views)
+	{
+		if (v.frame != 0 && v.view == view)
+		{
+			slot = &v;
+			break;
+		}
+	}
+	if (slot)
+	{
+		if (slot->frame == frame || !m_residency.frameOpen())
+		{
+			// the same paint, or an ask with no paint running (a picking draw): no new paint
+			slot->asked |= kinds;
+		}
+		else
+		{
+			// the first ask of a new paint of the view: the last paint becomes the one before
+			slot->before = slot->asked;
+			slot->asked  = kinds;
+			slot->frame  = frame;
+		}
+		return;
+	}
+	// a new view: an empty record, else the record of the oldest ask (the bound of the class)
+	slot = &m_views[0];
+	for (ViewAsks& v : m_views)
+	{
+		if (v.frame == 0)
+		{
+			slot = &v;
+			break;
+		}
+		if (v.frame < slot->frame)
+		{
+			slot = &v;
+		}
+	}
+	*slot = ViewAsks{view, frame, kinds, 0};
+}
+
+unsigned ccGLKindUse::usedKinds() const
+{
+	const std::uint64_t frame = m_residency.frame();
+	unsigned            used  = 0;
+	for (const ViewAsks& v : m_views)
+	{
+		if (v.frame == 0 || frame - v.frame >= ccGLMemoryResidency::ClaimExpiryFrames)
+		{
+			// no record, or a view that never paints again
+			continue;
+		}
+		// the kinds of the paint of the record. While that paint runs, the paint before it is the last ended one
+		used |= v.asked;
+		if (v.frame == frame && m_residency.frameOpen())
+		{
+			used |= v.before;
+		}
+	}
+	return used;
 }
 
 ccGLMemoryResidency& ccGLProcessMemoryResidency()

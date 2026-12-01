@@ -272,6 +272,9 @@ class TestMeshCachedDraw : public QObject
 	void programUniformsWriteOnlyChanges();
 	void failedBindRecordsNoUniform();
 	void lightChangeBetweenFramesEqualsFreshRender();
+	void leaveWireframeKindStaysWithRoom();
+	void wireKindGoesWhenOtherMeshNeedsRoom();
+	void pictureAfterTrimEqualsBefore();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -2443,6 +2446,206 @@ void TestMeshCachedDraw::lightChangeBetweenFramesEqualsFreshRender()
 	}
 	SetLight1(h, false);
 	scene.reset();
+}
+
+namespace
+{
+	//! B-3 (#29): two equal grids in one view, A above B (ranks 1 and 5), in RGB (the indexed layout)
+	/** Each paint opens and ends a residency frame as the window does (beginFrame, the draws, endFrame, releaseRequested).
+	    The view rule holds for each grid (RenderWithViewRule): the grids are equal, so are their views.
+	**/
+	struct UnusedKindScene
+	{
+		static constexpr std::uintptr_t View = 1;
+
+		MeshFixtures::Grid gridA;
+		MeshFixtures::Grid gridB;
+		QImage             ref; //!< the solid grid drawn from RAM (cache off)
+
+		ccMesh& a()
+		{
+			return *gridA.mesh;
+		}
+		ccMesh& b()
+		{
+			return *gridB.mesh;
+		}
+
+		//! The grids and the reference (the caller checks QTest::currentTestFailed)
+		void make(GLTestHarness& h)
+		{
+			QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridA));
+			QVERIFY(MeshFixtures::MakeGrid(TriangleCount, gridB));
+			QVERIFY(applyMode(a(), h.context(), Mode::RGB));
+			QVERIFY(applyMode(b(), h.context(), Mode::RGB));
+			a().setName(QString());
+			b().setName(QString());
+			a().setMetaData(QStringLiteral("gpuRank"), QVariant(1));
+			b().setMetaData(QStringLiteral("gpuRank"), QVariant(5));
+			QVERIFY(a().cacheLayout() == ccMeshBufferFill::Layout::Indexed);
+			ref = RenderInView(h, b(), false);
+			QVERIFY(!ref.isNull());
+			QVERIFY(GLTestHarness::DrawnFraction(ref) > MinGridFraction);
+		}
+
+		//! One paint: A (as wire or as solid), then B when 'drawB'. \return the image of A
+		QImage paint(GLTestHarness& h, bool wireA, bool drawB, QImage* imageB = nullptr)
+		{
+			ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+			residency.beginFrame(View);
+			a().showWired(wireA);
+			const QImage imageA = RenderInView(h, a(), true);
+			if (drawB)
+			{
+				const QImage image = RenderInView(h, b(), true);
+				if (imageB)
+				{
+					*imageB = image;
+				}
+			}
+			residency.endFrame();
+			residency.releaseRequested();
+			return imageA;
+		}
+
+		//! The bytes of the wire kind of A
+		std::uint64_t wireBytes()
+		{
+			return a().indexCache().slot(Kind::WireIndexed).byteCount();
+		}
+	};
+
+	//! A leaves the wireframe; then B needs room that only the (unused) wire kind of A gives: A is above B, so no whole
+	//! object can give way. The paint of B names the wire kind, and A gives it back at the end of the paint.
+	/** \param aBytes the bytes of A before the trim  \param wire the bytes of its wire kind (both set on success) **/
+	void TrimWireOfA(GLTestHarness& h, UnusedKindScene& scene, std::uint64_t& aBytes, std::uint64_t& wire, QImage& before)
+	{
+		const std::uint64_t inUse0 = Budget().inUse();
+		QVERIFY(!scene.paint(h, true, false).isNull());
+		QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+		before = scene.paint(h, false, false);
+		QVERIFY(before == scene.ref);
+		QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+		wire   = scene.wireBytes();
+		aBytes = MeshCacheBytes(scene.a());
+		QVERIFY(wire > 0);
+		QCOMPARE(Budget().inUse(), inUse0 + aBytes);
+
+		// B (the same grid, solid) holds aBytes - wire: room for it only with the wire kind of A
+		const std::uint64_t bBytes = aBytes - wire;
+		Budget().setLimit(inUse0 + aBytes + bBytes - wire / 2);
+		const std::vector<unsigned> buildsA = RebuildCounts(scene.a());
+
+		QImage imageB;
+		QVERIFY(scene.paint(h, false, true, &imageB) == scene.ref);
+		QVERIFY(imageB == scene.ref);
+		QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(scene.b().lastDrawPath(), DrawPath::PerFrameShader);
+		// only the wire kind went: no eviction of A, and its drawn kinds stay
+		QVERIFY(!EvictRequested(scene.a()));
+		QCOMPARE(scene.wireBytes(), std::uint64_t(0));
+		QCOMPARE(MeshCacheBytes(scene.a()), aBytes - wire);
+		QVERIFY(scene.a().indexCache().slot(Kind::TrianglesIndexed).byteCount() > 0);
+		QVERIFY(RebuildCounts(scene.a()) == buildsA);
+	}
+} // namespace
+
+//! B-3: leave the wireframe; with room free the wire kind stays (no timer), and a return to the wireframe builds nothing
+void TestMeshCachedDraw::leaveWireframeKindStaysWithRoom()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	UnusedKindScene scene;
+	scene.make(h);
+	if (QTest::currentTestFailed())
+		return;
+
+	QVERIFY(!scene.paint(h, true, false).isNull());
+	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t wire = scene.wireBytes();
+	QVERIFY(wire > 0);
+
+	// from the second solid paint on, the wire kind is unused: it stays while the budget has room
+	for (int paint = 0; paint < 3; ++paint)
+	{
+		QVERIFY(scene.paint(h, false, false) == scene.ref);
+		QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(scene.wireBytes(), wire);
+	}
+	QVERIFY(scene.a().indexCache().slot(Kind::TrianglesIndexed).byteCount() > 0);
+
+	// back to the wireframe: nothing is built
+	const unsigned wireBuilds = scene.a().indexCache().slot(Kind::WireIndexed).rebuildCount();
+	QVERIFY(!scene.paint(h, true, false).isNull());
+	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(scene.a().indexCache().slot(Kind::WireIndexed).rebuildCount(), wireBuilds);
+}
+
+//! B-3: the unused wire kind goes when another mesh needs the room, before any whole object; then that mesh builds
+void TestMeshCachedDraw::wireKindGoesWhenOtherMeshNeedsRoom()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	UnusedKindScene scene;
+	scene.make(h);
+	if (QTest::currentTestFailed())
+		return;
+
+	std::uint64_t aBytes = 0;
+	std::uint64_t wire   = 0;
+	QImage        before;
+	TrimWireOfA(h, scene, aBytes, wire, before);
+	if (QTest::currentTestFailed())
+		return;
+
+	// the next paint: B builds in the room; A keeps its drawn kinds, with no build
+	const std::vector<unsigned> buildsA = RebuildCounts(scene.a());
+	QImage                      imageB;
+	QVERIFY(scene.paint(h, false, true, &imageB) == scene.ref);
+	QVERIFY(imageB == scene.ref);
+	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(scene.b().lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(MeshCacheBytes(scene.b()), aBytes - wire);
+	QCOMPARE(MeshCacheBytes(scene.a()), aBytes - wire);
+	QVERIFY(RebuildCounts(scene.a()) == buildsA);
+	QVERIFY(Budget().inUse() <= Budget().limit());
+}
+
+//! B-3, R1: the picture of a mesh after a trim of its unused kind equals the picture before, and the cached picture
+//! after a release and a rebuild (T3)
+void TestMeshCachedDraw::pictureAfterTrimEqualsBefore()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	UnusedKindScene scene;
+	scene.make(h);
+	if (QTest::currentTestFailed())
+		return;
+
+	std::uint64_t aBytes = 0;
+	std::uint64_t wire   = 0;
+	QImage        before;
+	TrimWireOfA(h, scene, aBytes, wire, before);
+	if (QTest::currentTestFailed())
+		return;
+
+	const QImage after = scene.paint(h, false, true);
+	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(scene.wireBytes(), std::uint64_t(0));
+	QCOMPARE(DifferingPixels(after, before), 0);
+	QCOMPARE(DifferingPixels(after, scene.ref), 0);
+
+	// the third draw: cached after a release and a rebuild (the room of the released buffers takes them back)
+	scene.a().releaseGLCache();
+	const QImage rebuilt = scene.paint(h, false, true);
+	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(DifferingPixels(rebuilt, after), 0);
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

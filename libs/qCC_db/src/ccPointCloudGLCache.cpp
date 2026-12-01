@@ -184,10 +184,47 @@ struct ccPointCloudGLCache::Sources
 
 ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
     : m_cloud(cloud)
+    , m_use(ccGLProcessMemoryResidency())
     , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setOnEvict([this]() { evictIfRequested(); });
+	// B-3: the kinds that no draw uses give their room first
+	m_reservation.setUnused([this]() { return unusedBytes(); }, [this]() { trimUnused(); });
+}
+
+std::uint64_t ccPointCloudGLCache::unusedBytes() const
+{
+	const unsigned used  = m_use.usedKinds();
+	std::uint64_t  bytes = 0;
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		if (!(used & ccCloudBufferBit(static_cast<Kind>(i))))
+		{
+			bytes += m_slots[i].byteCount();
+		}
+	}
+	return bytes;
+}
+
+void ccPointCloudGLCache::trimUnused()
+{
+	const unsigned used = m_use.usedKinds();
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(i);
+		if (!(used & ccCloudBufferBit(kind)))
+		{
+			// the kinds that a draw asks for stay: all or none holds for them
+			m_slots[i].release();
+			if (kind == Kind::Position)
+			{
+				// the table belongs to the Position buffer: it goes with it
+				m_boxes.clear();
+			}
+		}
+	}
+	settleReservation();
 }
 
 // the slots free their buffers through QOpenGLBuffer: no GL call is made here.
@@ -409,6 +446,8 @@ ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCl
 
 bool ccPointCloudGLCache::canTry(unsigned kindBits)
 {
+	// B-3: asked now (a draw that cannot try still uses these kinds: a trim does not take them before its next 'prepare')
+	m_use.noteAsk(kindBits & AllKinds);
 	return checks(readSources(), kindBits) == Prepare::Ready;
 }
 
@@ -470,6 +509,8 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 		return checked;
 	}
 
+	// B-3: asked now, before the reserve (a trim never takes a kind of the ask)
+	m_use.noteAsk(kindBits);
 	// the budget, before any build: the bytes held after this call, plus the old copy of each stale buffer built again
 	// (its storage lives until the new one is built). 'askedBytes' alone is what a build from no buffer needs.
 	std::uint64_t askedBytes = 0;

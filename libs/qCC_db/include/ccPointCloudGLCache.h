@@ -94,6 +94,9 @@ enum class ccCloudCachePrepare
     the bytes of the cloud (ccGLMemoryReservation::canFit: room, or lower-ranked targets): the next 'prepare' tries again.
     An eviction request of the residency (a higher-ranked asker, or ccGLMemoryResidency::trimToLimit after a lower limit)
     is served by evictIfRequested() at the next draw of the cloud.
+    Unused kinds (B-3, #29): each 'prepare' and canTry notes its kinds as asked (ccGLKindUse) before it reserves. The buffers
+    of the kinds that no draw uses (for example NormalIndex after the normals are hidden) stay while the budget has room;
+    the reservation reports and releases them (setUnused) before any whole object gives way.
 
     The cloud must outlive the cache object (the cloud owns it: ccPointCloud::glCache).
 **/
@@ -209,6 +212,10 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	void refuseByBudget(const Sources& sources, std::uint64_t retryBytes, std::uint64_t askedBytes);
 	//! Makes the reservation byteCount() (the end of every 'prepare' that reserved)
 	void settleReservation();
+	//! B-3: the bytes of the built buffers of the kinds that no draw uses now. No lock, no GL call
+	std::uint64_t unusedBytes() const;
+	//! B-3: releases the buffers of the unused kinds (the box table with Position), then settles the reservation. No GL call
+	void trimUnused();
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& sources);
 	//! The slot of a kind (nullptr for a kind out of range)
@@ -220,6 +227,8 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
+	//! The kinds that the draws asked for, per view (B-3); declared before the reservation, whose callbacks read it
+	ccGLKindUse m_use;
 	//! The bytes of the buffers in the budget (given back by releaseBuffers and by the destructor)
 	ccGLMemoryReservation m_reservation;
 	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)

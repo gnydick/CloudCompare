@@ -44,6 +44,7 @@
 
 // System
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -143,6 +144,17 @@ namespace
 		int           glErrors = 0;
 	};
 
+	//! The bytes of the Moving kinds of the index cache of a mesh
+	std::uint64_t MovingBytes(ccGenericMesh& mesh)
+	{
+		std::uint64_t bytes = 0;
+		for (Kind kind : MovingKinds)
+		{
+			bytes += mesh.indexCache().slot(kind).byteCount();
+		}
+		return bytes;
+	}
+
 	//! Draws a mesh in the view rule with the cache on (or off), counted. The picking table is reset first.
 	Frame Draw(GLTestHarness& h, ccGenericMesh& mesh, bool cacheEnabled = true)
 	{
@@ -239,6 +251,8 @@ class TestMeshMovingDraw : public QObject
 	void pickingWhileMovingUsesFull();
 	void keptChangeWhileMovingRebuildsMoving();
 	void movingFrameCullsItsOwnBlocks();
+	void stopThenMoveBuildsNothing();
+	void stillRebuildAfterStopKeepsFamilyAndOthers();
 };
 
 void TestMeshMovingDraw::cleanup()
@@ -663,6 +677,132 @@ void TestMeshMovingDraw::movingFrameCullsItsOwnBlocks()
 	QCOMPARE(stats.trianglesSent, std::uint64_t(2 * B));
 	QCOMPARE(DifferingPixels(culled, unculled), 0);
 	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
+}
+
+namespace
+{
+	//! The view of the paints of the B-3 tests
+	constexpr std::uintptr_t PaintView = 1;
+
+	//! One paint as the window paints: beginFrame, the draws of 'meshes' in order, endFrame, releaseRequested.
+	//! 'moving[i]': mesh i draws in a moving frame
+	std::vector<Frame> Paint(GLTestHarness& h, std::initializer_list<std::pair<ccGenericMesh*, bool>> meshes)
+	{
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		residency.beginFrame(PaintView);
+		std::vector<Frame> frames;
+		for (const std::pair<ccGenericMesh*, bool>& m : meshes)
+		{
+			if (m.second)
+			{
+				MovingScope scope(h.context(), Limit);
+				frames.push_back(Draw(h, *m.first));
+			}
+			else
+			{
+				frames.push_back(Draw(h, *m.first));
+			}
+		}
+		residency.endFrame();
+		residency.releaseRequested();
+		return frames;
+	}
+} // namespace
+
+//! B-3: after the view stops, the Moving kinds are unused; with room free they stay, so a new move builds nothing
+void TestMeshMovingDraw::stopThenMoveBuildsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(Count, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const Frame still = Paint(h, {{grid.mesh.get(), false}}).front();
+	CC_CHECK_CACHED_FRAME(h, still);
+	const Frame moving = Paint(h, {{grid.mesh.get(), true}}).front();
+	CC_CHECK_CACHED_FRAME(h, moving);
+	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
+	const std::uint64_t movingBytes = MovingBytes(*grid.mesh);
+	QVERIFY(movingBytes > 0);
+
+	// stop: from the second still paint on, the Moving kinds are unused; they stay while the budget has room
+	for (int paint = 0; paint < 3; ++paint)
+	{
+		const Frame stopped = Paint(h, {{grid.mesh.get(), false}}).front();
+		CC_CHECK_CACHED_FRAME(h, stopped);
+		QCOMPARE(stopped.stats.trianglesSent, std::uint64_t(Count));
+		QCOMPARE(MovingBytes(*grid.mesh), movingBytes);
+	}
+
+	// move again: the Moving sequence, with no build
+	const Frame again = Paint(h, {{grid.mesh.get(), true}}).front();
+	CC_CHECK_CACHED_FRAME(h, again);
+	QCOMPARE(again.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, Limit)));
+	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
+	QCOMPARE(DifferingPixels(again.image, moving.image), 0);
+}
+
+//! Task 14 review I-1, B5 and B-3: after a move and a stop, the Moving buffers of a mesh never push its own still-kind
+//! rebuild over the limit. With the budget full, the rebuild of its colors takes the room of its own (unused) Moving
+//! kinds: no other object is evicted, and the family stays on the GPU
+void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	BudgetScope        budgetScope;
+	MeshFixtures::Grid mesh;
+	MeshFixtures::Grid other;
+	QVERIFY(MeshFixtures::MakeGrid(Count, mesh));
+	QVERIFY(MeshFixtures::MakeGrid(Count, other));
+	QVERIFY(applyMode(*mesh.mesh, h.context(), Mode::RGB));
+	QVERIFY(applyMode(*other.mesh, h.context(), Mode::RGB));
+	mesh.mesh->setName(QString());
+	other.mesh->setName(QString());
+	// the other mesh is less important: a whole-object target of the mesh
+	mesh.mesh->setMetaData(QStringLiteral("gpuRank"), QVariant(1));
+	other.mesh->setMetaData(QStringLiteral("gpuRank"), QVariant(9));
+	ccMesh&              m         = *mesh.mesh;
+	ccMesh&              o         = *other.mesh;
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+	const std::vector<Frame> first = Paint(h, {{&m, false}, {&o, false}});
+	CC_CHECK_CACHED_FRAME(h, first[0]);
+	CC_CHECK_CACHED_FRAME(h, first[1]);
+	const std::vector<Frame> moved = Paint(h, {{&m, true}, {&o, false}});
+	CC_CHECK_CACHED_FRAME(h, moved[0]);
+	QCOMPARE(MovingBuilds(m), 1u);
+	// the stop: this paint ends with no Moving ask
+	const std::vector<Frame> stopped = Paint(h, {{&m, false}, {&o, false}});
+	CC_CHECK_CACHED_FRAME(h, stopped[0]);
+
+	const std::uint64_t movingBytes = MovingBytes(m);
+	const std::uint64_t rgbaBytes   = m.vertexCacheForDraw()->slot(Kind::IdxRGBA).byteCount();
+	QVERIFY(rgbaBytes > 0);
+	// the rebuild of the colors needs rgbaBytes more (its old copy lives until the new one is built): the Moving kinds hold that
+	QVERIFY(movingBytes >= rgbaBytes);
+	const std::uint64_t meshBytes  = residency.bytesOf(m.getUniqueID());
+	const std::uint64_t otherBytes = residency.bytesOf(o.getUniqueID());
+	QVERIFY(otherBytes > 0);
+	const unsigned rgbaBuilds = m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount();
+
+	// the budget is full; the colors change
+	residency.budget().setLimit(residency.budget().inUse());
+	mesh.cloud->colorsStamp().touch();
+	const std::vector<Frame> rebuilt = Paint(h, {{&m, false}, {&o, false}});
+	CC_CHECK_CACHED_FRAME(h, rebuilt[0]);
+	CC_CHECK_CACHED_FRAME(h, rebuilt[1]);
+	QCOMPARE(m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount(), rgbaBuilds + 1);
+	QCOMPARE(MovingBytes(m), std::uint64_t(0));
+	QCOMPARE(residency.bytesOf(m.getUniqueID()), meshBytes - movingBytes);
+	QCOMPARE(residency.bytesOf(o.getUniqueID()), otherBytes);
+	QCOMPARE(DifferingPixels(rebuilt[0].image, stopped[0].image), 0);
+	QVERIFY(residency.budget().inUse() <= residency.budget().limit());
 }
 
 QTEST_MAIN(TestMeshMovingDraw)

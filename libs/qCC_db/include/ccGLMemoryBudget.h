@@ -20,9 +20,9 @@
 #include "qCC_db.h"
 
 // System
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <initializer_list>
 #include <vector>
 
 class QOpenGLFunctions_2_1;
@@ -117,6 +117,10 @@ enum class ccGLHolderOutcome : std::uint8_t
 
     The reservation is a holder of a ccGLMemoryResidency (#112): it registers at its first use (markDrawn, resize or
     reserveFor: the first draw of its object, GUI thread), not in the constructor; the destructor deregisters it.
+    Unused kinds (B-3, #29): the owner can report and release the buffers of its kinds that no draw uses (setUnused).
+    Every ask (reserveFor, reserveTogether, reserveOptional) that does not fit the room first releases the unused kinds of
+    its own object, now, and lowers each ask by the bytes its holder gave back; then the residency names the unused kinds of
+    the other holders before any whole object (see ccGLMemoryResidency, the room order).
     So the constructor and the destructor of a reservation never used touch nothing but its own members: an object
     made and deleted on a worker thread is safe. The residency orders the holders (focus on selection, then rank)
     and names eviction targets (evictRequested()).
@@ -155,7 +159,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	bool shown() const;
 
 	//! Holds 'bytes' through the rank rule of the residency
-	/** Taken: the bytes are held (a shrink is always taken). A growth must fit ccGLMemoryResidency::roomFor.
+	/** 'bytes' counts the bytes of the owner's kinds that this ask does not ask for (they stay), as a peak does.
+	    A growth that does not fit the room first releases the unused kinds of the object (B-3): their bytes leave the ask.
+	    Taken: the bytes are held (a shrink is always taken). A growth must fit ccGLMemoryResidency::roomFor.
 	    Evicting: the growth does not fit the room; less important holders are now eviction targets; nothing is taken
 	    (the bytes are recorded as refused: the holder is not resident in this frame).
 	    The bytes asked are claimed until the holder's next draw in a later frame (with the bounds of
@@ -175,25 +181,41 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! One reserve for several holders of one object (#112: one object reserves once per draw)
 	/** The holders share the residency and the owner ID. The growth of all of them (each ask above its bytes())
 	    goes through the rank rule once, as the reserveFor of the first holder.
-	    Taken: each holder holds the bytes of its ask. Evicting or Refused: no holder changes, and the first holder
-	    records the total asked (its refused bytes, and for Evicting its claim): the bytes that the object needs after
-	    it releases every buffer (all or none).
+	    A growth that does not fit the room first releases the unused kinds of the object (B-3): each ask drops the bytes
+	    that its holder gave back (an ask counts the bytes that stay, as reserveFor).
+	    Taken: each holder holds the bytes of its ask. Evicting or Refused: no holder changes but by that release, and the
+	    first holder records the total asked (its refused bytes, and for Evicting its claim): the bytes that the object
+	    needs after it releases every buffer (all or none).
+	    The number of asks is part of the type: a local copy of fixed size, with no allocation.
 	**/
-	[[nodiscard]] static ccGLReserveResult reserveTogether(std::initializer_list<Ask> asks);
+	template <std::size_t N>
+	[[nodiscard]] static ccGLReserveResult reserveTogether(const Ask (&asks)[N])
+	{
+		static_assert(N != 0, "one ask at least");
+		Pending pending[N];
+		for (std::size_t i = 0; i < N; ++i)
+		{
+			pending[i] = Pending{asks[i], 0};
+		}
+		return reserveAsks(pending, N);
+	}
 
 	//! Holds 'bytes' only when that is possible now with no eviction: an optional buffer (B5, #118)
-	/** True: the bytes are held, as a Taken reserveFor (a shrink, or a growth within ccGLMemoryResidency::roomFor: fitsNow).
-	    False: nothing changes (no refused bytes, no claim, no outcome event). In both cases no eviction target is named:
-	    an optional ask never makes another holder give way.
-	    The room of an optional ask is the room left by the claims (roomFor). Task 16 (B-3, #29 item 3) adds the unused kinds
-	    of the other holders to it, here: the one place that decides what an optional ask may take.
+	/** The room of an optional ask, in order (here: the one place that decides what an optional ask may take):
+	    the room left by the claims (roomFor); then the unused kinds of its own object, released now (B-3, as reserveFor).
+	    True: the bytes are held, as a Taken reserveFor (a shrink, or a growth within that room).
+	    False: the holders keep their bytes (no refused bytes, no claim, no outcome event). When the unused kinds of the
+	    other holders cover the rest, they are named as trim targets (B-3: they give back unused kinds only, at their next
+	    draw or at the end of the paint), with no claim. No whole object is ever named: an optional ask never makes
+	    another object give way, nor its own family (B5).
 	**/
 	[[nodiscard]] bool reserveOptional(std::uint64_t bytes);
 
 	//! Whether reserveFor(bytes) would be taken now: a shrink, or a growth within ccGLMemoryResidency::roomFor (no side effect)
 	bool fitsNow(std::uint64_t bytes) const;
 
-	//! Whether reserveFor(bytes) would not be refused now: the room fits, or enough targets exist (no side effect)
+	//! Whether reserveFor(bytes) would not be refused now: the room fits, with the unused kinds of the object, or enough
+	//! targets exist (no side effect)
 	bool canFit(std::uint64_t bytes) const;
 
 	//! Whether the residency asks this holder to give back all its bytes
@@ -208,6 +230,22 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! The owner's release of all its buffers, called by ccGLMemoryResidency::releaseRequested
 	/** It needs no GL call, or the caller's context is current. A holder with none is skipped. **/
 	void setOnEvict(std::function<void()> release);
+
+	//! The owner reports and releases its unused kinds (B-3, #29): the kinds that no draw uses now (see ccGLKindUse)
+	/** unusedBytes: the bytes of the owner's built buffers of its unused kinds. It runs with the residency mutex held: it
+	    calls no function of the residency that locks (frame(), view() and frameOpen() take no lock).
+	    trimUnused: releases those buffers and sets the reservation to the bytes left (resize). It needs no GL call, or the
+	    caller's context is current. It is called in an ask of the object (its own unused kinds), at the next draw of a trim
+	    target (markDrawn), and by ccGLMemoryResidency::releaseRequested.
+	    A holder without them has no unused kind.
+	**/
+	void setUnused(std::function<std::uint64_t()> unusedBytes, std::function<void()> trimUnused);
+
+	//! Whether the residency asks this holder to give back its unused kinds (B-3)
+	bool trimRequested() const
+	{
+		return m_trimRequested;
+	}
 
 	//! Pins the holder, or makes it an ordinary holder again (B-4, #122: owner ruling "Count, never evict")
 	/** A pinned holder is in no list of the residency: so it is never an eviction target, has no rank, no claim, no
@@ -261,6 +299,26 @@ class QCC_DB_LIB_API ccGLMemoryReservation
   private:
 	friend class ccGLMemoryResidency;
 
+	//! One ask of reserveTogether, and the bytes its holder held before the release of the unused kinds of the object
+	struct Pending
+	{
+		Ask           ask;
+		std::uint64_t held;
+	};
+
+	//! The body of reserveTogether, on a local copy of the asks (giveOwnUnused lowers them)
+	static ccGLReserveResult reserveAsks(Pending* asks, std::size_t count);
+
+	//! B-3: releases the unused kinds of the object of the asks now, and lowers each ask by the bytes its holder gave back
+	/** The one step that takes the object's own unused kinds, for every kind of ask (reserveFor, reserveTogether,
+	    reserveOptional). An ask counts the bytes of the kinds that it does not ask for (they stay); the unused kinds are
+	    never kinds of the ask (ccGLKindUse::noteAsk comes first), so the bytes given back leave the ask exactly.
+	**/
+	static void giveOwnUnused(Pending* asks, std::size_t count);
+
+	//! The rank rule for a growth of this holder to 'bytes' (no release of unused kinds: giveOwnUnused came first)
+	ccGLReserveResult reserveGrowth(std::uint64_t bytes);
+
 	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
 	void setBytes(std::uint64_t bytes);
 
@@ -299,11 +357,14 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequestLocked), under the residency mutex
 	bool                       m_namedForHidden = false;
 	std::vector<std::uint64_t> m_hiddenNamers; //!< the owner IDs of the askers that named it for hidden (their claims end too)
+	bool                  m_trimRequested  = false; //!< B-3: give back the unused kinds (written under the residency mutex)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	bool                  m_pinned         = false; //!< see setPinned: a registered pinned holder is in no list (listed())
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()
 	std::function<void()> m_onEvict;
+	std::function<std::uint64_t()> m_unusedBytes; //!< B-3: see setUnused
+	std::function<void()>          m_trimUnused;  //!< B-3: see setUnused
 };
 
 //! The automatic limit: half of the dedicated video memory of the current context
