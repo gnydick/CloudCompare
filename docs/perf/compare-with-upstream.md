@@ -50,10 +50,10 @@
   - size: a little over the limit, a lot over the limit.
   - Decimation is off in every cell (`decimate=0`). Both builds draw every element, so the work is the same.
   - The time difference itself tells the user to bring the triangle count down.
-  - lod: the L.O.D. of the window, on and off (`lod=1|0`).
+  - The L.O.D. switch is not an axis. With decimation off, it changes nothing in either build.
   - Every cell is a moving frame.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
-- Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n= lod=`, then the bench's own line.
+- Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n=`, then the bench's own line.
 
 ## 4. Measuring rules
 - Idle machine. Nothing else builds or runs.

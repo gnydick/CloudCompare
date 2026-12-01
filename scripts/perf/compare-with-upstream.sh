@@ -24,7 +24,7 @@
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
 # Each output line: round=<n> build=<branch|baseline> bench=<name> object=<mesh|cloud> size=<little|lot> n=<count>
-#   lod=<0|1> <the bench's own line>. The sent counts on each line show the work done (every element, both builds).
+#   <the bench's own line>. The sent counts on each line show the work done (every element, both builds).
 set -euo pipefail
 
 rounds="${1:-5}"
@@ -76,23 +76,22 @@ Run() {
 	fi
 }
 
-# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit) x lod (1, 0).
+# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit).
 # Every cell is a moving frame with decimation off, so both builds draw every triangle or point (same work).
+# The L.O.D. switch is not an axis: with decimation off it changes nothing in either build.
 Suite() {
 	local round="$1" name="$2" bin="$3"
 	if [ -n "$obj" ]; then
 		Run "$round" "$name" "$bin" "object=obj" BenchObjLoad "$obj" "$objMb" "$objRuns"
 	fi
-	local object over size pct n lod scene
+	local object over size pct n scene
 	for object in mesh cloud; do
 		if [ "$object" = mesh ]; then over=$meshOver scene=grid; else over=$cloudOver scene=cloud; fi
 		for size in little lot; do
 			if [ "$size" = little ]; then pct=$littlePct; else pct=$lotPct; fi
 			n=$((over * pct / 100))
-			for lod in 1 0; do
-				Run "$round" "$name" "$bin" "object=$object size=$size n=$n lod=$lod" \
-					BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 decimate=0 lod=$lod
-			done
+			Run "$round" "$name" "$bin" "object=$object size=$size n=$n" \
+				BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 decimate=0
 		done
 	done
 }
