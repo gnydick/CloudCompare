@@ -1591,6 +1591,24 @@ bool ccMesh::reserve(size_t n)
 	return m_triVertIndexes->reserveSafe(n);
 }
 
+bool ccMesh::reserveMore(size_t count)
+{
+	const size_t needed   = m_triVertIndexes->size() + count;
+	const size_t capacity = m_triVertIndexes->capacity();
+	if (needed <= capacity)
+	{
+		return true;
+	}
+	// geometric growth: the copies of a mesh filled triangle by triangle stay linear in its size (#190)
+	const size_t grown = std::max(needed, capacity + capacity / 2);
+	if (reserve(grown))
+	{
+		return true;
+	}
+	// not enough memory for the larger capacity: the triangles asked for may still fit
+	return grown != needed && reserve(needed);
+}
+
 namespace
 {
 	//! Releases the capacity of a table above its size (it keeps it without enough memory for the copy)

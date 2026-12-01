@@ -996,14 +996,11 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 						{
 							// need more space?
 							unsigned triCount = dMesh->size();
-							if (baseMesh->size() + triCount >= baseMesh->capacity())
+							if (!baseMesh->reserveMore(triCount))
 							{
-								if (!baseMesh->reserve(baseMesh->size() + std::max(triCount, 4096u)))
-								{
-									objWarnings[NOT_ENOUGH_MEMORY] = true;
-									error                          = true;
-									break;
-								}
+								objWarnings[NOT_ENOUGH_MEMORY] = true;
+								error                          = true;
+								break;
 							}
 
 							// push new triangle
@@ -1079,15 +1076,12 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					std::vector<facetElement>::const_iterator C = B + 1;
 					for (; C != currentFace.end(); ++B, ++C)
 					{
-						// need more space?
-						if (baseMesh->size() == baseMesh->capacity())
+						// need more space? (geometric growth: #190)
+						if (!baseMesh->reserveMore(1))
 						{
-							if (!baseMesh->reserve(baseMesh->size() + 4096))
-							{
-								objWarnings[NOT_ENOUGH_MEMORY] = true;
-								error                          = true;
-								break;
-							}
+							objWarnings[NOT_ENOUGH_MEMORY] = true;
+							error                          = true;
+							break;
 						}
 
 						// push new triangle

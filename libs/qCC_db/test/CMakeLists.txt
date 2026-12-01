@@ -699,6 +699,21 @@ target_link_libraries( TestMeshShrink
 
 add_test( NAME TestMeshShrink COMMAND TestMeshShrink )
 
+# Geometric growth of the triangle tables of a mesh (#190; no GL)
+add_executable( TestMeshGrowth
+    TestMeshGrowth.cpp
+)
+
+set_target_properties( TestMeshGrowth PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshGrowth
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshGrowth COMMAND TestMeshGrowth )
+
 # MTL texture paths: absolute, relative, from another machine (#186; no GL)
 add_executable( TestMaterialSetParse
     TestMaterialSetParse.cpp

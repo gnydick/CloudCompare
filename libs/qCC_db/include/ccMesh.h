@@ -179,6 +179,15 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	**/
 	bool reserve(size_t n);
 
+	//! Makes room for 'count' more triangles (the vertex indexes and every per-triangle table)
+	/** The capacity grows geometrically (by half at least): a mesh filled a few triangles at a time copies its tables
+	    a number of times that grows with the logarithm of its size, not with its size (#190).
+	    Without enough memory for the larger capacity, it reserves just the room asked for.
+	    Call shrinkToFit when the mesh is complete: it releases the unused capacity.
+	    \return true if the method succeeds, false otherwise (not enough memory)
+	**/
+	bool reserveMore(size_t count);
+
 	//! Resizes the array of vertex indexes (3 per triangle)
 	/** If the new number of elements is smaller than the actual size,
 	    the overflooding elements will be deleted.
