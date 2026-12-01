@@ -12,16 +12,17 @@
 #   CC_PERF_OBJ           OBJ file for BenchObjLoad; empty skips the OBJ load bench
 #   CC_PERF_OBJ_MB        size in MB to generate when CC_PERF_OBJ does not exist   default 1024
 #   CC_PERF_OBJ_RUNS      loads per BenchObjLoad call            default 3
-#   CC_PERF_MESH          triangles for the mesh draw benches    default 20000000
 #   CC_PERF_MESH_OVER     "When moved, decimate meshes over"     default 2500000 (the application default)
-#   CC_PERF_CLOUD         points for the cloud draw bench        default 55000000
-#   CC_PERF_CLOUD_OVER    "When moved, decimate clouds over"     default 50000000 (the application default)
-#                         The cloud must be bigger than this: the LOD structure starts only above it.
+#   CC_PERF_CLOUD_OVER    "When moved, decimate clouds over"     default 10000000 (the library default; 10x the
+#                         application default of 50 M would be 500 M points, beyond the memory of one build)
+#   CC_PERF_LITTLE_PCT    "a little over the limit", in % of it  default 120
+#   CC_PERF_LOT_PCT       "a lot over the limit", in % of it     default 1000
 #   CC_PERF_FRAMES        frames per draw series                 default 21
 #
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
-# Each output line: round=<n> build=<branch|baseline> bench=<name> <the bench's own line>.
+# Each output line: round=<n> build=<branch|baseline> bench=<name> object=<mesh|cloud> size=<little|lot> n=<count>
+#   over=<limit> decimate=<0|1> lod=<0|1> <the bench's own line>. The sent counts on each line show the work done.
 set -euo pipefail
 
 rounds="${1:-5}"
@@ -34,14 +35,14 @@ qtBin="${CC_PERF_QT_BIN:-M:/Qt/6.11.2/msvc2022_64/bin}"
 obj="${CC_PERF_OBJ:-}"
 objMb="${CC_PERF_OBJ_MB:-1024}"
 objRuns="${CC_PERF_OBJ_RUNS:-3}"
-mesh="${CC_PERF_MESH:-20000000}"
 meshOver="${CC_PERF_MESH_OVER:-2500000}"
-cloud="${CC_PERF_CLOUD:-55000000}"
-cloudOver="${CC_PERF_CLOUD_OVER:-50000000}"
+cloudOver="${CC_PERF_CLOUD_OVER:-10000000}"
+littlePct="${CC_PERF_LITTLE_PCT:-120}"
+lotPct="${CC_PERF_LOT_PCT:-1000}"
 frames="${CC_PERF_FRAMES:-21}"
 
-if ((cloud <= cloudOver)); then
-	echo "compare-with-upstream: CC_PERF_CLOUD ($cloud) must be bigger than CC_PERF_CLOUD_OVER ($cloudOver), or the cloud never builds its LOD" >&2
+if ((littlePct <= 100 || lotPct <= littlePct)); then
+	echo "compare-with-upstream: need 100 < CC_PERF_LITTLE_PCT ($littlePct) < CC_PERF_LOT_PCT ($lotPct): every size is over the limit" >&2
 	exit 2
 fi
 
@@ -61,32 +62,44 @@ for bin in "$branchBin" "$baselineBin"; do
 	done
 done
 
-# One bench call in one build folder; prefixes each stdout line, keeps stderr (warm-up lines) out of the result
+# One bench call in one build folder; prefixes each stdout line with the round, the build and the cell,
+# keeps stderr (warm-up lines) out of the result
 Run() {
-	local round="$1" name="$2" bin="$3" bench="$4"
-	shift 4
+	local round="$1" name="$2" bin="$3" cell="$4" bench="$5"
+	shift 5
 	local status=0
-	PATH="$qtBin:$bin:$PATH" "$bin/$bench" "$@" 2>/dev/null | sed "s|^|round=$round build=$name bench=$bench |" || status=$?
+	PATH="$qtBin:$bin:$PATH" "$bin/$bench" "$@" 2>/dev/null | sed "s|^|round=$round build=$name bench=$bench $cell |" || status=$?
 	if ((status)); then
-		echo "round=$round build=$name bench=$bench FAILED exit=$status args=$*"
+		echo "round=$round build=$name bench=$bench $cell FAILED exit=$status args=$*"
 	fi
 }
 
-# Every bench of one round, in one build
+# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit)
+# x decimate (1, 0) x lod (1, 0). Every cell is a moving frame with the same settings on both builds.
 Suite() {
 	local round="$1" name="$2" bin="$3"
 	if [ -n "$obj" ]; then
-		Run "$round" "$name" "$bin" BenchObjLoad "$obj" "$objMb" "$objRuns"
+		Run "$round" "$name" "$bin" "object=obj" BenchObjLoad "$obj" "$objMb" "$objRuns"
 	fi
-	Run "$round" "$name" "$bin" BenchMeshDraw "$mesh" "$frames" full
-	Run "$round" "$name" "$bin" BenchMeshDraw "$mesh" "$frames" full moving=1 over="$meshOver"
-	Run "$round" "$name" "$bin" BenchMeshDraw "$cloud" "$frames" full scene=cloud moving=1 over="$cloudOver"
+	local object over size pct n decimate lod scene
+	for object in mesh cloud; do
+		if [ "$object" = mesh ]; then over=$meshOver scene=grid; else over=$cloudOver scene=cloud; fi
+		for size in little lot; do
+			if [ "$size" = little ]; then pct=$littlePct; else pct=$lotPct; fi
+			n=$((over * pct / 100))
+			for decimate in 1 0; do
+				for lod in 1 0; do
+					Run "$round" "$name" "$bin" "object=$object size=$size n=$n over=$over decimate=$decimate lod=$lod" 						BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 over="$over" decimate=$decimate lod=$lod
+				done
+			done
+		done
+	done
 }
 
 echo "# compare-with-upstream $(date -u +%Y-%m-%dT%H:%M:%SZ) rounds=$rounds"
 echo "# branch   $branchBin ($(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '?'))"
 echo "# baseline $baselineBin"
-echo "# obj=${obj:-none} objMb=$objMb objRuns=$objRuns mesh=$mesh meshOver=$meshOver cloud=$cloud cloudOver=$cloudOver frames=$frames"
+echo "# obj=${obj:-none} objMb=$objMb objRuns=$objRuns meshOver=$meshOver cloudOver=$cloudOver littlePct=$littlePct lotPct=$lotPct frames=$frames"
 
 for ((r = 1; r <= rounds; r++)); do
 	if ((r % 2)); then

@@ -382,6 +382,21 @@ cc_bench_mesh_smoke( movingOver
 cc_bench_mesh_smoke( cloud
     "scene=cloud points=300000 .*moving perframe path=Old ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=[1-9][0-9]*.*moving cached path=Cached ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=0"
     300000 3 scene=cloud moving=1 over=100000 )
+# decimate=0: the setting "Decimate ... on move" off. A moving frame over the setting draws every triangle on both paths
+cc_bench_mesh_smoke( movingNoDecimate
+    "moving=1 over=1000 decimate=0 lod=1 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 over=1000 decimate=0 )
+# lod=0: the L.O.D. of the window off (no CC_LOD_ACTIVATED). The per-frame path then draws every triangle, as upstream does
+cc_bench_mesh_smoke( movingNoLod
+    "moving=1 over=1000 decimate=1 lod=0 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 over=1000 lod=0 )
+# a cloud over the setting with decimate=0 or lod=0: no LOD structure, no LOD pass, every point on both paths
+cc_bench_mesh_smoke( cloudNoDecimate
+    "scene=cloud points=300000 .*decimate=0 lod=1.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 decimate=0 )
+cc_bench_mesh_smoke( cloudNoLod
+    "scene=cloud points=300000 .*decimate=1 lod=0.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 lod=0 )
 cc_bench_mesh_smoke( zoom
     "zoom=4.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 zoom=4 )
@@ -405,6 +420,8 @@ cc_bench_mesh_smoke( culling0Zoom
     262144 3 culling=0 zoom=16 )
 # a still frame never reads the setting (R3): over= without moving=1 is refused, so no run is labelled with it
 cc_bench_mesh_smoke( overNeedsMoving "over= needs moving=1" 2048 3 over=10000000 )
+cc_bench_mesh_smoke( decimateNeedsMoving "decimate= and lod= need moving=1" 2048 3 decimate=0 )
+cc_bench_mesh_smoke( lodNeedsMoving "decimate= and lod= need moving=1" 2048 3 lod=1 )
 
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats

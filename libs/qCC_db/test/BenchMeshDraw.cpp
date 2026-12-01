@@ -58,7 +58,13 @@
                           Default: the CC_DRAW_CONTEXT default. Both paths read it (task 15): the per-frame path decimates
                           a mesh over it; a cached mesh sends at most over x ccGLCachedMeshMovingFactor triangles
                           (ccGLMovingLimit::CachedMesh: every N-th triangle, 'trianglesSent' shows it)
-      culling=0|1         the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
+      decimate=0|1        the setting "Decimate meshes on move" (decimateMeshOnMove), or "... clouds on move"
+                          (decimateCloudOnMove) with scene=cloud; needs moving=1. Default: 1 when moving=1.
+                          0: a moving frame draws every triangle or point on both paths (a cloud builds no LOD structure)
+      lod=0|1             the L.O.D. of the window (CC_LOD_ACTIVATED); needs moving=1. Default: 1 when moving=1.
+                          0: the per-frame path does not decimate (it needs the flag); a cloud builds no LOD structure.
+                          The cached mesh path reads only the camera and 'decimate' (a run with lod=0 shows it)
+      culling=0|1        the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
                           The per-frame series never cull. With 1, before the series, for each block size
                           (ccMeshBlockTriangles, then 16384) one line on stdout:
                             share blockTriangles=<n> zoom=<factor> blocksTotal=<n> blocksSkipped=<n> skippedShare=<fraction>
@@ -202,6 +208,12 @@ namespace
 		bool          culling       = false;
 		//! the setting "When moved, decimate ... over" (over=); empty: the CC_DRAW_CONTEXT default
 		std::optional<unsigned long> over;
+		//! decimate= and lod=; empty: the value of 'moving'
+		std::optional<bool> decimate;
+		std::optional<bool> lod;
+
+		bool decimates() const { return decimate.value_or(moving); }
+		bool lodActivated() const { return lod.value_or(moving); }
 	};
 
 	//! The meshes of a scene (the grids own their meshes; the planes are owned here)
@@ -605,16 +617,17 @@ namespace
 
 		CC_DRAW_CONTEXT& ctx    = h.context();
 		ctx.display             = &display;
-		ctx.drawingFlags        = CC_DRAW_3D | CC_LOD_ACTIVATED;
-		ctx.decimateCloudOnMove = true;
+		ctx.drawingFlags        = CC_DRAW_3D | (o.lodActivated() ? CC_LOD_ACTIVATED : 0);
+		ctx.decimateCloudOnMove = o.decimates();
 		ctx.stereoPassIndex     = 0;
 		if (o.over)
 		{
 			// the setting "When moved, decimate clouds over": both paths read it (task 15)
 			ctx.minLODPointCount = static_cast<unsigned>(*o.over);
 		}
-		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=1 over=%u\n",
-		             o.full ? "full" : "cpu", o.triangleCount, o.zoom, ctx.minLODPointCount);
+		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=1 over=%u decimate=%d lod=%d\n",
+		             o.full ? "full" : "cpu", o.triangleCount, o.zoom, ctx.minLODPointCount, o.decimates() ? 1 : 0,
+		             o.lodActivated() ? 1 : 0);
 
 		int code = 0;
 		{
@@ -632,10 +645,12 @@ namespace
 				// the view holds the cloud, centred on the centre of its box (the pivot)
 				SetView(*h.gl(), cloud->getOwnBB(), o.zoom);
 
-				// still frames until the LOD structure is ready (as in the application, the draw starts the build)
+				// still frames until the LOD structure is ready (as in the application, the draw starts the build).
+				// Without decimation or without the L.O.D. flag, the draw never starts the build: nothing to wait for
 				ccPointCloud::SetGLCacheEnabled(false);
 				ctx.cameraMoving    = false;
-				const bool lodReady = QTest::qWaitFor([&]()
+				const bool needLod  = o.decimates() && o.lodActivated() && cloud->size() > ctx.minLODPointCount;
+				const bool lodReady = !needLod || QTest::qWaitFor([&]()
 				                                      {
 					                                      ctx.currentLODLevel = 0;
 					                                      cloud->draw(ctx);
@@ -745,6 +760,16 @@ namespace
 			// 1: the cached draws cull, and the share of skipped blocks is printed first
 			return ParseFlag(value, o.culling);
 		}
+		if (key == "decimate" || key == "lod")
+		{
+			bool flag = false;
+			if (!ParseFlag(value, flag))
+			{
+				return false;
+			}
+			(key == "decimate" ? o.decimate : o.lod) = flag;
+			return true;
+		}
 		if (key == "over")
 		{
 			// the one "decimate while moving" setting of both paths (task 15)
@@ -800,6 +825,12 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "BenchMeshDraw: over= needs moving=1\n");
 		ok = false;
 	}
+	if (ok && (o.decimate || o.lod) && !o.moving)
+	{
+		// a still frame never decimates: the run would be labelled with a setting it did not have
+		std::fprintf(stderr, "BenchMeshDraw: decimate= and lod= need moving=1\n");
+		ok = false;
+	}
 	if (ok && o.scene == Scene::Cloud && !o.moving)
 	{
 		// the cloud series compare the two paths of a moving frame only
@@ -815,9 +846,9 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "over= and scene=cloud need moving=1; culling=1 also prints the share of skipped blocks)\n");
+		                     "over=, decimate=, lod= and scene=cloud need moving=1; culling=1 also prints the share of skipped blocks)\n");
 		return 2;
 	}
 
@@ -853,10 +884,10 @@ int main(int argc, char** argv)
 		// the camera state of a frame (applyMode reset the flags): as ccGLWindowInterface sets it
 		CC_DRAW_CONTEXT& ctx    = h.context();
 		ctx.cameraMoving        = o.moving;
-		ctx.decimateMeshOnMove  = o.moving;
+		ctx.decimateMeshOnMove  = o.decimates();
 		ctx.decimateCloudOnMove = false; // the vertices clouds draw whole (normals=1 times the lines, not the cloud LOD)
 		ccPointCloud::SetGLCacheEnabled(o.cloudCache);
-		if (o.moving)
+		if (o.lodActivated())
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
 		}
@@ -871,9 +902,9 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u normals=%d cloudcache=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u decimate=%d lod=%d normals=%d cloudcache=%d culling=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use
 		QOpenGLFramebufferObjectFormat fboFormat;
