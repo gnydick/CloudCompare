@@ -41,6 +41,23 @@
     ccGLWindowInterface sets it while the camera moves. With decimate=0 or lod=0, a moving frame draws every element.
     Options of the fork that upstream does not have stop the program with a message:
       culling= (no block culling), cloudcache= (no whole-cloud GPU cache), tablechange= (no cached index buffer)
+    Real-world scenarios (#201, "Bench interface"):
+      scenario=view|orbit|zoom|colors|cut   with scene=grid or scene=cloud
+        The picture is 1920 x 1080. Two lines, in the format of the scene (mesh or cloud line):
+          <scenario> cached ... ms=n/a ...   (upstream has no GPU cache)
+          <scenario> perframe ... ms=<median> ...
+        view:   the view holds the whole object; nothing changes.
+        orbit:  the view is tilted 45 degrees about X, then turns about the object's Z axis through its centre,
+                360 / frames degrees per frame; the projection holds the bounding sphere.
+        zoom:   the view of zoom=4 (the centre, a quarter of the width).
+        colors: the object (the cloud, or the vertices cloud of each mesh) has two scalar fields with different values,
+                colors from the scalar field; before every frame the displayed field switches to the other one.
+        cut:    the object has a visibility table; before every frame the hidden half alternates (x below the centre
+                hidden, then x above the centre hidden), as the segment tool does.
+        Each change is outside the timed region; the draw after it is timed.
+        With scenario=: scene=cloud needs no moving=1, decimate= and lod= need no moving=1 (a still frame never
+        decimates), and zoom= and a mode argument are refused (the scenario sets the view and the colors).
+      Without scenario=, the bench behaves as before.
 **/
 
 // qCC_db
@@ -130,6 +147,47 @@ namespace
 		return false;
 	}
 
+	//! The real-world scenarios (#201)
+	enum class Scenario
+	{
+		View,
+		Orbit,
+		Zoom,
+		Colors,
+		Cut
+	};
+
+	const char* ScenarioName(Scenario scenario)
+	{
+		switch (scenario)
+		{
+		case Scenario::View:
+			return "view";
+		case Scenario::Orbit:
+			return "orbit";
+		case Scenario::Zoom:
+			return "zoom";
+		case Scenario::Colors:
+			return "colors";
+		case Scenario::Cut:
+			return "cut";
+		}
+		return "unknown";
+	}
+
+	bool ParseScenario(const char* text, std::optional<Scenario>& scenario)
+	{
+		for (Scenario candidate : {Scenario::View, Scenario::Orbit, Scenario::Zoom, Scenario::Colors, Scenario::Cut})
+		{
+			if (std::strcmp(text, ScenarioName(candidate)) == 0)
+			{
+				scenario = candidate;
+				return true;
+			}
+		}
+		return false;
+	}
+
 	//! The configuration of one run
 	struct Options
 	{
@@ -147,6 +205,10 @@ namespace
 		//! decimate= and lod=; empty: the value of 'moving'
 		std::optional<bool> decimate;
 		std::optional<bool> lod;
+		//! scenario= (#201); empty: the bench of before
+		std::optional<Scenario> scenario;
+		//! zoom= was given (refused with scenario=)
+		bool zoomGiven = false;
 
 		bool decimates() const { return decimate.value_or(moving); }
 		bool lodActivated() const { return lod.value_or(moving); }
@@ -460,6 +522,375 @@ namespace
 		return code;
 	}
 
+	//! The picture of a scenario (#201): bench-local, GLTestHarness::ImageSize stays the size of the tests
+	constexpr int ScenarioWidth  = 1920;
+	constexpr int ScenarioHeight = 1080;
+	//! The zoom factor of scenario=zoom: as zoom=4
+	constexpr double ScenarioZoom = 4.0;
+	//! The margin around the object in a fitted view (a share of its half size)
+	constexpr double ViewMargin = 0.05;
+
+	//! Orthographic view of the picture: the centre of the box at the centre of the picture, the whole box in view with a
+	//! margin, the aspect ratio of the picture kept; then zoomed toward the centre by 'zoom'
+	void SetFittedView(QOpenGLFunctions_2_1& gl, const ccBBox& box, double zoom)
+	{
+		const CCVector3 minCorner = box.minCorner();
+		const CCVector3 maxCorner = box.maxCorner();
+		const CCVector3 center    = box.getCenter();
+		const double    aspect    = static_cast<double>(ScenarioWidth) / ScenarioHeight;
+		double          halfX     = std::max((1.0 + ViewMargin) * 0.5 * (static_cast<double>(maxCorner.x) - minCorner.x), 1.0e-3);
+		double          halfY     = std::max((1.0 + ViewMargin) * 0.5 * (static_cast<double>(maxCorner.y) - minCorner.y), 1.0e-3);
+		// at least 1 in depth, as SetView
+		const double    marginZ   = std::max(ViewMargin * (static_cast<double>(maxCorner.z) - minCorner.z), 1.0);
+		if (halfX < halfY * aspect)
+		{
+			halfX = halfY * aspect;
+		}
+		else
+		{
+			halfY = halfX / aspect;
+		}
+		halfX /= zoom;
+		halfY /= zoom;
+
+		gl.glViewport(0, 0, ScenarioWidth, ScenarioHeight);
+		gl.glEnable(GL_DEPTH_TEST);
+		gl.glMatrixMode(GL_PROJECTION);
+		gl.glLoadIdentity();
+		gl.glOrtho(center.x - halfX, center.x + halfX,
+		           center.y - halfY, center.y + halfY,
+		           -(maxCorner.z + marginZ), -(minCorner.z - marginZ));
+		gl.glMatrixMode(GL_MODELVIEW);
+		gl.glLoadIdentity();
+	}
+
+	//! Orbit view: tilted 45 degrees about X, turned by 'angleDeg' about the Z axis through the centre of the box (the
+	//! pivot, at the centre of the picture). The projection holds the bounding sphere (with a margin) at the aspect ratio
+	//! of the picture, so the object stays on screen and in depth range at every angle
+	void SetOrbitView(QOpenGLFunctions_2_1& gl, const ccBBox& box, double angleDeg)
+	{
+		const CCVector3 center = box.getCenter();
+		const double    radius = std::max((1.0 + ViewMargin) * 0.5 * static_cast<double>(box.getDiagNorm()), 1.0e-3);
+		const double    aspect = static_cast<double>(ScenarioWidth) / ScenarioHeight;
+
+		gl.glViewport(0, 0, ScenarioWidth, ScenarioHeight);
+		gl.glEnable(GL_DEPTH_TEST);
+		gl.glMatrixMode(GL_PROJECTION);
+		gl.glLoadIdentity();
+		gl.glOrtho(-radius * aspect, radius * aspect, -radius, radius, -radius, radius);
+		gl.glMatrixMode(GL_MODELVIEW);
+		gl.glLoadIdentity();
+		gl.glRotated(-45.0, 1.0, 0.0, 0.0);
+		gl.glRotated(angleDeg, 0.0, 0.0, 1.0);
+		gl.glTranslated(-center.x, -center.y, -center.z);
+	}
+
+	//! The point of the object's depth that the current GL view shows at the centre of the picture (world coordinates).
+	/** The views of the scenarios are orthographic and their model-view matrix is a rotation and a translation **/
+	CCVector3d ViewCentre(QOpenGLFunctions_2_1& gl, const CCVector3d& objectCentre)
+	{
+		double projection[16];
+		double modelView[16];
+		gl.glGetDoublev(GL_PROJECTION_MATRIX, projection);
+		gl.glGetDoublev(GL_MODELVIEW_MATRIX, modelView);
+		const ccGLMatrixd M(modelView);
+		// orthographic: x_ndc = P00 x_eye + P30 (column-major), so the picture centre (ndc 0) is x_eye = -P30 / P00
+		const CCVector3d eyeObject = M * objectCentre;
+		const CCVector3d eyeCentre(-projection[12] / projection[0], -projection[13] / projection[5], eyeObject.z);
+		return M.inverse() * eyeCentre;
+	}
+
+	//! Prints the object centre and the view centre on stderr (#201 addendum: a check compares them)
+	void PrintCentres(QOpenGLFunctions_2_1& gl, const ccBBox& box, const char* when)
+	{
+		const CCVector3  c = box.getCenter();
+		const CCVector3d object(c.x, c.y, c.z);
+		const CCVector3d view = ViewCentre(gl, object);
+		std::fprintf(stderr, "BenchMeshDraw: %s objectCentre=(%.6g,%.6g,%.6g) viewCentre=(%.6g,%.6g,%.6g)\n",
+		             when, object.x, object.y, object.z, view.x, view.y, view.z);
+	}
+
+	//! Sets the view of frame 'frame' of a scenario
+	void SetScenarioView(QOpenGLFunctions_2_1& gl, const ccBBox& box, Scenario scenario, unsigned frame, unsigned frames)
+	{
+		if (scenario == Scenario::Orbit)
+		{
+			SetOrbitView(gl, box, 360.0 * frame / frames);
+		}
+		else
+		{
+			SetFittedView(gl, box, scenario == Scenario::Zoom ? ScenarioZoom : 1.0);
+		}
+	}
+
+	//! The object state that a scenario changes before each frame: the scalar fields (colors) or the visibility (cut)
+	class ScenarioObject
+	{
+	  public:
+		//! Sets up the clouds for the scenario (colors: a second scalar field; cut: a visibility table)
+		/** \return false with a message on stderr when a cloud cannot be set up **/
+		bool setUp(Scenario scenario, const std::vector<ccPointCloud*>& clouds, const ccBBox& box)
+		{
+			m_scenario = scenario;
+			m_clouds   = clouds;
+			m_centreX  = box.getCenter().x;
+			for (ccPointCloud* cloud : m_clouds)
+			{
+				if (scenario == Scenario::Colors)
+				{
+					// the first field: the one the fixture displays; the second: the same values, reversed in range
+					const int first = cloud->getCurrentDisplayedScalarFieldIndex();
+					if (first < 0)
+					{
+						std::fprintf(stderr, "BenchMeshDraw: scenario=colors: an object has no scalar field\n");
+						return false;
+					}
+					const int second = cloud->addScalarField("bench.second");
+					if (second < 0)
+					{
+						std::fprintf(stderr, "BenchMeshDraw: scenario=colors: not enough memory for a second scalar field\n");
+						return false;
+					}
+					CCCoreLib::ScalarField::Shared a = cloud->getScalarField(first);
+					CCCoreLib::ScalarField::Shared b = cloud->getScalarField(second);
+					a->computeMinAndMax();
+					const ScalarType sum = a->getMin() + a->getMax();
+					for (unsigned i = 0; i < cloud->size(); ++i)
+					{
+						b->setValue(i, sum - a->getValue(i));
+					}
+					b->computeMinAndMax();
+					cloud->setCurrentDisplayedScalarField(first);
+					m_fields.push_back({first, second});
+				}
+				else if (scenario == Scenario::Cut)
+				{
+					if (!cloud->resetVisibilityArray())
+					{
+						std::fprintf(stderr, "BenchMeshDraw: scenario=cut: not enough memory for a visibility table\n");
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+
+		//! The change before frame 'frame' (outside the timed region)
+		void change(unsigned frame)
+		{
+			for (std::size_t k = 0; k < m_clouds.size(); ++k)
+			{
+				ccPointCloud* cloud = m_clouds[k];
+				if (m_scenario == Scenario::Colors)
+				{
+					// the other field than the one shown
+					const int shown = cloud->getCurrentDisplayedScalarFieldIndex();
+					cloud->setCurrentDisplayedScalarField(shown == m_fields[k].first ? m_fields[k].second : m_fields[k].first);
+				}
+				else if (m_scenario == Scenario::Cut)
+				{
+					// as the segment tool: a write of the visibility table; the hidden half alternates
+					const bool                                belowHidden = (frame % 2 == 0);
+					ccGenericPointCloud::VisibilityTableType& visibility  = cloud->getTheVisibilityArray();
+					for (unsigned i = 0; i < cloud->size(); ++i)
+					{
+						const PointCoordinateType x      = cloud->getPoint(i)->x;
+						const bool                hidden = belowHidden ? (x < m_centreX) : (x > m_centreX);
+						visibility[i]                    = hidden ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+					}
+				}
+			}
+		}
+
+	  private:
+		Scenario                         m_scenario = Scenario::View;
+		std::vector<ccPointCloud*>       m_clouds;
+		std::vector<std::pair<int, int>> m_fields; //!< colors: the two fields of each cloud
+		PointCoordinateType              m_centreX = 0;
+	};
+
+	//! Times 'frames' frames of a scenario: before each one (untimed) the view and the object change, then 'draw' is timed.
+	//! \return the median of the frames after the warm-up
+	template <typename Draw>
+	double RunScenarioSeries(GLTestHarness& h, const ccBBox& box, Scenario scenario, ScenarioObject& object, unsigned frames, bool full, Draw draw)
+	{
+		using Clock               = std::chrono::steady_clock;
+		QOpenGLFunctions_2_1& gl  = *h.gl();
+		CC_DRAW_CONTEXT&      ctx = h.context();
+
+		std::vector<double> times;
+		times.reserve(frames);
+		for (unsigned f = 0; f < frames; ++f)
+		{
+			SetScenarioView(gl, box, scenario, f, frames);
+			object.change(f);
+			// a frame of the window: the LOD flags are reset once per paint, level 0
+			ctx.currentLODLevel          = 0;
+			ctx.moreLODPointsAvailable   = false;
+			ctx.higherLODLevelsAvailable = false;
+			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+			const Clock::time_point start = Clock::now();
+			draw();
+			if (full)
+			{
+				// full frame time: the GPU work of this frame is inside the timed region
+				gl.glFinish();
+			}
+			const Clock::time_point stop = Clock::now();
+			// drains the GPU queue outside the timed region, so each frame starts from the same state
+			gl.glFinish();
+			times.push_back(std::chrono::duration<double, std::milli>(stop - start).count());
+		}
+		std::fprintf(stderr, "BenchMeshDraw: %s perframe first_frame_ms=%.4f\n", ScenarioName(scenario), times.front());
+		return Median(std::vector<double>(times.begin() + 1, times.end()));
+	}
+
+	//! scenario= (#201): one object (the grid scene or one cloud) in a 1920 x 1080 picture, the per-frame series of the
+	//! scenario timed; the cached series prints n/a (upstream has no GPU cache)
+	/** \return the exit code of the program **/
+	int RunScenario(GLTestHarness& h, Options o)
+	{
+		const Scenario        scenario = *o.scenario;
+		const char*           name     = ScenarioName(scenario);
+		const unsigned        frames   = static_cast<unsigned>(o.frames);
+		QOpenGLFunctions_2_1& gl       = *h.gl();
+		CC_DRAW_CONTEXT&      ctx      = h.context();
+
+		QOpenGLFramebufferObjectFormat fboFormat;
+		fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+		fboFormat.setInternalTextureFormat(GL_RGBA8);
+		QOpenGLFramebufferObject fbo(ScenarioWidth, ScenarioHeight, fboFormat);
+		if (!fbo.isValid() || !fbo.bind())
+		{
+			std::fprintf(stderr, "BenchMeshDraw: cannot bind a framebuffer of %d x %d\n", ScenarioWidth, ScenarioHeight);
+			return 1;
+		}
+
+		int code = 0;
+		if (o.scene == Scene::Cloud)
+		{
+			StubDisplay                   display;
+			std::unique_ptr<ccPointCloud> cloud = CloudFixtures::MakeCloud(static_cast<unsigned>(o.triangleCount));
+			if (!cloud)
+			{
+				std::fprintf(stderr, "BenchMeshDraw: cannot build a cloud of %lu points\n", o.triangleCount);
+				fbo.release();
+				return 1;
+			}
+			// colors: from the scalar field; otherwise the RGB colors
+			cloud->showSF(scenario == Scenario::Colors);
+			cloud->showColors(scenario != Scenario::Colors);
+			cloud->setDisplay(&display); // an entity draws only in its own display
+
+			ctx.display             = &display;
+			ctx.drawingFlags        = CC_DRAW_3D | ((o.moving && o.lodActivated()) ? CC_LOD_ACTIVATED : 0);
+			ctx.decimateCloudOnMove = o.decimates();
+			ctx.stereoPassIndex     = 0;
+			if (o.over)
+			{
+				ctx.minLODPointCount = static_cast<unsigned>(*o.over);
+			}
+			const ccBBox box = cloud->getOwnBB();
+			std::fprintf(stderr, "BenchMeshDraw: upstream timing=%s scene=cloud scenario=%s points=%lu picture=%dx%d moving=%d over=%u decimate=%d lod=%d\n",
+			             o.full ? "full" : "cpu", name, o.triangleCount, ScenarioWidth, ScenarioHeight, o.moving ? 1 : 0,
+			             ctx.minLODPointCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0);
+
+			ScenarioObject object;
+			if (!object.setUp(scenario, {cloud.get()}, box))
+			{
+				code = 1;
+			}
+			else
+			{
+				SetScenarioView(gl, box, scenario, 0, frames);
+				PrintCentres(gl, box, name);
+				// as the moving cloud scene: the draws of a moving frame start the LOD build; wait until it is ready
+				const bool needLod  = o.moving && o.decimates() && o.lodActivated() && cloud->size() > ctx.minLODPointCount;
+				const bool lodReady = !needLod || QTest::qWaitFor([&]()
+				                                      {
+					                                      ctx.currentLODLevel = 0;
+					                                      cloud->draw(ctx);
+					                                      gl.glFinish();
+					                                      return cloud->hasUsableLOD(); },
+				                                      600000);
+				if (!lodReady)
+				{
+					std::fprintf(stderr, "BenchMeshDraw: the LOD structure of the cloud is not ready\n");
+					code = 1;
+				}
+				else
+				{
+					const double ms = RunScenarioSeries(h, box, scenario, object, frames, o.full, [&]()
+					                                    { cloud->draw(ctx); });
+					// upstream has no whole-cloud GPU cache
+					std::printf("%s cached path=n/a ms=n/a pointsSent=n/a lodPasses=n/a\n", name);
+					std::printf("%s perframe path=n/a ms=%.4f pointsSent=n/a lodPasses=n/a\n", name, ms);
+					std::fflush(stdout);
+				}
+			}
+			// the cloud (and its GL buffers) goes before the harness releases the context
+			cloud->setDisplay(nullptr);
+			cloud.reset();
+		}
+		else
+		{
+			// colors: from the scalar field of the vertices; otherwise the RGB colors
+			o.mode = (scenario == Scenario::Colors) ? Mode::SF : Mode::RGB;
+			SceneMeshes s;
+			if (!BuildScene(o, ctx, s))
+			{
+				fbo.release();
+				return 1;
+			}
+			// the state of a frame (applyMode reset the flags): as ccGLWindowInterface sets it
+			ctx.decimateMeshOnMove  = o.decimates();
+			ctx.decimateCloudOnMove = false; // the vertices clouds draw whole (normals=1 times the lines, not the cloud LOD)
+			if (o.moving && o.lodActivated())
+			{
+				ctx.drawingFlags |= CC_LOD_ACTIVATED;
+			}
+			if (o.over)
+			{
+				ctx.minLODTriangleCount = static_cast<unsigned>(*o.over);
+			}
+			unsigned long long         triangles = 0;
+			std::vector<ccPointCloud*> clouds;
+			for (ccMesh* mesh : s.meshes)
+			{
+				triangles += mesh->size();
+				clouds.push_back(static_cast<ccPointCloud*>(mesh->getAssociatedCloud()));
+			}
+			std::fprintf(stderr, "BenchMeshDraw: upstream mode=%s timing=%s scene=grid scenario=%s count=%lu triangles=%llu picture=%dx%d moving=%d over=%u decimate=%d lod=%d normals=%d\n",
+			             modeName(o.mode), o.full ? "full" : "cpu", name, o.count, triangles, ScenarioWidth, ScenarioHeight,
+			             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0);
+
+			ScenarioObject object;
+			if (!object.setUp(scenario, clouds, s.box))
+			{
+				code = 1;
+			}
+			else
+			{
+				SetScenarioView(gl, s.box, scenario, 0, frames);
+				PrintCentres(gl, s.box, name);
+				const double ms = RunScenarioSeries(h, s.box, scenario, object, frames, o.full, [&]()
+				                                    {
+					                                    for (ccMesh* mesh : s.meshes)
+					                                    {
+						                                    mesh->draw(ctx);
+					                                    } });
+				// upstream has no GPU cache
+				PrintSeries(name, "cached", std::nullopt);
+				PrintSeries(name, "perframe", ms);
+				std::fflush(stdout);
+			}
+			// the meshes (and their GL buffers) go before the harness releases the context
+		}
+		fbo.release();
+		return code;
+	}
+
 	bool ParseUnsigned(const char* text, unsigned long& value)
 	{
 		char* end = nullptr;
@@ -518,7 +949,12 @@ namespace
 		}
 		if (key == "zoom")
 		{
+			o.zoomGiven = true;
 			return ParseDouble(value, o.zoom) && o.zoom >= 1.0;
+		}
+		if (key == "scenario")
+		{
+			return ParseScenario(value, o.scenario);
 		}
 		if (key == "moving")
 		{
@@ -593,15 +1029,27 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "BenchMeshDraw: over= needs moving=1\n");
 		ok = false;
 	}
-	if (ok && (o.decimate || o.lod) && !o.moving)
+	if (ok && (o.decimate || o.lod) && !o.moving && !o.scenario)
 	{
-		// a still frame never decimates: the run would be labelled with a setting it did not have
+		// a still frame never decimates: the run would be labelled with a setting it did not have.
+		// With scenario= (#201), the script passes decimate=0 to every scenario, still or not
 		std::fprintf(stderr, "BenchMeshDraw: decimate= and lod= need moving=1\n");
 		ok = false;
 	}
-	if (ok && o.scene == Scene::Cloud && !o.moving)
+	if (ok && o.scene == Scene::Cloud && !o.moving && !o.scenario)
 	{
-		std::fprintf(stderr, "BenchMeshDraw: scene=cloud needs moving=1\n");
+		std::fprintf(stderr, "BenchMeshDraw: scene=cloud needs moving=1 (or scenario=)\n");
+		ok = false;
+	}
+	if (ok && o.scenario && o.scene != Scene::Grid && o.scene != Scene::Cloud)
+	{
+		std::fprintf(stderr, "BenchMeshDraw: scenario= needs scene=grid or scene=cloud\n");
+		ok = false;
+	}
+	if (ok && o.scenario && (o.zoomGiven || modeSeen))
+	{
+		// the scenario sets the view and the colors: the run would be labelled with a setting it did not have
+		std::fprintf(stderr, "BenchMeshDraw: scenario= sets the view and the colors: zoom= and a mode are refused\n");
 		ok = false;
 	}
 	if (ok && o.scene == Scene::TriNormals)
@@ -613,9 +1061,11 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] "
+		                     "[scenario=view|orbit|zoom|colors|cut]\n"
 		                     "   (upstream build: triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "over=, decimate=, lod= and scene=cloud need moving=1; culling=, cloudcache=, tablechange= are refused)\n");
+		                     "over=, decimate=, lod= and scene=cloud need moving=1, except decimate=, lod= and scene=cloud with scenario=; "
+		                     "scenario= needs scene=grid|cloud and refuses zoom= and a mode; culling=, cloudcache=, tablechange= are refused)\n");
 		return 2;
 	}
 
@@ -636,6 +1086,10 @@ int main(int argc, char** argv)
 		             version ? reinterpret_cast<const char*>(version) : "(null)");
 	}
 
+	if (o.scenario)
+	{
+		return RunScenario(h, o);
+	}
 	if (o.scene == Scene::Cloud)
 	{
 		return RunCloudScene(h, o);
