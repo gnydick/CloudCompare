@@ -37,10 +37,13 @@ class ccPointCloud;
 struct ccGLDrawStats;
 
 //! Kinds of GL buffers of a point cloud
-/** Each buffer has one entry per point, in cloud order.
+/** The vertex kinds have one entry per point, in cloud order.
     Position: 3 x PointCoordinateType. Color: 4 x GL_UNSIGNED_BYTE (RGBA).
     SF: 1 x GL_FLOAT (the local values of the displayed scalar field). NormalIndex: 1 x GL_FLOAT (the compressed normal code).
     NormalVector: 3 x PointCoordinateType (the decompressed normal, as ccPointCloud::getPointNormal gives it): the normal lines (#63).
+    The visible kinds (#202) are element buffers: 1 x GL_UNSIGNED_INT per entry, the numbers of the points that a draw sends,
+    in ascending order (ccCloudVisibleSequence: the points that are CCCoreLib::POINT_VISIBLE in the visibility table of the cloud).
+    VisibleIndex: every visible point. VisibleStepIndex: the visible points of a stride draw of step N (N >= 2, the 'visibleStep' of 'prepare').
 **/
 enum class ccCloudBufferKind
 {
@@ -49,6 +52,8 @@ enum class ccCloudBufferKind
 	SF,
 	NormalIndex,
 	NormalVector,
+	VisibleIndex,
+	VisibleStepIndex,
 	Count
 };
 
@@ -56,6 +61,13 @@ enum class ccCloudBufferKind
 constexpr unsigned ccCloudBufferBit(ccCloudBufferKind k)
 {
 	return 1u << static_cast<unsigned>(k);
+}
+
+//! The visible kind of a draw of step 'step' (#202): VisibleIndex for a full draw (step <= 1), else VisibleStepIndex
+/** The one place that maps the step of a draw to the visible kind; the draw passes the same step to 'prepare'. **/
+constexpr ccCloudBufferKind ccCloudVisibleKindOf(unsigned step)
+{
+	return step <= 1 ? ccCloudBufferKind::VisibleIndex : ccCloudBufferKind::VisibleStepIndex;
 }
 
 //! Result of ccPointCloudGLCache::prepare
@@ -72,7 +84,13 @@ enum class ccCloudCachePrepare
 //! Whole-cloud GPU buffers of one ccPointCloud: one buffer per kind, for all its points
 /** Each buffer is built by the first 'prepare' that asks for it, and built again when
     the change stamp of its source, the point count or the GL share group differs.
-    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals}.
+    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals},
+    VisibleIndex {visibility, point count, 1}, VisibleStepIndex {visibility, point count, step}.
+
+    Visible kinds (#202, as the kept kinds of the mesh cache, #7): the sequence of each one (its index list and the start of each
+    block of ccChunk::SIZE points in it, ccCloudVisibleSequence) is made in 'prepare' when its buffer is not fresh, before the reserve,
+    and the index list is freed after the upload. The block starts stay with their stamps: the draw reads them (visibleBlockStarts).
+    A change of the visibility table builds the visible kinds only. A sequence of 0 points gives an empty slot (no GL buffer).
 
     'prepare' needs a current GL context, on its thread (the GUI thread). It logs its warnings (ccLog::Warning).
     The destructor and release() need no current context and never make one current:
@@ -120,15 +138,16 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccCloudBufferBit values
 	    \param stats optional record: each build adds its bytes to bytesBufferBuilds and one to the builds counter of its kind
+	    \param visibleStep the step of VisibleStepIndex (read with that kind only; a step below 2 fails its check)
 	**/
-	ccCloudCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats);
+	ccCloudCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, ccGLDrawStats* stats, unsigned visibleStep = 1);
 
 	//! Whether a 'prepare' of these kinds would try to build: the checks of 'prepare', with no build and no GL call
 	/** False when the failed mark holds for the current values, or when a source check fails.
 	    It warns as 'prepare' does (once per value), so it is not const: it writes the memory of the warnings.
 	    A draw calls it before it frees other buffers of the cloud, so a refused cloud keeps them.
 	**/
-	bool canTry(unsigned kindBits);
+	bool canTry(unsigned kindBits, unsigned visibleStep = 1);
 
 	//! Binds the buffer of a kind (the caller resets the binding)
 	/** \return false if the buffer does not exist (also for ccCloudBufferKind::Count)
@@ -184,6 +203,11 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 
 	//! Number of entries of the buffer of a kind (0 if it does not exist)
 	std::size_t entryCount(ccCloudBufferKind kind) const;
+	//! The start of each block of ccChunk::SIZE points in the buffer of a visible kind, and its end (blockCount + 1 entries)
+	/** Valid after a 'prepare' that returned Ready for the kind: entry b is the number of sent points before block b.
+	    Empty for any other kind, or when no sequence was made.
+	**/
+	const std::vector<std::size_t>& visibleBlockStarts(ccCloudBufferKind kind) const;
 	//! Sum of the byte counts of the built buffers
 	std::size_t byteCount() const;
 	//! The box table of the position buffer (empty: no table, nothing may be culled)
@@ -201,10 +225,26 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 
   private:
 	struct Sources;
+	//! The sequence of a visible kind: its key (the stamps of its buffer), its block starts, and the index list until the upload
+	struct VisibleSequence
+	{
+		ccGLBufferSlot::Stamps   key{};       //!< the stamps that the block starts were made for (all 0: none made)
+		std::vector<std::size_t> blockStarts; //!< blockCount + 1 entries (empty: none made)
+		std::vector<unsigned>    indexes;     //!< the index list, from its making to its upload ('prepare' only)
+	};
+
 	//! Reads every change stamp, then the sources and their sizes
 	Sources readSources() const;
 	//! The failed mark and the source checks, in the order of 'prepare' (with its warnings). Ready: a build may start.
 	ccCloudCachePrepare checks(const Sources& sources, unsigned kindBits);
+	//! Makes the sequence of each asked visible kind whose buffer is not fresh (before the reserve: its count is its size)
+	/** eturn false on std::bad_alloc (no sequence is kept for that kind) **/
+	bool updateVisibleSequences(const Sources& sources, unsigned kindBits);
+	//! Number of entries of the buffer of a kind for these sources (a visible kind: its sequence, made first)
+	std::size_t entryCountFor(ccCloudBufferKind kind, const Sources& sources) const;
+	//! The sequence of a visible kind (nullptr for another kind)
+	VisibleSequence*       visibleSequence(ccCloudBufferKind kind);
+	const VisibleSequence* visibleSequence(ccCloudBufferKind kind) const;
 	//! The failed mark for the current values; a mark of the budget is cleared when the budget has room for the cloud
 	bool markHolds(const Sources& sources);
 	//! Releases every buffer, sets the failed mark of the budget and logs its line
@@ -236,5 +276,7 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)
 	std::uint64_t m_refusedBytes = 0;
 	std::vector<ccBlockBoxes::Box> m_boxes; //!< empty whenever the Position buffer does not exist
+	//! The sequences of VisibleIndex and VisibleStepIndex (#202)
+	std::array<VisibleSequence, 2> m_visible;
 	unsigned                       m_boxRebuilds = 0;
 };

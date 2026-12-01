@@ -3013,14 +3013,21 @@ static void DrawCloudRanges(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, 
 	CountCloudDraw(stats, ranges.points);
 }
 
-//! The cache buffers that a display program reads (a mask of ccCloudBufferBit values)
+//! The cache buffers of a cached draw (a mask of ccCloudBufferBit values)
 /** One source for the program and the buffers: the attribute flags of ccGLSL::BuildDisplayProgram.
     Position always; the colors only when no SF is shown (the program then has no color flag).
-    The flags with no buffer (visibility, picking) give none: a cloud with a visibility table never draws from the cache.
+    The visibility flag (#202) gives the visible kind of the step (ccCloudVisibleKindOf): the draw sends the visible points
+    only, through the element buffer of that kind, with a program that has no visibility flag (CachedProgramAttributes).
+    The picking flag gives no buffer.
+    \param step the decimation step of the draw (the same value goes to ccPointCloudGLCache::prepare)
 **/
-static unsigned CachedKindsOf(int programAttributes)
+static unsigned CachedKindsOf(int programAttributes, unsigned step)
 {
 	unsigned kinds = ccCloudBufferBit(ccCloudBufferKind::Position);
+	if (programAttributes & ccGLSL::ATTR_VIS_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudVisibleKindOf(step));
+	}
 	if (programAttributes & ccGLSL::ATTR_NOR_FLAG)
 	{
 		kinds |= ccCloudBufferBit(ccCloudBufferKind::NormalIndex);
@@ -3034,6 +3041,13 @@ static unsigned CachedKindsOf(int programAttributes)
 		kinds |= ccCloudBufferBit(ccCloudBufferKind::Color);
 	}
 	return kinds;
+}
+
+//! The attribute flags of the display program of a cached draw: those of the old path without the visibility flag (#202)
+/** The cached draw sends the visible points only (the element buffer of CachedKindsOf): its program reads no visibility array. **/
+static int CachedProgramAttributes(int programAttributes)
+{
+	return programAttributes & ~ccGLSL::ATTR_VIS_FLAG;
 }
 
 //! The attribute array of the display program that reads the buffer of a kind, and the layout of one entry
@@ -3061,6 +3075,9 @@ static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
 		return {ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
 	case ccCloudBufferKind::NormalVector:
 		// read by the DrawNormals program (DrawNormalLinesFromGLCache), never by a display program: CachedKindsOf never names it
+	case ccCloudBufferKind::VisibleIndex:
+	case ccCloudBufferKind::VisibleStepIndex:
+		// element buffers (the points that the draw sends), not attribute arrays: DrawFromGLCache binds them apart
 	case ccCloudBufferKind::Count:
 		break;
 	}
@@ -3098,9 +3115,12 @@ static ccBlockBoxes::Selection SelectBlocks(QOpenGLFunctions_2_1* glFunc, const 
     with a stride of decimStep entries, and one glDrawArrays of floor(blockSize / decimStep) points:
     the points of the old path, in its order.
     No block sent: no draw call.
+    With a visible kind in 'kinds' (#202): the pointers start at entry 0 (stride 0) for any step, and one glMultiDrawElements
+    sends, for each sent block, its range of the element buffer of that kind (ccPointCloudGLCache::visibleBlockStarts):
+    the visible points of the block that the draw of step 'decimStep' sends. No visible point sent: no draw call.
     On return: the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings are 0 and the arrays of 'kinds' are disabled.
     With 'stats': blocksTotal and blocksDrawn count the blocks of the draw and those sent.
-    \param kinds the buffers that the program reads (each one 'Ready' in the cache)
+    \param kinds the buffers of the draw (CachedKindsOf with 'decimStep'; each one 'Ready' in the cache)
 **/
 static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, ccGLDrawStats* stats)
 {
@@ -3114,9 +3134,17 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 	const size_t   blockCount = (static_cast<size_t>(pointCount) + ccChunk::SIZE - 1) / ccChunk::SIZE;
 	ccBlockBoxes::Selection selection = SelectBlocks(glFunc, cache.blockBoxes(), blockCount);
 
-	// full draw of part of the blocks: the ranges of one multi-draw (no memory for them: every block, in one draw)
+	// the visible kind of the draw, if any (the step decides which one: CachedKindsOf)
+	const ccCloudBufferKind visibleKind    = ccCloudVisibleKindOf(step);
+	const bool              drawsVisible   = (kinds & ccCloudBufferBit(visibleKind)) != 0;
+	const unsigned          visibleKinds   = ccCloudBufferBit(ccCloudBufferKind::VisibleIndex) | ccCloudBufferBit(ccCloudBufferKind::VisibleStepIndex);
+	const unsigned          attributeKinds = kinds & ~visibleKinds;
+	assert((kinds & visibleKinds) == 0 || drawsVisible);
+
+	// full draw of part of the blocks: the ranges of one multi-draw (no memory for them: every block, in one draw).
+	// A draw of the visible points makes its own ranges (of its element buffer)
 	CloudDrawRanges ranges;
-	if (step == 1 && !selection.drawsAll() && !ranges.build(selection, pointCount))
+	if (step == 1 && !drawsVisible && !selection.drawsAll() && !ranges.build(selection, pointCount))
 	{
 		selection = ccBlockBoxes::Selection::All(blockCount);
 	}
@@ -3137,7 +3165,7 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 		for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
 		{
 			const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
-			if (!(kinds & ccCloudBufferBit(kind)))
+			if (!(attributeKinds & ccCloudBufferBit(kind)))
 			{
 				continue;
 			}
@@ -3152,13 +3180,57 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 			                              a.components,
 			                              a.type,
 			                              a.normalized,
-			                              step > 1 ? static_cast<GLsizei>(step) * a.entryBytes : 0,
+			                              (step > 1 && !drawsVisible) ? static_cast<GLsizei>(step) * a.entryBytes : 0,
 			                              reinterpret_cast<const void*>(start * static_cast<size_t>(a.entryBytes)));
 		}
 		return true;
 	};
 
-	if (step == 1)
+	if (drawsVisible)
+	{
+		// the ranges of the element buffer of the sent blocks, merged when they touch (one glMultiDrawElements)
+		const std::vector<size_t>& starts = cache.visibleBlockStarts(visibleKind);
+		assert(starts.size() == blockCount + 1);
+		std::vector<GLsizei>     counts;
+		std::vector<const void*> offsets;
+		std::uint64_t            points = 0;
+		try
+		{
+			for (size_t b = 0; b < blockCount && b + 1 < starts.size(); ++b)
+			{
+				const size_t first = starts[b];
+				const size_t count = starts[b + 1] - first;
+				if (!selection.isDrawn(b) || count == 0)
+				{
+					continue;
+				}
+				const void* offset = reinterpret_cast<const void*>(first * sizeof(GLuint));
+				if (!counts.empty() && reinterpret_cast<const char*>(offsets.back()) + counts.back() * sizeof(GLuint) == offset)
+				{
+					counts.back() += static_cast<GLsizei>(count);
+				}
+				else
+				{
+					counts.push_back(static_cast<GLsizei>(count));
+					offsets.push_back(offset);
+				}
+				points += count;
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			// no memory for the ranges: nothing is drawn in this frame (the next one tries again)
+			counts.clear();
+			offsets.clear();
+			points = 0;
+		}
+		if (!counts.empty() && bindAt(0) && cache.bindForDraw(visibleKind))
+		{
+			glFunc->glMultiDrawElements(GL_POINTS, counts.data(), GL_UNSIGNED_INT, offsets.data(), static_cast<GLsizei>(counts.size()));
+			CountCloudDraw(stats, points);
+		}
+	}
+	else if (step == 1)
 	{
 		if (bindAt(0))
 		{
@@ -3193,7 +3265,7 @@ static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& c
 	for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
 	{
 		const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
-		if (kinds & ccCloudBufferBit(kind))
+		if (attributeKinds & ccCloudBufferBit(kind))
 		{
 			glFunc->glDisableVertexAttribArray(CachedAttributeOf(kind).index);
 		}
@@ -4278,9 +4350,24 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		bool displayDone = false;
 		bool useProgram  = (nullptr != prog);
 
+		// the program of a cached draw (#202): with a visibility table, the program of the old path without its visibility
+		// array (the cache sends the visible points only); else the same program
+		QSharedPointer<QOpenGLShaderProgram> cachedProg = prog;
+		if (prog && CachedProgramAttributes(attributes) != attributes)
+		{
+			cachedProg = ccGLSL::BuildDisplayProgram(glFunc, CachedProgramAttributes(attributes), glParams.showSF ? m_currentDisplayedScalarField.get() : nullptr);
+		}
+		// the decimation step of a cached draw, before the path choice: the visible kind of the cache depends on it (#202).
+		// Level 0 of an LOD cycle (deferredLevel0): a stride draw while the camera moves (#65), else every point (#112);
+		// else the step that the draw has already set.
+		const unsigned cachedStep = !deferredLevel0 ? toDisplay.decimStep
+		                            : deferredLevel0->cameraMoving
+		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()))
+		                                : 1u;
+
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
 		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
-		const unsigned programKinds = CachedKindsOf(attributes);
+		const unsigned programKinds = CachedKindsOf(attributes, cachedStep);
 		// the normal lines (#63, owner: "Draw from GPU"): the DrawNormals program reads the positions and the normal vectors
 		// of the cache. Asked only when the lines are shown and the program exists ("Only when needed"): without it, the
 		// CPU loop builds the lines in RAM. Asked with the kinds of the points, so the cloud holds both or none (all or none).
@@ -4291,7 +4378,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		const bool     candidate   = IsGLCacheEnabled()
 		                       && context.useVBOs
 		                       && useProgram
-		                       && !visTableEnabled
+		                       && cachedProg
 		                       && !toDisplay.indexMap
 		                       && size() <= ccGLBufferSlot::MaxEntryCount;
 		// The cache and the VBOs of the cloud never hold buffers at the same time:
@@ -4318,10 +4405,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			cache.markDrawn(gpuRank, isSelected());
 			budgetRefused = cache.evictIfRequested();
 		}
-		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds))
+		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds, cachedStep))
 		{
 			releaseVBOs();
-			const ccCloudCachePrepare prepared = m_glCache->prepare(glFunc, cachedKinds, context.drawStats);
+			const ccCloudCachePrepare prepared = m_glCache->prepare(glFunc, cachedKinds, context.drawStats, cachedStep);
 			cachedDraw                         = (prepared == ccCloudCachePrepare::Ready);
 			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused || prepared == ccCloudCachePrepare::Evicting);
 		}
@@ -4331,8 +4418,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
 				// the cycle stays at level 0 until the camera stops. One setting for both paths (task 15): the limit is
-				// "When moved, decimate clouds over" times the cached-path factor
-				toDisplay.decimStep              = ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()));
+				// "When moved, decimate clouds over" times the cached-path factor (cachedStep)
+				toDisplay.decimStep              = cachedStep;
 				context.moreLODPointsAvailable   = true;
 				context.higherLODLevelsAvailable = false;
 			}
@@ -4341,7 +4428,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work.
 				// The cycle ends for the cloud: its later levels draw nothing. The LOD flags stay as the other clouds
 				// of the frame set them (the window resets them once per paint): a false here would end their cycle
-				toDisplay.decimStep   = 1;
+				toDisplay.decimStep   = cachedStep;
 				m_lodLevel0DrawnWhole = true;
 			}
 			else
@@ -4358,6 +4445,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (cachedDraw && lineKinds != 0)
 		{
 			lineBuffers = m_glCache.get();
+		}
+		if (cachedDraw)
+		{
+			// the cached draw uses the program of its kinds (no visibility array: #202)
+			prog = cachedProg;
 		}
 		if (!cachedDraw && m_glCache && !toDisplay.indexMap)
 		{
@@ -4766,7 +4858,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
 			{
-				DrawFromGLCache(glFunc, *m_glCache, programKinds, size(), toDisplay.decimStep, context.drawStats);
+				// the step that 'prepare' made the visible kind for (programKinds)
+				assert(toDisplay.decimStep == cachedStep);
+				DrawFromGLCache(glFunc, *m_glCache, programKinds, size(), cachedStep, context.drawStats);
 			}
 			else if (toDisplay.indexMap) // LoD display (or the decimated pass of a not-resident cloud, through the same copies)
 			{

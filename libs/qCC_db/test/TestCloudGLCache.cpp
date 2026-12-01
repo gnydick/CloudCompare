@@ -29,6 +29,9 @@
 // Local
 #include "GLTestHarness.h"
 
+// CCCoreLib
+#include <CCConst.h>
+
 // Qt
 #include <QObject>
 #include <QOpenGLContext>
@@ -68,6 +71,11 @@ namespace
 			return sizeof(float);
 		case Kind::NormalIndex:
 			return sizeof(float);
+		case Kind::NormalVector:
+			return 3 * sizeof(PointCoordinateType);
+		case Kind::VisibleIndex:
+		case Kind::VisibleStepIndex:
+			return sizeof(GLuint);
 		case Kind::Count:
 			break;
 		}
@@ -219,6 +227,8 @@ class TestCloudGLCache : public QObject
 	void releaseNeedsNoContext();
 	void secondShareGroupRebuilds();
 	void unusedNormalKindGivesRoom();
+	void visibleKindsCheckTheirSources();
+	void visibleKindsHoldTheVisiblePoints();
 };
 
 void TestCloudGLCache::cleanup()
@@ -832,6 +842,106 @@ void TestCloudGLCache::unusedNormalKindGivesRoom()
 	QCOMPARE(cache.rebuildCount(Kind::Position), 1u);
 	QCOMPARE(static_cast<std::uint64_t>(cache.reservedBytes()), static_cast<std::uint64_t>(cache.byteCount()));
 	QVERIFY(!cache.hasFailedMark());
+}
+
+//! #202: the visible kinds need a visibility table of one entry per point, and VisibleStepIndex a step of 2 or more
+void TestCloudGLCache::visibleKindsCheckTheirSources()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	WarningCounter       counter;
+	ccPointCloudGLCache& cache   = cloud->glCache();
+	const unsigned       visible = ccCloudBufferBit(Kind::VisibleIndex);
+	const unsigned       stepped = ccCloudBufferBit(Kind::VisibleStepIndex);
+
+	// no visibility table
+	QVERIFY(!cache.canTry(visible));
+	QCOMPARE(cache.prepare(h.gl(), visible, nullptr), Prepare::SourceCheckFailed);
+	QCOMPARE(cache.prepare(h.gl(), stepped, nullptr, 2), Prepare::SourceCheckFailed);
+	QCOMPARE(cache.byteCount(), std::size_t(0));
+
+	// a table: VisibleIndex is Ready; VisibleStepIndex with no step (1) fails its check, with a step of 2 it is Ready
+	QVERIFY(cloud->resetVisibilityArray());
+	QCOMPARE(cache.prepare(h.gl(), visible, nullptr), Prepare::Ready);
+	QVERIFY(!cache.canTry(stepped));
+	QCOMPARE(cache.prepare(h.gl(), stepped, nullptr), Prepare::SourceCheckFailed);
+	QCOMPARE(cache.prepare(h.gl(), stepped, nullptr, 2), Prepare::Ready);
+
+	// a table shorter than the cloud
+	cloud->getTheVisibilityArray().resize(PointCount - 1);
+	QVERIFY(!cache.canTry(visible));
+	QCOMPARE(cache.prepare(h.gl(), visible, nullptr), Prepare::SourceCheckFailed);
+	// one warning per failed check value: no table, no step, short table (the first canTry and prepare share one)
+	QCOMPARE(counter.cacheWarnings, 3);
+}
+
+//! #202: the buffer of a visible kind holds the visible points of the draw, and its block starts count them per block
+void TestCloudGLCache::visibleKindsHoldTheVisiblePoints()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// two blocks: 65536 + 4464 points
+	constexpr unsigned Count = 70000;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(cloud->resetVisibilityArray());
+	ccGenericPointCloud::VisibilityTableType& visibility = cloud->getTheVisibilityArray();
+	for (unsigned i = 0; i < Count; ++i)
+	{
+		visibility[i] = (i % 3 == 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+	}
+
+	ccPointCloudGLCache& cache = cloud->glCache();
+	const unsigned       kinds = ccCloudBufferBit(Kind::Position) | ccCloudBufferBit(Kind::VisibleIndex) | ccCloudBufferBit(Kind::VisibleStepIndex);
+	QCOMPARE(cache.prepare(h.gl(), kinds, nullptr, 2), Prepare::Ready);
+
+	// VisibleIndex: i % 3 == 0 hidden. Block 0 [0, 65536): 21846 hidden, 43690 visible.
+	// Block 1 [65536, 70000): 65536 % 3 == 1, so 65538, ..., 69999 hidden: 1488; 4464 - 1488 = 2976 visible
+	const std::vector<std::size_t> full = {0, 43690, 43690 + 2976};
+	QCOMPARE(cache.visibleBlockStarts(Kind::VisibleIndex), full);
+	QCOMPARE(cache.entryCount(Kind::VisibleIndex), full.back());
+	// VisibleStepIndex, step 2: block 0 sends 0, 2, ..., 65534 (32768 points), of which the multiples of 6 are hidden
+	// (10923: 0, 6, ..., 65532), 21845 visible. Block 1 sends 65536 + 2k for k < 2232; 65536 + 2k is a multiple of 3
+	// when k % 3 == 1 (744 of them), 1488 visible
+	const std::vector<std::size_t> stepped = {0, 21845, 21845 + 1488};
+	QCOMPARE(cache.visibleBlockStarts(Kind::VisibleStepIndex), stepped);
+	QCOMPARE(cache.entryCount(Kind::VisibleStepIndex), stepped.back());
+	QCOMPARE(cache.byteCount(), std::size_t(Count) * BytesPerEntry(Kind::Position) + (full.back() + stepped.back()) * sizeof(GLuint));
+
+	// the content of VisibleIndex: the visible point numbers, ascending
+	QVERIFY(cache.bind(Kind::VisibleIndex));
+	std::vector<GLuint> indexes(full.back());
+	h.gl()->glGetBufferSubData(GL_ELEMENT_ARRAY_BUFFER, 0, static_cast<GLsizeiptr>(indexes.size() * sizeof(GLuint)), indexes.data());
+	h.gl()->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	std::vector<GLuint> expected;
+	for (unsigned i = 0; i < Count; ++i)
+	{
+		if (i % 3 != 0)
+		{
+			expected.push_back(i);
+		}
+	}
+	QCOMPARE(indexes, expected);
+
+	// a new table builds the visible kinds only
+	const unsigned positionBuilds = cache.rebuildCount(Kind::Position);
+	const unsigned visibleBuilds  = cache.rebuildCount(Kind::VisibleIndex);
+	cloud->getTheVisibilityArray()[1] = CCCoreLib::POINT_HIDDEN;
+	QCOMPARE(cache.prepare(h.gl(), kinds, nullptr, 2), Prepare::Ready);
+	QCOMPARE(cache.rebuildCount(Kind::Position), positionBuilds);
+	QCOMPARE(cache.rebuildCount(Kind::VisibleIndex), visibleBuilds + 1);
+	QCOMPARE(cache.entryCount(Kind::VisibleIndex), full.back() - 1);
+
+	// the release takes the block starts with the buffers
+	cache.releaseBuffers();
+	QVERIFY(cache.visibleBlockStarts(Kind::VisibleIndex).empty());
+	QCOMPARE(cache.byteCount(), std::size_t(0));
 }
 
 QTEST_MAIN(TestCloudGLCache)

@@ -40,6 +40,9 @@
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
 
+// CCCoreLib
+#include <CCConst.h>
+
 // Qt
 #include <QImage>
 #include <QObject>
@@ -191,7 +194,7 @@ class TestCloudLODCachedDraw : public QObject
 	void wholeCacheKeepsOtherCloudCycle();
 	void smallThresholdIsClamped();
 	void notCachedCloudKeepsOldLevel0();
-	void visibilityTableKeepsOldLevel0();
+	void visibilityTableLevel0FromCache();
 	void refusedCacheKeepsOldLevel0();
 	void movingHigherLevelIsIndexPass();
 };
@@ -611,7 +614,9 @@ void TestCloudLODCachedDraw::notCachedCloudKeepsOldLevel0()
 	QVERIFY(DifferingPixels(stride, still) > 0);
 }
 
-void TestCloudLODCachedDraw::visibilityTableKeepsOldLevel0()
+//! #202: a cloud with a visibility table draws level 0 from the cache: the stride draw of its visible points while the camera
+//! moves, every visible point with the camera still; no LOD pass
+void TestCloudLODCachedDraw::visibilityTableLevel0FromCache()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -622,14 +627,32 @@ void TestCloudLODCachedDraw::visibilityTableKeepsOldLevel0()
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 	ccPointCloud& cloud = *lod.cloud;
-	QVERIFY(cloud.resetVisibilityArray()); // every point visible: a cloud that never draws from the cache
+	// the even points hidden (a write through the non-const getter, as the segment tool)
+	QVERIFY(cloud.resetVisibilityArray());
+	ccGenericPointCloud::VisibilityTableType& visibility = cloud.getTheVisibilityArray();
+	for (unsigned i = 0; i < Count; ++i)
+	{
+		visibility[i] = (i % 2 == 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+	}
 
+	// the moving frame: step 3 (MovingLimit). Per block of 65,536 points (an even start s), the points s + 3k for
+	// k < floor(size / 3); s + 3k is odd (visible) when k is odd. 4 full blocks: 21845 points, 10922 visible each;
+	// the last block (37856 points): 12618 points, 6309 visible. 4 x 10922 + 6309 = 49997
 	ccGLDrawStats moving;
 	QVERIFY(!Level0Frame(h, cloud, true, true, moving).isNull());
-	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
-	QVERIFY(moving.lodPasses >= 1);
-	QVERIFY(moving.lodVisibilityNs > 0);
-	QCOMPARE(cloud.glCache().byteCount(), std::size_t(0));
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(moving.lodPasses, std::uint64_t(0));
+	QCOMPARE(moving.pointsSent, std::uint64_t(49997));
+	QVERIFY(moving.pointsSent < DecimatedPointCount(Count, 3)); // positive control: the stride holds hidden points
+
+	// the still frame: every visible point (the odd ones), Count / 2
+	ccGLDrawStats still;
+	QVERIFY(!Level0Frame(h, cloud, false, true, still).isNull());
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(still.lodPasses, std::uint64_t(0));
+	QCOMPARE(still.pointsSent, std::uint64_t(Count / 2));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
 }
 
 void TestCloudLODCachedDraw::refusedCacheKeepsOldLevel0()

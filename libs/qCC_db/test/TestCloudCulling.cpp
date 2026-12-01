@@ -32,8 +32,12 @@
 #include "GLTestHarness.h"
 #include "ViewFitHelpers.h"
 
+// CCCoreLib
+#include <CCConst.h>
+
 // Qt
 #include <QImage>
+#include <QVector>
 #include <QObject>
 #include <QTest>
 
@@ -277,6 +281,8 @@ class TestCloudCulling : public QObject
 	void decimatedCulls();
 	void pickingOnPartialView();
 	void boxTableFailureWarnsOnce();
+	void visibilityOnPartialView_data();
+	void visibilityOnPartialView();
 };
 
 void TestCloudCulling::cleanup()
@@ -789,6 +795,73 @@ void TestCloudCulling::boxTableFailureWarnsOnce()
 	cloud->translate(CCVector3(0, 0, 0.25f));
 	QCOMPARE(cache.prepare(h.gl(), pos, nullptr), ccCloudCachePrepare::Ready);
 	QCOMPARE(warnings.count, 2);
+}
+
+void TestCloudCulling::visibilityOnPartialView_data()
+{
+	QTest::addColumn<int>("layout");
+	QTest::addColumn<double>("factor");
+	QTest::addColumn<unsigned>("decimStep");
+	QTest::addColumn<QVector<unsigned>>("blocks");
+	// the blocks of the view, as in partialViewEqualsUnculled and decimatedCulls
+	QTest::newRow("three ranges") << 1 << 0.4 << 1u << QVector<unsigned>{0, 2, 4};
+	QTest::newRow("one range, step 2") << 0 << 0.25 << 2u << QVector<unsigned>{1, 2};
+}
+
+//! #202: a cloud with a visibility table on a partial view: the cache sends the visible points of the blocks in the view
+//! only (one multi-draw), and the picture is the picture of the old path
+void TestCloudCulling::visibilityOnPartialView()
+{
+	QFETCH(int, layout);
+	QFETCH(double, factor);
+	QFETCH(unsigned, decimStep);
+	QFETCH(QVector<unsigned>, blocks);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = (layout == 0 ? MakeOrderedCloud(Count) : MakeBlockCloud(Count, {{4, 6}, {0, 1}, {4, 6}, {9, 10}, {4, 6}}));
+	QVERIFY(cloud);
+	// the points i % 3 == 0 hidden (a write through the non-const getter, as the segment tool)
+	QVERIFY(cloud->resetVisibilityArray());
+	ccGenericPointCloud::VisibilityTableType& visibility = cloud->getTheVisibilityArray();
+	for (unsigned i = 0; i < Count; ++i)
+	{
+		visibility[i] = (i % 3 == 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+	}
+	if (decimStep > 1)
+	{
+		SetDecimation(h.context(), Count, decimStep);
+	}
+
+	// the visible points among those that the draw sends in the blocks of the view: per block, the first
+	// floor(size / step) points of step 'decimStep' (counted from the rule above, not from the code under test)
+	std::uint64_t visible = 0;
+	std::uint64_t sent    = 0;
+	for (unsigned b : blocks)
+	{
+		const unsigned start = b * static_cast<unsigned>(ccChunk::SIZE);
+		const unsigned size  = std::min<unsigned>(ccChunk::SIZE, Count - start);
+		for (unsigned k = 0; k < size / decimStep; ++k)
+		{
+			++sent;
+			visible += ((start + k * decimStep) % 3 != 0) ? 1 : 0;
+		}
+	}
+	QVERIFY(visible < sent); // positive control of the rule: the blocks of the view hold hidden points
+
+	const PartialResult r = RenderPartial(h, *cloud, factor);
+	QVERIFY2(r.ok, "view rule or GL failed");
+	QVERIFY(r.cachedPath);
+	QCOMPARE(r.stats.blocksTotal, BlockCount(Count));
+	QCOMPARE(r.stats.blocksDrawn, std::uint64_t(blocks.size()));
+	QCOMPARE(r.stats.cloudDrawCalls, std::uint64_t(1));
+	QCOMPARE(r.stats.pointsSent, visible);
+	QVERIFY(GLTestHarness::DrawnFraction(r.old) > 0.0);
+	QCOMPARE(DifferingPixels(r.cached, r.old), 0);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
 }
 
 QTEST_MAIN(TestCloudCulling)

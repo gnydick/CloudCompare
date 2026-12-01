@@ -41,9 +41,11 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace
@@ -277,7 +279,13 @@ class TestCloudCachedDraw : public QObject
 	void allocationFailureBuildsVBOsOnce();
 	void failureDrawsOldPath();
 	void destructorFreesBuffers();
-	void visibilityTableUsesOldPath();
+	void visibilityCachedEqualsOld_data();
+	void visibilityCachedEqualsOld();
+	void visibilityDecimatedEqualsOld_data();
+	void visibilityDecimatedEqualsOld();
+	void visibilityChangeBuildsOnlyIndexes();
+	void visibilityAllHiddenDrawsNothing();
+	void visibilityTableRemovedDrawsAll();
 	void sfRangeChangeEqualsFreshRender();
 };
 
@@ -765,24 +773,273 @@ void TestCloudCachedDraw::destructorFreesBuffers()
 	QVERIFY(!h.gl()->glIsBuffer(id));
 }
 
-void TestCloudCachedDraw::visibilityTableUsesOldPath()
+namespace
+{
+	//! Hides the points whose index modulo 3 is 'hiddenRest', shows the others
+	/** A write through the non-const getter, as the segment tool does (it touches the visibility stamp).
+	    \return false when the visibility table cannot be made
+	**/
+	bool HideEveryThird(ccPointCloud& cloud, unsigned hiddenRest)
+	{
+		if (!cloud.isVisibilityTableInstantiated() && !cloud.resetVisibilityArray())
+		{
+			return false;
+		}
+		ccGenericPointCloud::VisibilityTableType& visibility = cloud.getTheVisibilityArray();
+		for (unsigned i = 0; i < cloud.size(); ++i)
+		{
+			visibility[i] = (i % 3 == hiddenRest) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
+		}
+		return true;
+	}
+
+	//! Number of visible points among those that a draw of step 'decimStep' sends, the points i % 3 == hiddenRest hidden
+	/** The points of the draw (the old path's stride draw): per block of ccChunk::SIZE, the first floor(size / step) points
+	    of step 'decimStep' (as DecimatedPointCount). Counted from the rule of HideEveryThird, not from the code under test.
+	**/
+	std::uint64_t VisibleSent(unsigned count, unsigned hiddenRest, unsigned decimStep)
+	{
+		std::uint64_t total = 0;
+		for (unsigned start = 0; start < count; start += ccChunk::SIZE)
+		{
+			const unsigned block = std::min<unsigned>(ccChunk::SIZE, count - start);
+			for (unsigned k = 0; k < block / decimStep; ++k)
+			{
+				total += ((start + k * decimStep) % 3 != hiddenRest) ? 1 : 0;
+			}
+		}
+		return total;
+	}
+} // namespace
+
+void TestCloudCachedDraw::visibilityCachedEqualsOld_data()
+{
+	QTest::addColumn<CloudMode>("mode");
+	QTest::addColumn<unsigned>("count");
+	QTest::addColumn<quint64>("visible");
+	// the points i % 3 == 0 hidden: ceil(count / 3) of them
+	// 1000: 334 hidden, 666 visible. 65537: 21846 hidden, 43691 visible. 300000: 100000 hidden, 200000 visible
+	const std::pair<unsigned, quint64> counts[] = {{1000u, 666u}, {65537u, 43691u}, {300000u, 200000u}};
+	for (CloudMode mode : {CloudMode::NoColor, CloudMode::RGB, CloudMode::SF, CloudMode::SFHidden, CloudMode::NormalsLight, CloudMode::Picking, CloudMode::PointSize5})
+	{
+		for (const auto& c : counts)
+		{
+			QTest::newRow(QString("%1/%2").arg(ModeName(mode)).arg(c.first).toLatin1().constData()) << mode << c.first << c.second;
+		}
+	}
+}
+
+//! #202: a cloud with a visibility table draws from the cache, the visible points only, with the picture of the old path
+void TestCloudCachedDraw::visibilityCachedEqualsOld()
+{
+	QFETCH(CloudMode, mode);
+	QFETCH(unsigned, count);
+	QFETCH(quint64, visible);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), mode));
+	QVERIFY(HideEveryThird(*cloud, 0));
+	QCOMPARE(VisibleSent(count, 0, 1), std::uint64_t(visible)); // the row's arithmetic
+
+	// the cached draw first: the old path leaves the visibility attribute array enabled (#75)
+	ccGLDrawStats cachedStats;
+	h.context().drawStats = &cachedStats;
+	const QImage cached   = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QVERIFY2(!cached.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(GLStateAfterDraw(h), QString());
+	QCOMPARE(cachedStats.pointsSent, std::uint64_t(visible));
+	QCOMPARE(cachedStats.cloudDrawCalls, std::uint64_t(1));
+	QCOMPARE(cachedStats.bytesStreamUploads, std::uint64_t(0));
+
+	ccGLDrawStats oldStats;
+	h.context().drawStats = &oldStats;
+	const QImage old      = Render(h, *cloud, false);
+	h.context().drawStats = nullptr;
+	QVERIFY2(!old.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	// positive control: the old path sends every point (its program drops the hidden ones), and it draws some
+	QCOMPARE(oldStats.pointsSent, std::uint64_t(count));
+	QVERIFY(GLTestHarness::DrawnFraction(old) > 0.0);
+
+	QCOMPARE(DifferingPixels(cached, old), 0);
+}
+
+void TestCloudCachedDraw::visibilityDecimatedEqualsOld_data()
+{
+	QTest::addColumn<unsigned>("decimStep");
+	QTest::addColumn<CloudMode>("mode");
+	for (unsigned step : {2u, 3u, 170u})
+	{
+		for (CloudMode mode : {CloudMode::RGB, CloudMode::SF})
+		{
+			QTest::newRow(QString("%1/%2").arg(step).arg(ModeName(mode)).toLatin1().constData()) << step << mode;
+		}
+	}
+}
+
+//! #202: a decimated draw of a cloud with a visibility table shows the visible points of the old path's stride draw
+void TestCloudCachedDraw::visibilityDecimatedEqualsOld()
+{
+	QFETCH(unsigned, decimStep);
+	QFETCH(CloudMode, mode);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned Count = 300000;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), mode));
+	QVERIFY(HideEveryThird(*cloud, 0));
+	SetDecimation(h.context(), Count, decimStep);
+
+	ccGLDrawStats cachedStats;
+	h.context().drawStats = &cachedStats;
+	const QImage cached   = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QVERIFY2(!cached.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(GLStateAfterDraw(h), QString());
+
+	ccGLDrawStats oldStats;
+	h.context().drawStats = &oldStats;
+	const QImage old      = Render(h, *cloud, false);
+	h.context().drawStats = nullptr;
+	QVERIFY2(!old.isNull(), "view rule or GL failed");
+	QVERIFY(GLTestHarness::DrawnFraction(old) > 0.0);
+
+	// the old path sends one point in 'decimStep' of each block, hidden or not; the cache sends the visible ones of these
+	QCOMPARE(oldStats.pointsSent, DecimatedPointCount(Count, decimStep));
+	QCOMPARE(cachedStats.pointsSent, VisibleSent(Count, 0, decimStep));
+	QVERIFY(cachedStats.pointsSent < oldStats.pointsSent); // positive control of the count: some points are hidden
+	QCOMPARE(cachedStats.cloudDrawCalls, std::uint64_t(1));
+	QCOMPARE(cachedStats.bytesStreamUploads, std::uint64_t(0));
+	QCOMPARE(DifferingPixels(cached, old), 0);
+}
+
+//! #202: a new visibility table (the segment tool hides other points) builds the visible indexes only, not the
+//! positions or the colors; a draw with no change builds nothing and does not touch the visibility stamp
+void TestCloudCachedDraw::visibilityChangeBuildsOnlyIndexes()
 {
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
 
-	std::unique_ptr<ccPointCloud> cloud = MakeCloud(1000);
+	constexpr unsigned Count = 70000; // two blocks
+	// i % 3 == 1 hidden: 1, 4, ..., 69997 (23333 points); 70000 - 23333 visible
+	constexpr std::uint64_t VisibleRest1 = 46667;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
 	QVERIFY(cloud);
 	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::RGB));
+	QVERIFY(HideEveryThird(*cloud, 0));
+
+	ccGLDrawStats first;
+	h.context().drawStats = &first;
 	QVERIFY(!Render(h, *cloud, true).isNull());
-	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached); // positive control
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	// positive control of the build counts: the first draw builds the positions and the colors
+	QVERIFY(first.bytesBufferBuilds >= std::uint64_t(Count) * (sizeof(CCVector3) + sizeof(ccColor::Rgba)));
+	const unsigned positionBuilds = cloud->glCache().rebuildCount(Kind::Position);
+	const unsigned colorBuilds    = cloud->glCache().rebuildCount(Kind::Color);
+
+	// no change: nothing is built, and the draw reads the table through its const access
+	const std::uint64_t stamp = cloud->visibilityStamp().current();
+	ccGLDrawStats       same;
+	h.context().drawStats = &same;
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(same.bytesBufferBuilds, std::uint64_t(0));
+	QCOMPARE(cloud->visibilityStamp().current(), stamp);
+
+	// the table changes: only the visible indexes are built, one GLuint per visible point
+	QVERIFY(HideEveryThird(*cloud, 1));
+	QVERIFY(cloud->visibilityStamp().current() != stamp);
+	ccGLDrawStats changed;
+	h.context().drawStats = &changed;
+	const QImage cached   = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(changed.bytesBufferBuilds, VisibleRest1 * sizeof(GLuint));
+	QCOMPARE(changed.pointsSent, VisibleRest1);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Position), positionBuilds);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Color), colorBuilds);
+
+	const QImage old = Render(h, *cloud, false);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(DifferingPixels(cached, old), 0);
+}
+
+//! #202: every point hidden: the cached path draws nothing (no draw call), as the old path shows nothing, with no warning
+void TestCloudCachedDraw::visibilityAllHiddenDrawsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned Count = 70000;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::RGB));
+	// positive control of the picture: the cloud with every point visible draws
+	const QImage shown = Render(h, *cloud, true);
+	QVERIFY(GLTestHarness::DrawnFraction(shown) > 0.0);
 
 	QVERIFY(cloud->resetVisibilityArray());
-	QVERIFY(cloud->isVisibilityTableInstantiated());
-	QVERIFY(!Render(h, *cloud, true).isNull());
-	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
-	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
-	// the old path leaves the visibility attribute array enabled (#75): no attribute check here
+	ccGenericPointCloud::VisibilityTableType& visibility = cloud->getTheVisibilityArray();
+	std::fill(visibility.begin(), visibility.end(), CCCoreLib::POINT_HIDDEN);
+
+	WarningCounter warnings;
+	ccGLDrawStats  stats;
+	h.context().drawStats = &stats;
+	const QImage cached   = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QVERIFY(!cached.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(GLStateAfterDraw(h), QString());
+	QCOMPARE(stats.pointsSent, std::uint64_t(0));
+	QCOMPARE(stats.cloudDrawCalls, std::uint64_t(0));
+	QCOMPARE(GLTestHarness::DrawnFraction(cached), 0.0);
+	QCOMPARE(warnings.cacheWarnings, 0);
+
+	const QImage old = Render(h, *cloud, false);
+	QCOMPARE(DifferingPixels(cached, old), 0);
+}
+
+//! #202: the visibility table goes (the segment tool ends): the cached path draws every point again
+void TestCloudCachedDraw::visibilityTableRemovedDrawsAll()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned Count = 70000;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::RGB));
+	const QImage all = Render(h, *cloud, true);
+	QVERIFY(HideEveryThird(*cloud, 0));
+	const QImage cut = Render(h, *cloud, true);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(DifferingPixels(cut, all) > 0); // positive control: the cut shows
+
+	cloud->unallocateVisibilityArray();
+	QVERIFY(!cloud->isVisibilityTableInstantiated());
+	ccGLDrawStats stats;
+	h.context().drawStats = &stats;
+	const QImage again    = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(stats.pointsSent, std::uint64_t(Count));
+	QCOMPARE(stats.bytesBufferBuilds, std::uint64_t(0));
+	QCOMPARE(DifferingPixels(again, all), 0);
 }
 
 namespace

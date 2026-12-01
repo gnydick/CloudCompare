@@ -465,10 +465,14 @@ endforeach()
 cc_bench_mesh_smoke( scenarioOrbitCloud
     "scene=cloud points=4096 .*moving=1 .*orbit cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*orbit perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
     4096 3 full scene=cloud scenario=orbit decimate=0 moving=1 )
-# cut on a cloud: with a visibility table the cloud cache is not used (ccPointCloud::drawMeOnly: '!visTableEnabled'), and the
-# shader path sends every point with its visibility; the shader drops the hidden ones. So 4096 points sent, on the Old path
+# cut on a cloud (#202): the cached series draws from the cloud cache and sends the visible points only (the element buffer
+# of the visible points); the perframe series (cache off) sends every point with its visibility, and the shader drops the
+# hidden ones. The last frame (f = 2) hides x < centre: CloudFixtures::MakeCloud(4096) has 2051 points with x >= centre,
+# so 2051 sent. Derived from the generator of the fixture: x = float(10 * u), u the third value that each point draws
+# (MSVC evaluates the arguments of CCVector3(next(), next(), next()) right to left: the order is unspecified, so another
+# compiler can give other points); centre = (min x + max x) / 2 = 5.001166 (the objectCentre line); no point at the centre
 cc_bench_mesh_smoke( scenarioCutCloud
-    "scene=cloud points=4096 .*cut cached path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    "scene=cloud points=4096 .*cut cached path=Cached ms=[0-9.]+ pointsSent=2051 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
     4096 3 full scene=cloud scenario=cut decimate=0 )
 # the scenario sets the view, the culling and the caches: an option that would change them is refused; orbit is the only
 # moving scenario; the scenarios have a grid and a cloud only
