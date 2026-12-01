@@ -27,3 +27,24 @@ target_link_libraries( TestCoreIOFilters
 )
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
+
+# Load-time benchmark of the OBJ filter on upstream (a program, not a test: run it by hand on an idle machine).
+# The baseline of compare-with-upstream.sh (branch upstream-timing); it builds the filter sources it needs, as the test does
+add_executable( BenchObjLoad )
+
+target_sources( BenchObjLoad
+    PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
+        ${CMAKE_CURRENT_LIST_DIR}/../src/ObjFilter.cpp
+)
+
+target_include_directories( BenchObjLoad
+    PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/../include
+)
+
+target_link_libraries( BenchObjLoad
+    PRIVATE
+        QCC_DB_LIB
+        QCC_IO_LIB
+)

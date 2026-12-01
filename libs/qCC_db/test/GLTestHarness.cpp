@@ -1,0 +1,584 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+#include "GLTestHarness.h"
+
+// qCC_db
+#include <ccGenericMesh.h>
+#include <ccGenericPointCloud.h>
+#include <ccMaterial.h>
+#include <ccMaterialSet.h>
+#include <ccPointCloud.h>
+
+// Qt
+#include <QDir>
+#include <QOffscreenSurface>
+#include <QOpenGLFramebufferObject>
+#include <QOpenGLVersionFunctionsFactory>
+#include <QSurfaceFormat>
+
+// System
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+namespace
+{
+	// Clear color of the framebuffer
+	constexpr int ClearRed   = 32;
+	constexpr int ClearGreen = 64;
+	constexpr int ClearBlue  = 96;
+
+	//! Name of the texture of the Texture mode in the material database
+	const char* TextureName = "GLTestHarness.texture";
+
+	//! Adds one textured material to a mesh without materials
+	/** \return false if the per-triangle material indexes cannot be reserved
+	 **/
+	bool AddTexturedMaterial(ccMesh& mesh)
+	{
+		if (mesh.hasMaterials())
+		{
+			return true;
+		}
+
+		QImage texture(16, 16, QImage::Format_RGB32);
+		for (int y = 0; y < texture.height(); ++y)
+		{
+			for (int x = 0; x < texture.width(); ++x)
+			{
+				texture.setPixel(x, y, qRgb(40 + x * 13, 250 - y * 11, ((x + y) % 2) * 200 + 30));
+			}
+		}
+
+		ccMaterial::Shared material(new ccMaterial("GLTestHarness.material"));
+		material->setTexture(texture, TextureName, false);
+
+		auto materials = std::make_shared<ccMaterialSet>("GLTestHarness.materials");
+		materials->addMaterial(material);
+		mesh.setMaterialSet(materials);
+
+		if (!mesh.hasPerTriangleMtlIndexes())
+		{
+			if (!mesh.reservePerTriangleMtlIndexes())
+			{
+				return false;
+			}
+			for (unsigned i = 0; i < mesh.size(); ++i)
+			{
+				mesh.addTriangleMtlIndex(0);
+			}
+		}
+		mesh.resetHasUniqueMaterial();
+
+		return mesh.hasMaterials();
+	}
+
+	//! Whether a GL_RENDERER string names a software renderer
+	bool IsSoftwareRenderer(const QString& renderer)
+	{
+		static const char* const s_names[] = {"GDI Generic", "llvmpipe", "softpipe", "SwiftShader", "Basic Render"};
+		for (const char* name : s_names)
+		{
+			if (renderer.contains(QLatin1String(name), Qt::CaseInsensitive))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+} // namespace
+
+GLTestHarness::GLTestHarness()
+    : m_gl(nullptr)
+{
+	m_drawContext.drawingFlags = CC_DRAW_3D;
+	m_drawContext.display      = nullptr;
+	m_drawContext.glW          = ImageSize;
+	m_drawContext.glH          = ImageSize;
+}
+
+GLTestHarness::~GLTestHarness()
+{
+	if (m_context && m_surface && m_context->makeCurrent(m_surface.get()))
+	{
+		// the static GL resources of qCC_db belong to this context (or to its share group)
+		ccGenericMesh::ReleaseOpenGLRessources();
+		ccMaterial::ReleaseTextures();
+		// the DrawNormals program (and its failure flag): the next harness builds it in its own context
+		ccPointCloud::ReleaseShaders();
+		m_fbo.reset();
+		m_context->doneCurrent();
+	}
+}
+
+bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
+{
+	if (m_gl)
+	{
+		// already created
+		makeCurrent();
+		return true;
+	}
+
+	QSurfaceFormat format;
+	format.setRenderableType(QSurfaceFormat::OpenGL);
+	format.setVersion(2, 1);
+	format.setProfile(QSurfaceFormat::NoProfile);
+	format.setDepthBufferSize(24);
+	format.setSamples(0);
+
+	auto context = std::make_unique<QOpenGLContext>();
+	context->setFormat(format);
+	if (shareWith)
+	{
+		context->setShareContext(shareWith);
+	}
+	if (!context->create())
+	{
+		return false;
+	}
+
+	auto surface = std::make_unique<QOffscreenSurface>();
+	surface->setFormat(context->format());
+	surface->create();
+	if (!surface->isValid() || !context->makeCurrent(surface.get()))
+	{
+		return false;
+	}
+
+	QOpenGLFunctions_2_1* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context.get());
+	if (!gl)
+	{
+		// no compatibility profile
+		context->doneCurrent();
+		return false;
+	}
+
+	// which implementation draws (the images of two implementations are not comparable)
+	auto glString = [gl](GLenum name)
+	{
+		const GLubyte* text = gl->glGetString(name);
+		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
+	};
+	const QString renderer = glString(GL_RENDERER);
+	qInfo("GLTestHarness: GL_VENDOR = '%s', GL_RENDERER = '%s', GL_VERSION = '%s'",
+	      qPrintable(glString(GL_VENDOR)), qPrintable(renderer), qPrintable(glString(GL_VERSION)));
+	if (qgetenv("CC_TEST_REQUIRE_GL") == "1" && IsSoftwareRenderer(renderer))
+	{
+		qCritical("GLTestHarness: CC_TEST_REQUIRE_GL is 1 and GL_RENDERER '%s' is a software renderer", qPrintable(renderer));
+		context->doneCurrent();
+		return false;
+	}
+
+	QOpenGLFramebufferObjectFormat fboFormat;
+	fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+	fboFormat.setInternalTextureFormat(GL_RGBA8);
+	fboFormat.setSamples(0);
+	auto fbo = std::make_unique<QOpenGLFramebufferObject>(ImageSize, ImageSize, fboFormat);
+	if (!fbo->isValid())
+	{
+		fbo.reset();
+		context->doneCurrent();
+		return false;
+	}
+	fbo->release();
+
+	m_surface                = std::move(surface);
+	m_context                = std::move(context);
+	m_fbo                    = std::move(fbo);
+	m_gl                     = gl;
+	m_drawContext.qGLContext = m_context.get();
+
+	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
+	ccPointCloud::SetShaderPath(ShaderDir());
+
+	return true;
+}
+
+QString GLTestHarness::ShaderDir()
+{
+	return QString::fromUtf8(CC_TEST_SHADER_DIR);
+}
+
+void GLTestHarness::makeCurrent()
+{
+	if (m_context && m_surface)
+	{
+		m_context->makeCurrent(m_surface.get());
+	}
+}
+
+void GLTestHarness::doneCurrent()
+{
+	if (m_context)
+	{
+		m_context->doneCurrent();
+	}
+}
+
+CC_DRAW_CONTEXT& GLTestHarness::context()
+{
+	return m_drawContext;
+}
+
+QOpenGLFunctions_2_1* GLTestHarness::gl()
+{
+	return m_gl;
+}
+
+bool GLTestHarnessPair::createFirst()
+{
+	first = std::make_unique<GLTestHarness>();
+	if (!first->create())
+	{
+		first.reset();
+		return false;
+	}
+	return true;
+}
+
+bool GLTestHarnessPair::createSecond(Sharing sharing)
+{
+	QOpenGLContext* shareWith = nullptr;
+	if (sharing == Sharing::Shared)
+	{
+		shareWith = first ? first->context().qGLContext : nullptr;
+		if (!shareWith)
+		{
+			return false;
+		}
+	}
+
+	second = std::make_unique<GLTestHarness>();
+	if (!second->create(shareWith))
+	{
+		second.reset();
+		return false;
+	}
+	return true;
+}
+
+QImage GLTestHarness::BlankImage()
+{
+	QImage image(ImageSize, ImageSize, QImage::Format_RGBA8888);
+	image.fill(QColor(ClearRed, ClearGreen, ClearBlue, 255));
+	return image;
+}
+
+double GLTestHarness::DrawnFraction(const QImage& image)
+{
+	if (image.isNull())
+	{
+		return 0.0;
+	}
+
+	const QImage rgba  = image.convertToFormat(QImage::Format_RGBA8888);
+	qsizetype    drawn = 0;
+	for (int y = 0; y < rgba.height(); ++y)
+	{
+		const uchar* row = rgba.constScanLine(y);
+		for (int x = 0; x < rgba.width(); ++x)
+		{
+			const uchar* pixel = row + x * 4;
+			if (pixel[0] != ClearRed || pixel[1] != ClearGreen || pixel[2] != ClearBlue)
+			{
+				++drawn;
+			}
+		}
+	}
+
+	return static_cast<double>(drawn) / (static_cast<double>(rgba.width()) * rgba.height());
+}
+
+QImage GLTestHarness::render(ccHObject& entity)
+{
+	return renderImpl(entity, nullptr, nullptr);
+}
+
+QImage GLTestHarness::renderWithView(ccHObject& entity, const ccGLMatrixd& projection, const ccGLMatrixd& modelView)
+{
+	return renderImpl(entity, &projection, &modelView);
+}
+
+QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView)
+{
+	// a render that does not draw reports no view (never the view of an older render)
+	// (a render with given matrices reports none: the view rule is the test's to assert on its fit view)
+	m_lastView = OrthoViewVolume{};
+
+	if (!m_gl)
+	{
+		return {};
+	}
+
+	makeCurrent();
+	if (!m_fbo->bind())
+	{
+		return {};
+	}
+
+	m_gl->glViewport(0, 0, ImageSize, ImageSize);
+	m_gl->glClearColor(ClearRed / 255.0f, ClearGreen / 255.0f, ClearBlue / 255.0f, 1.0f);
+	m_gl->glClearDepth(1.0);
+	m_gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	m_gl->glEnable(GL_DEPTH_TEST);
+
+	m_gl->glMatrixMode(GL_PROJECTION);
+	m_gl->glLoadIdentity();
+	m_gl->glMatrixMode(GL_MODELVIEW);
+	m_gl->glLoadIdentity();
+
+	// the 'sun' light (the display does the same before it draws the entities)
+	if (MACRO_LightIsEnabled(m_drawContext))
+	{
+		const GLfloat position[4] = {0.3f, 0.4f, 1.0f, 0.0f};
+		const GLfloat diffuse[4]  = {1.0f, 1.0f, 1.0f, 1.0f};
+		const GLfloat ambient[4]  = {0.2f, 0.2f, 0.2f, 1.0f};
+		const GLfloat specular[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+		m_gl->glLightfv(GL_LIGHT0, GL_POSITION, position);
+		m_gl->glLightfv(GL_LIGHT0, GL_DIFFUSE, diffuse);
+		m_gl->glLightfv(GL_LIGHT0, GL_AMBIENT, ambient);
+		m_gl->glLightfv(GL_LIGHT0, GL_SPECULAR, specular);
+		m_gl->glLightModeli(GL_LIGHT_MODEL_TWO_SIDE, GL_TRUE);
+		m_gl->glEnable(GL_LIGHT0);
+	}
+	else
+	{
+		m_gl->glDisable(GL_LIGHT0);
+	}
+
+	ccBBox box = entity.getBB_recursive(false, true);
+	if (box.isValid() && projection && modelView)
+	{
+		m_gl->glMatrixMode(GL_PROJECTION);
+		m_gl->glLoadMatrixd(projection->data());
+		m_gl->glMatrixMode(GL_MODELVIEW);
+		m_gl->glLoadMatrixd(modelView->data());
+
+		entity.draw(m_drawContext);
+	}
+	else if (box.isValid())
+	{
+		// orthographic view on the box, with a margin of 5% on each side
+		const OrthoViewVolume view = OrthoFitVolume(box);
+		m_gl->glMatrixMode(GL_PROJECTION);
+		m_gl->glOrtho(view.minCorner.x, view.maxCorner.x,
+		              view.minCorner.y, view.maxCorner.y,
+		              -view.maxCorner.z, -view.minCorner.z);
+		m_gl->glMatrixMode(GL_MODELVIEW);
+
+		m_lastView = view;
+
+		entity.draw(m_drawContext);
+	}
+
+	m_gl->glFinish();
+
+	// read back (GL gives the bottom row first)
+	std::vector<unsigned char> pixels(static_cast<size_t>(ImageSize) * ImageSize * 4);
+	m_gl->glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	m_gl->glReadPixels(0, 0, ImageSize, ImageSize, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+	m_fbo->release();
+
+	QImage image(ImageSize, ImageSize, QImage::Format_RGBA8888);
+	for (int y = 0; y < ImageSize; ++y)
+	{
+		std::memcpy(image.scanLine(y), pixels.data() + static_cast<size_t>(ImageSize - 1 - y) * ImageSize * 4, static_cast<size_t>(ImageSize) * 4);
+	}
+
+	const QString dumpDir = qEnvironmentVariable("CC_TEST_DUMP_DIR");
+	const QString name    = entity.getName();
+	if (!dumpDir.isEmpty() && !name.isEmpty())
+	{
+		if (!QDir().mkpath(dumpDir) || !image.save(QDir(dumpDir).filePath(name + ".png"), "PNG"))
+		{
+			qCritical("GLTestHarness: cannot write '%s.png' in '%s'", qPrintable(name), qPrintable(dumpDir));
+			return {};
+		}
+	}
+
+	return image;
+}
+
+GLint GLTestHarness::arrayBufferBinding()
+{
+	GLint binding = -1;
+	if (m_gl)
+	{
+		m_gl->glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &binding);
+	}
+	return binding;
+}
+
+GLint GLTestHarness::elementArrayBufferBinding()
+{
+	GLint binding = -1;
+	if (m_gl)
+	{
+		m_gl->glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
+	}
+	return binding;
+}
+
+const std::array<Mode, 12>& allModes()
+{
+	static const std::array<Mode, 12> s_modes = {Mode::NoColor, Mode::RGB, Mode::SF, Mode::VertexNormals, Mode::TriNormals, Mode::Picking, Mode::Wire, Mode::Texture, Mode::ColorOverride, Mode::Stipple, Mode::ClipPlane, Mode::GLTransform};
+	return s_modes;
+}
+
+const char* modeName(Mode mode)
+{
+	switch (mode)
+	{
+	case Mode::NoColor:
+		return "NoColor";
+	case Mode::RGB:
+		return "RGB";
+	case Mode::SF:
+		return "SF";
+	case Mode::VertexNormals:
+		return "VertexNormals";
+	case Mode::TriNormals:
+		return "TriNormals";
+	case Mode::Picking:
+		return "Picking";
+	case Mode::Wire:
+		return "Wire";
+	case Mode::Texture:
+		return "Texture";
+	case Mode::ColorOverride:
+		return "ColorOverride";
+	case Mode::Stipple:
+		return "Stipple";
+	case Mode::ClipPlane:
+		return "ClipPlane";
+	case Mode::GLTransform:
+		return "GLTransform";
+	}
+	return "Unknown";
+}
+
+void addModeRows()
+{
+	QTest::addColumn<Mode>("mode");
+	for (Mode mode : allModes())
+	{
+		QTest::newRow(modeName(mode)) << mode;
+	}
+}
+
+bool applyMode(ccMesh& mesh, CC_DRAW_CONTEXT& ctx, Mode mode)
+{
+	// common state
+	ctx.drawingFlags = CC_DRAW_3D;
+	ctx.entityPicking.reset();
+
+	if (ccGenericPointCloud* vertices = mesh.getAssociatedCloud())
+	{
+		vertices->setEnabled(false);
+	}
+
+	mesh.setEnabled(true);
+	mesh.setVisible(true);
+	mesh.showColors(false);
+	mesh.showSF(false);
+	mesh.showNormals(false); // per-vertex and per-triangle
+	mesh.showMaterials(false);
+	mesh.showWired(false);
+	mesh.enableStippling(false);
+	mesh.enableTempColor(false);
+	mesh.resetGLTransformation();
+	mesh.removeAllClipPlanes();
+
+	const CCVector3 center = mesh.getOwnBB().getCenter();
+
+	switch (mode)
+	{
+	case Mode::NoColor:
+		break;
+
+	case Mode::RGB:
+		mesh.showColors(true);
+		break;
+
+	case Mode::SF:
+		mesh.showSF(true);
+		break;
+
+	case Mode::VertexNormals:
+		mesh.showNormals(true);
+		mesh.showTriNorms(false);
+		ctx.drawingFlags |= CC_LIGHT_ENABLED;
+		break;
+
+	case Mode::TriNormals:
+		mesh.showNormals(true);
+		ctx.drawingFlags |= CC_LIGHT_ENABLED;
+		break;
+
+	case Mode::Picking:
+		ctx.drawingFlags |= CC_ENTITY_PICKING;
+		break;
+
+	case Mode::Wire:
+		mesh.showColors(true);
+		mesh.showWired(true);
+		break;
+
+	case Mode::Texture:
+		if (!AddTexturedMaterial(mesh))
+		{
+			return false;
+		}
+		mesh.showMaterials(true);
+		break;
+
+	case Mode::ColorOverride:
+		mesh.showColors(true);
+		mesh.setTempColor(ccColor::Rgba(255, 128, 0, 255), true);
+		break;
+
+	case Mode::Stipple:
+		mesh.showColors(true);
+		mesh.enableStippling(true);
+		break;
+
+	case Mode::ClipPlane:
+	{
+		// keeps the half of the box where x + y is above the value at the center
+		mesh.showColors(true);
+		ccClipPlane plane;
+		plane.equation = Tuple4Tpl<double>(1.0, 1.0, 0.0, -(static_cast<double>(center.x) + center.y));
+		mesh.addClipPlanes(plane);
+		break;
+	}
+
+	case Mode::GLTransform:
+	{
+		// rotation of 30 degrees about the Z axis of the box center
+		mesh.showColors(true);
+		ccGLMatrix rotation;
+		rotation.initFromParameters(static_cast<float>(M_PI / 6.0), CCVector3(0, 0, 1), CCVector3(0, 0, 0));
+		rotation.setTranslation(center - rotation * center);
+		mesh.setGLTransformation(rotation);
+		break;
+	}
+	}
+
+	return true;
+}
