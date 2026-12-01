@@ -40,6 +40,7 @@ struct ccGLDrawStats;
 /** Each buffer has one entry per point, in cloud order.
     Position: 3 x PointCoordinateType. Color: 4 x GL_UNSIGNED_BYTE (RGBA).
     SF: 1 x GL_FLOAT (the local values of the displayed scalar field). NormalIndex: 1 x GL_FLOAT (the compressed normal code).
+    NormalVector: 3 x PointCoordinateType (the decompressed normal, as ccPointCloud::getPointNormal gives it): the normal lines (#63).
 **/
 enum class ccCloudBufferKind
 {
@@ -47,6 +48,7 @@ enum class ccCloudBufferKind
 	Color,
 	SF,
 	NormalIndex,
+	NormalVector,
 	Count
 };
 
@@ -70,7 +72,7 @@ enum class ccCloudCachePrepare
 //! Whole-cloud GPU buffers of one ccPointCloud: one buffer per kind, for all its points
 /** Each buffer is built by the first 'prepare' that asks for it, and built again when
     the change stamp of its source, the point count or the GL share group differs.
-    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}.
+    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals}.
 
     'prepare' needs a current GL context, on its thread (the GUI thread). It logs its warnings (ccLog::Warning).
     The destructor and release() need no current context and never make one current:
@@ -95,7 +97,7 @@ enum class ccCloudCachePrepare
     An eviction request of the residency (a higher-ranked asker, or ccGLMemoryResidency::trimToLimit after a lower limit)
     is served by evictIfRequested() at the next draw of the cloud.
     Unused kinds (B-3, #29): each 'prepare' and canTry notes its kinds as asked (ccGLKindUse) before it reserves. The buffers
-    of the kinds that no draw uses (for example NormalIndex after the normals are hidden) stay while the budget has room;
+    of the kinds that no draw uses (for example NormalIndex after the normals are hidden, NormalVector after the normal lines are hidden) stay while the budget has room;
     the reservation reports and releases them (setUnused) before any whole object gives way.
 
     The cloud must outlive the cache object (the cloud owns it: ccPointCloud::glCache).

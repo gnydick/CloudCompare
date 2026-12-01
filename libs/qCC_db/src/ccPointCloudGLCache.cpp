@@ -37,6 +37,9 @@
 #include <new>
 #include <type_traits>
 
+// every switch over ccCloudBufferKind below names each kind (a new kind is a compile error until each switch handles it)
+#include "../include/ccSwitchCoversEnum.h"
+
 // direct uploads: the source array already has the layout of the buffer
 static_assert(sizeof(PointCoordinateType) == sizeof(GLfloat), "the position buffer holds GL_FLOAT values");
 static_assert(sizeof(CCVector3) == 3 * sizeof(PointCoordinateType), "the point array is uploaded as it is: 3 coordinates per point");
@@ -77,6 +80,8 @@ namespace
 			return "scalar field values";
 		case Kind::NormalIndex:
 			return "normals";
+		case Kind::NormalVector:
+			return "normal vectors";
 		case Kind::Count:
 			break;
 		}
@@ -96,6 +101,8 @@ namespace
 			return sizeof(float);
 		case Kind::NormalIndex:
 			return sizeof(float);
+		case Kind::NormalVector:
+			return sizeof(CCVector3);
 		case Kind::Count:
 			break;
 		}
@@ -136,6 +143,10 @@ namespace
 		case Kind::NormalIndex:
 			++stats.buildsNormal;
 			return;
+		case Kind::NormalVector:
+			// no build counter of its own in the record (its uint32 counters come in pairs): the bytes above count it;
+			// rebuildCount(NormalVector) counts its builds
+			return;
 		case Kind::Count:
 			break;
 		}
@@ -173,6 +184,7 @@ struct ccPointCloudGLCache::Sources
 		case Kind::SF:
 			return Stamps{sfStamp, 0, 0, 0};
 		case Kind::NormalIndex:
+		case Kind::NormalVector:
 			return Stamps{normals, 0, 0, 0};
 		case Kind::Count:
 			break;
@@ -436,6 +448,10 @@ ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCl
 	case Kind::NormalIndex:
 		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [cloud](void* dst)
 		                      { ccMeshBufferFill::FillVertexNormalIndexes(nullptr, *cloud, static_cast<float*>(dst), ccParallel::Mode::Parallel); });
+	case Kind::NormalVector:
+		// the fill of the RAM copy of the lines (ccPointCloud::decompressNormals): the same values
+		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [cloud](void* dst)
+		                      { ccMeshBufferFill::FillVertexNormalVectors(*cloud, static_cast<PointCoordinateType*>(dst), ccParallel::Mode::Parallel); });
 	case Kind::Count:
 		break;
 	}
@@ -471,20 +487,24 @@ ccCloudCachePrepare ccPointCloudGLCache::checks(const Sources& s, unsigned kindB
 	// source sizes, before any upload or fill: each asked source holds one entry per point
 	struct Check
 	{
-		Kind          kind;
+		unsigned      kinds; //!< the kinds that read the source (a mask of ccCloudBufferBit values)
 		bool          ok;
 		int           code;
 		std::uint64_t stamp;
 		const char*   reason;
 	};
 	const Check checks[] = {
-	    {Kind::Color, s.colorTable && s.colorTable->size() >= s.pointCount, ShortColorsCode, s.colors, "the color table has less entries than the cloud has points"},
-	    {Kind::NormalIndex, s.normalTable && s.normalTable->size() >= s.pointCount, ShortNormalsCode, s.normals, "the normals table has less entries than the cloud has points"},
-	    {Kind::SF, s.sf && s.sf->size() >= s.pointCount, ShortSFCode, s.sfStamp, "the displayed scalar field has less values than the cloud has points"},
+	    {ccCloudBufferBit(Kind::Color), s.colorTable && s.colorTable->size() >= s.pointCount, ShortColorsCode, s.colors, "the color table has less entries than the cloud has points"},
+	    {ccCloudBufferBit(Kind::NormalIndex) | ccCloudBufferBit(Kind::NormalVector),
+	     s.normalTable && s.normalTable->size() >= s.pointCount,
+	     ShortNormalsCode,
+	     s.normals,
+	     "the normals table has less entries than the cloud has points"},
+	    {ccCloudBufferBit(Kind::SF), s.sf && s.sf->size() >= s.pointCount, ShortSFCode, s.sfStamp, "the displayed scalar field has less values than the cloud has points"},
 	};
 	for (const Check& check : checks)
 	{
-		if ((kindBits & ccCloudBufferBit(check.kind)) && !check.ok)
+		if ((kindBits & check.kinds) && !check.ok)
 		{
 			if (m_failure.warningIsDue(check.code, Values{check.stamp, s.pointCount, 0, 0, 0, 0}))
 			{

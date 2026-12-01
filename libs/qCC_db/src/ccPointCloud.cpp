@@ -35,6 +35,7 @@
 #include "../include/ccKdTree.h"
 #include "../include/ccMaterial.h"
 #include "../include/ccMesh.h"
+#include "../include/ccMeshBufferFill.h"
 #include "../include/ccMinimumSpanningTreeForNormsDirection.h"
 #include "../include/ccNormalCompressor.h"
 #include "../include/ccNormalVectors.h"
@@ -63,6 +64,9 @@
 #include <new>
 #include <optional>
 #include <queue>
+
+// every switch over a domain enum below names each value (ccCloudBufferKind, NormalLinesBranch: a new value is a compile error)
+#include "../include/ccSwitchCoversEnum.h"
 
 static const char s_deviationSFName[] = "Deviation";
 
@@ -3055,6 +3059,8 @@ static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
 		return {ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
 	case ccCloudBufferKind::NormalIndex:
 		return {ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
+	case ccCloudBufferKind::NormalVector:
+		// read by the DrawNormals program (DrawNormalLinesFromGLCache), never by a display program: CachedKindsOf never names it
 	case ccCloudBufferKind::Count:
 		break;
 	}
@@ -4151,6 +4157,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		glFunc->glPointSize(static_cast<GLfloat>(m_pointSize));
 	}
 
+	// the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready (the normal lines read them),
+	// else null: the lines draw from RAM
+	ccPointCloudGLCache* lineBuffers = nullptr;
+
 	// main display procedure
 	{
 		size_t chunkCount = ccChunk::Count(m_points);
@@ -4264,7 +4274,14 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
 		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
-		const unsigned cachedKinds = CachedKindsOf(attributes);
+		const unsigned programKinds = CachedKindsOf(attributes);
+		// the normal lines (#63, owner: "Draw from GPU"): the DrawNormals program reads the positions and the normal vectors
+		// of the cache. Asked only when the lines are shown and the program exists ("Only when needed"): without it, the
+		// CPU loop builds the lines in RAM. Asked with the kinds of the points, so the cloud holds both or none (all or none).
+		const unsigned lineKinds   = (m_normalsDrawnAsLines && InitProgramDrawNormals(context.qGLContext))
+		                                 ? (ccCloudBufferBit(ccCloudBufferKind::Position) | ccCloudBufferBit(ccCloudBufferKind::NormalVector))
+		                                 : 0u;
+		const unsigned cachedKinds = programKinds | lineKinds;
 		const bool     candidate   = IsGLCacheEnabled()
 		                       && context.useVBOs
 		                       && useProgram
@@ -4330,6 +4347,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					level0WithoutIndexMap();
 				}
 			}
+		}
+		if (cachedDraw && lineKinds != 0)
+		{
+			lineBuffers = m_glCache.get();
 		}
 		if (!cachedDraw && m_glCache && !toDisplay.indexMap)
 		{
@@ -4738,7 +4759,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
 			{
-				DrawFromGLCache(glFunc, *m_glCache, cachedKinds, size(), toDisplay.decimStep, context.drawStats);
+				DrawFromGLCache(glFunc, *m_glCache, programKinds, size(), toDisplay.decimStep, context.drawStats);
 			}
 			else if (toDisplay.indexMap) // LoD display (or the decimated pass of a not-resident cloud, through the same copies)
 			{
@@ -4915,7 +4936,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	if (m_normalsDrawnAsLines)
 	{
-		drawNormalsAsLines(context);
+		drawNormalsAsLines(context, lineBuffers);
 	}
 }
 
@@ -7556,13 +7577,34 @@ void ccPointCloud::setNormalLineColor(int colorIdx)
 	}
 }
 
-//! Counts the normal lines of one draw call ('stats' null: nothing is counted); the only writer of normalLinesSent
-static void CountNormalLines(ccGLDrawStats* stats, std::uint64_t lines)
+//! The branch of ccPointCloud::drawNormalsAsLines that draws the lines
+enum class NormalLinesBranch
 {
-	if (stats)
+	Cache,      //!< the DrawNormals program, from the Position and NormalVector buffers of the cloud GPU cache (#63)
+	RamProgram, //!< the DrawNormals program, from the RAM arrays (m_points, m_decompressedNormals)
+	CpuLoop     //!< no DrawNormals program: the lines are built in RAM (DrawNormalsAsLinesWithoutShader)
+};
+
+//! Counts the normal lines of one draw call ('stats' null: nothing is counted); the only writer of the normalLines counters
+static void CountNormalLines(ccGLDrawStats* stats, std::uint64_t lines, NormalLinesBranch branch)
+{
+	if (!stats)
 	{
-		stats->normalLinesSent += lines;
+		return;
 	}
+	stats->normalLinesSent += lines;
+	switch (branch)
+	{
+	case NormalLinesBranch::Cache:
+		stats->normalLinesFromCache += lines;
+		return;
+	case NormalLinesBranch::RamProgram:
+		return;
+	case NormalLinesBranch::CpuLoop:
+		stats->normalLinesCpuLoop += lines;
+		return;
+	}
+	assert(false);
 }
 
 //! Draws the normals as lines without the geometry shader (OpenGL 2.1 is enough, as on macOS)
@@ -7599,13 +7641,42 @@ static void DrawNormalsAsLinesWithoutShader(QOpenGLFunctions_2_1*         glFunc
 		}
 
 		glFunc->glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(2 * (stopIndex - startIndex)));
-		CountNormalLines(stats, stopIndex - startIndex);
+		CountNormalLines(stats, stopIndex - startIndex, NormalLinesBranch::CpuLoop);
 	}
 
 	glFunc->glDisableClientState(GL_VERTEX_ARRAY);
 }
 
-void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
+//! Draws the normal lines from the Position and NormalVector buffers of the cache, with the bound DrawNormals program
+/** One line per point, every point (no culling, no stride). On return: the GL_ARRAY_BUFFER binding is 0 and the
+    two attribute arrays are disabled. A failed bind (a broken cache: bindForDraw warns once) draws nothing.
+**/
+static void DrawNormalLinesFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned pointCount, ccGLDrawStats* stats)
+{
+	const ccGLBindingReset bindingReset(glFunc);
+	const GLuint           vertexLocation = static_cast<GLuint>(s_drawNormalsShaderParameters.vertexLocation);
+	const GLuint           normalLocation = static_cast<GLuint>(s_drawNormalsShaderParameters.normalLocation);
+
+	// the layout of the cache: 3 x PointCoordinateType per entry for both kinds (see ccPointCloudGLCache)
+	bool bound = cache.bindForDraw(ccCloudBufferKind::Position);
+	if (bound)
+	{
+		glFunc->glEnableVertexAttribArray(vertexLocation);
+		glFunc->glVertexAttribPointer(vertexLocation, 3, GL_COORD_TYPE, GL_FALSE, 0, nullptr);
+		bound = cache.bindForDraw(ccCloudBufferKind::NormalVector);
+	}
+	if (bound)
+	{
+		glFunc->glEnableVertexAttribArray(normalLocation);
+		glFunc->glVertexAttribPointer(normalLocation, 3, GL_COORD_TYPE, GL_FALSE, 0, nullptr);
+		glFunc->glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(pointCount));
+		CountNormalLines(stats, pointCount, NormalLinesBranch::Cache); // the geometry shader makes one line of each point
+	}
+	glFunc->glDisableVertexAttribArray(vertexLocation);
+	glFunc->glDisableVertexAttribArray(normalLocation);
+}
+
+void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
 	assert(glFunc != nullptr);
@@ -7633,20 +7704,28 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
 	                                      m_normalLineParameters.color.b,
 	                                      m_normalLineParameters.color.a);
 
-	// set the vertex locations array
-	s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
-	// set the normals array
-	s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
-	// enable the vertex locations array
-	s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
-	// enable the normals array
-	s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+	if (lineBuffers)
+	{
+		// the cloud is on its cached path in this draw, and its 'prepare' made both kinds Ready (#63)
+		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, size(), context.drawStats);
+	}
+	else
+	{
+		// set the vertex locations array
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
+		// set the normals array
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
+		// enable the vertex locations array
+		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
+		// enable the normals array
+		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
 
-	glFunc->glDrawArrays(GL_POINTS, 0, size());
-	CountNormalLines(context.drawStats, size()); // the geometry shader makes one line of each point
+		glFunc->glDrawArrays(GL_POINTS, 0, size());
+		CountNormalLines(context.drawStats, size(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
 
-	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
-	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
+		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+	}
 
 	s_programDrawNormals->release();
 }
@@ -7668,10 +7747,8 @@ void ccPointCloud::decompressNormals()
 			m_decompressedNormals.clear();
 			return;
 		}
-		for (unsigned idx = 0; idx < size(); idx++)
-		{
-			m_decompressedNormals[idx] = getPointNormal(idx);
-		}
+		// the fill of the NormalVector buffer of the GPU cache: the RAM lines and the GPU lines read the same values
+		ccMeshBufferFill::FillVertexNormalVectors(*this, m_decompressedNormals.empty() ? nullptr : m_decompressedNormals.front().u, ccParallel::Mode::Parallel);
 	}
 }
 

@@ -45,7 +45,10 @@
 	X(std::uint64_t, trianglesSent) /* triangles of those calls */ \
 	X(std::uint64_t, meshBlocksDrawn) /* cached draws only: blocks of ccMeshBlockTriangles triangles sent (the view may show them, #19) */ \
 	X(std::uint64_t, meshBlocksTotal) /* cached draws only: blocks of the drawn sequences (none for a sequence of no triangle) */ \
-	X(std::uint64_t, meshRuns) /* cached draws only: runs sent (one per material run that holds a sent block; one run when no material is shown) */ 	X(std::uint64_t, normalLinesSent) /* normals drawn as lines by the clouds (one line per point) */ \
+	X(std::uint64_t, meshRuns) /* cached draws only: runs sent (one per material run that holds a sent block; one run when no material is shown) */ \
+	X(std::uint64_t, normalLinesSent) /* normals drawn as lines by the clouds (one line per point), every branch */ \
+	X(std::uint64_t, normalLinesFromCache) /* of normalLinesSent: drawn by the DrawNormals program from the GPU cache of the cloud (#63) */ \
+	X(std::uint64_t, normalLinesCpuLoop) /* of normalLinesSent: built on the CPU, with no DrawNormals program (the rest: the program, from RAM) */ \
 	X(std::uint32_t, buildsPosition) \
 	X(std::uint32_t, buildsColor) \
 	X(std::uint32_t, buildsSF) \

@@ -118,6 +118,15 @@ target_link_libraries( GLTestHarness
         Qt6::Test
 )
 
+# The shader folder of this source tree: GLTestHarness::create gives it to qCC_db (ccPointCloud::SetShaderPath), so the
+# tests draw with the shader programs of the application (the normal lines: DrawNormals). Read from the source tree
+# of this build, so each worktree reads its own shaders.
+get_filename_component( CC_TEST_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../qCC/shaders" ABSOLUTE )
+if( NOT EXISTS "${CC_TEST_SHADER_DIR}/DrawNormals/DrawNormals.vs" )
+    message( FATAL_ERROR "GLTestHarness: no DrawNormals shader in '${CC_TEST_SHADER_DIR}'" )
+endif()
+target_compile_definitions( GLTestHarness PRIVATE CC_TEST_SHADER_DIR="${CC_TEST_SHADER_DIR}" )
+
 # Draw paths of a mesh (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 add_executable( TestMeshDrawPaths
     TestMeshDrawPaths.cpp
@@ -188,10 +197,11 @@ target_link_libraries( TestMeshCachedDraw
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
 
-# Normals drawn as lines on the vertices of a cached mesh (#63; needs an OpenGL 2.1 compatibility context)
+# Normals drawn as lines: on the vertices of a cached mesh, and from the GPU buffers of a cloud (#63; needs an OpenGL 2.1 compatibility context)
 add_executable( TestNormalLines
     TestNormalLines.cpp
     CachedDrawTestHelpers.h
+    CloudFixtures.h
     MeshFixtures.h
 )
 
@@ -345,10 +355,15 @@ cc_bench_mesh_smoke( planes
 cc_bench_mesh_smoke( count4
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=4 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 "
     2048 3 count=4 )
-# the timed frame draws the mesh and the normal lines of its 257 x 5 = 1285 vertices (and the points of those vertices)
+# the timed frame draws the mesh and the normal lines of its 257 x 5 = 1285 vertices (and the points of those vertices);
+# the lines draw from the GPU buffers of the vertices cloud (#63)
 cc_bench_mesh_smoke( normals
-    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285[^0-9]"
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285 layout=Indexed normalLinesFromCache=1285[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285 layout=Indexed normalLinesFromCache=1285[^0-9]"
     2048 3 normals=1 )
+# the same with the cloud caches off (cloudcache=0): the normal lines draw from RAM, none from the GPU buffers of the clouds (#63)
+cc_bench_mesh_smoke( normalsRam
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*normalLinesSent=1285 layout=Indexed normalLinesFromCache=0[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} .*normalLinesSent=1285 layout=Indexed normalLinesFromCache=0[^0-9]"
+    2048 3 normals=1 cloudcache=0 )
 # per-triangle normals shown, lit: the cache draws the Expanded layout (3 vertices per triangle)
 cc_bench_mesh_smoke( trinormals
     "mode=TriNormals .*scene=trinormals .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded"

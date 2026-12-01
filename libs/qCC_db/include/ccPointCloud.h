@@ -481,9 +481,6 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		return m_normalLineParameters.colorIdx;
 	}
 
-	//! Do the drawing of normals
-	void drawNormalsAsLines(CC_DRAW_CONTEXT& context);
-
 	//! Update the decompressed normals which are used by drawNormalsAsLines
 	void decompressNormals();
 
@@ -1030,6 +1027,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
   protected:
 	// inherited from ccHObject
 	void  drawMeOnly(CC_DRAW_CONTEXT& context) override;
+
+	//! Draws the normals as lines (the end of drawMeOnly)
+	/** \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
+	                       (the lines read them, #63), or null: the lines draw from RAM (m_points, m_decompressedNormals)
+	**/
+	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers);
 	void  applyGLTransformation(const ccGLMatrix& trans) override;
 	bool  toFile_MeOnly(QFile& out, short dataVersion) const override;
 	bool  fromFile_MeOnly(QFile& in, LoadingContext& context) override;

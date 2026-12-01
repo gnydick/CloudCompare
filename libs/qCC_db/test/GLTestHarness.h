@@ -63,9 +63,13 @@ class GLTestHarness
 	/** \param shareWith optional context to share GL objects with
 	    It prints the GL_VENDOR, GL_RENDERER and GL_VERSION strings (qInfo).
 	    When the environment variable CC_TEST_REQUIRE_GL is "1", a software renderer is refused.
+	    It gives the shader folder (ShaderDir) to qCC_db: ccPointCloud::SetShaderPath.
 	    \return false when no 2.1 compatibility context exists, or when the renderer is refused
 	**/
 	bool create(QOpenGLContext* shareWith = nullptr);
+
+	//! The shader folder of the source tree of this build (qCC/shaders; set by CMake: CC_TEST_SHADER_DIR)
+	static QString ShaderDir();
 
 	//! Makes the context current on the calling thread
 	void makeCurrent();

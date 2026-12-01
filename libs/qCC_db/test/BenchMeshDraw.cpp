@@ -21,10 +21,12 @@
     It prints four lines on stdout, one per series:
       <static|dynamic> <cached|perframe> path=<path> culling=<0|1> ms=<median> meshDrawCalls=<n> trianglesSent=<n>
           meshBlocksDrawn=<n> meshBlocksTotal=<n> meshRuns=<n> cloudDrawCalls=<n> normalLinesSent=<n> layout=<layout>
+          normalLinesFromCache=<n>
     'ms' is the median time of one frame (the draw() call of every mesh; no glFinish inside the timed region).
     'path' is the draw path of every mesh in every timed frame, or "Mixed" when they differ.
     The counters are those of the last frame (ccGLDrawStats, summed over the meshes of the scene).
-    cloudDrawCalls and normalLinesSent come from the vertices clouds (0 unless normals=1).
+    cloudDrawCalls and normalLinesSent come from the vertices clouds (0 unless normals=1); normalLinesFromCache counts the
+    lines that the DrawNormals program drew from the GPU buffers of the clouds (#63).
     'layout' is the cache layout of every mesh (ccGenericMesh::cacheLayout): Indexed, Expanded, or Mixed when they differ.
     'mode': a display mode name of GLTestHarness (modeName), default RGB.
     'full': glFinish goes inside the timed region (full frame time, GPU included).
@@ -57,6 +59,8 @@
                           summed over the meshes; a block is skipped when the view test of the view of the run rejects its
                           box (ccBlockBoxes::ViewTest::FromGLForPixels, margin TriangleMarginPixels).
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
+      cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccPointCloud::SetGLCacheEnabled), default 1.
+                          With normals=1: 1 draws the lines from the GPU buffers of the clouds, 0 from RAM (#63)
       tablechange=0|1     1: a fifth series, "table cached": before each frame, vertex 0 of the first mesh is hidden or
                           shown again (a write of the visibility table through its non-const getter). Each frame then
                           makes the kept list and its index buffer again: 'ms' is the time of one table change.
@@ -180,6 +184,7 @@ namespace
 		double        zoom          = 1.0;
 		bool          moving        = false;
 		bool          normals       = false;
+		bool          cloudCache    = true;
 		bool          tableChange   = false;
 		bool          culling       = false;
 		//! the limit of the Moving sequence (limit=); empty: the default
@@ -460,12 +465,12 @@ namespace
 	{
 		const ccGLDrawStats& c = r.last;
 		std::printf("%s %s path=%s culling=%d ms=%.4f meshDrawCalls=%llu trianglesSent=%llu meshBlocksDrawn=%llu meshBlocksTotal=%llu meshRuns=%llu"
-		            " cloudDrawCalls=%llu normalLinesSent=%llu layout=%s\n",
+		            " cloudDrawCalls=%llu normalLinesSent=%llu layout=%s normalLinesFromCache=%llu\n",
 		            change, cache, r.path.c_str(), ccGenericMesh::IsBlockCullingEnabled() ? 1 : 0, r.medianMs,
 		            static_cast<unsigned long long>(c.meshDrawCalls), static_cast<unsigned long long>(c.trianglesSent),
 		            static_cast<unsigned long long>(c.meshBlocksDrawn), static_cast<unsigned long long>(c.meshBlocksTotal),
 		            static_cast<unsigned long long>(c.meshRuns), static_cast<unsigned long long>(c.cloudDrawCalls),
-		            static_cast<unsigned long long>(c.normalLinesSent), layout);
+		            static_cast<unsigned long long>(c.normalLinesSent), layout, static_cast<unsigned long long>(c.normalLinesFromCache));
 	}
 
 	//! Prints the share of blocks of 'blockTriangles' triangles that the view of the current GL state skips (culling=1)
@@ -579,6 +584,10 @@ namespace
 		{
 			return ParseFlag(value, o.normals);
 		}
+		if (key == "cloudcache")
+		{
+			return ParseFlag(value, o.cloudCache);
+		}
 		if (key == "tablechange")
 		{
 			return ParseFlag(value, o.tableChange);
@@ -652,7 +661,7 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [limit=<triangles>] [normals=0|1] [culling=0|1] [tablechange=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [limit=<triangles>] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
 		                     "limit= needs moving=1; culling=1 also prints the share of skipped blocks)\n");
 		return 2;
@@ -687,6 +696,7 @@ int main(int argc, char** argv)
 		ctx.cameraMoving        = o.moving;
 		ctx.decimateMeshOnMove  = o.moving;
 		ctx.decimateCloudOnMove = false; // the vertices clouds draw whole (normals=1 times the lines, not the cloud LOD)
+		ccPointCloud::SetGLCacheEnabled(o.cloudCache);
 		if (o.moving)
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
@@ -699,9 +709,9 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d limit=%u normals=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d limit=%u normals=%d cloudcache=%d culling=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, ctx.movingMeshTriangleCount, o.normals ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.movingMeshTriangleCount, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use
 		QOpenGLFramebufferObjectFormat fboFormat;

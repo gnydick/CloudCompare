@@ -65,6 +65,12 @@ namespace ccMeshBufferFill
 	/** parent == nullptr: indexed set, one entry per cloud vertex. Otherwise: expanded set.
 	 **/
 	QCC_DB_LIB_API void FillVertexNormalIndexes(const ccMesh* parent, const ccPointCloud& cloud, float* dst, ccParallel::Mode mode);
+	//! Fills the decompressed normals of a cloud (3 values per cloud vertex: ccPointCloud::getPointNormal of the vertex)
+	/** The one fill of the normal vectors: the RAM copy of the normal lines (ccPointCloud::decompressNormals) and the
+	    NormalVector buffer of the cloud GPU cache both come from it, so the two draws of the lines read equal values.
+	    A vertex with no entry in the normals table (no table, or a shorter one) gets the zero vector.
+	**/
+	QCC_DB_LIB_API void FillVertexNormalVectors(const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode);
 
 	//! Fills the per-triangle normal codes of the expanded set (3 values per triangle of 'parent')
 	/** A negative index, an index past the end of the normals table,

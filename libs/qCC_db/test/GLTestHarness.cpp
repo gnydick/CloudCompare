@@ -21,6 +21,7 @@
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
 #include <ccMaterialSet.h>
+#include <ccPointCloud.h>
 
 // Qt
 #include <QDir>
@@ -118,6 +119,8 @@ GLTestHarness::~GLTestHarness()
 		// the static GL resources of qCC_db belong to this context (or to its share group)
 		ccGenericMesh::ReleaseOpenGLRessources();
 		ccMaterial::ReleaseTextures();
+		// the DrawNormals program (and its failure flag): the next harness builds it in its own context
+		ccPointCloud::ReleaseShaders();
 		m_fbo.reset();
 		m_context->doneCurrent();
 	}
@@ -201,7 +204,15 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	m_gl                     = gl;
 	m_drawContext.qGLContext = m_context.get();
 
+	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
+	ccPointCloud::SetShaderPath(ShaderDir());
+
 	return true;
+}
+
+QString GLTestHarness::ShaderDir()
+{
+	return QString::fromUtf8(CC_TEST_SHADER_DIR);
 }
 
 void GLTestHarness::makeCurrent()

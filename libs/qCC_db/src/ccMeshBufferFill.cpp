@@ -21,6 +21,7 @@
 // Local
 #include "../include/ccAdvancedTypes.h"
 #include "../include/ccMesh.h"
+#include "../include/ccNormalVectors.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
 #include "../include/ccSubMesh.h"
@@ -371,6 +372,36 @@ void ccMeshBufferFill::FillVertexNormalIndexes(const ccMesh* parent, const ccPoi
 		ForEach(entryCount, mode, [codes, dst](size_t i)
 		        { dst[i] = static_cast<float>(codes[i]); });
 	}
+}
+
+void ccMeshBufferFill::FillVertexNormalVectors(const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode)
+{
+	const size_t entryCount = cloud.size();
+	if (!dst || entryCount == 0)
+	{
+		return;
+	}
+	const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
+	const size_t                        coded = table ? std::min(table->size(), entryCount) : 0;
+	if (coded < entryCount)
+	{
+		FillZero(dst + coded * 3, (entryCount - coded) * 3);
+	}
+	if (coded == 0)
+	{
+		return;
+	}
+
+	const CompressedNormType* codes = table->data();
+	// the table of the normal vectors is made here, on this thread, before the threads read it
+	const ccNormalVectors* vectors = ccNormalVectors::GetUniqueInstance();
+	ForEach(coded, mode, [codes, vectors, dst](size_t i)
+	        {
+		        const CCVector3& n   = vectors->getNormal(codes[i]);
+		        PointCoordinateType* out = dst + i * 3;
+		        out[0]                   = n.x;
+		        out[1]                   = n.y;
+		        out[2]                   = n.z; });
 }
 
 void ccMeshBufferFill::FillTriNormalIndexes(const ccMesh& parent, float* dst, ccParallel::Mode mode)
