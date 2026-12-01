@@ -69,6 +69,27 @@ for bin in "$branchBin" "$baselineBin"; do
 	done
 done
 
+# A stale bench would time old code: ask the build's own Ninja (dry run, -n) whether the benches are up to date.
+# Ninja compares the outputs with every source and build file, uncommitted edits included. Nothing is built here.
+for bin in "$branchBin" "$baselineBin"; do
+	buildDir="$(cd "$bin/.." && pwd)"
+	ninjaExe="$(sed -n 's/^CMAKE_MAKE_PROGRAM:FILEPATH=//p' "$buildDir/CMakeCache.txt" 2>/dev/null)"
+	if [ -z "$ninjaExe" ]; then
+		echo "compare-with-upstream: no CMAKE_MAKE_PROGRAM in $buildDir/CMakeCache.txt: cannot tell whether the benches are up to date" >&2
+		exit 2
+	fi
+	if ! pending="$("$ninjaExe" -C "$buildDir" -n BenchMeshDraw BenchObjLoad 2>&1)"; then
+		echo "compare-with-upstream: Ninja failed in $buildDir:" >&2
+		echo "$pending" >&2
+		exit 2
+	fi
+	if ! grep -q '^ninja: no work to do\.' <<<"$pending"; then
+		echo "compare-with-upstream: the benches in $buildDir are out of date; build BenchMeshDraw and BenchObjLoad first" >&2
+		echo "$pending" | head -5 >&2
+		exit 2
+	fi
+done
+
 # One bench call in one build folder; prefixes each stdout line with the round, the build and the cell,
 # keeps stderr (warm-up lines) out of the result
 Run() {

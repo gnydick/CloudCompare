@@ -39,6 +39,10 @@
 ## 3. Run the comparison
 - In CLion: run "Compare with upstream".
 - Or in Git Bash: `scripts/perf/compare-with-upstream.sh [rounds]` (default 5).
+- The script builds nothing. Build `BenchMeshDraw` and `BenchObjLoad` in both worktrees first.
+- It refuses to run when a bench is out of date (exit 2).
+  - It asks each build's own Ninja (`ninja -n`, a dry run) whether the benches have pending work.
+  - Ninja sees uncommitted edits too.
 - Settings are environment variables. The script header lists each one and its default.
   - `CC_PERF_OBJ`: an OBJ file to time. Empty skips the OBJ bench.
   - `CC_PERF_BASELINE_BIN`, `CC_PERF_BRANCH_BIN`: the two bench folders.
