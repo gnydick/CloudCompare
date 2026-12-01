@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Summary table of a compare-with-upstream.sh log: the median 'ms' over the rounds, per cell, series and build.
 #
-# Use (Git Bash): scripts/perf/summarize-compare.sh <log>     (or the log on stdin)
+# Use (Git Bash): scripts/perf/summarize-compare.sh [--internal] <log>     (or the log on stdin)
+#   --internal: also the rows of the old drawing method on both builds (for us: a fairness check of the setup,
+#               and the speed of the fallback path). Without it: only what a user gets (owner, 2026-12-01).
 #
 # Input lines: round=<n> build=<branch|baseline> bench=<name> object=<o> size=<s> n=<count> <series words> ... ms=<x> ...
 #   The series is the two words after n=<count> (for example "static cached" or "moving perframe").
@@ -11,7 +13,13 @@
 #   path (per-frame on both) and what the user gets (our cached, upstream per-frame). Speed-up factor = upstream / ours.
 set -euo pipefail
 
-gawk '
+internal=0
+if [ "${1:-}" = --internal ]; then
+	internal=1
+	shift
+fi
+
+gawk -v internal="$internal" '
 function median(list, count,    sorted, k) {
 	split(list, sorted, " ")
 	count = asort(sorted, sorted, "@val_num_asc")
@@ -79,8 +87,8 @@ END {
 	# the data of a "moving" cloud series does not change between frames: it is the static case
 	kindWord["static", "cloud"] = "moving"; kindWord["static", "mesh"] = "static"
 	kindWord["dynamic", "cloud"] = "";     kindWord["dynamic", "mesh"] = "dynamic"
-	kindName["static"] = "When nothing in the object changes"
-	kindName["dynamic"] = "When one point of the object moves before every picture"
+	kindName["static"] = "Nothing in the object changes"
+	kindName["dynamic"] = "One point moves before every picture"
 	split("little lot", sizes, " "); split("cloud mesh", objects, " "); split("static dynamic", kinds, " ")
 	print "## How to read this"
 	print ""
@@ -89,8 +97,10 @@ END {
 	print "- Each ms number is the middle result of all the tries (one try per round)."
 	print "- **Our version** = our CloudCompare. **Original** = CloudCompare without our changes."
 	print "- **Times faster** = original ms divided by our ms. 2.0 means ours is twice as fast. Below 1.0 means ours is slower."
-	print "- **Old drawing method**: the object is sent to the graphics card again for every picture. Both versions have it."
-	print "- **New drawing method**: the object stays on the graphics card between pictures. Only our version has it."
+	print "- Our version keeps the object on the graphics card between pictures. The original sends it again for every picture."
+	if (internal) {
+		print "- **Old drawing method** (rows for us only): our version sending the object again for every picture, as the original does."
+	}
 	print "- The view stays still. Every object is drawn in full: nothing is left out to save time."
 	for (si = 1; si <= 2; si++) {
 		printf("\n## %s\n", sizeName[sizes[si]])
@@ -109,20 +119,22 @@ END {
 				continue
 			}
 			printf("\n### %s (%s %s)\n", objectName[objects[oi]], commas(count), unit[objects[oi]])
+			print ""
+			print "| Situation | Our version (ms) | Original (ms) | Times faster |"
+			print "|---|---|---|---|"
 			for (ki = 1; ki <= 2; ki++) {
-				printf("\n#### %s\n\n", kindName[kinds[ki]])
 				w = kindWord[kinds[ki], objects[oi]]
 				if (w == "") {
-					print "Not measured yet."
+					printf("| %s | not measured yet | not measured yet | - |\n", kindName[kinds[ki]])
 					continue
 				}
-				print "| What is compared | Our version (ms) | Original (ms) | Times faster |"
-				print "|---|---|---|---|"
-				row("Both use the old drawing method", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
-				row("**What you get:** our new method against the original", median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+				row(kindName[kinds[ki]], median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+				if (internal) {
+					row(kindName[kinds[ki]] " (both: old drawing method)", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+				}
 			}
 			# what one data change costs the new method: the cached static series against the cached dynamic series
-			print "\n#### How much a change slows down our new method\n"
+			print "\n#### How much a moving point slows down our version\n"
 			ws = kindWord["static", objects[oi]]
 			wd = kindWord["dynamic", objects[oi]]
 			if (ws == "" || wd == "") {
@@ -131,7 +143,7 @@ END {
 			}
 			still = median(times[c SUBSEP ws " cached", "branch"])
 			changed = median(times[c SUBSEP wd " cached", "branch"])
-			print "| Situation | Our new method (ms) |"
+			print "| Situation | Our version (ms) |"
 			print "|---|---|"
 			printf("| Nothing changes | %s |\n", fmt_ms(still))
 			printf("| One point moves before every picture | %s |\n", fmt_ms(changed))
@@ -139,6 +151,6 @@ END {
 		}
 	}
 	print ""
-	printf("Not counted: %d run(s) that failed, %d result(s) with no time (the original has no new method).\n", failed + 0, skipped + 0)
+	printf("Not counted: %d run(s) that failed, %d result(s) with no time (the original cannot keep the object on the graphics card).\n", failed + 0, skipped + 0)
 }
 ' "${1:--}"

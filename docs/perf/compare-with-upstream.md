@@ -64,6 +64,7 @@
 - Results go to `CC_PERF_OUT_DIR` (default `docs/perf/results`):
   - `compare-<UTC time>-<branch commit>-vs-<baseline commit>.log`: every line of the run.
   - The same name with `.md`: the summary table. The script also prints it at the end.
+  - The same name with `.internal.md`: the summary for us. It adds the old drawing method on both builds (a fairness check of the setup).
 - The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
   - Grouped by size (little, large), then object (cloud, mesh), then kind (static, dynamic).
   - Static: the data does not change between frames. Dynamic: one point moves before every frame.

@@ -23,7 +23,8 @@
 #   CC_PERF_OUT_DIR       folder of the result files             default <this worktree>/docs/perf/results
 #
 # Results: every line goes to the screen and to <out>/compare-<UTC time>-<branch commit>-vs-<baseline commit>.log.
-# At the end, scripts/perf/summarize-compare.sh writes the summary table to the same name with .md, and prints it.
+# At the end, scripts/perf/summarize-compare.sh writes the summary to the same name with .md, and prints it,
+# and the summary for us (with the old drawing method rows) to the same name with .internal.md.
 #
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
@@ -147,6 +148,7 @@ stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$outDir"
 log="$outDir/compare-$stamp-$branchCommit-vs-$baselineCommit.log"
 summary="${log%.log}.md"
+internalSummary="${log%.log}.internal.md"
 
 {
 	echo "# compare-with-upstream $(date -u +%Y-%m-%dT%H:%M:%SZ) rounds=$rounds"
@@ -172,8 +174,16 @@ summary="${log%.log}.md"
 	echo ""
 	"$here/scripts/perf/summarize-compare.sh" "$log"
 } >"$summary"
+{
+	echo "# Compare with upstream (for us, with the old drawing method): branch $branchCommit, baseline $baselineCommit, $rounds round(s)"
+	echo ""
+	grep '^# ' "$log" | sed 's/^# /- /'
+	echo ""
+	"$here/scripts/perf/summarize-compare.sh" --internal "$log"
+} >"$internalSummary"
 echo
 cat "$summary"
 echo
 echo "log:     $log"
 echo "summary: $summary"
+echo "for us:  $internalSummary"
