@@ -69,6 +69,20 @@ for bin in "$branchBin" "$baselineBin"; do
 	done
 done
 
+# A tracked change that is not committed would make the commit in the log name other code: refuse it.
+# Untracked files are not checked (notes, stack dumps); a source file must be tracked to be built.
+for bin in "$branchBin" "$baselineBin"; do
+	if ! dirty="$(git -C "$bin" status --porcelain --untracked-files=no 2>&1)"; then
+		echo "compare-with-upstream: $bin is not in a git work tree: cannot name the commit it was built from" >&2
+		exit 2
+	fi
+	if [ -n "$dirty" ]; then
+		echo "compare-with-upstream: the work tree of $bin has uncommitted changes; commit or set them aside first" >&2
+		echo "$dirty" | head -5 >&2
+		exit 2
+	fi
+done
+
 # A stale bench would time old code: ask the build's own Ninja (dry run, -n) whether the benches are up to date.
 # Ninja compares the outputs with every source and build file, uncommitted edits included. Nothing is built here.
 for bin in "$branchBin" "$baselineBin"; do

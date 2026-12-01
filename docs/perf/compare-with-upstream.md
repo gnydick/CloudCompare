@@ -43,6 +43,9 @@
 - It refuses to run when a bench is out of date (exit 2).
   - It asks each build's own Ninja (`ninja -n`, a dry run) whether the benches have pending work.
   - Ninja sees uncommitted edits too.
+- It refuses to run when either worktree has uncommitted changes to tracked files (exit 2).
+  - Then the commit named in the log is the code that was built.
+  - Untracked files are not checked.
 - Settings are environment variables. The script header lists each one and its default.
   - `CC_PERF_OBJ`: an OBJ file to time. Empty skips the OBJ bench.
   - `CC_PERF_BASELINE_BIN`, `CC_PERF_BRANCH_BIN`: the two bench folders.
