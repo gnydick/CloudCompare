@@ -650,6 +650,24 @@ target_link_libraries( TestUtf8Text
 
 add_test( NAME TestUtf8Text COMMAND TestUtf8Text )
 
+# The same tests with the Qt-only number path forced: the branch a library without floating-point
+# std::from_chars (Apple libc++, older macOS targets) compiles must build and give the same values (#188)
+add_executable( TestUtf8TextQtOnly
+    TestUtf8Text.cpp
+)
+
+set_target_properties( TestUtf8TextQtOnly PROPERTIES AUTOMOC ON )
+
+target_compile_definitions( TestUtf8TextQtOnly PRIVATE CC_UTF8_TEXT_FLOAT_FROM_CHARS=0 CC_TEST_QT_ONLY=1 )
+
+target_link_libraries( TestUtf8TextQtOnly
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8TextQtOnly COMMAND TestUtf8TextQtOnly )
+
 # MTL texture paths: absolute, relative, from another machine (#186; no GL)
 add_executable( TestMaterialSetParse
     TestMaterialSetParse.cpp

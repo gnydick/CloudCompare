@@ -255,7 +255,11 @@ namespace
 		QStringList expected;
 		{
 			QFile file(filename);
-			file.open(QFile::ReadOnly);
+			if (!file.open(QFile::ReadOnly))
+			{
+				why = "cannot read " + filename;
+				return false;
+			}
 			QTextStream stream(&file);
 			for (QString line = stream.readLine(); !line.isNull(); line = stream.readLine())
 			{
@@ -445,8 +449,16 @@ class TestUtf8Text : public QObject
 			double unused = 0;
 			plain += ccUtf8Text::Detail::ParsePlain(s, unused) ? 1 : 0;
 		}
-		// positive control: most numbers took the in-place path (the comparison is not only Qt against itself)
-		QVERIFY2(plain > 500000, qPrintable(QString("%1 numbers parsed in place").arg(plain)));
+		// positive control: most numbers took the in-place path (the comparison is not only Qt against itself),
+		// unless the standard library has no floating-point std::from_chars (then Qt parses them all)
+		if (ccUtf8Text::Detail::FloatInPlace)
+		{
+			QVERIFY2(plain > 500000, qPrintable(QString("%1 numbers parsed in place").arg(plain)));
+		}
+		else
+		{
+			QCOMPARE(plain, 0);
+		}
 		for (int i = 0; i < 200000; ++i)
 		{
 			const std::string s = RandomText(r, 6);
@@ -455,6 +467,47 @@ class TestUtf8Text : public QObject
 				QFAIL(qPrintable(why));
 			}
 		}
+	}
+
+	// the Qt-only path (QtToDouble...: what every number takes without floating-point std::from_chars)
+	// gives the values of the default path, on the same number set as numbersMatchQt
+	void qtOnlyPathMatchesDefault()
+	{
+		Lcg     r(3);
+		QString why;
+		for (int i = 0; i < 1000000; ++i)
+		{
+			const std::string s = RandomNumber(r);
+			if (!SameBits(ccUtf8Text::ToDouble(s), ccUtf8Text::QtToDouble(s))
+			    || !SameBits(ccUtf8Text::ToFloat(s), ccUtf8Text::QtToFloat(s))
+			    || ccUtf8Text::ToInt(s) != ccUtf8Text::QtToInt(s))
+			{
+				QFAIL(qPrintable(QString("'%1': the Qt-only path differs from the default path").arg(QString::fromStdString(Printable(s)))));
+			}
+		}
+		for (int i = 0; i < 200000; ++i)
+		{
+			const std::string s = RandomText(r, 6);
+			if (!SameBits(ccUtf8Text::ToDouble(s), ccUtf8Text::QtToDouble(s))
+			    || !SameBits(ccUtf8Text::ToFloat(s), ccUtf8Text::QtToFloat(s))
+			    || ccUtf8Text::ToInt(s) != ccUtf8Text::QtToInt(s))
+			{
+				QFAIL(qPrintable(QString("'%1': the Qt-only path differs from the default path").arg(QString::fromStdString(Printable(s)))));
+			}
+		}
+	}
+
+	// this build parses in place where the standard library allows it, and not in TestUtf8TextQtOnly
+	void floatInPlaceFollowsLibrary()
+	{
+#if defined(CC_TEST_QT_ONLY)
+		QVERIFY(!ccUtf8Text::Detail::FloatInPlace); // forced by the build of TestUtf8TextQtOnly
+#elif defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+		QVERIFY(ccUtf8Text::Detail::FloatInPlace);
+#else
+		QVERIFY(!ccUtf8Text::Detail::FloatInPlace);
+#endif
+		qInfo("floating-point std::from_chars in place: %s", ccUtf8Text::Detail::FloatInPlace ? "yes" : "no (Qt parses)");
 	}
 
 	// positive control: the bit comparison sees a one-ulp difference and the sign of zero

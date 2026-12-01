@@ -27,6 +27,18 @@
 #include <limits>
 #include <string_view>
 #include <system_error>
+#include <version>
+
+// Floating-point std::from_chars is not in every standard library (Apple libc++ for older macOS targets).
+// Without it, every number goes to Qt (QtToDouble...): the values are the same, only slower.
+// A build may set CC_UTF8_TEXT_FLOAT_FROM_CHARS to 0 to take the Qt-only path (TestUtf8TextQtOnly does).
+#ifndef CC_UTF8_TEXT_FLOAT_FROM_CHARS
+#if defined(__cpp_lib_to_chars) && __cpp_lib_to_chars >= 201611L
+#define CC_UTF8_TEXT_FLOAT_FROM_CHARS 1
+#else
+#define CC_UTF8_TEXT_FLOAT_FROM_CHARS 0
+#endif
+#endif
 
 //! Scanning of UTF-8 text in place, with the rules of Qt's text classes (#188)
 /** Each function gives the same result as the Qt call it names, for every byte string (invalid UTF-8 included),
@@ -36,7 +48,8 @@
     - ToDouble, ToFloat, ToInt      QString::fromUtf8(text).toDouble(), toFloat(), toInt()
     The number functions parse a plain decimal number in place with std::from_chars (correctly rounded, like the
     parser of QString) and hand any other text to Qt itself (QtToDouble...): an unusual form (inf, nan, hexadecimal,
-    overflow, underflow, non-ASCII, very long) gets Qt's answer by construction.
+    overflow, underflow, non-ASCII, very long) gets Qt's answer by construction. Where the standard library has no
+    floating-point std::from_chars (Detail::FloatInPlace is false), Qt parses every floating-point number.
     TestUtf8Text checks each function against the Qt call (every code point for SpaceLength; random texts for the rest).
 **/
 namespace ccUtf8Text
@@ -172,12 +185,20 @@ namespace ccUtf8Text
 		//! Longest text parsed in place (a longer one goes to Qt)
 		constexpr std::size_t MaxPlainLength = 64;
 
+		//! Whether ParsePlain parses in place (floating-point std::from_chars exists); otherwise Qt parses every number
+		constexpr bool FloatInPlace = (CC_UTF8_TEXT_FLOAT_FROM_CHARS != 0);
+
 		//! Parses a plain decimal number [+-]digits[.digits][(e|E)[+-]digits] (one mantissa digit at least) in place
 		/** Returns false for any other text, or when the value is not finite, or when it is zero (or subnormal)
 		    although a mantissa digit is not 0 (an underflow): Qt gives the answer of those.
 		**/
 		inline bool ParsePlain(std::string_view text, double& value) noexcept
 		{
+#if !CC_UTF8_TEXT_FLOAT_FROM_CHARS
+			(void)text;
+			(void)value;
+			return false;
+#else
 			const std::size_t n = text.size();
 			if (n == 0 || n > MaxPlainLength)
 			{
@@ -232,6 +253,7 @@ namespace ccUtf8Text
 				return false;
 			}
 			return nonZero ? std::isnormal(value) : (value == 0);
+#endif
 		}
 
 		//! Parses [+-]digits with 1 to 9 digits (no overflow) in place
