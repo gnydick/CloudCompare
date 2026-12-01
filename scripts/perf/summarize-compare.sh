@@ -7,9 +7,8 @@
 #   The series is the two words after n=<count> (for example "static cached" or "moving perframe").
 #   FAILED lines, and lines whose ms is not a number (n/a), are left out and counted.
 # Output (Markdown):
-#   1. "Same path": each series on both builds, and the speed-up factor = baseline ms / branch ms (above 1: the branch is faster).
-#   2. "What the user gets": the branch's cached series against the baseline's perframe series of the same cell
-#      (upstream has only the per-frame path; the application draws through the cache on the branch).
+#   Grouped by size (little, large), then object (cloud, mesh), then kind (static, dynamic). Each table: the same
+#   path (per-frame on both) and what the user gets (our cached, upstream per-frame). Speed-up factor = upstream / ours.
 set -euo pipefail
 
 gawk '
@@ -55,31 +54,52 @@ function cell(o, s, n) {
 	}
 	times[key, build] = times[key, build] " " ms
 }
-function row(label, series, b, a,    ratio) {
+function row(label, b, a,    ratio) {
 	ratio = (b != "" && a != "" && b > 0) ? sprintf("%.2f", a / b) : "-"
-	printf("| %s | %s | %s | %s | %s |\n", label, series, (b == "" ? "-" : sprintf("%.4f", b)), (a == "" ? "-" : sprintf("%.4f", a)), ratio)
+	printf("| %s | %s | %s | %s |\n", label, (b == "" ? "-" : sprintf("%.4f", b)), (a == "" ? "-" : sprintf("%.4f", a)), ratio)
 }
 END {
-	print "## Same path (median ms over the rounds)"
-	print ""
-	print "| Cell (object size n) | Series | Branch ms | Baseline ms | Speed-up factor |"
-	print "|---|---|---|---|---|"
-	for (k = 1; k <= keys; k++) {
-		split(order[k], part, SUBSEP)
-		row(part[1], part[2], median(times[order[k], "branch"]), median(times[order[k], "baseline"]))
-	}
-	print ""
-	print "## What the user gets (branch cached against baseline perframe)"
-	print ""
-	print "| Cell (object size n) | Series | Branch cached ms | Baseline perframe ms | Speed-up factor |"
-	print "|---|---|---|---|---|"
-	for (k = 1; k <= keys; k++) {
-		split(order[k], part, SUBSEP)
-		if (part[2] !~ / cached$/) {
-			continue
+	sizeName["little"] = "Little data sets"; sizeName["lot"] = "Large data sets"
+	objectName["cloud"] = "Cloud"; objectName["mesh"] = "Mesh"
+	unit["cloud"] = "points"; unit["mesh"] = "triangles"
+	# the data of a "moving" cloud series does not change between frames: it is the static case
+	kindWord["static", "cloud"] = "moving"; kindWord["static", "mesh"] = "static"
+	kindWord["dynamic", "cloud"] = "";     kindWord["dynamic", "mesh"] = "dynamic"
+	kindName["static"] = "Static (the data does not change between frames)"
+	kindName["dynamic"] = "Dynamic (one point moves before every frame, so a GPU copy must be updated)"
+	split("little lot", sizes, " "); split("cloud mesh", objects, " "); split("static dynamic", kinds, " ")
+	print "All times: median ms per frame over the rounds. Speed-up factor = upstream ms / our ms (above 1: ours is faster)."
+	print "Every frame is drawn as a camera-moving frame, with decimation off. The view itself stays the same."
+	for (si = 1; si <= 2; si++) {
+		printf("\n## %s\n", sizeName[sizes[si]])
+		for (oi = 1; oi <= 2; oi++) {
+			c = ""
+			for (k = 1; k <= keys; k++) {
+				split(order[k], part, SUBSEP)
+				split(part[1], f, " ")
+				if (f[1] == objects[oi] && f[2] == sizes[si]) {
+					c = part[1]
+					count = f[3]
+					break
+				}
+			}
+			if (c == "") {
+				continue
+			}
+			printf("\n### %s (%s %s)\n", objectName[objects[oi]], count, unit[objects[oi]])
+			for (ki = 1; ki <= 2; ki++) {
+				printf("\n#### %s\n\n", kindName[kinds[ki]])
+				w = kindWord[kinds[ki], objects[oi]]
+				if (w == "") {
+					print "Not measured: the bench has no series of this kind for this object."
+					continue
+				}
+				print "| Comparison | Ours ms | Upstream ms | Speed-up factor |"
+				print "|---|---|---|---|"
+				row("Same path: per-frame on both", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+				row("What the user gets: our cached, upstream per-frame", median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+			}
 		}
-		other = part[1] SUBSEP substr(part[2], 1, length(part[2]) - length("cached")) "perframe"
-		row(part[1], part[2] " / perframe", median(times[order[k], "branch"]), median(times[other, "baseline"]))
 	}
 	print ""
 	printf("Left out: %d FAILED line(s), %d line(s) without a number in ms.\n", failed + 0, skipped + 0)

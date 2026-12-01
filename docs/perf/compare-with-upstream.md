@@ -65,8 +65,11 @@
   - `compare-<UTC time>-<branch commit>-vs-<baseline commit>.log`: every line of the run.
   - The same name with `.md`: the summary table. The script also prints it at the end.
 - The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
-  - "Same path": each series on both builds.
-  - "What the user gets": our cached series against upstream's per-frame series.
+  - Grouped by size (little, large), then object (cloud, mesh), then kind (static, dynamic).
+  - Static: the data does not change between frames. Dynamic: one point moves before every frame.
+  - Each table has two rows. "Same path": per-frame drawing on both builds.
+    "What the user gets": our cached drawing against upstream's per-frame drawing.
+  - Clouds have no dynamic series yet; that table says "Not measured".
   - "Speed-up factor" is baseline ms / branch ms. Above 1 means our branch is faster.
   - It also works on an old log.
 - Results are not kept in git. `docs/perf/results/` is in `.gitignore`.
