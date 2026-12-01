@@ -684,6 +684,21 @@ target_link_libraries( TestUtf8Stream
 
 add_test( NAME TestUtf8Stream COMMAND TestUtf8Stream )
 
+# shrinkToFit of a mesh releases the unused capacity of its triangle tables (#SHRINK; no GL)
+add_executable( TestMeshShrink
+    TestMeshShrink.cpp
+)
+
+set_target_properties( TestMeshShrink PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshShrink
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshShrink COMMAND TestMeshShrink )
+
 # MTL texture paths: absolute, relative, from another machine (#186; no GL)
 add_executable( TestMaterialSetParse
     TestMaterialSetParse.cpp

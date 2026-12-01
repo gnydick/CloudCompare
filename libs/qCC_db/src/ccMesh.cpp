@@ -1591,6 +1591,49 @@ bool ccMesh::reserve(size_t n)
 	return m_triVertIndexes->reserveSafe(n);
 }
 
+namespace
+{
+	//! Releases the capacity of a table above its size (it keeps it without enough memory for the copy)
+	template <class Table>
+	void ShrinkTable(Table& table)
+	{
+		if (table.capacity() > table.size())
+		{
+			try
+			{
+				table.shrink_to_fit();
+			}
+			catch (const std::bad_alloc&)
+			{
+				// not enough memory to copy the table: it keeps its capacity
+			}
+		}
+	}
+} // namespace
+
+void ccMesh::shrinkToFit()
+{
+	if (size() < capacity())
+	{
+		resize(size());
+	}
+
+	// resize() keeps the capacity of the tables (std::vector): release it
+	ShrinkTable(*m_triVertIndexes);
+	if (m_triMtlIndexes)
+	{
+		ShrinkTable(*m_triMtlIndexes);
+	}
+	if (m_texCoordIndexes)
+	{
+		ShrinkTable(*m_texCoordIndexes);
+	}
+	if (m_triNormalIndexes)
+	{
+		ShrinkTable(*m_triNormalIndexes);
+	}
+}
+
 bool ccMesh::resize(size_t n)
 {
 	m_bBox.setValidity(false);
