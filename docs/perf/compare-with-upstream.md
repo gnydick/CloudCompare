@@ -42,17 +42,18 @@
 - Settings are environment variables. The script header lists each one and its default.
   - `CC_PERF_OBJ`: an OBJ file to time. Empty skips the OBJ bench.
   - `CC_PERF_BASELINE_BIN`, `CC_PERF_BRANCH_BIN`: the two bench folders.
-  - `CC_PERF_MESH_OVER`, `CC_PERF_CLOUD_OVER`: the "When moved, decimate ... over" limits. Defaults: 2.5 M triangles, 10 M points.
+  - `CC_PERF_MESH_OVER`, `CC_PERF_CLOUD_OVER`: the "When moved, decimate ... over" limits, used only as the base of the sizes. Defaults: 2.5 M triangles, 10 M points.
   - `CC_PERF_LITTLE_PCT`, `CC_PERF_LOT_PCT`: the two sizes, in % of the limit. Defaults: 120 and 1000.
   - `CC_PERF_FRAMES`: frames per series.
 - The matrix: every cell runs on both builds with the same object and the same settings.
   - object: mesh (flat grid), cloud (colored points).
   - size: a little over the limit, a lot over the limit.
-  - decimate: the setting "Decimate ... on move", on and off (`decimate=1|0`).
+  - Decimation is off in every cell (`decimate=0`). Both builds draw every element, so the work is the same.
+  - The time difference itself tells the user to bring the triangle count down.
   - lod: the L.O.D. of the window, on and off (`lod=1|0`).
   - Every cell is a moving frame.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
-- Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n= over= decimate= lod=`, then the bench's own line.
+- Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n= lod=`, then the bench's own line.
 
 ## 4. Measuring rules
 - Idle machine. Nothing else builds or runs.

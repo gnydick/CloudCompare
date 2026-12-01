@@ -12,9 +12,11 @@
 #   CC_PERF_OBJ           OBJ file for BenchObjLoad; empty skips the OBJ load bench
 #   CC_PERF_OBJ_MB        size in MB to generate when CC_PERF_OBJ does not exist   default 1024
 #   CC_PERF_OBJ_RUNS      loads per BenchObjLoad call            default 3
-#   CC_PERF_MESH_OVER     "When moved, decimate meshes over"     default 2500000 (the application default)
-#   CC_PERF_CLOUD_OVER    "When moved, decimate clouds over"     default 10000000 (the library default; 10x the
-#                         application default of 50 M would be 500 M points, beyond the memory of one build)
+#   CC_PERF_MESH_OVER     "When moved, decimate meshes over": the base of the mesh sizes   default 2500000 (the
+#                         application default). Decimation itself stays off in every cell (same work on both builds)
+#   CC_PERF_CLOUD_OVER    "When moved, decimate clouds over": the base of the cloud sizes  default 10000000 (the
+#                         library default; 10x the application default of 50 M would be 500 M points, beyond the
+#                         memory of one build)
 #   CC_PERF_LITTLE_PCT    "a little over the limit", in % of it  default 120
 #   CC_PERF_LOT_PCT       "a lot over the limit", in % of it     default 1000
 #   CC_PERF_FRAMES        frames per draw series                 default 21
@@ -22,7 +24,7 @@
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
 # Each output line: round=<n> build=<branch|baseline> bench=<name> object=<mesh|cloud> size=<little|lot> n=<count>
-#   over=<limit> decimate=<0|1> lod=<0|1> <the bench's own line>. The sent counts on each line show the work done.
+#   lod=<0|1> <the bench's own line>. The sent counts on each line show the work done (every element, both builds).
 set -euo pipefail
 
 rounds="${1:-5}"
@@ -74,23 +76,22 @@ Run() {
 	fi
 }
 
-# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit)
-# x decimate (1, 0) x lod (1, 0). Every cell is a moving frame with the same settings on both builds.
+# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit) x lod (1, 0).
+# Every cell is a moving frame with decimation off, so both builds draw every triangle or point (same work).
 Suite() {
 	local round="$1" name="$2" bin="$3"
 	if [ -n "$obj" ]; then
 		Run "$round" "$name" "$bin" "object=obj" BenchObjLoad "$obj" "$objMb" "$objRuns"
 	fi
-	local object over size pct n decimate lod scene
+	local object over size pct n lod scene
 	for object in mesh cloud; do
 		if [ "$object" = mesh ]; then over=$meshOver scene=grid; else over=$cloudOver scene=cloud; fi
 		for size in little lot; do
 			if [ "$size" = little ]; then pct=$littlePct; else pct=$lotPct; fi
 			n=$((over * pct / 100))
-			for decimate in 1 0; do
-				for lod in 1 0; do
-					Run "$round" "$name" "$bin" "object=$object size=$size n=$n over=$over decimate=$decimate lod=$lod" 						BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 over="$over" decimate=$decimate lod=$lod
-				done
+			for lod in 1 0; do
+				Run "$round" "$name" "$bin" "object=$object size=$size n=$n lod=$lod" \
+					BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 decimate=0 lod=$lod
 			done
 		done
 	done
