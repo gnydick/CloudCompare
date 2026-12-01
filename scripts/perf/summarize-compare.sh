@@ -85,11 +85,11 @@ END {
 	objectName["cloud"] = "Point cloud"; objectName["mesh"] = "Mesh"
 	unit["cloud"] = "points"; unit["mesh"] = "triangles"
 	# the data of a "moving" cloud series does not change between frames: it is the static case
+	# The "dynamic" series of the bench (one point moved before every frame) is left out: nobody edits that way (owner,
+	# 2026-12-01). Only real-world situations go in the report.
 	kindWord["static", "cloud"] = "moving"; kindWord["static", "mesh"] = "static"
-	kindWord["dynamic", "cloud"] = "";     kindWord["dynamic", "mesh"] = "dynamic"
-	kindName["static"] = "Nothing in the object changes"
-	kindName["dynamic"] = "One point moves before every picture"
-	split("little lot", sizes, " "); split("cloud mesh", objects, " "); split("static dynamic", kinds, " ")
+	kindName["static"] = "View the object"
+	split("little lot", sizes, " "); split("cloud mesh", objects, " "); split("static", kinds, " ")
 	print "## How to read this"
 	print ""
 	print "- The program draws the same object on the screen again and again. Each drawing is one picture."
@@ -122,7 +122,7 @@ END {
 			print ""
 			print "| Situation | Our version (ms) | Original (ms) | Times faster |"
 			print "|---|---|---|---|"
-			for (ki = 1; ki <= 2; ki++) {
+			for (ki = 1; ki in kinds; ki++) {
 				w = kindWord[kinds[ki], objects[oi]]
 				if (w == "") {
 					printf("| %s | not measured yet | not measured yet | - |\n", kindName[kinds[ki]])
@@ -133,21 +133,6 @@ END {
 					row(kindName[kinds[ki]] " (both: old drawing method)", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
 				}
 			}
-			# what one data change costs the new method: the cached static series against the cached dynamic series
-			print "\n#### How much a moving point slows down our version\n"
-			ws = kindWord["static", objects[oi]]
-			wd = kindWord["dynamic", objects[oi]]
-			if (ws == "" || wd == "") {
-				print "Not measured yet."
-				continue
-			}
-			still = median(times[c SUBSEP ws " cached", "branch"])
-			changed = median(times[c SUBSEP wd " cached", "branch"])
-			print "| Situation | Our version (ms) |"
-			print "|---|---|"
-			printf("| Nothing changes | %s |\n", fmt_ms(still))
-			printf("| One point moves before every picture | %s |\n", fmt_ms(changed))
-			printf("| **Times slower** when a point moves | %s |\n", times_faster(still, changed))
 		}
 	}
 	print ""

@@ -66,14 +66,10 @@
   - The same name with `.md`: the summary table. The script also prints it at the end.
   - The same name with `.internal.md`: the summary for us. It adds the old drawing method on both builds (a fairness check of the setup).
 - The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
-  - Grouped by size (little, large), then object (cloud, mesh), then kind (static, dynamic).
-  - Static: the data does not change between frames. Dynamic: one point moves before every frame.
-  - Each table has two rows. "Same path": per-frame drawing on both builds.
-    "What the user gets": our cached drawing against upstream's per-frame drawing.
-  - "Cache impact": our cached time with still data, against one point moved before every frame.
-    The slowdown factor is what one data change costs our cache.
-  - Clouds have no dynamic series yet; that table says "Not measured".
-  - "Speed-up factor" is baseline ms / branch ms. Above 1 means our branch is faster.
+  - Grouped by size (small, big), then object (point cloud, mesh).
+  - Each table: our version against the original, for each real-world situation, and "times faster".
+  - Only real-world situations are reported. The bench's one-moved-point series is left out.
+  - The `.internal.md` adds the old drawing method on both builds.
   - It also works on an old log.
 - Results are not kept in git. `docs/perf/results/` is in `.gitignore`.
 
