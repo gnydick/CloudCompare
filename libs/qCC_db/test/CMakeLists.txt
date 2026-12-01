@@ -684,7 +684,7 @@ target_link_libraries( TestUtf8Stream
 
 add_test( NAME TestUtf8Stream COMMAND TestUtf8Stream )
 
-# shrinkToFit of a mesh releases the unused capacity of its triangle tables (#SHRINK; no GL)
+# shrinkToFit of a mesh releases the unused capacity of its triangle tables (#194; no GL)
 add_executable( TestMeshShrink
     TestMeshShrink.cpp
 )

@@ -197,7 +197,7 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	bool resize(size_t n);
 
 	//! Removes unused capacity
-	/** The vertex indexes and every per-triangle table release the memory above their size (#SHRINK).
+	/** The vertex indexes and every per-triangle table release the memory above their size (#194).
 	    Without enough memory for the copy, a table keeps its capacity.
 	**/
 	void shrinkToFit();

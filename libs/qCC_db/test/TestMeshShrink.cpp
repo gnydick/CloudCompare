@@ -14,7 +14,7 @@
 // #                                                                        #
 // ##########################################################################
 
-//! ccMesh::shrinkToFit releases the capacity above the size of the triangle tables (#SHRINK)
+//! ccMesh::shrinkToFit releases the capacity above the size of the triangle tables (#194)
 /** resize() alone keeps the capacity of a std::vector: before the fix, shrinkToFit released nothing.
     The texture-coordinate and normal index tables have no public getter, so only the vertex-index and material tables
     are checked here; the four tables go through one helper (ShrinkTable in ccMesh.cpp).
