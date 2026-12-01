@@ -48,6 +48,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <stdexcept>
 
 namespace
 {
@@ -701,6 +702,41 @@ class TestNormalLines : public QObject
 		const int differing = DifferingPixels(cpu.image, gpu.image);
 		qInfo("programRefusedUsesCpuLoop: CPU loop against GPU lines: %d differing pixels", differing);
 		QCOMPARE(differing, 0);
+	}
+
+	//! A normals table shorter than the cloud: decompressNormals behaves as before #63 (no GL)
+	/** Before #63 it read each normal with getPointNormal: in release builds the read of the first missing entry throws
+	    std::out_of_range (ccArray::getValue is std::vector::at). The fill of #63 is not used for such a table.
+	    Debug builds assert in getPointNormal first: the test is skipped there.
+	**/
+	void shortNormalsTableKeepsOldBehaviour()
+	{
+#ifndef NDEBUG
+		QSKIP("debug builds assert in getPointNormal before the read throws");
+#else
+		ccPointCloud cloud{QString()};
+		QVERIFY(cloud.reserve(10) && cloud.reserveTheNormsTable());
+		for (unsigned i = 0; i < 6; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
+			cloud.addNorm(LineNormal);
+		}
+		for (unsigned i = 6; i < 10; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
+		}
+		QVERIFY(cloud.hasNormals());
+		QCOMPARE(cloud.normals()->size(), std::size_t(6));
+		QVERIFY_THROWS_EXCEPTION(std::out_of_range, cloud.showNormalsAsLines(true));
+
+		// positive control: a table that covers the points decompresses with no exception
+		for (unsigned i = 6; i < 10; ++i)
+		{
+			cloud.addNorm(LineNormal);
+		}
+		cloud.showNormalsAsLines(true);
+		QVERIFY(cloud.normalsAreDrawn());
+#endif
 	}
 
 	//! B-3 and "Only when needed": the NormalVector buffer is built only while the lines are shown; with the lines hidden it

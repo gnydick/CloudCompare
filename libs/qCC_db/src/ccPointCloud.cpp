@@ -7747,6 +7747,16 @@ void ccPointCloud::decompressNormals()
 			m_decompressedNormals.clear();
 			return;
 		}
+		if (!m_normals || m_normals->size() < size())
+		{
+			// a table that does not cover the points is outside the precondition of the fill below: the per-point read of
+			// before #63 (getPointNormal: an assert in debug builds, std::out_of_range at the first missing entry in release)
+			for (unsigned idx = 0; idx < size(); idx++)
+			{
+				m_decompressedNormals[idx] = getPointNormal(idx);
+			}
+			return;
+		}
 		// the fill of the NormalVector buffer of the GPU cache: the RAM lines and the GPU lines read the same values
 		ccMeshBufferFill::FillVertexNormalVectors(*this, m_decompressedNormals.empty() ? nullptr : m_decompressedNormals.front().u, ccParallel::Mode::Parallel);
 	}

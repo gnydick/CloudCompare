@@ -28,6 +28,7 @@
 
 // System
 #include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -382,20 +383,13 @@ void ccMeshBufferFill::FillVertexNormalVectors(const ccPointCloud& cloud, PointC
 		return;
 	}
 	const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
-	const size_t                        coded = table ? std::min(table->size(), entryCount) : 0;
-	if (coded < entryCount)
-	{
-		FillZero(dst + coded * 3, (entryCount - coded) * 3);
-	}
-	if (coded == 0)
-	{
-		return;
-	}
+	// the precondition (see the header): the callers check it first; release builds do not check it here
+	assert(table && table->size() >= entryCount);
 
 	const CompressedNormType* codes = table->data();
 	// the table of the normal vectors is made here, on this thread, before the threads read it
 	const ccNormalVectors* vectors = ccNormalVectors::GetUniqueInstance();
-	ForEach(coded, mode, [codes, vectors, dst](size_t i)
+	ForEach(entryCount, mode, [codes, vectors, dst](size_t i)
 	        {
 		        const CCVector3& n   = vectors->getNormal(codes[i]);
 		        PointCoordinateType* out = dst + i * 3;

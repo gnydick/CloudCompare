@@ -68,7 +68,9 @@ namespace ccMeshBufferFill
 	//! Fills the decompressed normals of a cloud (3 values per cloud vertex: ccPointCloud::getPointNormal of the vertex)
 	/** The one fill of the normal vectors: the RAM copy of the normal lines (ccPointCloud::decompressNormals) and the
 	    NormalVector buffer of the cloud GPU cache both come from it, so the two draws of the lines read equal values.
-	    A vertex with no entry in the normals table (no table, or a shorter one) gets the zero vector.
+	    Precondition: the cloud has a normals table with at least one entry per point (cloud.normals()->size() >= cloud.size()).
+	    It is asserted in debug builds only; release builds do not check it (a shorter table is read out of range).
+	    The callers check it first: ccPointCloudGLCache (its source checks) and ccPointCloud::decompressNormals.
 	**/
 	QCC_DB_LIB_API void FillVertexNormalVectors(const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode);
 

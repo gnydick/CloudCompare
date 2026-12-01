@@ -618,6 +618,30 @@ class TestMeshBufferFill : public QObject
 		}
 	}
 
+	//! The normal vectors (#63): 3 values per vertex, equal to getPointNormal, in parallel and in serial mode
+	void normalVectorsEqualPointNormals()
+	{
+		const ccPointCloud& cloud = *m_big.cloud;
+		const unsigned      verts = cloud.size();
+		QVERIFY(cloud.normals() && cloud.normals()->size() >= verts);
+
+		std::vector<PointCoordinateType> expected;
+		expected.reserve(static_cast<size_t>(verts) * 3);
+		for (unsigned i = 0; i < verts; ++i)
+		{
+			const CCVector3& n = cloud.getPointNormal(i);
+			expected.push_back(n.x);
+			expected.push_back(n.y);
+			expected.push_back(n.z);
+		}
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			std::vector<PointCoordinateType> out(expected.size(), static_cast<PointCoordinateType>(-7));
+			ccMeshBufferFill::FillVertexNormalVectors(cloud, out.data(), mode);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+	}
+
 	void indexedTrianglesGiveTheSameTriangleList()
 	{
 		const ccMesh&       mesh  = *m_big.mesh;
