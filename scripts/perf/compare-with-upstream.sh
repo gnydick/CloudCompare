@@ -24,7 +24,6 @@
 #
 # Results: every line goes to the screen and to <out>/compare-<UTC time>-<branch commit>-vs-<baseline commit>.log.
 # At the end, scripts/perf/summarize-compare.sh writes the summary table to the same name with .md, and prints it.
-#   CC_PERF_COMMIT        1: commit the log and the summary (those two files only) default 1
 #
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
@@ -48,7 +47,6 @@ littlePct="${CC_PERF_LITTLE_PCT:-120}"
 lotPct="${CC_PERF_LOT_PCT:-1000}"
 frames="${CC_PERF_FRAMES:-21}"
 outDir="${CC_PERF_OUT_DIR:-$here/docs/perf/results}"
-commitResults="${CC_PERF_COMMIT:-1}"
 
 if ((littlePct <= 100 || lotPct <= littlePct)); then
 	echo "compare-with-upstream: need 100 < CC_PERF_LITTLE_PCT ($littlePct) < CC_PERF_LOT_PCT ($lotPct): every size is over the limit" >&2
@@ -144,12 +142,3 @@ cat "$summary"
 echo
 echo "log:     $log"
 echo "summary: $summary"
-
-# The results are kept in git (owner, 2026-12-01): one commit of these two files only, whatever else is staged
-if [ "$commitResults" = 1 ] && git -C "$outDir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-	git -C "$outDir" add -- "$log" "$summary"
-	git -C "$outDir" commit -q -m "perf: compare with upstream, branch $branchCommit vs baseline $baselineCommit ($stamp)" -- "$log" "$summary"
-	echo "committed: $(git -C "$outDir" log --oneline -1)"
-else
-	echo "not committed (CC_PERF_COMMIT=$commitResults, or $outDir is not in a git work tree)"
-fi
