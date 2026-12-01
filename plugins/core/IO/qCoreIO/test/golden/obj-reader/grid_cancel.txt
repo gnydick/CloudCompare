@@ -1,0 +1,7 @@
+result=9
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  1 [OBJ] Material file: m.mtl
+  1 [OBJ] 3 materials loaded
+entities:

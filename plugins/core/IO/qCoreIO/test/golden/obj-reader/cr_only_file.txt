@@ -1,0 +1,9 @@
+result=0
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  1 [OBJ] 1 points, 0 faces
+entities:
+  cloud 'vertices' enabled=1 visible=1 locked=0
+    points=1 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0) scale=0x1.0000000000000p+0 hasNormals=0 hasColors=0
+      p0 0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0

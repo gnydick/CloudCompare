@@ -1,11 +1,10 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
-add_executable( TestCoreIOFilters )
+# the plugin is a shared library that exports nothing: the tests and the bench build the sources they need, once, here
+add_library( QCoreIOFilterSources STATIC )
 
-# the plugin is a shared library that exports nothing: the test builds the sources it needs
-target_sources( TestCoreIOFilters
+target_sources( QCoreIOFilterSources
     PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/TestCoreIOFilters.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../src/ObjFilter.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../src/OFFFilter.cpp
         ${CMAKE_CURRENT_LIST_DIR}/../src/PTXFilter.cpp
@@ -14,16 +13,60 @@ target_sources( TestCoreIOFilters
         ${CMAKE_CURRENT_LIST_DIR}/../src/VTKFilter.cpp
 )
 
-target_include_directories( TestCoreIOFilters
-    PRIVATE
+target_include_directories( QCoreIOFilterSources
+    PUBLIC
         ${CMAKE_CURRENT_LIST_DIR}/../include
+)
+
+target_link_libraries( QCoreIOFilterSources
+    PUBLIC
+        QCC_DB_LIB
+        QCC_IO_LIB
+)
+
+add_executable( TestCoreIOFilters )
+
+target_sources( TestCoreIOFilters
+    PRIVATE
+        ${CMAKE_CURRENT_LIST_DIR}/TestCoreIOFilters.cpp
 )
 
 target_link_libraries( TestCoreIOFilters
     PRIVATE
-        QCC_DB_LIB
-        QCC_IO_LIB
+        QCoreIOFilterSources
         Qt6::Test
 )
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
+
+# Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
+add_executable( BenchObjLoad
+    ${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
+)
+
+target_link_libraries( BenchObjLoad
+    PRIVATE
+        QCoreIOFilterSources
+)
+
+# Smoke run of BenchObjLoad: a 1 MB file, 1 run; it checks the result lines (not a measurement)
+add_test( NAME BenchObjLoadSmoke COMMAND BenchObjLoad ${CMAKE_CURRENT_BINARY_DIR}/bench-smoke.obj 1 1 )
+set_tests_properties( BenchObjLoadSmoke PROPERTIES
+    PASS_REGULAR_EXPRESSION "file bytes=[0-9]+ generated=[01].*read runs=1 ms=[0-9]+ MBps=[0-9.]+.*scan_qt runs=1 ms=[0-9]+.*load runs=1 ms=[0-9]+ result=0 points=[1-9][0-9]* triangles=[1-9][0-9]*.*build ms=-?[0-9]+"
+    TIMEOUT 120
+)
+
+# Golden equivalence of the OBJ reader: each row's result must equal its snapshot in golden/obj-reader (#188)
+add_executable( TestObjGolden
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjGolden.cpp
+)
+
+target_compile_definitions( TestObjGolden PRIVATE OBJ_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/golden/obj-reader" )
+
+target_link_libraries( TestObjGolden
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjGolden COMMAND TestObjGolden )

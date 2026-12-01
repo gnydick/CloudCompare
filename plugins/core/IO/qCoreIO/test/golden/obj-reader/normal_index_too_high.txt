@@ -1,0 +1,20 @@
+result=0
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  1 [OBJ] 4 points, 1 faces
+  1 [OBJ] 0 tex. coords, 1 normals
+  3 [OBJ] Malformed file: indexes go higher than the number of elements! (v=2/tc=-1/n=3)
+  3 [OBJ] Mesh has no normals! You can manually compute them (select it then call "Edit > Normals > Compute")
+  1 [OBJ] 1 mesh loaded - 0 group(s)
+  3 [OBJ] File is malformed! Check indexes...
+entities:
+  mesh 'model' enabled=1 visible=1 locked=0
+    triangles=1 normalsShown=0 triNormsShown=0 materialsShown=0 hasTriNormals=0 hasMaterials=0 hasTextures=0
+      t0 0 1 2 n=0,0,3
+    cloud 'vertices' enabled=0 visible=1 locked=0
+      points=4 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0) scale=0x1.0000000000000p+0 hasNormals=0 hasColors=0
+        p0 0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0
+        p1 0x1.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0
+        p2 0x1.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0
+        p3 0x0.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0

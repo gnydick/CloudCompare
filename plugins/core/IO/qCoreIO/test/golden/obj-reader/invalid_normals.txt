@@ -1,0 +1,18 @@
+result=0
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  1 [OBJ] 4 points, 1 faces
+  1 [OBJ] 0 tex. coords, 4 normals
+  1 [OBJ] 1 mesh loaded - 0 group(s)
+  3 [OBJ] Some normals in file were invalid. You should re-compute them (select entity, then "Edit > Normals > Compute")
+entities:
+  mesh 'model' enabled=1 visible=1 locked=0
+    triangles=1 normalsShown=1 triNormsShown=1 materialsShown=0 hasTriNormals=0 hasMaterials=0 hasTextures=0
+      t0 0 1 2
+    cloud 'vertices' enabled=0 visible=1 locked=0
+      points=4 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0) scale=0x1.0000000000000p+0 hasNormals=1 hasColors=0
+        p0 0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0 n=262143
+        p1 0x1.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0 n=174762
+        p2 0x1.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0 n=2097152
+        p3 0x0.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0 n=174762
