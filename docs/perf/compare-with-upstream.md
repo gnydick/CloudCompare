@@ -67,7 +67,7 @@
 - The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
   - "Same path": each series on both builds.
   - "What the user gets": our cached series against upstream's per-frame series.
-  - "Baseline / branch" above 1 means our branch is faster.
+  - "Speed-up factor" is baseline ms / branch ms. Above 1 means our branch is faster.
   - It also works on an old log.
 - Results are not kept in git. `docs/perf/results/` is in `.gitignore`.
 

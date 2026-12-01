@@ -7,7 +7,7 @@
 #   The series is the two words after n=<count> (for example "static cached" or "moving perframe").
 #   FAILED lines, and lines whose ms is not a number (n/a), are left out and counted.
 # Output (Markdown):
-#   1. "Same path": each series on both builds, and baseline / branch (above 1: the branch is faster).
+#   1. "Same path": each series on both builds, and the speed-up factor = baseline ms / branch ms (above 1: the branch is faster).
 #   2. "What the user gets": the branch's cached series against the baseline's perframe series of the same cell
 #      (upstream has only the per-frame path; the application draws through the cache on the branch).
 set -euo pipefail
@@ -62,7 +62,7 @@ function row(label, series, b, a,    ratio) {
 END {
 	print "## Same path (median ms over the rounds)"
 	print ""
-	print "| Cell (object size n) | Series | Branch ms | Baseline ms | Baseline / branch |"
+	print "| Cell (object size n) | Series | Branch ms | Baseline ms | Speed-up factor |"
 	print "|---|---|---|---|---|"
 	for (k = 1; k <= keys; k++) {
 		split(order[k], part, SUBSEP)
@@ -71,7 +71,7 @@ END {
 	print ""
 	print "## What the user gets (branch cached against baseline perframe)"
 	print ""
-	print "| Cell (object size n) | Series | Branch cached ms | Baseline perframe ms | Baseline / branch |"
+	print "| Cell (object size n) | Series | Branch cached ms | Baseline perframe ms | Speed-up factor |"
 	print "|---|---|---|---|---|"
 	for (k = 1; k <= keys; k++) {
 		split(order[k], part, SUBSEP)
