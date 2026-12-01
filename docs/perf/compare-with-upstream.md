@@ -62,6 +62,9 @@
   - "What the user gets": our cached series against upstream's per-frame series.
   - "Baseline / branch" above 1 means our branch is faster.
   - It also works on an old log.
+- The script commits the log and the summary at the end (`CC_PERF_COMMIT=0` turns it off).
+  - The commit holds those two files only. Anything else staged stays staged.
+  - Results are kept in git so every number can be traced to its run.
 
 ## 4. Measuring rules
 - Idle machine. Nothing else builds or runs.
