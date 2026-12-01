@@ -1,0 +1,61 @@
+# Compare speed with upstream CloudCompare
+
+## What it is
+- One branch, `upstream-timing`, holds upstream CloudCompare plus only our timing tools.
+- The same benches run on that branch and on our branch, one after the other.
+- The difference in the numbers is our work, and nothing else.
+
+## Parts
+- Baseline branch: `upstream-timing`, worktree `.claude/worktrees/upstream-timing` (in the main checkout).
+- Script: `scripts/perf/compare-with-upstream.sh`.
+- CLion run configuration: "Compare with upstream" (`.run/Compare with upstream.run.xml`, stored in the project).
+- Benches: `BenchObjLoad` (OBJ load), `BenchMeshDraw` (mesh and cloud frame time).
+
+## 1. Make the baseline branch (once, or when upstream moves)
+1. Fetch upstream without adding a remote:
+   - `git fetch --no-tags https://github.com/CloudCompare/CloudCompare.git master:refs/remotes/upstream/master`
+2. Find the fork point:
+   - `git merge-base master upstream/master`
+   - Use the fork point, not the upstream tip. Then only our work differs.
+   - 2026-12-01: the fork point is `6147c051` ("Fix clouds with per-point arrays of the wrong size (#2550)").
+3. Make the worktree from the main checkout:
+   - `git worktree add -b upstream-timing .claude/worktrees/upstream-timing <fork point>`
+4. Fill the submodule folders at the commits the fork point names:
+   - `libs/qCC_db/extern/CCCoreLib`, its `extern/nanoflann`, `libs/qPCP`, `libs/CCAppCommon/QDarkStyleSheet`.
+   - Either `git submodule update --init` there, or `git archive <commit> | tar -x` into each empty folder.
+5. Add the timing tools (see "Rules for the baseline tools").
+6. Build with `BUILD_TESTING` on, binaries in `build/bin`.
+
+## 2. Rules for the baseline tools
+- No product code change. The app code stays byte-identical to the fork point.
+- Same arguments and the same output lines as on our branch, so one script reads both.
+- An option upstream does not have (GPU cache, culling, table change) stops with a message.
+- A value upstream cannot give prints `n/a`, never `0`.
+  - Exception: `culling=0` is a true value, because upstream never culls.
+- `BenchObjLoad` on upstream times `ObjFilter::loadFile`. `scan_bytes` and `build` print `n/a`.
+- Build-only files allowed: a `CMakePresets.json` that matches our `win-release` preset, and the qCC_db test hookup (`if ( BUILD_TESTING ) add_subdirectory( test ) endif()`).
+
+## 3. Run the comparison
+- In CLion: run "Compare with upstream".
+- Or in Git Bash: `scripts/perf/compare-with-upstream.sh [rounds]` (default 5).
+- Settings are environment variables. The script header lists each one and its default.
+  - `CC_PERF_OBJ`: an OBJ file to time. Empty skips the OBJ bench.
+  - `CC_PERF_BASELINE_BIN`, `CC_PERF_BRANCH_BIN`: the two bench folders.
+  - `CC_PERF_MESH`, `CC_PERF_CLOUD`, `CC_PERF_FRAMES`: draw sizes and frame count.
+  - `CC_PERF_MESH_OVER`, `CC_PERF_CLOUD_OVER`: the "When moved, decimate ... over" settings (application defaults).
+- The cloud must be bigger than `CC_PERF_CLOUD_OVER`. Below it the cloud never builds its LOD, and the bench waits 10 minutes. The script refuses such sizes.
+- Each output line: `round=<n> build=<branch|baseline> bench=<name>` and then the bench's own line.
+
+## 4. Measuring rules
+- Idle machine. Nothing else builds or runs.
+- Clean committed tree on both branches. Write down both commits.
+- The script alternates the order each round (A then B, then B then A).
+- Report every round, not only the median.
+- State the configuration with every number: GPU, commits, sizes, frames.
+
+## Pitfalls
+- A Claude Code session that is isolated in one worktree cannot write to another worktree, and neither can its agents.
+  - Work on `upstream-timing` from a session started in that folder.
+- After a `.ui` change, the first Ninja build can miss the dialog. Build twice.
+- `M:\claude-tmp\env.bat` changes into one fixed worktree. Use a copy that changes into the worktree you build.
+- The CLion run configuration expects Git Bash at `C:/Program Files/Git/bin/bash.exe`.
