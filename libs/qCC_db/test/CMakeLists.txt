@@ -635,6 +635,21 @@ target_link_libraries( TestByteProgress
 
 add_test( NAME TestByteProgress COMMAND TestByteProgress )
 
+# UTF-8 text in place (lines, tokens, numbers, file encodings) against the Qt calls it replaces (#188; no GL)
+add_executable( TestUtf8Text
+    TestUtf8Text.cpp
+)
+
+set_target_properties( TestUtf8Text PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestUtf8Text
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8Text COMMAND TestUtf8Text )
+
 # MTL texture paths: absolute, relative, from another machine (#186; no GL)
 add_executable( TestMaterialSetParse
     TestMaterialSetParse.cpp

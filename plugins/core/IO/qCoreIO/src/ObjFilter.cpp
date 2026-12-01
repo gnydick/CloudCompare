@@ -20,6 +20,9 @@
 // CCCoreLib
 #include <Delaunay2dMesh.h>
 
+// Local
+#include "../include/ObjLine.h"
+
 // qCC_db
 #include <ccByteProgress.h>
 #include <ccChunk.h>
@@ -33,6 +36,8 @@
 #include <ccPolyline.h>
 #include <ccProgressDialog.h>
 #include <ccSubMesh.h>
+#include <ccUtf8File.h>
+#include <ccUtf8Text.h>
 
 // qCC_io
 #include <FileIO.h>
@@ -49,6 +54,8 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <string>
+#include <string_view>
 
 ObjFilter::ObjFilter()
     : FileIOFilter({"_OBJ Filter",
@@ -546,13 +553,14 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 {
 	ccLog::Print(QString("[OBJ] Loading ") + filename);
 
-	// open file
-	QFile file(filename);
-	if (!file.open(QFile::ReadOnly))
+	// the text of the file, read in place: no QString per line (#188)
+	const std::unique_ptr<ccUtf8File> text = ccUtf8File::Open(filename);
+	if (!text)
 	{
 		return CC_FERR_READING;
 	}
-	QTextStream stream(&file);
+	ccUtf8Text::LineReader reader(text->text());
+	const qint64           textSize = static_cast<qint64>(text->text().size());
 
 	// current vertex shift
 	CCVector3d Pshift(0, 0, 0);
@@ -624,11 +632,15 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 
 	try
 	{
-		unsigned lineCount   = 0;
-		unsigned polyCount   = 0;
-		QString  currentLine = stream.readLine();
+		unsigned                  lineCount = 0;
+		unsigned                  polyCount = 0;
+		std::string_view          currentLine;
+		std::string               joinedLine;  // a line continued with '\' (its pieces joined)
+		ObjLine                   line;        // the parsed line (its buffers are kept from one line to the next)
+		std::vector<facetElement> currentFace; // (same)
 
-		while (!currentLine.isNull())
+		// 'continue' reads the next line
+		for (bool hasLine = reader.next(currentLine); hasLine; hasLine = reader.next(currentLine))
 		{
 			++lineCount;
 			if (pDlg && ((lineCount % 2048) == 0))
@@ -639,40 +651,46 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 					objWarnings[CANCELLED_BY_USER] = true;
 					break;
 				}
-				pDlg->setValue(ccByteProgress::Value(file.pos(), file.size()));
+				pDlg->setValue(ccByteProgress::Value(static_cast<qint64>(reader.offset()), textSize));
 				QApplication::processEvents();
 			}
 
 			// specific case for weird files
-			while (currentLine.endsWith('\\'))
+			if (!currentLine.empty() && currentLine.back() == '\\')
 			{
-				currentLine.resize(currentLine.length() - 1);
-				currentLine += stream.readLine();
-				++lineCount;
-				if (pDlg && ((lineCount % 2048) == 0))
+				joinedLine.assign(currentLine.data(), currentLine.size());
+				while (!joinedLine.empty() && joinedLine.back() == '\\')
 				{
-					if (pDlg->wasCanceled())
+					joinedLine.pop_back();
+					std::string_view nextLine; // stays empty at the end of the file
+					reader.next(nextLine);
+					joinedLine.append(nextLine.data(), nextLine.size());
+					++lineCount;
+					if (pDlg && ((lineCount % 2048) == 0))
 					{
-						error                          = true;
-						objWarnings[CANCELLED_BY_USER] = true;
-						break;
+						if (pDlg->wasCanceled())
+						{
+							error                          = true;
+							objWarnings[CANCELLED_BY_USER] = true;
+							break;
+						}
+						pDlg->setValue(ccByteProgress::Value(static_cast<qint64>(reader.offset()), textSize));
+						QApplication::processEvents();
 					}
-					pDlg->setValue(ccByteProgress::Value(file.pos(), file.size()));
-					QApplication::processEvents();
 				}
+				currentLine = joinedLine;
 			}
 
-			const QStringList tokens = currentLine.simplified().split(QChar(' '), Qt::SkipEmptyParts);
+			line.parse(currentLine);
 
 			// skip comments & empty lines
-			if (tokens.empty() || tokens.front().startsWith('/', Qt::CaseInsensitive) || tokens.front().startsWith('#', Qt::CaseInsensitive))
+			if (line.kind() == ObjLine::Kind::Skip)
 			{
-				currentLine = stream.readLine();
 				continue;
 			}
 
 			/*** new vertex ***/
-			if (tokens.front() == "v")
+			if (line.kind() == ObjLine::Kind::Vertex)
 			{
 				// reserve more memory if necessary
 				if (vertices->size() == vertices->capacity())
@@ -686,14 +704,14 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				}
 
 				// malformed line?
-				if (tokens.size() < 4)
+				if (line.tokenCount() < 4)
 				{
 					objWarnings[INVALID_LINE] = true;
 					error                     = true;
 					break;
 				}
 
-				CCVector3d Pd(tokens[1].toDouble(), tokens[2].toDouble(), tokens[3].toDouble());
+				CCVector3d Pd(line.value(0), line.value(1), line.value(2));
 
 				// first point: check for 'big' coordinates
 				if (pointsRead == 0)
@@ -715,7 +733,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				++pointsRead;
 			}
 			/*** new vertex texture coordinates ***/
-			else if (tokens.front() == "vt")
+			else if (line.kind() == ObjLine::Kind::TexCoord)
 			{
 				// create and reserve memory for tex. coords container if necessary
 				if (!texCoords)
@@ -733,25 +751,21 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				}
 
 				// malformed line?
-				if (tokens.size() < 2)
+				if (line.tokenCount() < 2)
 				{
 					objWarnings[INVALID_LINE] = true;
 					error                     = true;
 					break;
 				}
 
-				TexCoords2D T(tokens[1].toFloat(), 0);
-
-				if (tokens.size() > 2) // OBJ specification allows for only one value!!!
-				{
-					T.ty = tokens[2].toFloat();
-				}
+				// OBJ specification allows for only one value!!! (the second one is 0 when the line has none)
+				TexCoords2D T(line.uv(0), line.uv(1));
 
 				texCoords->addElement(T);
 				++texCoordsRead;
 			}
 			/*** new vertex normal ***/
-			else if (tokens.front() == "vn") //--> in fact it can also be a facet normal!!!
+			else if (line.kind() == ObjLine::Kind::Normal) //--> in fact it can also be a facet normal!!!
 			{
 				// create and reserve memory for normals container if necessary
 				if (!normals)
@@ -769,16 +783,16 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				}
 
 				// malformed line?
-				if (tokens.size() < 4)
+				if (line.tokenCount() < 4)
 				{
 					objWarnings[INVALID_LINE] = true;
 					error                     = true;
 					break;
 				}
 
-				CCVector3 N(static_cast<PointCoordinateType>(tokens[1].toDouble()),
-				            static_cast<PointCoordinateType>(tokens[2].toDouble()),
-				            static_cast<PointCoordinateType>(tokens[3].toDouble()));
+				CCVector3 N(static_cast<PointCoordinateType>(line.value(0)),
+				            static_cast<PointCoordinateType>(line.value(1)),
+				            static_cast<PointCoordinateType>(line.value(2)));
 
 				if (std::abs(N.norm2d() - 1.0) > 0.005)
 				{
@@ -791,10 +805,12 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				++normsRead;
 			}
 			/*** new group ***/
-			else if (tokens.front() == "g" || tokens.front() == "o")
+			else if (line.kind() == ObjLine::Kind::Group)
 			{
 				// update new group index
 				facesRead = 0;
+				// a rare line: the tokens of the QString reader
+				const QStringList tokens = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).simplified().split(QChar(' '), Qt::SkipEmptyParts);
 				// get the group name
 				QString groupName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "default");
 				for (int i = 2; i < tokens.size(); ++i) // multiple parts?
@@ -810,42 +826,31 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				polyCount = 0; // restart polyline count at 0!
 			}
 			/*** new face ***/
-			else if (tokens.front().startsWith('f'))
+			else if (line.kind() == ObjLine::Kind::Face)
 			{
 				// malformed line?
-				if (tokens.size() < 4)
+				if (line.tokenCount() < 4)
 				{
 					objWarnings[INVALID_LINE] = true;
-					currentLine               = stream.readLine();
 					continue;
 					// error = true;
 					// break;
 				}
 
-				// read the face elements (singleton, pair or triplet)
-				std::vector<facetElement> currentFace;
+				// the face elements (singleton, pair or triplet)
+				currentFace.clear();
+				for (const ObjCorner& corner : line.corners())
 				{
-					currentFace.reserve(tokens.size() - 1);
-					for (int i = 1; i < tokens.size(); ++i)
-					{
-						QStringList vertexTokens = tokens[i].split('/');
-						if (vertexTokens.empty() || vertexTokens[0].isEmpty())
-						{
-							objWarnings[INVALID_LINE] = true;
-							error                     = true;
-							break;
-						}
-						// new vertex
-						facetElement fe; //(0,0,0) by default
-
-						fe.vIndex = vertexTokens[0].toInt();
-						if (vertexTokens.size() > 1 && !vertexTokens[1].isEmpty())
-							fe.tcIndex = vertexTokens[1].toInt();
-						if (vertexTokens.size() > 2 && !vertexTokens[2].isEmpty())
-							fe.nIndex = vertexTokens[2].toInt();
-
-						currentFace.push_back(fe);
-					}
+					facetElement fe; //(0,0,0) by default
+					fe.vIndex  = corner.v;
+					fe.tcIndex = corner.vt;
+					fe.nIndex  = corner.vn;
+					currentFace.push_back(fe);
+				}
+				if (line.malformedCorner())
+				{
+					objWarnings[INVALID_LINE] = true;
+					error                     = true;
 				}
 
 				if (error)
@@ -1096,40 +1101,30 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				}
 			}
 			/*** polyline ***/
-			else if (tokens.front().startsWith('l'))
+			else if (line.kind() == ObjLine::Kind::Polyline)
 			{
 				// malformed line?
-				if (tokens.size() < 3)
+				if (line.tokenCount() < 3)
 				{
 					objWarnings[INVALID_LINE] = true;
-					currentLine               = stream.readLine();
 					continue;
 				}
 
 				// read the face elements (singleton, pair or triplet)
 				ccPolyline* polyline = new ccPolyline(vertices);
-				if (!polyline->reserve(static_cast<unsigned>(tokens.size() - 1)))
+				if (!polyline->reserve(static_cast<unsigned>(line.tokenCount() - 1)))
 				{
 					// not enough memory
 					objWarnings[NOT_ENOUGH_MEMORY] = true;
 					delete polyline;
-					polyline    = nullptr;
-					currentLine = stream.readLine();
+					polyline = nullptr;
 					continue;
 				}
 
-				for (int i = 1; i < tokens.size(); ++i)
+				for (const ObjCorner& corner : line.corners())
 				{
 					// get next polyline's vertex index
-					QStringList vertexTokens = tokens[i].split('/');
-					if (vertexTokens.empty() || vertexTokens[0].isEmpty())
-					{
-						objWarnings[INVALID_LINE] = true;
-						error                     = true;
-						break;
-					}
-
-					int index = vertexTokens[0].toInt(); // we ignore normal index (if any!)
+					int index = corner.v; // we ignore normal index (if any!)
 					if (!UpdatePointIndex(index, pointsRead))
 					{
 						objWarnings[INVALID_INDEX] = true;
@@ -1138,6 +1133,12 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 					}
 
 					polyline->addPointIndex(index);
+				}
+				// the corners stop before a corner with no vertex index
+				if (!error && line.malformedCorner())
+				{
+					objWarnings[INVALID_LINE] = true;
+					error                     = true;
 				}
 
 				if (error)
@@ -1153,11 +1154,12 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				vertices->addChild(polyline);
 			}
 			/*** material ***/
-			else if (tokens.front() == "usemtl") // see 'MTL file' below
+			else if (line.kind() == ObjLine::Kind::UseMtl) // see 'MTL file' below
 			{
 				if (materials) // otherwise we have failed to load MTL file!!!
 				{
-					QString mtlName = currentLine.mid(7).trimmed();
+					// a rare line: the text of the QString reader
+					QString mtlName = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
 					// DGM: in case there's space characters in the material name, we must read it again from the original line buffer
 					// QString mtlName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "");
 					currentMaterial        = (!mtlName.isEmpty() ? materials->findMaterialByName(mtlName) : -1);
@@ -1165,10 +1167,10 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 				}
 			}
 			/*** material file (MTL) ***/
-			else if (tokens.front() == "mtllib")
+			else if (line.kind() == ObjLine::Kind::MtlLib)
 			{
 				// malformed line?
-				if (tokens.size() < 2 || tokens[1].isEmpty())
+				if (line.tokenCount() < 2)
 				{
 					objWarnings[INVALID_LINE] = true;
 				}
@@ -1177,7 +1179,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 					// we build the whole MTL filename + path
 					// DGM: in case there's space characters in the filename, we must read it again from the original line buffer
 					// QString mtlFilename = tokens[1];
-					QString mtlFilename = currentLine.mid(7).trimmed();
+					QString mtlFilename = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
 					// remove any quotes around the filename (Photoscan 1.4 bug)
 					if (mtlFilename.startsWith("\""))
 					{
@@ -1229,8 +1231,6 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 
 			if (error)
 				break;
-
-			currentLine = stream.readLine();
 		}
 	}
 	catch (const std::bad_alloc&)
@@ -1239,8 +1239,6 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 		objWarnings[NOT_ENOUGH_MEMORY] = true;
 		error                          = true;
 	}
-
-	file.close();
 
 	// 1st check
 	if (!error && pointsRead == 0)

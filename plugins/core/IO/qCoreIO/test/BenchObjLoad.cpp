@@ -18,15 +18,17 @@
     If <file.obj> does not exist, the program first writes it: a textured grid mesh of about <megabytes> MB
     (Blender layout: 'mtllib', 'o', then every 'v', every 'vt', every 'vn', then 'usemtl' and the faces 'f v/vt/vn' x 3),
     and the MTL file beside it. An existing file is used as it is (the same file for a before / after comparison).
-    It prints five lines on stdout:
+    It prints six lines on stdout:
       file bytes=<n> generated=<0|1>
       read runs=<n> ms=<median> MBps=<rate>
       scan_qt runs=<n> ms=<median>
+      scan_bytes runs=<n> ms=<median>
       load runs=<n> ms=<median> result=<code> points=<n> triangles=<n>
-      build ms=<load median - scan_qt median>
+      build ms=<load median - scan_bytes median>
     'read' reads the bytes of the file from disk in 64 MB blocks (no parsing).
-    'scan_qt' parses every line as the loader does it (QTextStream::readLine, simplified, split,
-    toDouble / toFloat / toInt): read and parse, no mesh is built.
+    'scan_qt' parses every line as the QString reader of BASE f343f8f3 did (QTextStream::readLine, simplified, split,
+    toDouble / toFloat / toInt), and 'scan_bytes' as the loader does it now (ccUtf8File, ccUtf8Text, ObjLine):
+    read and parse, no mesh is built.
     'load' is ObjFilter::loadFile with no parent widget (no progress dialog) and no global shift dialog.
     'build' is an estimate of the rest of the load (the mesh, its tables, the normals compression): the load time
     minus the time of the loader's parse path.
@@ -36,12 +38,15 @@
 
 // qCoreIO
 #include <ObjFilter.h>
+#include <ObjLine.h>
 
 // qCC_db
 #include <ccDurationSummary.h>
 #include <ccHObject.h>
 #include <ccMesh.h>
 #include <ccPointCloud.h>
+#include <ccUtf8File.h>
+#include <ccUtf8Text.h>
 
 // qCC_io
 #include <FileIOFilter.h>
@@ -61,6 +66,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -266,8 +273,8 @@ namespace
 		}
 	}
 
-	//! Parse only, as the loader does it: QTextStream::readLine, simplified, split, toDouble...
-	/** A measurement replica (no mesh is built): the cost of reading the numbers.
+	//! Parse only, as the QString reader of BASE f343f8f3 did it: QTextStream::readLine, simplified, split, toDouble...
+	/** A measurement replica (no mesh is built): the cost of the old way of reading the numbers.
 	**/
 	double ScanQt(const QString& filename)
 	{
@@ -305,6 +312,30 @@ namespace
 						sum += part.toInt();
 					}
 				}
+			}
+		}
+		return sum;
+	}
+
+	//! Parse only, as the loader does it (#188): ccUtf8File, ccUtf8Text::LineReader, ObjLine (no mesh is built)
+	double ScanBytes(const QString& filename)
+	{
+		const std::unique_ptr<ccUtf8File> text = ccUtf8File::Open(filename);
+		if (!text)
+		{
+			return 0.0;
+		}
+		ccUtf8Text::LineReader reader(text->text());
+		ObjLine                line;
+		double                 sum = 0.0;
+		std::string_view       l;
+		while (reader.next(l))
+		{
+			line.parse(l);
+			sum += line.value(0) + line.value(1) + line.value(2) + line.uv(0);
+			for (const ObjCorner& c : line.corners())
+			{
+				sum += c.v + c.vt + c.vn;
 			}
 		}
 		return sum;
@@ -386,6 +417,9 @@ int main(int argc, char** argv)
 	const ccDurationSummary scanQt = TimeRuns("scan_qt", runs, [&filename]()
 	                                          { return ScanQt(filename); });
 	std::printf("scan_qt runs=%zu ms=%lld\n", scanQt.count(), static_cast<long long>(scanQt.median()));
+	const ccDurationSummary scanBytes = TimeRuns("scan_bytes", runs, [&filename]()
+	                                             { return ScanBytes(filename); });
+	std::printf("scan_bytes runs=%zu ms=%lld\n", scanBytes.count(), static_cast<long long>(scanBytes.median()));
 	std::fflush(stdout);
 
 	std::vector<std::int64_t> loadMs;
@@ -420,6 +454,6 @@ int main(int argc, char** argv)
 	}
 	const ccDurationSummary load = ccDurationSummary::Of(loadMs);
 	std::printf("load runs=%zu ms=%lld result=%d points=%u triangles=%u\n", load.count(), static_cast<long long>(load.median()), result, points, triangles);
-	std::printf("build ms=%lld\n", static_cast<long long>(load.median() - scanQt.median()));
+	std::printf("build ms=%lld\n", static_cast<long long>(load.median() - scanBytes.median()));
 	return result == 0 ? 0 : 1;
 }
