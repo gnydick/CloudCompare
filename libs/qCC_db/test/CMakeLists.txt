@@ -620,6 +620,21 @@ target_link_libraries( TestDecimStep
 
 add_test( NAME TestDecimStep COMMAND TestDecimStep )
 
+# Progress of a byte count on a fixed range, for files over 2 GB (#184; no GL)
+add_executable( TestByteProgress
+    TestByteProgress.cpp
+)
+
+set_target_properties( TestByteProgress PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestByteProgress
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestByteProgress COMMAND TestByteProgress )
+
 # Holder list of the GPU memory budget: eviction by priority level, then least recently drawn (#112; no GL)
 add_executable( TestGLMemoryResidency
     TestGLMemoryResidency.cpp

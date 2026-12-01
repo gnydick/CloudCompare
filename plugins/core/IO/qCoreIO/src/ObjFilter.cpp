@@ -21,6 +21,7 @@
 #include <Delaunay2dMesh.h>
 
 // qCC_db
+#include <ccByteProgress.h>
 #include <ccChunk.h>
 #include <ccHObjectCaster.h>
 #include <ccLog.h>
@@ -604,7 +605,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 		pDlg = std::make_unique<ccProgressDialog>(true, parameters.parentWidget);
 		pDlg->setMethodTitle(QObject::tr("OBJ file"));
 		pDlg->setInfo(QObject::tr("Loading in progress..."));
-		pDlg->setRange(0, static_cast<int>(file.size()));
+		pDlg->setRange(0, ccByteProgress::Range); // a byte count can exceed an int (#184)
 		pDlg->show();
 		QApplication::processEvents();
 	}
@@ -638,7 +639,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 					objWarnings[CANCELLED_BY_USER] = true;
 					break;
 				}
-				pDlg->setValue(static_cast<int>(file.pos()));
+				pDlg->setValue(ccByteProgress::Value(file.pos(), file.size()));
 				QApplication::processEvents();
 			}
 
@@ -656,7 +657,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 						objWarnings[CANCELLED_BY_USER] = true;
 						break;
 					}
-					pDlg->setValue(static_cast<int>(file.pos()));
+					pDlg->setValue(ccByteProgress::Value(file.pos(), file.size()));
 					QApplication::processEvents();
 				}
 			}
