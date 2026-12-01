@@ -553,14 +553,20 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 {
 	ccLog::Print(QString("[OBJ] Loading ") + filename);
 
-	// the text of the file, read in place: no QString per line (#188)
-	const std::unique_ptr<ccUtf8File> text = ccUtf8File::Open(filename);
-	if (!text)
+	QFile file(filename);
+	if (!file.open(QFile::ReadOnly))
 	{
 		return CC_FERR_READING;
 	}
-	ccUtf8Text::LineReader reader(text->text());
-	const qint64           textSize = static_cast<qint64>(text->text().size());
+	return loadDevice(file, filename, container, parameters);
+}
+
+CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters)
+{
+	// the lines of the text, read in blocks with ordinary read calls: no QString per line, bounded memory, and a read
+	// error ends the text (no memory mapping: a failing page would crash) (#188)
+	ccUtf8LineStream reader(device);
+	const qint64     deviceSize = device.size();
 
 	// current vertex shift
 	CCVector3d Pshift(0, 0, 0);
@@ -651,7 +657,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 					objWarnings[CANCELLED_BY_USER] = true;
 					break;
 				}
-				pDlg->setValue(ccByteProgress::Value(static_cast<qint64>(reader.offset()), textSize));
+				pDlg->setValue(ccByteProgress::Value(reader.deviceBytesRead(), deviceSize));
 				QApplication::processEvents();
 			}
 
@@ -674,7 +680,7 @@ CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container,
 							objWarnings[CANCELLED_BY_USER] = true;
 							break;
 						}
-						pDlg->setValue(ccByteProgress::Value(static_cast<qint64>(reader.offset()), textSize));
+						pDlg->setValue(ccByteProgress::Value(reader.deviceBytesRead(), deviceSize));
 						QApplication::processEvents();
 					}
 				}

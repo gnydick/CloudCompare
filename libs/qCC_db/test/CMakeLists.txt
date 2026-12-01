@@ -668,6 +668,22 @@ target_link_libraries( TestUtf8TextQtOnly
 
 add_test( NAME TestUtf8TextQtOnly COMMAND TestUtf8TextQtOnly )
 
+# A device read as QTextStream reads it, in blocks of whole lines, also when it fails or ends early (#188; no GL)
+add_executable( TestUtf8Stream
+    TestUtf8Stream.cpp
+    FailingDevice.h
+)
+
+set_target_properties( TestUtf8Stream PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestUtf8Stream
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8Stream COMMAND TestUtf8Stream )
+
 # MTL texture paths: absolute, relative, from another machine (#186; no GL)
 add_executable( TestMaterialSetParse
     TestMaterialSetParse.cpp

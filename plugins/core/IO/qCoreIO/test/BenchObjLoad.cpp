@@ -27,7 +27,7 @@
       build ms=<load median - scan_bytes median>
     'read' reads the bytes of the file from disk in 64 MB blocks (no parsing).
     'scan_qt' parses every line as the QString reader of BASE f343f8f3 did (QTextStream::readLine, simplified, split,
-    toDouble / toFloat / toInt), and 'scan_bytes' as the loader does it now (ccUtf8File, ccUtf8Text, ObjLine):
+    toDouble / toFloat / toInt), and 'scan_bytes' as the loader does it now (ccUtf8LineStream, ObjLine):
     read and parse, no mesh is built.
     'load' is ObjFilter::loadFile with no parent widget (no progress dialog) and no global shift dialog.
     'build' is an estimate of the rest of the load (the mesh, its tables, the normals compression): the load time
@@ -317,15 +317,15 @@ namespace
 		return sum;
 	}
 
-	//! Parse only, as the loader does it (#188): ccUtf8File, ccUtf8Text::LineReader, ObjLine (no mesh is built)
+	//! Parse only, as the loader does it (#188): ccUtf8LineStream, ObjLine (no mesh is built)
 	double ScanBytes(const QString& filename)
 	{
-		const std::unique_ptr<ccUtf8File> text = ccUtf8File::Open(filename);
-		if (!text)
+		QFile file(filename);
+		if (!file.open(QFile::ReadOnly))
 		{
 			return 0.0;
 		}
-		ccUtf8Text::LineReader reader(text->text());
+		ccUtf8LineStream       reader(file);
 		ObjLine                line;
 		double                 sum = 0.0;
 		std::string_view       l;

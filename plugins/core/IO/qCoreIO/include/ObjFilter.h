@@ -20,6 +20,8 @@
 // qCC_io
 #include <FileIOFilter.h>
 
+class QIODevice;
+
 //! Wavefront meshes file I/O filter
 class ObjFilter : public FileIOFilter
 {
@@ -28,6 +30,12 @@ class ObjFilter : public FileIOFilter
 
 	// inherited from FileIOFilter
 	CC_FILE_ERROR loadFile(const QString& filename, ccHObject& container, LoadParameters& parameters) override;
+
+	//! Loads the OBJ text that 'device' gives (loadFile reads its file with it)
+	/** 'device' is open for reading. 'filename' names the file: the name of the mesh, the folder of its MTL files.
+	    A read error, or a file that gets shorter, ends the text where the reading stopped (a partial load).
+	**/
+	CC_FILE_ERROR loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters);
 
 	bool          canSave(CC_CLASS_ENUM type, bool& multiple, bool& exclusive) const override;
 	CC_FILE_ERROR saveToFile(ccHObject* entity, const QString& filename, const SaveParameters& parameters) override;

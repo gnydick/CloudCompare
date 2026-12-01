@@ -70,3 +70,22 @@ target_link_libraries( TestObjGolden
 )
 
 add_test( NAME TestObjGolden COMMAND TestObjGolden )
+
+# The OBJ loader when its file fails or gets shorter during the load: a partial load, no crash (#188, M1)
+add_executable( TestObjReadFailure
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjReadFailure.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/FailingDevice.h
+)
+
+set_target_properties( TestObjReadFailure PROPERTIES AUTOMOC ON )
+
+# FailingDevice.h: the failing test device of the qCC_db text reader tests
+target_include_directories( TestObjReadFailure PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
+
+target_link_libraries( TestObjReadFailure
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjReadFailure COMMAND TestObjReadFailure )
