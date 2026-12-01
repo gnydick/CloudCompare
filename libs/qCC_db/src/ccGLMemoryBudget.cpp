@@ -262,7 +262,7 @@ void ccGLMemoryReservation::markDrawn(std::int64_t rank, bool selected)
 	// B-3: a trim target gives back its unused kinds at its next draw (the owner's context is current)
 	if (m_trimUnused && m_residency.takeTrimRequest(*this))
 	{
-		m_trimUnused();
+		m_trimUnused(false);
 	}
 }
 
@@ -289,10 +289,31 @@ ccGLReserveResult ccGLMemoryReservation::reserveFor(std::uint64_t bytes)
 	Pending ask{{this, bytes}, 0};
 	if (!fitsNow(bytes))
 	{
-		// B-3: the object's own unused kinds go first (Task 14 review I-1: they never push its ask over the room)
-		giveOwnUnused(&ask, 1);
+		// B-3: the room order; when the object's own unused kinds alone cover the ask, they go now
+		takeOwnUnusedWhenTheyCover(&ask, 1, bytes - m_bytes, false);
 	}
 	return reserveGrowth(ask.ask.bytes);
+}
+
+bool ccGLMemoryReservation::takeOwnUnusedWhenTheyCover(Pending* asks, std::size_t count, std::uint64_t growth, bool optional)
+{
+	ccGLMemoryReservation&                         first   = *asks[0].ask.holder;
+	const ccGLMemoryResidency::TargetScope         scope   = optional ? ccGLMemoryResidency::TargetScope::UnusedKindsOnly : ccGLMemoryResidency::TargetScope::WholeObjects;
+	const std::vector<ccGLMemoryResidency::Target> targets = first.m_residency.targetsFor(first, growth, scope);
+	if (targets.empty())
+	{
+		return false;
+	}
+	for (const ccGLMemoryResidency::Target& t : targets)
+	{
+		if (!t.own)
+		{
+			// a less important holder gives first (owner ruling "Least important first"): the ask names it
+			return false;
+		}
+	}
+	giveOwnUnused(asks, count);
+	return true;
 }
 
 void ccGLMemoryReservation::giveOwnUnused(Pending* asks, std::size_t count)
@@ -324,7 +345,7 @@ ccGLReserveResult ccGLMemoryReservation::reserveGrowth(std::uint64_t bytes)
 		setOutcome(ccGLHolderOutcome::Held);
 		return ccGLReserveResult::Taken;
 	}
-	const std::vector<ccGLMemoryResidency::Target> targets = m_residency.targetsFor(*this, bytes - m_bytes, 0, ccGLMemoryResidency::TargetScope::WholeObjects);
+	const std::vector<ccGLMemoryResidency::Target> targets = m_residency.targetsFor(*this, bytes - m_bytes, ccGLMemoryResidency::TargetScope::WholeObjects);
 	if (targets.empty())
 	{
 		m_refusedBytes = bytes;
@@ -363,10 +384,9 @@ ccGLReserveResult ccGLMemoryReservation::reserveAsks(Pending* asks, std::size_t 
 		}
 	};
 	sum();
-	if (growth != 0 && !first.fitsNow(first.m_bytes + growth))
+	if (growth != 0 && !first.fitsNow(first.m_bytes + growth) && takeOwnUnusedWhenTheyCover(asks, count, growth, false))
 	{
-		// B-3: the object's own unused kinds go first, now; each ask drops what its holder gave back
-		giveOwnUnused(asks, count);
+		// B-3: the object's own unused kinds alone covered it: they went now; each ask dropped what its holder gave back
 		sum();
 	}
 
@@ -422,8 +442,8 @@ bool ccGLMemoryReservation::reserveOptional(std::uint64_t bytes)
 	Pending ask{{this, bytes}, 0};
 	if (!fitsNow(bytes))
 	{
-		// the object's own unused kinds, now
-		giveOwnUnused(&ask, 1);
+		// the room order; when the object's own unused kinds alone cover the ask, they go now
+		takeOwnUnusedWhenTheyCover(&ask, 1, bytes - m_bytes, true);
 	}
 	if (fitsNow(ask.ask.bytes))
 	{
@@ -433,7 +453,7 @@ bool ccGLMemoryReservation::reserveOptional(std::uint64_t bytes)
 	// the unused kinds of the other holders: named now, given back at their next draw or at the end of the paint. The room
 	// is not claimed: the next optional ask takes it if it is still free
 	const std::vector<ccGLMemoryResidency::Target> targets
-	    = m_residency.targetsFor(*this, ask.ask.bytes - m_bytes, 0, ccGLMemoryResidency::TargetScope::UnusedKindsOnly);
+	    = m_residency.targetsFor(*this, ask.ask.bytes - m_bytes, ccGLMemoryResidency::TargetScope::UnusedKindsOnly);
 	if (!targets.empty())
 	{
 		m_residency.nameTargets(*this, targets);
@@ -453,14 +473,8 @@ bool ccGLMemoryReservation::canFit(std::uint64_t bytes) const
 	{
 		return true;
 	}
-	// an ask releases the object's own unused kinds first (B-3): their bytes count as room
-	const std::uint64_t growth = bytes - m_bytes;
-	const std::uint64_t own    = m_residency.unusedOfOwner(m_ownerId);
-	if (own != 0 && growth <= m_residency.roomForAfter(*this, own))
-	{
-		return true;
-	}
-	return !m_residency.targetsFor(*this, growth, own, ccGLMemoryResidency::TargetScope::WholeObjects).empty();
+	// the room order (B-3): unused kinds, the object's own included, then whole objects
+	return !m_residency.targetsFor(*this, bytes - m_bytes, ccGLMemoryResidency::TargetScope::WholeObjects).empty();
 }
 
 void ccGLMemoryReservation::setOnEvict(std::function<void()> release)
@@ -468,7 +482,7 @@ void ccGLMemoryReservation::setOnEvict(std::function<void()> release)
 	m_onEvict = std::move(release);
 }
 
-void ccGLMemoryReservation::setUnused(std::function<std::uint64_t()> unusedBytes, std::function<void()> trimUnused)
+void ccGLMemoryReservation::setUnused(std::function<std::uint64_t(bool ownAsk)> unusedBytes, std::function<void(bool ownAsk)> trimUnused)
 {
 	m_unusedBytes = std::move(unusedBytes);
 	m_trimUnused  = std::move(trimUnused);

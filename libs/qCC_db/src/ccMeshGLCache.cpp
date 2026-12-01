@@ -293,13 +293,13 @@ ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(std::uint64_t ownerId)
     , m_reservation(ccGLProcessMemoryResidency(), ownerId)
 {
 	// B-3: the kinds that no draw uses give their room first (no GL call: the slots release through QOpenGLBuffer)
-	m_reservation.setUnused([this]() { return unusedBytes(); }, [this]() { trimUnused(); });
+	m_reservation.setUnused([this](bool ownAsk) { return unusedBytes(ownAsk); }, [this](bool ownAsk) { trimUnused(ownAsk); });
 }
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
-std::uint64_t ccMeshCacheCore<First, SlotCount>::unusedBytes() const
+std::uint64_t ccMeshCacheCore<First, SlotCount>::unusedBytes(bool ownAsk) const
 {
-	const unsigned used  = m_use.usedKinds();
+	const unsigned used  = m_use.usedKinds(ownAsk);
 	std::uint64_t  bytes = 0;
 	for (std::size_t i = 0; i < SlotCount; ++i)
 	{
@@ -313,9 +313,9 @@ std::uint64_t ccMeshCacheCore<First, SlotCount>::unusedBytes() const
 }
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
-void ccMeshCacheCore<First, SlotCount>::trimUnused()
+void ccMeshCacheCore<First, SlotCount>::trimUnused(bool ownAsk)
 {
-	const unsigned used = m_use.usedKinds();
+	const unsigned used = m_use.usedKinds(ownAsk);
 	for (std::size_t i = 0; i < SlotCount; ++i)
 	{
 		const Kind kind = static_cast<Kind>(static_cast<unsigned>(First) + static_cast<unsigned>(i));
@@ -422,11 +422,11 @@ std::uint64_t ccMeshCacheCore<First, SlotCount>::planAll(unsigned kindBits, cons
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
 template <class PlanFn>
-std::uint64_t ccMeshCacheCore<First, SlotCount>::peakBytes(unsigned kindBits, const PlanFn& plan)
+std::uint64_t ccMeshCacheCore<First, SlotCount>::peakBytes(unsigned kindBits, const PlanFn& plan, unsigned notThisPaint)
 {
 	assert((kindBits & ~heldKinds()) == 0);
 	// B-3: asked now, before any reserve of these bytes (a trim never takes a kind of the ask)
-	m_use.noteAsk(kindBits);
+	m_use.noteAsk(kindBits, notThisPaint);
 	std::array<Plan, SlotCount> plans{};
 	return planAll(kindBits, plan, plans);
 }
@@ -1605,7 +1605,9 @@ ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshSe
 	{
 		return checked;
 	}
-	peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept, m_moving); });
+	// a still draw (no Moving limit) draws no Moving kind in this paint (R3): for its own ask they are unused (I-1)
+	const unsigned notThisPaint = inputs.moving.any() ? 0u : MovingIndexKinds;
+	peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept, m_moving); }, notThisPaint);
 	return ccMeshCachePrepare::Ready;
 }
 

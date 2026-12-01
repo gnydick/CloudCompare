@@ -264,9 +264,11 @@ class ccMeshCacheCore
 	    The two callables are template parameters: a call allocates nothing.
 	**/
 	//! The bytes at the peak of the builds of a buildStale call with these kinds (no build, no GL call)
-	/** It notes the kinds as asked now (B-3): a draw computes the peak of its kinds before it reserves them. **/
+	/** It notes the kinds as asked now (B-3): a draw computes the peak of its kinds before it reserves them.
+	    'notThisPaint': kinds that the draw does not use in this paint (ccGLKindUse::noteAsk; a still draw: Moving).
+	**/
 	template <class PlanFn>
-	std::uint64_t peakBytes(unsigned kindBits, const PlanFn& plan);
+	std::uint64_t peakBytes(unsigned kindBits, const PlanFn& plan, unsigned notThisPaint = 0);
 
 	template <class PlanFn, class BuildFn>
 	ccMeshCachePrepare buildStale(const ccGenericMesh& owner, unsigned kindBits, const Values& markValues, const PlanFn& plan, const BuildFn& build, QString& warning);
@@ -285,9 +287,9 @@ class ccMeshCacheCore
 	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
 	void settleReservation();
 	//! B-3: the bytes of the built slots of the kinds that no draw uses now (ccGLKindUse::usedKinds). No lock, no GL call
-	std::uint64_t unusedBytes() const;
+	std::uint64_t unusedBytes(bool ownAsk) const;
 	//! B-3: releases the built slots of the unused kinds, then settles the reservation (a shrink). No GL call
-	void trimUnused();
+	void trimUnused(bool ownAsk);
 	//! The plans of the asked kinds (in 'plans'), and the bytes at the peak of their builds
 	template <class PlanFn>
 	std::uint64_t planAll(unsigned kindBits, const PlanFn& plan, std::array<ccMeshBufferPlan, SlotCount>& plans) const;

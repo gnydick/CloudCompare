@@ -87,6 +87,8 @@ namespace
 			for (ccHObject* object : m_objects)
 			{
 				win->removeFromOwnDB(object);
+				// the object outlives the window: no pointer to it may stay (a later notifyGeometryUpdate would use it)
+				object->setDisplay_recursive(nullptr);
 			}
 			delete win;
 		}
@@ -177,6 +179,28 @@ class TestWindowGPUResidency : public QObject
 	void cleanupTestCase()
 	{
 		ccGLDrawStats::SetEnabled(false);
+	}
+
+	//! G2 (B-3, #29, review I-2): a view that painted is open in the residency; its destructor closes it, so the kind
+	//! records of its paints stop counting (no time limit stands for the close)
+	void closedViewLeavesTheResidency()
+	{
+		std::unique_ptr<ccPointCloud> cloud = GridCloud("C", 20, 2);
+		QVERIFY(cloud);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		std::uintptr_t       id        = 0;
+		{
+			View view(0);
+			view.add(cloud.get());
+			QVERIFY2(view.show(), "No 3D paint of the view");
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+			QVERIFY(view.paintNow() > 0);
+			// the view of the residency frames is the window (ccGLWindowInterface::beginResidencyFrame)
+			id = reinterpret_cast<std::uintptr_t>(static_cast<ccGLWindowInterface*>(view.win));
+			QVERIFY(residency.epochOf(id) != 0);
+		}
+		QCOMPARE(residency.epochOf(id), std::uint64_t(0));
 	}
 
 	//! Two views paint in turn (A, B, A, B: a camera link). In A, H is placed above L; they do not fit together, and L

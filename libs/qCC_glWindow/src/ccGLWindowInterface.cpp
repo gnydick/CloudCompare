@@ -434,6 +434,9 @@ static bool IsUserInput(QEvent::Type type);
 
 ccGLWindowInterface::~ccGLWindowInterface()
 {
+	// the view closes (G2, B-3 #29): the buffer kinds that only this view used are unused from now on
+	ccGLProcessMemoryResidency().viewClosed(reinterpret_cast<std::uintptr_t>(this));
+
 	if (m_lodFrameRateTest)
 	{
 		// the timer of the frame-rate tests is shared: free it for the other views

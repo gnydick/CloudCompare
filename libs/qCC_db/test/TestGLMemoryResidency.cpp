@@ -67,19 +67,19 @@ namespace
 		{
 			m_reservation.setOnEvict([this]() { releaseAll(); });
 			m_reservation.setUnused(
-			    [this]()
+			    [this](bool ownAsk)
 			    {
 				    std::uint64_t bytes = 0;
 				    for (unsigned k = 0; k < m_built.size(); ++k)
 				    {
-					    bytes += (m_built[k] && !(m_use.usedKinds() & (1u << k))) ? m_kindBytes[k] : 0;
+					    bytes += (m_built[k] && !(m_use.usedKinds(ownAsk) & (1u << k))) ? m_kindBytes[k] : 0;
 				    }
 				    return bytes;
 			    },
-			    [this]()
+			    [this](bool ownAsk)
 			    {
 				    ++trims;
-				    const unsigned used = m_use.usedKinds();
+				    const unsigned used = m_use.usedKinds(ownAsk);
 				    for (unsigned k = 0; k < m_built.size(); ++k)
 				    {
 					    m_built[k] = m_built[k] && (used & (1u << k));
@@ -88,8 +88,8 @@ namespace
 			    });
 		}
 
-		//! One draw that asks for 'kinds'
-		ccGLReserveResult draw(std::int64_t rank, unsigned kinds)
+		//! One draw that asks for 'kinds' (and draws no kind of 'notThisPaint' in this paint)
+		ccGLReserveResult draw(std::int64_t rank, unsigned kinds, unsigned notThisPaint = 0)
 		{
 			m_reservation.markDrawn(rank, false);
 			if (m_reservation.evictRequested())
@@ -97,7 +97,7 @@ namespace
 				releaseAll();
 				return ccGLReserveResult::Evicting;
 			}
-			m_use.noteAsk(kinds);
+			m_use.noteAsk(kinds, notThisPaint);
 			std::uint64_t peak = 0;
 			for (unsigned k = 0; k < m_built.size(); ++k)
 			{
@@ -1715,13 +1715,248 @@ class TestGLMemoryResidency : public QObject
 		use.noteAsk(BitC);
 		QCOMPARE(use.usedKinds(), BitA | BitC);
 
-		// a view that never paints again counts no more after ClaimExpiryFrames frames
-		for (std::uint64_t paint = 0; paint < ccGLMemoryResidency::ClaimExpiryFrames; ++paint)
+		// no time limit (G2, review I-2): an open view that does not paint keeps its kinds
+		for (std::uint64_t paint = 0; paint < 4 * ccGLMemoryResidency::ClaimExpiryFrames; ++paint)
 		{
 			residency.beginFrame(Other);
 			residency.endFrame();
 		}
+		QCOMPARE(use.usedKinds(), BitA | BitC);
+
+		// the view closes: its kinds count no more; a new view at the same value does not inherit them
+		residency.viewClosed(View);
 		QCOMPARE(use.usedKinds(), 0u);
+		QCOMPARE(residency.epochOf(View), std::uint64_t(0));
+		residency.beginFrame(View);
+		QVERIFY(residency.epochOf(View) != 0);
+		QCOMPARE(use.usedKinds(), 0u);
+		residency.endFrame();
+	}
+
+	//! Review I-1: a still draw names its Moving kinds (notThisPaint); for its own ask only, they are unused at once
+	void stillAskDropsOwnMovingKindsForOwnAskOnly()
+	{
+		constexpr std::uintptr_t View   = 1;
+		constexpr unsigned       Moving = BitB;
+		ccGLMemoryResidency      residency;
+		ccGLKindUse              use(residency);
+		residency.beginFrame(View);
+		use.noteAsk(BitA | Moving); // a moving paint
+		residency.endFrame();
+
+		// the first still paint: the Moving kind was asked in the last ended paint
+		residency.beginFrame(View);
+		use.noteAsk(BitA, Moving);
+		QCOMPARE(use.usedKinds(), BitA | Moving); // every other reader: still used in this paint
+		QCOMPARE(use.usedKinds(true), BitA);      // the own ask: unused
+		// positive control: a draw of this paint that asks the kind keeps it used for the own ask too
+		use.noteAsk(Moving);
+		QCOMPARE(use.usedKinds(true), BitA | Moving);
+		residency.endFrame();
+	}
+
+	//! Review I-2 (G2): view A shows the family as wire and then stays idle (no paint) while view B paints the solid many
+	//! times; the wire kind is never trimmed. Closing view A releases its record: then the wire kind gives its room
+	void idleOpenViewKeepsItsKinds()
+	{
+		constexpr std::uintptr_t ViewA = 1;
+		constexpr std::uintptr_t ViewB = 2;
+		constexpr unsigned       Wire  = BitA;
+		constexpr unsigned       Solid = BitB;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(100);
+		KindCache             family(residency, 1, {30, 30});
+		ccGLMemoryReservation asker(residency, 2); // less important: it can only take unused kinds
+
+		residency.beginFrame(ViewA);
+		QCOMPARE(family.draw(1, Wire), ccGLReserveResult::Taken);
+		residency.endFrame();
+		for (std::uint64_t paint = 0; paint < 4 * ccGLMemoryResidency::ClaimExpiryFrames; ++paint)
+		{
+			residency.beginFrame(ViewB);
+			QCOMPARE(family.draw(1, Solid), ccGLReserveResult::Taken);
+			asker.markDrawn(9, false);
+			(void)asker.reserveFor(60); // 40 of room: only the wire kind could cover it
+			residency.endFrame();
+			residency.releaseRequested();
+		}
+		QCOMPARE(family.trims, 0u);
+		QVERIFY(family.built(KindA) && family.built(KindB));
+		QCOMPARE(family.builds, 2u);
+
+		// view A closes: the wire kind is unused, and goes for the asker
+		residency.viewClosed(ViewA);
+		residency.beginFrame(ViewB);
+		QCOMPARE(family.draw(1, Solid), ccGLReserveResult::Taken);
+		asker.markDrawn(9, false);
+		QCOMPARE(asker.reserveFor(60), ccGLReserveResult::Evicting);
+		residency.endFrame();
+		residency.releaseRequested();
+		QVERIFY(!family.built(KindA));
+		QVERIFY(family.built(KindB));
+	}
+
+	//! Review I-2: no bound on the views: twelve open views, each with its own kind, keep all twelve kinds
+	void manyViewsKeepEveryKind()
+	{
+		constexpr unsigned  Views = 12;
+		ccGLMemoryResidency residency;
+		ccGLKindUse         use(residency);
+		for (unsigned v = 0; v < Views; ++v)
+		{
+			residency.beginFrame(100 + v);
+			use.noteAsk(1u << v);
+			residency.endFrame();
+		}
+		QCOMPARE(use.usedKinds(), (1u << Views) - 1);
+		residency.viewClosed(100);
+		QCOMPARE(use.usedKinds(), ((1u << Views) - 1) & ~1u);
+	}
+
+	//! Review I-1 with the owner ruling "Least important first": the first still paint after a stop gives the own Moving
+	//! kind now (no other holder has unused kinds), Taken, and the whole object of a larger key keeps its bytes
+	void firstStillPaintGivesOwnMovingKind()
+	{
+		constexpr unsigned  Still  = BitA;
+		constexpr unsigned  Moving = BitB;
+		constexpr unsigned  Colour = BitC; // a still kind built again (a colour change)
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation low(residency, 1);
+		KindCache             mesh(residency, 2, {30, 20, 20});
+
+		residency.beginFrame();
+		MakeResident(low, 40, 9);
+		QCOMPARE(mesh.draw(5, Still), ccGLReserveResult::Taken);
+		residency.endFrame();
+		residency.beginFrame();
+		low.markDrawn(9, false);
+		QCOMPARE(mesh.draw(5, Still | Moving), ccGLReserveResult::Taken); // the moving paint
+		residency.endFrame();
+
+		// the first still paint: 20 more (the colour) with 10 of room
+		residency.beginFrame();
+		low.markDrawn(9, false);
+		QCOMPARE(mesh.draw(5, Still | Colour, Moving), ccGLReserveResult::Taken);
+		QVERIFY(!low.evictRequested());
+		QCOMPARE(low.bytes(), std::uint64_t(40));
+		QVERIFY(mesh.built(KindA) && !mesh.built(KindB) && mesh.built(KindC));
+		residency.endFrame();
+	}
+
+	//! Owner ruling 2026-11-30, "Least important first": the unused kinds of all objects, least important first, the
+	//! asker's own included at its own key
+	void roomOrderIsLeastImportantFirstOwnIncluded()
+	{
+		// a less important holder with an unused kind gives first: the asker keeps its own and draws a frame from RAM
+		{
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(90);
+			KindCache less(residency, 1, {10, 20});
+			KindCache asker(residency, 2, {30, 20, 20});
+			residency.beginFrame();
+			QCOMPARE(less.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA | BitB), ccGLReserveResult::Taken);
+			residency.endFrame();
+			residency.beginFrame();
+			QCOMPARE(less.draw(9, BitA), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA), ccGLReserveResult::Taken);
+			residency.endFrame();
+
+			residency.beginFrame();
+			QCOMPARE(less.draw(9, BitA), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA | BitC), ccGLReserveResult::Evicting); // 20 more, 10 of room
+			QCOMPARE(asker.trims, 0u);
+			QVERIFY(less.reservation().trimRequested());
+			QVERIFY(!less.reservation().evictRequested());
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY(less.built(KindA) && !less.built(KindB));
+		}
+		// a more important holder with an unused kind gives after the asker: the asker's own kind goes now, Taken
+		{
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(90);
+			KindCache more(residency, 1, {10, 20});
+			KindCache asker(residency, 2, {30, 20, 20});
+			residency.beginFrame();
+			QCOMPARE(more.draw(1, BitA | BitB), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA | BitB), ccGLReserveResult::Taken);
+			residency.endFrame();
+			residency.beginFrame();
+			QCOMPARE(more.draw(1, BitA), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA), ccGLReserveResult::Taken);
+			residency.endFrame();
+
+			residency.beginFrame();
+			QCOMPARE(more.draw(1, BitA), ccGLReserveResult::Taken);
+			QCOMPARE(asker.draw(5, BitA | BitC), ccGLReserveResult::Taken);
+			QCOMPARE(asker.trims, 1u);
+			QVERIFY(!more.reservation().trimRequested());
+			QVERIFY(more.built(KindB));
+			residency.endFrame();
+		}
+	}
+
+	//! Review I-4: a lower limit (trimToLimit) takes unused kinds first, least important first; whole objects only after
+	void lowerLimitTrimsUnusedKindsFirst()
+	{
+		for (const bool deep : {false, true})
+		{
+			const QString       label = deep ? "control: the unused kind is not enough" : "the unused kind is enough";
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(100);
+			ccGLMemoryReservation x(residency, 1);
+			KindCache             y(residency, 2, {30, 20});
+			residency.beginFrame();
+			MakeResident(x, 40, 5);
+			QCOMPARE(y.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+			residency.endFrame();
+			residency.beginFrame();
+			x.markDrawn(5, false);
+			QCOMPARE(y.draw(9, BitA), ccGLReserveResult::Taken);
+			residency.endFrame();
+
+			residency.budget().setLimit(deep ? 50 : 75); // 15 over, or 40 over
+			residency.trimToLimit();
+			QVERIFY2(y.reservation().trimRequested(), qPrintable(label));
+			QVERIFY2(y.reservation().evictRequested() == deep, qPrintable(label));
+			QVERIFY2(!x.evictRequested(), qPrintable(label));
+			if (!deep)
+			{
+				residency.releaseRequested();
+				QVERIFY(y.built(KindA) && !y.built(KindB));
+				QCOMPARE(y.reservation().bytes(), std::uint64_t(30));
+				QCOMPARE(x.bytes(), std::uint64_t(40));
+			}
+		}
+	}
+
+	//! Review I-4: a pinned growth (a material texture, B-4) takes unused kinds first, not a whole object
+	void pinnedGrowthTrimsUnusedKindsFirst()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation x(residency, 1);
+		KindCache             y(residency, 2, {30, 20});
+		ccGLMemoryReservation textures(residency, 3);
+		textures.setPinned(true);
+		residency.beginFrame();
+		MakeResident(x, 40, 5);
+		QCOMPARE(y.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+		residency.endFrame();
+		residency.beginFrame();
+		x.markDrawn(5, false);
+		QCOMPARE(y.draw(9, BitA), ccGLReserveResult::Taken);
+		residency.endFrame();
+
+		QVERIFY(textures.resize(25)); // 15 above the limit
+		QVERIFY(y.reservation().trimRequested());
+		QVERIFY(!y.reservation().evictRequested());
+		QVERIFY(!x.evictRequested());
+		residency.releaseRequested();
+		QVERIFY(y.built(KindA) && !y.built(KindB));
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(95));
 	}
 
 	//! B-3: the unused kinds of a holder are named before a whole object of a larger key

@@ -252,6 +252,7 @@ class TestMeshMovingDraw : public QObject
 	void keptChangeWhileMovingRebuildsMoving();
 	void movingFrameCullsItsOwnBlocks();
 	void stopThenMoveBuildsNothing();
+	void stillRebuildAfterStopKeepsFamilyAndOthers_data();
 	void stillRebuildAfterStopKeepsFamilyAndOthers();
 };
 
@@ -746,11 +747,22 @@ void TestMeshMovingDraw::stopThenMoveBuildsNothing()
 	QCOMPARE(DifferingPixels(again.image, moving.image), 0);
 }
 
+void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers_data()
+{
+	QTest::addColumn<int>("stillPaintsBefore");
+	QTest::newRow("first still paint") << 0; // Task 16 review I-1: the colours change in the paint of the stop
+	QTest::newRow("second still paint") << 1;
+}
+
 //! Task 14 review I-1, B5 and B-3: after a move and a stop, the Moving buffers of a mesh never push its own still-kind
 //! rebuild over the limit. With the budget full, the rebuild of its colors takes the room of its own (unused) Moving
-//! kinds: no other object is evicted, and the family stays on the GPU
+//! kinds: no other object is evicted, and the family stays on the GPU. Also in the first still paint after the stop:
+//! a still draw uses no Moving kind (R3), so for its own ask they are unused at once. The other mesh has no unused
+//! kind, so the mesh's own kinds come first in the room order (owner ruling "Least important first")
 void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 {
+	QFETCH(int, stillPaintsBefore);
+
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
@@ -777,9 +789,12 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	const std::vector<Frame> moved = Paint(h, {{&m, true}, {&o, false}});
 	CC_CHECK_CACHED_FRAME(h, moved[0]);
 	QCOMPARE(MovingBuilds(m), 1u);
-	// the stop: this paint ends with no Moving ask
-	const std::vector<Frame> stopped = Paint(h, {{&m, false}, {&o, false}});
-	CC_CHECK_CACHED_FRAME(h, stopped[0]);
+	// the stop: a paint that ends with no Moving ask (none in the first-still-paint row)
+	for (int i = 0; i < stillPaintsBefore; ++i)
+	{
+		const std::vector<Frame> stopped = Paint(h, {{&m, false}, {&o, false}});
+		CC_CHECK_CACHED_FRAME(h, stopped[0]);
+	}
 
 	const std::uint64_t movingBytes = MovingBytes(m);
 	const std::uint64_t rgbaBytes   = m.vertexCacheForDraw()->slot(Kind::IdxRGBA).byteCount();
@@ -801,7 +816,7 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	QCOMPARE(MovingBytes(m), std::uint64_t(0));
 	QCOMPARE(residency.bytesOf(m.getUniqueID()), meshBytes - movingBytes);
 	QCOMPARE(residency.bytesOf(o.getUniqueID()), otherBytes);
-	QCOMPARE(DifferingPixels(rebuilt[0].image, stopped[0].image), 0);
+	QCOMPARE(DifferingPixels(rebuilt[0].image, first[0].image), 0);
 	QVERIFY(residency.budget().inUse() <= residency.budget().limit());
 }
 

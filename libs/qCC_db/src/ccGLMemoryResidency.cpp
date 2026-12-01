@@ -19,11 +19,43 @@
 // System
 #include <algorithm>
 #include <cassert>
+#include <new>
 #include <unordered_set>
+
+ccGLMemoryResidency::ccGLMemoryResidency()
+{
+	// view 0: a caller that never names a view (its epoch is the first one, m_viewEpoch)
+	m_viewEpochs[0] = m_lastEpoch;
+}
+
+std::uint64_t ccGLMemoryResidency::epochOf(std::uintptr_t view) const
+{
+	// no lock: the GUI thread is the only writer (beginFrame, viewClosed), and the readers are on it
+	const auto it = m_viewEpochs.find(view);
+	return it != m_viewEpochs.end() ? it->second : 0;
+}
+
+void ccGLMemoryResidency::viewClosed(std::uintptr_t view)
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	m_viewEpochs.erase(view);
+	if (view == m_view)
+	{
+		// a draw after this, before the next beginFrame, notes in a record that never counts
+		m_viewEpoch = 0;
+	}
+}
 
 void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
+	// the epoch of the view: a view that opens (again) takes a new one (G2: the records of a closed view never count)
+	std::uint64_t& epoch = m_viewEpochs[view];
+	if (epoch == 0)
+	{
+		epoch = ++m_lastEpoch;
+	}
+	m_viewEpoch = epoch;
 	// the paint of frame m_frame (view m_view) ends: a claim made in an earlier paint of that view, whose asker did not
 	// draw in it (its draw would have ended or renewed the claim), ends. A claim of a view that never paints again
 	// ends after ClaimExpiryFrames
@@ -309,6 +341,11 @@ void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const 
 		{
 			continue;
 		}
+		if (t.own)
+		{
+			// the asker's own unused kinds are never named: released in the ask, or with every buffer (Evicting)
+			continue;
+		}
 		if (t.trimOnly)
 		{
 			// B-3: its unused kinds only, at its next draw or at the end of the paint
@@ -434,116 +471,111 @@ std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& ho
 	return room;
 }
 
-std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, std::uint64_t ownFreed, TargetScope scope) const
+ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReservation* asker, std::uint64_t missing, std::uint64_t named, TargetScope scope) const
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
-	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
-	const std::uint64_t room = roomForLocked(asker, ownFreed);
-	if (growth <= room)
+	Plan plan;
+	if (named >= missing)
 	{
-		return {};
+		plan.covered = true;
+		return plan;
 	}
-	const std::uint64_t missing = growth - room;
+	const bool forLimit = (asker == nullptr);
 
 	// the key of the asker once, and of each candidate once (I-3): the sort compares the stored keys
-	const OrderKey askerKey = keyOfLocked(asker);
+	const OrderKey askerKey = asker ? keyOfLocked(*asker) : OrderKey{0, 0, 0};
 	struct Candidate
 	{
 		OrderKey               key;
 		ccGLMemoryReservation* holder;
+		bool                   own;    //!< a holder of the asker's object
 		std::uint64_t          unused; //!< the bytes of its unused kinds (B-3)
 	};
-	// the holders of the asker's own object are never its targets (their unused kinds are 'ownFreed')
 	std::vector<Candidate> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
-		if (h->m_ownerId != asker.m_ownerId && h->m_bytes > 0)
-		{
-			candidates.push_back({keyOfLocked(*h), h, unusedOfLocked(*h)});
-		}
-	}
-	// largest key first
-	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
-
-	std::uint64_t       freed = 0;
-	std::vector<Target> targets;
-	// B-3: first the unused kinds of every other holder, least important first, whatever its key
-	for (const Candidate& c : candidates)
-	{
-		if (c.unused == 0)
+		// the limit skips the holders already named for all their bytes (they are in 'named')
+		if (h->m_bytes == 0 || (forLimit && h->m_evictRequested))
 		{
 			continue;
 		}
-		targets.push_back({c.holder, false, true});
+		const bool own = asker && h->m_ownerId == asker->m_ownerId;
+		candidates.push_back({keyOfLocked(*h), h, own, unusedOfLocked(*h, own)});
+	}
+	// largest key first; the holders of the asker's object at its own key (owner ruling "Least important first")
+	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
+
+	std::uint64_t freed = named;
+	// B-3: first the unused kinds of every holder, least important first, whatever its key
+	for (const Candidate& c : candidates)
+	{
+		if (c.unused == 0 || (forLimit && c.holder->m_trimRequested))
+		{
+			// none, or already named for the limit (its unused bytes are in 'named')
+			continue;
+		}
+		plan.targets.push_back({c.holder, false, true, c.own});
 		freed += c.unused;
 		if (freed >= missing)
 		{
-			return targets;
+			plan.covered = true;
+			return plan;
 		}
 	}
 	if (scope == TargetScope::UnusedKindsOnly)
 	{
 		// an optional ask never names a whole object (B5)
-		return {};
+		return plan;
 	}
 
-	// then whole objects of a larger key: every holder of its owner that holds bytes (its unused bytes are counted above)
-	std::unordered_set<std::uint64_t> named; // the owners already named
+	// then whole objects: for an asker of a larger key, never its own; for the limit every object. Every holder of the
+	// object that holds bytes is named; its unused bytes are counted above
+	std::unordered_set<std::uint64_t> namedOwners;
 	for (const Candidate& c : candidates)
 	{
-		if (!c.key.lessImportantThan(askerKey) || !named.insert(c.holder->m_ownerId).second)
+		if (c.own || (asker && !c.key.lessImportantThan(askerKey)) || !namedOwners.insert(c.holder->m_ownerId).second)
 		{
-			// as important as the asker or more, or named with an earlier holder of its owner
 			continue;
 		}
 		// shown, would the object still be a target? If not, it is named only because it is hidden
-		const bool forHidden = c.key.shown == 1 && !OrderKey{0, c.key.focused, c.key.rank}.lessImportantThan(askerKey);
+		const bool forHidden = asker && c.key.shown == 1 && !OrderKey{0, c.key.focused, c.key.rank}.lessImportantThan(askerKey);
 		for (ccGLMemoryReservation* h : holdersOfLocked(c.holder->m_ownerId))
 		{
-			if (h->m_bytes > 0)
+			if (h->m_bytes > 0 && !(forLimit && h->m_evictRequested))
 			{
-				targets.push_back({h, forHidden, false});
-				freed += h->m_bytes - unusedOfLocked(*h);
+				plan.targets.push_back({h, forHidden, false, false});
+				freed += h->m_bytes - unusedOfLocked(*h, false);
 			}
 		}
 		if (freed >= missing)
 		{
-			return targets;
+			plan.covered = true;
+			return plan;
 		}
 	}
-	return {};
+	return plan;
 }
 
-std::uint64_t ccGLMemoryResidency::unusedOfLocked(const ccGLMemoryReservation& holder)
+std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
+	const std::uint64_t room = roomForLocked(asker);
+	if (growth <= room)
+	{
+		return {};
+	}
+	Plan plan = planLocked(&asker, growth - room, 0, scope);
+	return plan.covered ? std::move(plan.targets) : std::vector<Target>{};
+}
+
+std::uint64_t ccGLMemoryResidency::unusedOfLocked(const ccGLMemoryReservation& holder, bool ownAsk)
 {
 	if (!holder.m_unusedBytes || holder.m_bytes == 0)
 	{
 		return 0;
 	}
-	const std::uint64_t unused = holder.m_unusedBytes();
+	const std::uint64_t unused = holder.m_unusedBytes(ownAsk);
 	return unused < holder.m_bytes ? unused : holder.m_bytes;
-}
-
-std::uint64_t ccGLMemoryResidency::unusedOfOwnerLocked(std::uint64_t ownerId) const
-{
-	std::uint64_t unused = 0;
-	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
-	{
-		unused += unusedOfLocked(*h);
-	}
-	return unused;
-}
-
-std::uint64_t ccGLMemoryResidency::unusedOfOwner(std::uint64_t ownerId) const
-{
-	std::lock_guard<std::mutex> lock(m_mutex);
-	return unusedOfOwnerLocked(ownerId);
-}
-
-std::uint64_t ccGLMemoryResidency::roomForAfter(const ccGLMemoryReservation& holder, std::uint64_t freed) const
-{
-	std::lock_guard<std::mutex> lock(m_mutex);
-	return roomForLocked(holder, freed);
 }
 
 std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(std::uint64_t ownerId)
@@ -554,7 +586,7 @@ std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(std::uint64_t ownerId)
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 		{
-			if (unusedOfLocked(*h) != 0)
+			if (unusedOfLocked(*h, true) != 0)
 			{
 				holders.push_back(h);
 			}
@@ -571,7 +603,7 @@ std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(std::uint64_t ownerId)
 		if (call)
 		{
 			const std::uint64_t before = h->m_bytes;
-			h->m_trimUnused();
+			h->m_trimUnused(true);
 			given += before > h->m_bytes ? before - h->m_bytes : 0;
 		}
 	}
@@ -591,52 +623,37 @@ void ccGLMemoryResidency::trimToLimit()
 	std::lock_guard<std::mutex> lock(m_mutex);
 	const std::uint64_t inUse = m_budget.inUse();
 	const std::uint64_t limit = m_budget.limit();
+	if (inUse <= limit)
+	{
+		return;
+	}
 
-	// the targets already named count first: their bytes are on the way back
-	struct Candidate
+	// the targets already named count first: their bytes (or their unused bytes) are on the way back
+	std::uint64_t named = 0;
+	for (const ccGLMemoryReservation* h : m_holders)
 	{
-		OrderKey               key;
-		ccGLMemoryReservation* holder;
-	};
-	std::uint64_t          freed = 0;
-	std::vector<Candidate> candidates;
-	for (ccGLMemoryReservation* h : m_holders)
-	{
-		if (h->m_bytes == 0)
-		{
-			continue;
-		}
 		if (h->m_evictRequested)
 		{
-			freed += h->m_bytes;
+			named += h->m_bytes;
+		}
+		else if (h->m_trimRequested)
+		{
+			named += unusedOfLocked(*h, false);
+		}
+	}
+
+	// the room order of an asker (B-3): unused kinds first, least important first, then whole objects. Named even when
+	// they cannot cover it (pinned bytes alone above the limit: every buffer holder). A lower limit: a draw does not end it
+	const Plan plan = planLocked(nullptr, inUse - limit, named, TargetScope::WholeObjects);
+	for (const Target& t : plan.targets)
+	{
+		if (t.trimOnly)
+		{
+			t.holder->m_trimRequested = true;
 		}
 		else
 		{
-			candidates.push_back({keyOfLocked(*h), h});
-		}
-	}
-	// largest key first
-	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
-
-	for (const Candidate& c : candidates)
-	{
-		if (inUse <= limit || inUse - limit <= freed)
-		{
-			return;
-		}
-		if (c.holder->m_evictRequested)
-		{
-			// named with an earlier holder of its owner
-			continue;
-		}
-		// a target is a whole object: every holder of its owner that holds bytes (a lower limit: a draw does not end it)
-		for (ccGLMemoryReservation* h : holdersOfLocked(c.holder->m_ownerId))
-		{
-			if (h->m_bytes > 0 && !h->m_evictRequested)
-			{
-				requestEvictLocked(*h, nullptr);
-				freed += h->m_bytes;
-			}
+			requestEvictLocked(*t.holder, nullptr);
 		}
 	}
 }
@@ -728,7 +745,7 @@ void ccGLMemoryResidency::releaseRequested()
 		}
 		if (call)
 		{
-			h->m_trimUnused();
+			h->m_trimUnused(false);
 		}
 	}
 }
@@ -781,69 +798,114 @@ bool ccGLMemoryResidency::settlingIn(std::uintptr_t view) const
 	return false;
 }
 
-void ccGLKindUse::noteAsk(unsigned kinds)
+void ccGLKindUse::noteAsk(unsigned kinds, unsigned notThisPaint)
 {
 	const std::uint64_t  frame = m_residency.frame();
 	const std::uintptr_t view  = m_residency.view();
-	ViewAsks*            slot  = nullptr;
-	for (ViewAsks& v : m_views)
+	const std::uint64_t  epoch = m_residency.viewEpoch();
+	const bool           paint = m_residency.frameOpen();
+	const auto           note  = [&](ViewAsks& record)
 	{
-		if (v.frame != 0 && v.view == view)
-		{
-			slot = &v;
-			break;
-		}
-	}
-	if (slot)
-	{
-		if (slot->frame == frame || !m_residency.frameOpen())
+		if (record.frame == frame || !paint)
 		{
 			// the same paint, or an ask with no paint running (a picking draw): no new paint
-			slot->asked |= kinds;
+			record.asked |= kinds;
+			record.dropped |= (paint ? notThisPaint : 0u);
 		}
 		else
 		{
 			// the first ask of a new paint of the view: the last paint becomes the one before
-			slot->before = slot->asked;
-			slot->asked  = kinds;
-			slot->frame  = frame;
+			record.before  = record.asked;
+			record.asked   = kinds;
+			record.dropped = notThisPaint;
+			record.frame   = frame;
 		}
+		// a kind that a draw of this paint asks is used in it, whatever another draw said
+		record.dropped &= ~record.asked;
+	};
+
+	// the record of this view (no lookup of the residency: the epoch of view() is at hand)
+	for (ViewAsks& r : m_first)
+	{
+		if (r.epoch == epoch && r.view == view && epoch != 0)
+		{
+			note(r);
+			return;
+		}
+	}
+	for (ViewAsks& r : m_more)
+	{
+		if (r.epoch == epoch && r.view == view && epoch != 0)
+		{
+			note(r);
+			return;
+		}
+	}
+	// a new view: a free record (empty, or of a closed view), else one more
+	ViewAsks* freeRecord = nullptr;
+	for (ViewAsks& r : m_first)
+	{
+		if (!freeRecord && !live(r))
+		{
+			freeRecord = &r;
+		}
+	}
+	for (ViewAsks& r : m_more)
+	{
+		if (!freeRecord && !live(r))
+		{
+			freeRecord = &r;
+		}
+	}
+	ViewAsks fresh;
+	fresh.view  = view;
+	fresh.epoch = epoch;
+	fresh.frame = frame;
+	note(fresh);
+	if (freeRecord)
+	{
+		*freeRecord = fresh;
 		return;
 	}
-	// a new view: an empty record, else the record of the oldest ask (the bound of the class)
-	slot = &m_views[0];
-	for (ViewAsks& v : m_views)
+	try
 	{
-		if (v.frame == 0)
-		{
-			slot = &v;
-			break;
-		}
-		if (v.frame < slot->frame)
-		{
-			slot = &v;
-		}
+		m_more.push_back(fresh);
 	}
-	*slot = ViewAsks{view, frame, kinds, 0};
+	catch (const std::bad_alloc&)
+	{
+		// no memory for one more view: the kinds join a record of another open view (used longer, never trimmed early)
+		m_first[0].asked |= kinds;
+	}
 }
 
-unsigned ccGLKindUse::usedKinds() const
+unsigned ccGLKindUse::usedKinds(bool ownAsk) const
 {
-	const std::uint64_t frame = m_residency.frame();
-	unsigned            used  = 0;
-	for (const ViewAsks& v : m_views)
+	const std::uint64_t  frame   = m_residency.frame();
+	const std::uintptr_t view    = m_residency.view();
+	const bool           running = m_residency.frameOpen();
+	unsigned             used    = 0;
+	const auto           read    = [&](const ViewAsks& r)
 	{
-		if (v.frame == 0 || frame - v.frame >= ccGLMemoryResidency::ClaimExpiryFrames)
+		if (!live(r))
 		{
-			// no record, or a view that never paints again
-			continue;
+			// no record, or a closed view
+			return;
 		}
-		// the kinds of the paint of the record. While that paint runs, the paint before it is the last ended one
-		used |= v.asked;
-		if (v.frame == frame && m_residency.frameOpen())
+		// the kinds of the paint of the record. While that paint runs, the paint before it is the last ended one; for the
+		// own ask, the kinds that the draws of this paint said they do not use are not in it (I-1)
+		used |= r.asked;
+		if (r.frame == frame && r.view == view && running)
 		{
-			used |= v.before;
+			used |= ownAsk ? (r.before & ~r.dropped) : r.before;
 		}
+	};
+	for (const ViewAsks& r : m_first)
+	{
+		read(r);
+	}
+	for (const ViewAsks& r : m_more)
+	{
+		read(r);
 	}
 	return used;
 }

@@ -213,9 +213,9 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! Makes the reservation byteCount() (the end of every 'prepare' that reserved)
 	void settleReservation();
 	//! B-3: the bytes of the built buffers of the kinds that no draw uses now. No lock, no GL call
-	std::uint64_t unusedBytes() const;
+	std::uint64_t unusedBytes(bool ownAsk) const;
 	//! B-3: releases the buffers of the unused kinds (the box table with Position), then settles the reservation. No GL call
-	void trimUnused();
+	void trimUnused(bool ownAsk);
 	//! Builds one buffer
 	ccGLBufferSlot::Result build(QOpenGLFunctions_2_1* gl, ccCloudBufferKind kind, const Sources& sources);
 	//! The slot of a kind (nullptr for a kind out of range)

@@ -118,13 +118,10 @@ enum class ccGLHolderOutcome : std::uint8_t
     The reservation is a holder of a ccGLMemoryResidency (#112): it registers at its first use (markDrawn, resize or
     reserveFor: the first draw of its object, GUI thread), not in the constructor; the destructor deregisters it.
     Unused kinds (B-3, #29): the owner can report and release the buffers of its kinds that no draw uses (setUnused).
-    Every ask (reserveFor, reserveTogether, reserveOptional) that does not fit the room first releases the unused kinds of
-    its own object, now, and lowers each ask by the bytes its holder gave back; then the residency names the unused kinds of
-    the other holders before any whole object (see ccGLMemoryResidency, the room order).
-    So the constructor and the destructor of a reservation never used touch nothing but its own members: an object
-    made and deleted on a worker thread is safe. The residency orders the holders (focus on selection, then rank)
-    and names eviction targets (evictRequested()).
-    The residency must outlive the reservation. Once used: GUI thread only, like the budget.
+    Every ask (reserveFor, reserveTogether, reserveOptional) that does not fit the room follows the room order of the
+    residency: the unused kinds of every holder, least important first, its own object included at its own key (owner
+    ruling 2026-11-30, "Least important first"), then whole objects. When its own unused kinds alone cover it, they go now
+    and each ask drops the bytes its holder gave back; else the other targets are named and the ask is not taken.
 **/
 class QCC_DB_LIB_API ccGLMemoryReservation
 {
@@ -202,7 +199,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 
 	//! Holds 'bytes' only when that is possible now with no eviction: an optional buffer (B5, #118)
 	/** The room of an optional ask, in order (here: the one place that decides what an optional ask may take):
-	    the room left by the claims (roomFor); then the unused kinds of its own object, released now (B-3, as reserveFor).
+	    the room left by the claims (roomFor); then the unused kinds of every holder, least important first, its own
+	    object included (B-3). When its own unused kinds alone cover it, they go now and the bytes are held.
 	    True: the bytes are held, as a Taken reserveFor (a shrink, or a growth within that room).
 	    False: the holders keep their bytes (no refused bytes, no claim, no outcome event). When the unused kinds of the
 	    other holders cover the rest, they are named as trim targets (B-3: they give back unused kinds only, at their next
@@ -232,14 +230,15 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	void setOnEvict(std::function<void()> release);
 
 	//! The owner reports and releases its unused kinds (B-3, #29): the kinds that no draw uses now (see ccGLKindUse)
-	/** unusedBytes: the bytes of the owner's built buffers of its unused kinds. It runs with the residency mutex held: it
-	    calls no function of the residency that locks (frame(), view() and frameOpen() take no lock).
-	    trimUnused: releases those buffers and sets the reservation to the bytes left (resize). It needs no GL call, or the
-	    caller's context is current. It is called in an ask of the object (its own unused kinds), at the next draw of a trim
-	    target (markDrawn), and by ccGLMemoryResidency::releaseRequested.
+	/** unusedBytes(ownAsk): the bytes of the owner's built buffers of its unused kinds. 'ownAsk': read for an ask of the
+	    owner's own object (ccGLKindUse::usedKinds(true)). It runs with the residency mutex held: it calls no function of
+	    the residency that locks (frame(), view(), frameOpen(), viewEpoch() and epochOf() take no lock).
+	    trimUnused(ownAsk): releases those buffers and sets the reservation to the bytes left (resize). It needs no GL call,
+	    or the caller's context is current. It is called in an ask of the object (ownAsk true), at the next draw of a trim
+	    target (markDrawn), and by ccGLMemoryResidency::releaseRequested (ownAsk false).
 	    A holder without them has no unused kind.
 	**/
-	void setUnused(std::function<std::uint64_t()> unusedBytes, std::function<void()> trimUnused);
+	void setUnused(std::function<std::uint64_t(bool ownAsk)> unusedBytes, std::function<void(bool ownAsk)> trimUnused);
 
 	//! Whether the residency asks this holder to give back its unused kinds (B-3)
 	bool trimRequested() const
@@ -309,6 +308,10 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! The body of reserveTogether, on a local copy of the asks (giveOwnUnused lowers them)
 	static ccGLReserveResult reserveAsks(Pending* asks, std::size_t count);
 
+	//! B-3: when the room order names only unused kinds of the asks' own object for 'growth', releases them (giveOwnUnused)
+	/** \return whether it released them (then the asks are lowered) **/
+	static bool takeOwnUnusedWhenTheyCover(Pending* asks, std::size_t count, std::uint64_t growth, bool optional);
+
 	//! B-3: releases the unused kinds of the object of the asks now, and lowers each ask by the bytes its holder gave back
 	/** The one step that takes the object's own unused kinds, for every kind of ask (reserveFor, reserveTogether,
 	    reserveOptional). An ask counts the bytes of the kinds that it does not ask for (they stay); the unused kinds are
@@ -316,7 +319,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	static void giveOwnUnused(Pending* asks, std::size_t count);
 
-	//! The rank rule for a growth of this holder to 'bytes' (no release of unused kinds: giveOwnUnused came first)
+	//! The rank rule for a growth of this holder to 'bytes' (no release of its own unused kinds: they are never named)
 	ccGLReserveResult reserveGrowth(std::uint64_t bytes);
 
 	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
@@ -363,8 +366,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()
 	std::function<void()> m_onEvict;
-	std::function<std::uint64_t()> m_unusedBytes; //!< B-3: see setUnused
-	std::function<void()>          m_trimUnused;  //!< B-3: see setUnused
+	std::function<std::uint64_t(bool)> m_unusedBytes; //!< B-3: see setUnused
+	std::function<void(bool)>          m_trimUnused;  //!< B-3: see setUnused
 };
 
 //! The automatic limit: half of the dedicated video memory of the current context

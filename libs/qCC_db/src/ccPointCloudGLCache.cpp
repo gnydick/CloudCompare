@@ -190,12 +190,12 @@ ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setOnEvict([this]() { evictIfRequested(); });
 	// B-3: the kinds that no draw uses give their room first
-	m_reservation.setUnused([this]() { return unusedBytes(); }, [this]() { trimUnused(); });
+	m_reservation.setUnused([this](bool ownAsk) { return unusedBytes(ownAsk); }, [this](bool ownAsk) { trimUnused(ownAsk); });
 }
 
-std::uint64_t ccPointCloudGLCache::unusedBytes() const
+std::uint64_t ccPointCloudGLCache::unusedBytes(bool ownAsk) const
 {
-	const unsigned used  = m_use.usedKinds();
+	const unsigned used  = m_use.usedKinds(ownAsk);
 	std::uint64_t  bytes = 0;
 	for (std::size_t i = 0; i < KindCount; ++i)
 	{
@@ -207,9 +207,9 @@ std::uint64_t ccPointCloudGLCache::unusedBytes() const
 	return bytes;
 }
 
-void ccPointCloudGLCache::trimUnused()
+void ccPointCloudGLCache::trimUnused(bool ownAsk)
 {
-	const unsigned used = m_use.usedKinds();
+	const unsigned used = m_use.usedKinds(ownAsk);
 	for (std::size_t i = 0; i < KindCount; ++i)
 	{
 		const Kind kind = static_cast<Kind>(i);
