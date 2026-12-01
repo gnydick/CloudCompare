@@ -635,6 +635,22 @@ target_link_libraries( TestByteProgress
 
 add_test( NAME TestByteProgress COMMAND TestByteProgress )
 
+# MTL texture paths: absolute, relative, from another machine (#186; no GL)
+add_executable( TestMaterialSetParse
+    TestMaterialSetParse.cpp
+)
+
+set_target_properties( TestMaterialSetParse PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMaterialSetParse
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMaterialSetParse COMMAND TestMaterialSetParse )
+set_tests_properties( TestMaterialSetParse PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" )
+
 # Holder list of the GPU memory budget: eviction by priority level, then least recently drawn (#112; no GL)
 add_executable( TestGLMemoryResidency
     TestGLMemoryResidency.cpp
