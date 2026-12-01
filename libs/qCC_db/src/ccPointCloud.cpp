@@ -4099,8 +4099,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 	std::optional<DeferredLevel0> deferredLevel0;
 	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
 	{
-		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn the whole cloud yet
-		m_lodLevel0DrawnWhole = false;
+		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn from the cache yet
+		m_lodLevel0FromCache = false;
 	}
 	if (!entityPickingMode)
 	{
@@ -4149,9 +4149,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 							// the whole cloud when it is still), or today's LOD pass
 							deferredLevel0 = DeferredLevel0{maxLevel, currentFrustum(), context.cameraMoving};
 						}
-						else if (m_lodLevel0DrawnWhole)
+						else if (m_lodLevel0FromCache)
 						{
-							// level 0 of this cycle drew every point from the cache: nothing more to draw
+							// level 0 of this cycle drew from the cache (every point, or the stride draw while the camera
+							// moves, #207): no LOD pass of the old path at a later level
 							return;
 						}
 						else
@@ -4414,6 +4415,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 		if (deferredLevel0)
 		{
+			// the one site of the mark: a level 0 drawn from the cache, moving or still, ends the LOD passes of the cloud
+			// for this cycle (#207)
+			m_lodLevel0FromCache = cachedDraw;
 			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
@@ -4428,8 +4432,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work.
 				// The cycle ends for the cloud: its later levels draw nothing. The LOD flags stay as the other clouds
 				// of the frame set them (the window resets them once per paint): a false here would end their cycle
-				toDisplay.decimStep   = cachedStep;
-				m_lodLevel0DrawnWhole = true;
+				toDisplay.decimStep = cachedStep;
 			}
 			else
 			{

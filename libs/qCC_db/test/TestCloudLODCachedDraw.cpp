@@ -197,6 +197,7 @@ class TestCloudLODCachedDraw : public QObject
 	void visibilityTableLevel0FromCache();
 	void refusedCacheKeepsOldLevel0();
 	void movingHigherLevelIsIndexPass();
+	void movingCachedHigherLevelDrawsNothing();
 };
 
 void TestCloudLODCachedDraw::cleanup()
@@ -722,6 +723,96 @@ void TestCloudLODCachedDraw::movingHigherLevelIsIndexPass()
 	QVERIFY(!image.isNull());
 	QVERIFY(level1.lodPasses >= 1);
 	QCOMPARE(level1.lodLevel, std::uint32_t(1));
+}
+
+//! #207: a cloud that drew level 0 from the cache while the camera moves (the stride draw) draws nothing at a later level
+//! of the same cycle, when another cloud of the view (off the cache) takes the cycle up: no LOD pass, no old path
+void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// both above one LOD pass (1,048,576 points): the level 1 of each has points (an LOD pass of 'cached' at level 1
+	// would draw some)
+	constexpr unsigned RefusedCount = 1200000;
+	constexpr unsigned CachedCount  = 1200000;
+	LODCloud           refusedLod;
+	{
+		const QString why = refusedLod.create(h, RefusedCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	LODCloud cachedLod;
+	{
+		const QString why = cachedLod.create(h, CachedCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& refused = *refusedLod.cloud;
+	ccPointCloud& cached  = *cachedLod.cloud;
+
+	// one view: both clouds in the display of 'refused'; the scene draws 'cached' first, then 'refused'
+	// (the LOD flags of the frame are the ones that 'refused' sets last)
+	cached.setDisplay(&refusedLod.display);
+	h.context().display = &refusedLod.display;
+	ccHObject scene("scene");
+	QVERIFY(scene.addChild(&cached, ccHObject::DP_NONE));
+	QVERIFY(scene.addChild(&refused, ccHObject::DP_NONE));
+	scene.setDisplay(&refusedLod.display);
+
+	// 'cached' above 'refused'; the budget holds 'cached' and half of 'refused': 'refused' stays off the cache (#112)
+	ccGLSetRankOrder({&cached, &refused}, ccGLProcessMemoryResidency());
+	const std::uint64_t cachedBytes  = static_cast<std::uint64_t>(CachedCount) * (sizeof(CCVector3) + 4);
+	const std::uint64_t refusedBytes = static_cast<std::uint64_t>(RefusedCount) * (sizeof(CCVector3) + 4);
+	Budget().setLimit(cachedBytes + refusedBytes / 2);
+
+	// an earlier cycle of the old path (the cache switch off): both LOD structures flag their visible cells, so a later
+	// LOD pass of 'cached' would find points (with no flagged cell, it would find none and hide the old pass)
+	ccGLDrawStats earlier;
+	QVERIFY(!Level0Frame(h, scene, false, false, earlier).isNull());
+	QVERIFY(earlier.lodPasses >= 2);
+
+	// level 0, the camera moving: 'cached' is the stride draw of its cache, 'refused' an LOD pass
+	ccGLDrawStats level0;
+	QVERIFY2(!Level0Frame(h, scene, true, true, level0).isNull(), "view rule or GL failed");
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(refused.lastDrawPath(), DrawPath::Old);
+	QVERIFY(level0.lodPasses >= 1);
+	// the window takes the cycle up to level 1 (no more points at level 0, a higher level available)
+	QVERIFY2(!h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
+	         "the frame does not take the LOD cycle up: the case of #207 is not reached");
+	const std::size_t cachedHeld = cached.glCache().byteCount();
+	QVERIFY(cachedHeld > 0);
+
+	// level 1 of the same cycle, the camera still moving: the scene, then 'cached' alone (its own stats)
+	CC_DRAW_CONTEXT& ctx = h.context();
+	ctx.cameraMoving     = true;
+	ctx.currentLODLevel  = 1;
+	ccGLDrawStats sceneLevel1;
+	ctx.drawStats = &sceneLevel1;
+	QVERIFY(!RenderWithViewRule(h, scene).isNull());
+	ctx.drawStats = nullptr;
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	ccGLDrawStats cachedLevel1;
+	ctx.drawStats = &cachedLevel1;
+	QVERIFY(!RenderWithViewRule(h, cached).isNull());
+	ctx.drawStats       = nullptr;
+	ctx.currentLODLevel = 0;
+	ctx.cameraMoving    = false;
+
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cachedLevel1.lodPasses, std::uint64_t(0));
+	QCOMPARE(cachedLevel1.lodIndexMapNs, std::int64_t(0));
+	QCOMPARE(cachedLevel1.pointsSent, std::uint64_t(0));
+	QCOMPARE(cachedLevel1.bytesIndexLists, std::uint64_t(0));
+	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
+	QCOMPARE(cached.vboSize(), std::size_t(0));
+	// positive control: the level-1 frame of the scene holds the LOD pass of 'refused' with points, so the stats see an
+	// LOD pass at this level (before the fix, 'cached' drew its own old LOD pass here: lastDrawPath Old)
+	QVERIFY(sceneLevel1.lodPasses >= 1);
+	QCOMPARE(sceneLevel1.lodLevel, std::uint32_t(1));
+	QVERIFY(sceneLevel1.pointsSent > 0);
+
+	scene.detachAllChildren();
+	cached.setDisplay(&cachedLod.display);
 }
 
 QTEST_MAIN(TestCloudLODCachedDraw)

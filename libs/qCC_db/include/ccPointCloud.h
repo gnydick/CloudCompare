@@ -1138,11 +1138,11 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Path of the last 3D draw (see lastDrawPath)
 	DrawPath m_lastDrawPath = DrawPath::Old;
 
-	//! The level 0 of the current LOD cycle drew the whole cloud from the cache (#112): the later levels draw nothing
-	/** Written only in drawMeOnly: cleared at each level-0 frame (first stereo pass, not entity picking), set when a still
-	    level 0 draws from the cache.
+	//! The level 0 of the current LOD cycle drew from the cache (#112, #207): the later levels draw nothing
+	/** Written only in drawMeOnly: cleared at each level-0 frame (first stereo pass, not entity picking), set by the
+	    path choice of a level 0 of an LOD cycle (still: every point; moving: the stride draw).
 	**/
-	bool m_lodLevel0DrawnWhole = false;
+	bool m_lodLevel0FromCache = false;
 
 	//! See vboReleaseCount
 	unsigned m_vboReleaseCount = 0;
