@@ -5,12 +5,14 @@
 #   --internal: also the rows of the old drawing method on both builds (for us: a fairness check of the setup,
 #               and the speed of the fallback path). Without it: only what a user gets (owner, 2026-12-01).
 #
-# Input lines: round=<n> build=<branch|baseline> bench=<name> object=<o> size=<s> n=<count> <series words> ... ms=<x> ...
-#   The series is the two words after n=<count> (for example "static cached" or "moving perframe").
+# Input lines: round=<n> build=<branch|baseline> bench=<name> [scenario=<s>] object=<o> size=<s> n=<count> <series words> ... ms=<x> ...
+#   The series is the two words after n=<count>: "<scenario> <cached|perframe>" (for example "orbit cached").
+#   An old log (no scenario=) has "static ..." and "moving ...": both are read as the scenario view.
+#   The "dynamic" series (one point moved before every frame) is left out: nobody edits that way (owner, 2026-12-01).
 #   FAILED lines, and lines whose ms is not a number (n/a), are left out and counted.
 # Output (Markdown):
-#   Grouped by size (little, large), then object (cloud, mesh), then kind (static, dynamic). Each table: the same
-#   path (per-frame on both) and what the user gets (our cached, upstream per-frame). Speed-up factor = upstream / ours.
+#   Grouped by size (little, large), then object (cloud, mesh); one row per scenario ("Situation"), in plain words:
+#   what the user gets (our cached, upstream per-frame). Speed-up factor = upstream / ours.
 set -euo pipefail
 
 internal=0
@@ -51,6 +53,15 @@ function cell(o, s, n) {
 	if (object == "obj" || series == "" ) {
 		next
 	}
+	split(series, word, " ")
+	if (word[1] == "dynamic" || word[1] == "table") {
+		# not a real-world situation (owner, 2026-12-01)
+		next
+	}
+	if (word[1] == "static" || word[1] == "moving") {
+		# an old log, before scenario=: the view of the object
+		series = "view " word[2]
+	}
 	if (ms !~ /^[0-9]+(\.[0-9]+)?$/) {
 		skipped++
 		next
@@ -84,24 +95,36 @@ END {
 	sizeName["little"] = "Small objects"; sizeName["lot"] = "Big objects"
 	objectName["cloud"] = "Point cloud"; objectName["mesh"] = "Mesh"
 	unit["cloud"] = "points"; unit["mesh"] = "triangles"
-	# the data of a "moving" cloud series does not change between frames: it is the static case
-	# The "dynamic" series of the bench (one point moved before every frame) is left out: nobody edits that way (owner,
-	# 2026-12-01). Only real-world situations go in the report.
-	kindWord["static", "cloud"] = "moving"; kindWord["static", "mesh"] = "static"
-	kindName["static"] = "View the object"
-	split("little lot", sizes, " "); split("cloud mesh", objects, " "); split("static", kinds, " ")
+	# one row per scenario (a real user action), in this order. Only real-world situations go in the report (owner,
+	# 2026-12-01): the one-moved-point series of the bench is dropped when the log is read
+	split("view orbit zoom colors cut", kinds, " ")
+	kindName["view"] = "Just look at it"
+	kindName["orbit"] = "Turn around it"
+	kindName["zoom"] = "Zoom in close"
+	kindName["colors"] = "Switch colors"
+	kindName["cut"] = "Cut part away"
+	split("little lot", sizes, " "); split("cloud mesh", objects, " ")
 	print "## How to read this"
 	print ""
 	print "- The program draws the same object on the screen again and again. Each drawing is one picture."
+	print "- Each picture is 1920 x 1080 dots, the size of a big screen. The object sits in the middle."
+	print "- Each version uses its own normal settings, the ones you get when you start it."
 	print "- **ms** (milliseconds) = how long one picture takes to draw. 1000 ms is one second. **Smaller is better.**"
 	print "- Each ms number is the middle result of all the tries (one try per round)."
 	print "- **Our version** = our CloudCompare. **Original** = CloudCompare without our changes."
 	print "- **Times faster** = original ms divided by our ms. 2.0 means ours is twice as fast. Below 1.0 means ours is slower."
 	print "- Our version keeps the object on the graphics card between pictures. The original sends it again for every picture."
+	print "- Our version also skips the parts that are off the screen. That is its normal setting."
 	if (internal) {
 		print "- **Old drawing method** (rows for us only): our version sending the object again for every picture, as the original does."
 	}
-	print "- The view stays still. Every object is drawn in full: nothing is left out to save time."
+	print "- Nothing is thinned out to save time: every part on the screen is drawn."
+	print "- The situations:"
+	print "  - **Just look at it**: the whole object is on the screen. Nothing changes."
+	print "  - **Turn around it**: the camera goes once around the object."
+	print "  - **Zoom in close**: you see the middle of the object, four times bigger."
+	print "  - **Switch colors**: before each picture, the colors change to another set of values."
+	print "  - **Cut part away**: before each picture, one half of the object is hidden, then the other half."
 	for (si = 1; si <= 2; si++) {
 		printf("\n## %s\n", sizeName[sizes[si]])
 		for (oi = 1; oi <= 2; oi++) {
@@ -123,9 +146,9 @@ END {
 			print "| Situation | Our version (ms) | Original (ms) | Times faster |"
 			print "|---|---|---|---|"
 			for (ki = 1; ki in kinds; ki++) {
-				w = kindWord[kinds[ki], objects[oi]]
-				if (w == "") {
-					printf("| %s | not measured yet | not measured yet | - |\n", kindName[kinds[ki]])
+				w = kinds[ki]
+				if (!((c SUBSEP w " cached") in seen) && !((c SUBSEP w " perframe") in seen)) {
+					# not in this log (an old log has the view only)
 					continue
 				}
 				row(kindName[kinds[ki]], median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))

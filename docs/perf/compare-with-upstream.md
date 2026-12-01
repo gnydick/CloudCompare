@@ -30,6 +30,8 @@
 - No product code change. The app code stays byte-identical to the fork point.
 - Same arguments and the same output lines as on our branch, so one script reads both.
 - The baseline bench accepts `decimate=0|1` and `lod=0|1`, with the same meaning (see the `BenchMeshDraw.cpp` header).
+- The baseline bench accepts `scenario=view|orbit|zoom|colors|cut` with the same set-up of each frame (issue #201, comment "Bench interface" and its addendum).
+  - Its `cached` series prints `ms=n/a`.
 - An option upstream does not have (GPU cache, culling, table change) stops with a message.
 - A value upstream cannot give prints `n/a`, never `0`.
   - Exception: `culling=0` is a true value, because upstream never culls.
@@ -52,25 +54,37 @@
   - `CC_PERF_MESH_OVER`, `CC_PERF_CLOUD_OVER`: the "When moved, decimate ... over" limits, used only as the base of the sizes. Defaults: 2.5 M triangles, 10 M points.
   - `CC_PERF_LITTLE_PCT`, `CC_PERF_LOT_PCT`: the two sizes, in % of the limit. Defaults: 120 and 1000.
   - `CC_PERF_FRAMES`: frames per series.
-- The matrix: every cell runs on both builds with the same object and the same settings.
+- The matrix: every cell runs on both builds with the same object and the same action.
+  - scenario (a real user action, `BenchMeshDraw scenario=`):
+    - `view`: the whole object on screen; nothing changes.
+    - `orbit`: the camera turns once around the object (the only moving camera: `moving=1`).
+    - `zoom`: 4 times closer, toward the centre.
+    - `colors`: before each picture, the shown scalar field switches to a second one.
+    - `cut`: before each picture, one half of the object is hidden, then the other half (as the segment tool).
   - object: mesh (flat grid), cloud (colored points).
   - size: a little over the limit, a lot over the limit.
-  - Decimation is off in every cell (`decimate=0`). Both builds draw every element, so the work is the same.
+  - Picture size 1920 x 1080. The object's box centre is at the picture centre ("Zoom and center"); no stretching.
+  - Each build runs with its own application defaults. Ours: GPU caches on, block culling on. Upstream: its only path.
+  - Decimation is off in every cell (`decimate=0`). Neither build thins the object out.
   - The time difference itself tells the user to bring the triangle count down.
   - The L.O.D. switch is not an axis. With decimation off, it changes nothing in either build.
-  - Every cell is a moving frame.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
-- Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n=`, then the bench's own line.
+  - With culling on, our zoomed mesh sends fewer triangles: the blocks off the screen are skipped.
+  - A cut cloud sends every point on both builds: the shader drops the hidden ones.
+- Each bench call prints on stderr `BenchMeshDraw: <scenario> objectCentre=(x,y,z) viewCentre=(x,y,z)`; the two match.
+- Each output line: `round=<n> build=<branch|baseline> bench=<name> scenario= object= size= n=`, then the bench's own line.
 - Results go to `CC_PERF_OUT_DIR` (default `docs/perf/results`):
   - `compare-<UTC time>-<branch commit>-vs-<baseline commit>.log`: every line of the run.
   - The same name with `.md`: the summary table. The script also prints it at the end.
   - The same name with `.internal.md`: the summary for us. It adds the old drawing method on both builds (a fairness check of the setup).
 - The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
   - Grouped by size (small, big), then object (point cloud, mesh).
-  - Each table: our version against the original, for each real-world situation, and "times faster".
+  - Each table: one row per scenario ("Situation"), in plain words: "Just look at it", "Turn around it", "Zoom in close", "Switch colors", "Cut part away".
+  - Each row: our version (cached) against the original, and "times faster".
   - Only real-world situations are reported. The bench's one-moved-point series is left out.
   - The `.internal.md` adds the old drawing method on both builds.
-  - It also works on an old log.
+  - It also works on an old log (before `scenario=`): its rows show as "Just look at it".
+    - Those runs drew a 256 x 256 picture, not 1920 x 1080. The "How to read this" text does not say so.
 - Results are not kept in git. `docs/perf/results/` is in `.gitignore`.
 
 ## 4. Measuring rules

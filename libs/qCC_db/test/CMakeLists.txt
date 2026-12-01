@@ -423,6 +423,64 @@ cc_bench_mesh_smoke( overNeedsMoving "over= needs moving=1" 2048 3 over=10000000
 cc_bench_mesh_smoke( decimateNeedsMoving "decimate= and lod= need moving=1" 2048 3 decimate=0 )
 cc_bench_mesh_smoke( lodNeedsMoving "decimate= and lod= need moving=1" 2048 3 lod=1 )
 
+# scenario= (#201): a real user action at 1920 x 1080 with the application defaults (GPU caches on, block culling on),
+# two series per call (cached, perframe), the object centred. The calls are those of compare-with-upstream.sh, at tiny sizes.
+# Grid of 2048 triangles: 4 rows of 256 quads, vertices x 0..256, y 0..4, z (7 i mod 5) 0..4: box centre (128, 2, 2),
+# one block of ccMeshBlockTriangles (65,536). The whole object is on screen: every triangle is sent, one block of one.
+set( CC_SMOKE_MS1 "culling=1 ms=[0-9.]+" )
+set( CC_SMOKE_CENTRE_2048 "objectCentre=\\(128\\.000,2\\.000,2\\.000\\) viewCentre=\\(128\\.000,2\\.000,2\\.000\\)" )
+cc_bench_mesh_smoke( scenarioViewGrid
+    "view ${CC_SMOKE_CENTRE_2048}.*view cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 .*view perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=view decimate=0 )
+# the object centre and the view centre (read back from the GL matrices) are both the box centre of the fixture
+cc_bench_mesh_smoke( scenarioCentre "${CC_SMOKE_CENTRE_2048}" 2048 3 full scene=grid scenario=view decimate=0 )
+# orbit: the projection holds the bounding sphere, so the whole grid stays on screen in every frame
+cc_bench_mesh_smoke( scenarioOrbitGrid
+    "moving=1 .*orbit ${CC_SMOKE_CENTRE_2048}.*orbit cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 .*orbit perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=orbit decimate=0 moving=1 )
+# zoom: 262,144 triangles are 512 rows of 256 quads (y 0..512, centre (128, 256, 2)), 4 blocks of 128 rows. The fit view
+# holds the half size plus 5 % (the height decides: 256 x 1.05 = 268.8 > 128 x 1.05 / (1920 / 1080) = 75.6);
+# zoomed 4 times, the view holds y 256 -+ 268.8 / 4 = 188.8 .. 323.2: blocks 1 and 2 (rows 128..383), one range.
+# The per-frame series never cull; they send ccChunk::SIZE (65,536) triangles per call: 262,144 / 65,536 = 4 calls
+cc_bench_mesh_smoke( scenarioZoomGrid
+    "zoom=4 .*zoom objectCentre=\\(128\\.000,256\\.000,2\\.000\\) viewCentre=\\(128\\.000,256\\.000,2\\.000\\).*zoom cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 .*zoom perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=4 trianglesSent=262144 "
+    262144 3 full scene=grid scenario=zoom decimate=0 )
+# colors: the colors come from the scalar fields (mode SF); a switch of field does not change the work: every triangle
+cc_bench_mesh_smoke( scenarioColorsGrid
+    "mode=SF .*colors cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 .*colors perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=colors decimate=0 )
+# cut: the centre is x = 128. The last frame (frame 2, as frame 0) hides x < 128: the quads of columns 128..255 keep their
+# 3 vertices, 128 quads x 4 rows x 2 = 1024 triangles (the other frame keeps columns 0..127: also 1024). Half of 2048.
+# With a visibility table the cache off takes the glBegin path (as hidden30)
+cc_bench_mesh_smoke( scenarioCutGrid
+    "cut cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 .*cut perframe path=Fallback ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 "
+    2048 3 full scene=grid scenario=cut decimate=0 )
+# Cloud of 4096 points: one block of ccChunk::SIZE (65,536), spread over the whole 10 x 10 square, so no view of the
+# centre skips it. Every scenario sends every point on both paths, with no LOD pass (decimation off)
+foreach( scenario view zoom colors )
+    cc_bench_mesh_smoke( scenario_${scenario}_Cloud
+        "scene=cloud points=4096 .*${scenario} cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*${scenario} perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+        4096 3 full scene=cloud scenario=${scenario} decimate=0 )
+endforeach()
+cc_bench_mesh_smoke( scenarioOrbitCloud
+    "scene=cloud points=4096 .*moving=1 .*orbit cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*orbit perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    4096 3 full scene=cloud scenario=orbit decimate=0 moving=1 )
+# cut on a cloud: with a visibility table the cloud cache is not used (ccPointCloud::drawMeOnly: '!visTableEnabled'), and the
+# shader path sends every point with its visibility; the shader drops the hidden ones. So 4096 points sent, on the Old path
+cc_bench_mesh_smoke( scenarioCutCloud
+    "scene=cloud points=4096 .*cut cached path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    4096 3 full scene=cloud scenario=cut decimate=0 )
+# the scenario sets the view, the culling and the caches: an option that would change them is refused; orbit is the only
+# moving scenario; the scenarios have a grid and a cloud only
+cc_bench_mesh_smoke( scenarioRefusesZoom "scenario= sets zoom=" 2048 3 scenario=view zoom=2 )
+cc_bench_mesh_smoke( scenarioRefusesCulling "scenario= sets culling=" 2048 3 scenario=view culling=0 )
+cc_bench_mesh_smoke( scenarioOrbitNeedsMoving "scenario=orbit needs moving=1" 2048 3 scenario=orbit decimate=0 )
+cc_bench_mesh_smoke( scenarioStillRefusesMoving "scenario=cut needs a still camera" 2048 3 scenario=cut decimate=0 moving=1 )
+cc_bench_mesh_smoke( scenarioScene "scenario= needs scene=grid or scene=cloud" 2048 3 scene=hidden30 scenario=view )
+cc_bench_mesh_smoke( scenarioRefusesMode "scenario= sets the display mode" 2048 3 RGB scenario=view )
+# with scenario=, decimate= and lod= need no moving=1 (a still camera with the settings of the window)
+cc_bench_mesh_smoke( scenarioStillLod "view cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 " 2048 3 scenario=view decimate=0 lod=1 )
+
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats
     TestCloudDrawStats.cpp

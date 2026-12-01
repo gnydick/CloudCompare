@@ -28,8 +28,10 @@
 #
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
-# Each output line: round=<n> build=<branch|baseline> bench=<name> object=<mesh|cloud> size=<little|lot> n=<count>
-#   <the bench's own line>. The sent counts on each line show the work done (every element, both builds).
+# Each output line: round=<n> build=<branch|baseline> bench=<name> scenario=<s> object=<mesh|cloud> size=<little|lot> n=<count>
+#   <the bench's own line>. The sent counts on each line show the work done (both builds).
+# Scenarios (BenchMeshDraw scenario=, issue #201): view, orbit, zoom, colors, cut. Each call draws at 1920 x 1080 with the
+# application defaults of its build, the object centred; orbit is the only moving camera (moving=1).
 set -euo pipefail
 
 rounds="${1:-5}"
@@ -117,22 +119,28 @@ Run() {
 	fi
 }
 
-# Every cell of one round, in one build: object (mesh, cloud) x size (little, lot over the limit).
-# Every cell is a moving frame with decimation off, so both builds draw every triangle or point (same work).
+# Every cell of one round, in one build: scenario (a real user action) x object (mesh, cloud) x size (little, lot over
+# the limit). Decimation is off in every cell (owner ruling), so neither build thins the object out.
 # The L.O.D. switch is not an axis: with decimation off it changes nothing in either build.
+# orbit turns the camera (moving=1); every other scenario is a still camera.
 Suite() {
 	local round="$1" name="$2" bin="$3"
 	if [ -n "$obj" ]; then
 		Run "$round" "$name" "$bin" "object=obj" BenchObjLoad "$obj" "$objMb" "$objRuns"
 	fi
-	local object over size pct n scene
-	for object in mesh cloud; do
-		if [ "$object" = mesh ]; then over=$meshOver scene=grid; else over=$cloudOver scene=cloud; fi
-		for size in little lot; do
-			if [ "$size" = little ]; then pct=$littlePct; else pct=$lotPct; fi
-			n=$((over * pct / 100))
-			Run "$round" "$name" "$bin" "object=$object size=$size n=$n" \
-				BenchMeshDraw "$n" "$frames" full scene=$scene moving=1 decimate=0
+	local scenario object over size pct n scene
+	local -a moving
+	for scenario in view orbit zoom colors cut; do
+		moving=()
+		if [ "$scenario" = orbit ]; then moving=(moving=1); fi
+		for object in mesh cloud; do
+			if [ "$object" = mesh ]; then over=$meshOver scene=grid; else over=$cloudOver scene=cloud; fi
+			for size in little lot; do
+				if [ "$size" = little ]; then pct=$littlePct; else pct=$lotPct; fi
+				n=$((over * pct / 100))
+				Run "$round" "$name" "$bin" "scenario=$scenario object=$object size=$size n=$n" \
+					BenchMeshDraw "$n" "$frames" full scene=$scene scenario=$scenario decimate=0 "${moving[@]}"
+			done
 		done
 	done
 }
