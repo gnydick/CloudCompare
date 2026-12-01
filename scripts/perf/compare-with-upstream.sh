@@ -20,6 +20,10 @@
 #   CC_PERF_LITTLE_PCT    "a little over the limit", in % of it  default 120
 #   CC_PERF_LOT_PCT       "a lot over the limit", in % of it     default 1000
 #   CC_PERF_FRAMES        frames per draw series                 default 21
+#   CC_PERF_OUT_DIR       folder of the result files             default <this worktree>/docs/perf/results
+#
+# Results: every line goes to the screen and to <out>/compare-<UTC time>-<branch commit>-vs-<baseline commit>.log.
+# At the end, scripts/perf/summarize-compare.sh writes the summary table to the same name with .md, and prints it.
 #
 # Rules: run on an idle machine, from a clean committed tree, with nothing else building.
 # The order flips each round (A B, then B A), so a slow drift of the machine hits both builds alike.
@@ -42,6 +46,7 @@ cloudOver="${CC_PERF_CLOUD_OVER:-10000000}"
 littlePct="${CC_PERF_LITTLE_PCT:-120}"
 lotPct="${CC_PERF_LOT_PCT:-1000}"
 frames="${CC_PERF_FRAMES:-21}"
+outDir="${CC_PERF_OUT_DIR:-$here/docs/perf/results}"
 
 if ((littlePct <= 100 || lotPct <= littlePct)); then
 	echo "compare-with-upstream: need 100 < CC_PERF_LITTLE_PCT ($littlePct) < CC_PERF_LOT_PCT ($lotPct): every size is over the limit" >&2
@@ -96,17 +101,44 @@ Suite() {
 	done
 }
 
-echo "# compare-with-upstream $(date -u +%Y-%m-%dT%H:%M:%SZ) rounds=$rounds"
-echo "# branch   $branchBin ($(git -C "$here" rev-parse --short HEAD 2>/dev/null || echo '?'))"
-echo "# baseline $baselineBin"
-echo "# obj=${obj:-none} objMb=$objMb objRuns=$objRuns meshOver=$meshOver cloudOver=$cloudOver littlePct=$littlePct lotPct=$lotPct frames=$frames"
+# The commit of a build folder: the worktree that holds it (<worktree>/build/bin), '?' when it is not in one
+CommitOf() {
+	git -C "$1" rev-parse --short HEAD 2>/dev/null || echo '?'
+}
 
-for ((r = 1; r <= rounds; r++)); do
-	if ((r % 2)); then
-		Suite "$r" branch "$branchBin"
-		Suite "$r" baseline "$baselineBin"
-	else
-		Suite "$r" baseline "$baselineBin"
-		Suite "$r" branch "$branchBin"
-	fi
-done
+branchCommit="$(CommitOf "$branchBin")"
+baselineCommit="$(CommitOf "$baselineBin")"
+stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -p "$outDir"
+log="$outDir/compare-$stamp-$branchCommit-vs-$baselineCommit.log"
+summary="${log%.log}.md"
+
+{
+	echo "# compare-with-upstream $(date -u +%Y-%m-%dT%H:%M:%SZ) rounds=$rounds"
+	echo "# branch   $branchBin ($branchCommit)"
+	echo "# baseline $baselineBin ($baselineCommit)"
+	echo "# obj=${obj:-none} objMb=$objMb objRuns=$objRuns meshOver=$meshOver cloudOver=$cloudOver littlePct=$littlePct lotPct=$lotPct frames=$frames"
+
+	for ((r = 1; r <= rounds; r++)); do
+		if ((r % 2)); then
+			Suite "$r" branch "$branchBin"
+			Suite "$r" baseline "$baselineBin"
+		else
+			Suite "$r" baseline "$baselineBin"
+			Suite "$r" branch "$branchBin"
+		fi
+	done
+} | tee "$log"
+
+{
+	echo "# Compare with upstream: branch $branchCommit, baseline $baselineCommit, $rounds round(s)"
+	echo ""
+	grep '^# ' "$log" | sed 's/^# /- /'
+	echo ""
+	"$here/scripts/perf/summarize-compare.sh" "$log"
+} >"$summary"
+echo
+cat "$summary"
+echo
+echo "log:     $log"
+echo "summary: $summary"

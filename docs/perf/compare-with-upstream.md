@@ -54,6 +54,14 @@
   - Every cell is a moving frame.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
 - Each output line: `round=<n> build=<branch|baseline> bench=<name> object= size= n=`, then the bench's own line.
+- Results go to `CC_PERF_OUT_DIR` (default `docs/perf/results`):
+  - `compare-<UTC time>-<branch commit>-vs-<baseline commit>.log`: every line of the run.
+  - The same name with `.md`: the summary table. The script also prints it at the end.
+- The summary (`scripts/perf/summarize-compare.sh <log>`) gives the median ms over the rounds:
+  - "Same path": each series on both builds.
+  - "What the user gets": our cached series against upstream's per-frame series.
+  - "Baseline / branch" above 1 means our branch is faster.
+  - It also works on an old log.
 
 ## 4. Measuring rules
 - Idle machine. Nothing else builds or runs.
