@@ -99,6 +99,21 @@ END {
 				row("Same path: per-frame on both", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
 				row("What the user gets: our cached, upstream per-frame", median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
 			}
+			# what one data change costs our cache: the cached static series against the cached dynamic series
+			print "\n#### Cache impact (what one data change costs our cache)\n"
+			ws = kindWord["static", objects[oi]]
+			wd = kindWord["dynamic", objects[oi]]
+			if (ws == "" || wd == "") {
+				print "Not measured: the bench has no dynamic series for this object."
+				continue
+			}
+			still = median(times[c SUBSEP ws " cached", "branch"])
+			changed = median(times[c SUBSEP wd " cached", "branch"])
+			print "| Case | Ours cached ms |"
+			print "|---|---|"
+			printf("| The data does not change | %s |\n", (still == "" ? "-" : sprintf("%.4f", still)))
+			printf("| One point moves before every frame | %s |\n", (changed == "" ? "-" : sprintf("%.4f", changed)))
+			printf("| Slowdown factor (changed / not changed) | %s |\n", (still != "" && changed != "" && still > 0) ? sprintf("%.2f", changed / still) : "-")
 		}
 	}
 	print ""

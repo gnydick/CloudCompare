@@ -69,6 +69,8 @@
   - Static: the data does not change between frames. Dynamic: one point moves before every frame.
   - Each table has two rows. "Same path": per-frame drawing on both builds.
     "What the user gets": our cached drawing against upstream's per-frame drawing.
+  - "Cache impact": our cached time with still data, against one point moved before every frame.
+    The slowdown factor is what one data change costs our cache.
   - Clouds have no dynamic series yet; that table says "Not measured".
   - "Speed-up factor" is baseline ms / branch ms. Above 1 means our branch is faster.
   - It also works on an old log.
