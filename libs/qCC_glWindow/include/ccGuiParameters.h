@@ -100,24 +100,6 @@ class CCGLWINDOW_LIB_API ccGui
 		**/
 		bool gpuFocusSelection;
 
-		//! Most points that one frame of a moving cloud draws, for clouds held on the GPU (#65)
-		/** Level 0 of such a cloud draws every Nth point while the camera moves, N = ceil(size / this).
-		**/
-		unsigned movingCloudPointCount;
-
-		//! The one route from a raw count to movingCloudPointCount: clamps to [100000, UINT_MAX] (no wrap)
-		/** 100000 = the minimum of the dialog (0.1 M. points).
-		**/
-		static unsigned ClampMovingCloudPointCount(quint64 count);
-
-		//! Most triangles that one frame of a moving mesh draws, for meshes held on the GPU (#118)
-		/** Key "movingMeshTriangleCount", default ccGLDefaultMovingMeshTriangleCount.
-		**/
-		unsigned movingMeshTriangleCount;
-
-		//! The one route from a raw count to movingMeshTriangleCount: the same clamp as ClampMovingCloudPointCount
-		static unsigned ClampMovingMeshTriangleCount(quint64 count);
-
 		//! Label marker size
 		unsigned labelMarkerSize;
 

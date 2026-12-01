@@ -15,7 +15,8 @@
 // ##########################################################################
 
 // The Moving sequence of a cached mesh draw (#118, spec technique 4): while the camera moves, a cached mesh sends every
-// N-th triangle of its sequence, N = ceil(count / limit) (CC_DRAW_CONTEXT::movingMeshTriangleCount).
+// N-th triangle of its sequence, N = ceil(count / limit). One setting for both paths (task 15): the limit is
+// "When moved, decimate meshes over" (CC_DRAW_CONTEXT::minLODTriangleCount) x ccGLCachedMeshMovingFactor.
 // Each picture test follows the view rule (T1): the mesh is centred on the view pivot and the view holds it
 // (RenderWithViewRule); the partial view zooms toward the pivot only (T2).
 // The reference of a moving picture is a mesh made of every N-th triangle only, drawn with the cache off in the same view:
@@ -60,14 +61,28 @@ namespace
 
 	//! Triangles of the grid of most tests: about 20 rows of 256 quads (a quad is about 1 x 13 pixels in the fit view)
 	constexpr unsigned Count = 10000;
-	//! A low limit: N = ceil(10000 / 3000) = 4, so 2500 triangles are sent
-	constexpr unsigned Limit = 3000;
-
 	//! ceil(a / b), the reference of the step and of the counts (b > 0)
 	constexpr std::uint64_t CeilDiv(std::uint64_t a, std::uint64_t b)
 	{
 		return (a + b - 1) / b;
 	}
+
+	//! The cached limit of a setting "When moved, decimate meshes over" (task 15): the reference of ccGLMovingLimit::CachedMesh
+	constexpr unsigned LimitOf(unsigned over)
+	{
+		return over * ccGLCachedMeshMovingFactor;
+	}
+
+	//! The smallest setting whose cached limit is at or above 'limit' (that limit is below limit + the factor)
+	constexpr unsigned OverFor(unsigned limit)
+	{
+		return static_cast<unsigned>(CeilDiv(limit, ccGLCachedMeshMovingFactor));
+	}
+
+	//! The setting of most tests: a low limit, N = ceil(10000 / Limit) = 4, so 2500 triangles are sent
+	constexpr unsigned Over  = OverFor(3000);
+	constexpr unsigned Limit = LimitOf(Over);
+	static_assert(CeilDiv(Count, Limit) == 4, "the factor is too large for the low limit of the tests");
 
 	//! Every step-th entry of 'source', from entry 0 (the reference of the stride: a plain loop)
 	std::vector<unsigned> EveryNth(const std::vector<unsigned>& source, std::uint64_t step)
@@ -109,20 +124,20 @@ namespace
 	class MovingScope
 	{
 	  public:
-		MovingScope(CC_DRAW_CONTEXT& ctx, unsigned limit, bool decimateMeshOnMove = true)
+		//! 'over': the setting "When moved, decimate meshes over" (minLODTriangleCount); the cached limit is LimitOf(over)
+		MovingScope(CC_DRAW_CONTEXT& ctx, unsigned over, bool decimateMeshOnMove = true)
 		    : m_ctx(ctx)
 		    , m_saved(ctx)
 		{
-			ctx.cameraMoving            = true;
-			ctx.decimateMeshOnMove      = decimateMeshOnMove;
-			ctx.movingMeshTriangleCount = limit;
+			ctx.cameraMoving        = true;
+			ctx.decimateMeshOnMove  = decimateMeshOnMove;
+			ctx.minLODTriangleCount = over;
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
 		}
 		~MovingScope()
 		{
 			m_ctx.cameraMoving            = m_saved.cameraMoving;
 			m_ctx.decimateMeshOnMove      = m_saved.decimateMeshOnMove;
-			m_ctx.movingMeshTriangleCount = m_saved.movingMeshTriangleCount;
 			m_ctx.minLODTriangleCount     = m_saved.minLODTriangleCount;
 			m_ctx.drawingFlags            = m_saved.drawingFlags;
 		}
@@ -242,6 +257,7 @@ class TestMeshMovingDraw : public QObject
 
 	void stillFrameLowLimitIsFull();
 	void movingFrameSendsCeilCountOverN();
+	void cachedLimitFollowsTheSetting();
 	void defaultLimitBuildsNoMovingKind();
 	void textureAndWireStayWhileMoving_data();
 	void textureAndWireStayWhileMoving();
@@ -279,11 +295,12 @@ void TestMeshMovingDraw::stillFrameLowLimitIsFull()
 	CC_CHECK_CACHED_FRAME(h, full);
 
 	// the decimation switch on and a low limit, but the camera does not move
-	ctx.cameraMoving            = false;
-	ctx.decimateMeshOnMove      = true;
-	ctx.movingMeshTriangleCount = Limit;
-	const Frame still           = Draw(h, *grid.mesh);
-	ctx.movingMeshTriangleCount = ccGLDefaultMovingMeshTriangleCount;
+	const unsigned savedOver = ctx.minLODTriangleCount;
+	ctx.cameraMoving         = false;
+	ctx.decimateMeshOnMove   = true;
+	ctx.minLODTriangleCount  = Over;
+	const Frame still        = Draw(h, *grid.mesh);
+	ctx.minLODTriangleCount  = savedOver;
 
 	CC_CHECK_CACHED_FRAME(h, still);
 	QCOMPARE(still.stats.trianglesSent, std::uint64_t(Count));
@@ -311,7 +328,7 @@ void TestMeshMovingDraw::movingFrameSendsCeilCountOverN()
 	QCOMPARE(n, std::uint64_t(4));
 	Frame moving;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -329,7 +346,7 @@ void TestMeshMovingDraw::movingFrameSendsCeilCountOverN()
 	// a second moving frame builds nothing and gives the same picture
 	Frame again;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		again = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, again);
@@ -344,7 +361,41 @@ void TestMeshMovingDraw::movingFrameSendsCeilCountOverN()
 	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
 }
 
-//! The default limit (100M) is above the count: N == 1, no Moving buffer, the still picture
+//! Task 15: the cached limit is "When moved, decimate meshes over" x ccGLCachedMeshMovingFactor; another setting, another count
+void TestMeshMovingDraw::cachedLimitFollowsTheSetting()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(Count, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+
+	// two settings with two steps: N = 4 (Over) and N = 2 (the smallest limit at or above 5000)
+	const unsigned overs[] = {Over, OverFor(5000)};
+	std::uint64_t  sent[2] = {0, 0};
+	for (int i = 0; i < 2; ++i)
+	{
+		Frame moving;
+		{
+			MovingScope scope(ctx, overs[i]);
+			moving = Draw(h, *grid.mesh);
+		}
+		CC_CHECK_CACHED_FRAME(h, moving);
+		// the reference: every N-th triangle, N = ceil(count / (setting x factor))
+		QCOMPARE(moving.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, LimitOf(overs[i]))));
+		QVERIFY(moving.stats.trianglesSent <= LimitOf(overs[i]));
+		sent[i] = moving.stats.trianglesSent;
+	}
+	// positive control: the two settings give two counts (a draw that ignores the setting fails here)
+	QCOMPARE(sent[0], CeilDiv(Count, 4));
+	QCOMPARE(sent[1], CeilDiv(Count, 2));
+}
+
+//! The limit of the default setting (2.5M x the factor) is above the count: N == 1, no Moving buffer, the still picture
 void TestMeshMovingDraw::defaultLimitBuildsNoMovingKind()
 {
 	GLTestHarness h;
@@ -362,7 +413,8 @@ void TestMeshMovingDraw::defaultLimitBuildsNoMovingKind()
 
 	Frame moving;
 	{
-		MovingScope scope(ctx, ccGLDefaultMovingMeshTriangleCount);
+		MovingScope scope(ctx, CC_DRAW_CONTEXT().minLODTriangleCount);
+		QVERIFY(LimitOf(ctx.minLODTriangleCount) > Count);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -396,7 +448,7 @@ void TestMeshMovingDraw::textureAndWireStayWhileMoving()
 	const std::uint64_t n = CeilDiv(Count, Limit);
 	Frame               moving;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -434,7 +486,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	residency.budget().setLimit(residency.budget().inUse());
 	Frame moving;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -447,7 +499,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	residency.budget().setLimit(budgetScope.limit);
 	Frame roomy;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		roomy = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, roomy);
@@ -474,7 +526,7 @@ void TestMeshMovingDraw::decimateMeshOnMoveOffDrawsFull()
 
 	Frame moving;
 	{
-		MovingScope scope(ctx, Limit, false);
+		MovingScope scope(ctx, Over, false);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -505,7 +557,7 @@ void TestMeshMovingDraw::uncachedMeshKeepsPointReduction()
 	const std::uint64_t d     = CeilDiv(3ull * Count, MinLOD);
 	Frame               moving;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		ctx.minLODTriangleCount = MinLOD;
 		QVERIFY(grid.mesh->lodWanted(ctx));
 		moving = Draw(h, *grid.mesh, false);
@@ -544,7 +596,7 @@ void TestMeshMovingDraw::pickingWhileMovingUsesFull()
 
 	Frame moving;
 	{
-		MovingScope scope(ctx, Limit);
+		MovingScope scope(ctx, Over);
 		QVERIFY(MACRO_EntityPicking(ctx));
 		moving = Draw(h, *grid.mesh);
 	}
@@ -569,7 +621,8 @@ void TestMeshMovingDraw::keptChangeWhileMovingRebuildsMoving()
 	QVERIFY(MeshFixtures::HideVertices(grid, 0.1));
 
 	// the reference of a moving frame: every N-th kept triangle, N from the count of the kept list
-	constexpr unsigned KeptLimit = 1000;
+	constexpr unsigned KeptOver  = OverFor(1000);
+	constexpr unsigned KeptLimit = LimitOf(KeptOver);
 	std::uint64_t      n         = 0;
 	auto               check     = [&](unsigned expectedBuilds) -> bool
 	{
@@ -582,7 +635,7 @@ void TestMeshMovingDraw::keptChangeWhileMovingRebuildsMoving()
 		}
 		Frame moving;
 		{
-			MovingScope scope(ctx, KeptLimit);
+			MovingScope scope(ctx, KeptOver);
 			moving = Draw(h, *grid.mesh);
 		}
 		QString      why;
@@ -630,7 +683,9 @@ void TestMeshMovingDraw::movingFrameCullsItsOwnBlocks()
 
 	constexpr unsigned B          = static_cast<unsigned>(ccMeshBlockTriangles);
 	constexpr unsigned BigCount   = 8 * B;
-	constexpr unsigned BlockLimit = 4 * B;
+	// the smallest cached limit at or above 4 B, below 8 B: N = 2
+	constexpr unsigned BlockOver = OverFor(4 * B);
+	static_assert(LimitOf(BlockOver) < BigCount, "the factor is too large for the block test");
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(BigCount, grid));
 	CC_DRAW_CONTEXT& ctx = h.context();
@@ -640,7 +695,7 @@ void TestMeshMovingDraw::movingFrameCullsItsOwnBlocks()
 	// the fit view first (T1): every Moving block drawn, the picture of every 2nd triangle
 	Frame fit;
 	{
-		MovingScope scope(ctx, BlockLimit);
+		MovingScope scope(ctx, BlockOver);
 		fit = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, fit);
@@ -661,7 +716,7 @@ void TestMeshMovingDraw::movingFrameCullsItsOwnBlocks()
 	QImage            culled;
 	QImage            unculled;
 	{
-		MovingScope scope(ctx, BlockLimit);
+		MovingScope scope(ctx, BlockOver);
 		ccGenericMesh::SetBlockCullingEnabled(true);
 		h.context().drawStats = &stats;
 		culled                = h.renderWithView(*grid.mesh, projection, modelView);
@@ -696,7 +751,7 @@ namespace
 		{
 			if (m.second)
 			{
-				MovingScope scope(h.context(), Limit);
+				MovingScope scope(h.context(), Over);
 				frames.push_back(Draw(h, *m.first));
 			}
 			else

@@ -3821,11 +3821,10 @@ struct DisplayDesc : LODLevelDesc
 	LODIndexSet* indexMap;
 };
 
-//! The step of a decimated draw that sends about 'maxPoints' of 'count' points: ceil(count / maxPoints)
-/** Clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE.
-    'maxPoints' 0 is taken as 1 (the fewest points). The result is at least 1.
+//! A decimation step clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE
+/** The result is at least 1.
 **/
-static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsigned maxPoints)
+static unsigned ClampedDecimStep(QOpenGLFunctions_2_1* glFunc, unsigned step)
 {
 	static GLint MaxStride = 0;
 	if (MaxStride <= 0)
@@ -3839,8 +3838,15 @@ static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsig
 		}
 	}
 	// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
-	const unsigned step = ccGLDecimStepExact(count, maxPoints);
 	return std::max(1u, std::min<unsigned>(step, static_cast<unsigned>(MaxStride) / (3 * sizeof(PointCoordinateType))));
+}
+
+//! The step of a decimated draw that sends at most 'maxPoints' of 'count' points, clamped as ClampedDecimStep
+/** 'maxPoints' 0 is taken as 1 (the fewest points). The result is at least 1.
+**/
+static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsigned maxPoints)
+{
+	return ClampedDecimStep(glFunc, ccGLDecimStepExact(count, maxPoints));
 }
 
 //! A level-0 frame of an LOD cycle (#65, #112): its LOD pass waits for the path choice
@@ -4324,8 +4330,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
-				// the cycle stays at level 0 until the camera stops
-				toDisplay.decimStep              = DecimStepFor(glFunc, size(), context.movingCloudPointCount);
+				// the cycle stays at level 0 until the camera stops. One setting for both paths (task 15): the limit is
+				// "When moved, decimate clouds over" times the cached-path factor
+				toDisplay.decimStep              = ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()));
 				context.moreLODPointsAvailable   = true;
 				context.higherLODLevelsAvailable = false;
 			}

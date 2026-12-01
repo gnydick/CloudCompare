@@ -318,9 +318,10 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	flags.entityPickingMode = MACRO_EntityPicking(context);
 
 	// the Moving sequence of a cached draw (#118): a moving frame only (R3), never in entity picking (R5), and
-	// "Decimate meshes on move" gates it (as decimateCloudOnMove gates the clouds)
+	// "Decimate meshes on move" gates it (as decimateCloudOnMove gates the clouds). One setting for both paths (task 15):
+	// the limit is "When moved, decimate meshes over" times the cached-path factor
 	flags.movingLimit = (context.cameraMoving && context.decimateMeshOnMove && !flags.entityPickingMode)
-	                        ? ccGLMovingLimit::Of(context.movingMeshTriangleCount)
+	                        ? ccGLMovingLimit::CachedMesh(context.minLODTriangleCount)
 	                        : ccGLMovingLimit::None();
 
 	if (flags.entityPickingMode)

@@ -449,7 +449,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		//! Color-based entity picking
 		bool entityPickingMode = false;
 		//! The limit of the Moving sequence of a cached draw (#118): a limit only in a moving frame
-		/** CC_DRAW_CONTEXT::movingMeshTriangleCount when the camera moves (cameraMoving) and decimateMeshOnMove is on,
+		/** ccGLMovingLimit::CachedMesh(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and decimateMeshOnMove is on,
 		    out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
 		**/
 		ccGLMovingLimit movingLimit = ccGLMovingLimit::None();

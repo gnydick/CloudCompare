@@ -83,22 +83,6 @@ void ccGui::ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl)
 	}
 }
 
-// the one clamp of both moving counts: [100000, UINT_MAX]
-static unsigned ClampMovingCount(quint64 count)
-{
-	return static_cast<unsigned>(std::clamp<quint64>(count, 100000, std::numeric_limits<unsigned>::max()));
-}
-
-unsigned ccGui::ParamStruct::ClampMovingCloudPointCount(quint64 count)
-{
-	return ClampMovingCount(count);
-}
-
-unsigned ccGui::ParamStruct::ClampMovingMeshTriangleCount(quint64 count)
-{
-	return ClampMovingCount(count);
-}
-
 ccGui::ParamStruct::ParamStruct()
 {
 	reset();
@@ -129,8 +113,6 @@ void ccGui::ParamStruct::reset()
 	useVBOs                = true;
 	cloudGPUBudgetBytes    = 0;
 	gpuFocusSelection      = false;
-	movingCloudPointCount  = ccGLDefaultMovingCloudPointCount;
-	movingMeshTriangleCount = ccGLDefaultMovingMeshTriangleCount;
 	displayCross           = true;
 	displayCrossOnTop      = false;
 	pickingCursorShape     = Qt::CrossCursor;
@@ -192,16 +174,6 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	useVBOs                 = settings.value("useVBOs", true).toBool();
 	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
 	gpuFocusSelection       = settings.value("gpuFocusSelection", false).toBool();
-	{
-		bool          ok    = false;
-		const quint64 count = settings.value("movingCloudPointCount", ccGLDefaultMovingCloudPointCount).toULongLong(&ok);
-		movingCloudPointCount = ok ? ClampMovingCloudPointCount(count) : ccGLDefaultMovingCloudPointCount;
-	}
-	{
-		bool          ok    = false;
-		const quint64 count = settings.value("movingMeshTriangleCount", ccGLDefaultMovingMeshTriangleCount).toULongLong(&ok);
-		movingMeshTriangleCount = ok ? ClampMovingMeshTriangleCount(count) : ccGLDefaultMovingMeshTriangleCount;
-	}
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	displayCrossOnTop       = settings.value("crossOnTop", false).toBool();
 	labelMarkerSize         = static_cast<unsigned>(std::max(0, settings.value("labelMarkerSize", 5).toInt()));
@@ -248,8 +220,6 @@ void ccGui::ParamStruct::toPersistentSettings() const
 	settings.setValue("useVBOs", useVBOs);
 	settings.setValue("cloudGPUBudget", cloudGPUBudgetBytes);
 	settings.setValue("gpuFocusSelection", gpuFocusSelection);
-	settings.setValue("movingCloudPointCount", movingCloudPointCount);
-	settings.setValue("movingMeshTriangleCount", movingMeshTriangleCount);
 	settings.setValue("crossDisplayed", displayCross);
 	settings.setValue("crossOnTop", displayCrossOnTop);
 	settings.setValue("labelMarkerSize", labelMarkerSize);

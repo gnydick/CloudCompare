@@ -125,12 +125,6 @@ struct ccGLDrawContext
 	//! Whether the camera moves in this paint (mouse drag or 3D mouse)
 	/** While it moves, level 0 of a cached cloud is a stride-decimated draw of its GPU cache, not an LOD pass (#65). **/
 	bool cameraMoving;
-	//! The most points that level 0 of a cached cloud draws while the camera moves (the stride is ceil(cloud size / this value))
-	/** Provisional default; the display setting of #65 sets it. **/
-	unsigned movingCloudPointCount;
-	//! The most triangles that a cached mesh draws while the camera moves (#118)
-	/** The window copies the display setting at each paint. **/
-	unsigned movingMeshTriangleCount;
 
 	//! Whether to decimate big meshes when rotating the camera
 	bool decimateMeshOnMove;
@@ -198,8 +192,6 @@ struct ccGLDrawContext
 	    , moreLODPointsAvailable(false)
 	    , higherLODLevelsAvailable(false)
 	    , cameraMoving(false)
-	    , movingCloudPointCount(ccGLDefaultMovingCloudPointCount)
-	    , movingMeshTriangleCount(ccGLDefaultMovingMeshTriangleCount)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)
 	    , sfColorScaleToDisplay(nullptr)

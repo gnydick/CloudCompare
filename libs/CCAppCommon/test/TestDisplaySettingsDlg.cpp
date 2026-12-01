@@ -13,7 +13,8 @@
 // #                                                                        #
 // ##########################################################################
 
-// Display settings: the GPU memory budget (#71, #112) and the focus on the selection (#112)
+// Display settings: the GPU memory budget (#71, #112), the focus on the selection (#112), and the one
+// "decimate while moving" setting of both draw paths (task 15: the moving-count controls are gone)
 // The dialog tests need no GL. The text of the automatic value needs a current context.
 // No image is drawn, so no view is set (view rule: draw tests only).
 
@@ -22,9 +23,6 @@
 
 // qCC_glWindow
 #include <ccGuiParameters.h>
-
-// qCC_db
-#include <ccGLDrawContext.h>
 
 // qCC_db tests
 #include <GLTestHarness.h>
@@ -39,9 +37,6 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
-
-// System
-#include <limits>
 
 namespace
 {
@@ -66,16 +61,12 @@ namespace
 	{
 		ccDisplaySettingsDlg dlg{nullptr};
 		QDoubleSpinBox*      spin  = nullptr;
-		QDoubleSpinBox*      movingSpin = nullptr;
-		QDoubleSpinBox*      movingMeshSpin = nullptr;
 		QPushButton*         apply = nullptr;
 
 		Dialog()
 		{
 			spin  = dlg.findChild<QDoubleSpinBox*>("cloudGPUBudgetDoubleSpinBox");
-			movingSpin = dlg.findChild<QDoubleSpinBox*>("movingPointCountDoubleSpinBox");
-			movingMeshSpin = dlg.findChild<QDoubleSpinBox*>("movingMeshTriangleCountSpinBox");
-			apply      = dlg.findChild<QPushButton*>("applyButton");
+			apply = dlg.findChild<QPushButton*>("applyButton");
 			if (QComboBox* style = dlg.findChild<QComboBox*>("appStyleComboBox"))
 			{
 				style->clear();
@@ -135,148 +126,75 @@ class TestDisplaySettingsDlg : public QObject
 		QCOMPARE(settings.value("cloudGPUBudget").toULongLong(), 1000 * GiB);
 	}
 
-	void movingPointCountDefault()
+	//! Task 15: the "Points drawn while moving" and "Triangles drawn while moving" controls are gone
+	void dialogHasNoMovingCountControls()
 	{
-		QCOMPARE(ccGui::ParamStruct().movingCloudPointCount, 400000000u);
+		Dialog d;
+		for (const char* name : {"movingPointCountLabel", "movingPointCountDoubleSpinBox", "movingMeshTriangleCountLabel", "movingMeshTriangleCountSpinBox"})
+		{
+			QVERIFY2(d.dlg.findChild<QWidget*>(name) == nullptr, name);
+		}
+
+		// positive control: the original settings are there, with their labels
+		QCheckBox* meshBox  = d.dlg.findChild<QCheckBox*>("decimateMeshBox");
+		QCheckBox* cloudBox = d.dlg.findChild<QCheckBox*>("decimateCloudBox");
+		QVERIFY(meshBox && cloudBox);
+		QCOMPARE(meshBox->text(), QString("When moved, decimate meshes over"));
+		QCOMPARE(cloudBox->text(), QString("When moved, decimate clouds over"));
+		QVERIFY(d.dlg.findChild<QDoubleSpinBox*>("maxMeshSizeDoubleSpinBox"));
+		QVERIFY(d.dlg.findChild<QDoubleSpinBox*>("maxCloudSizeDoubleSpinBox"));
 	}
 
-	void movingPointCountPersists()
+	//! The original settings keep their defaults (task 15: the slow path is unchanged)
+	void originalSettingsKeepTheirDefaults()
 	{
-		ccGui::ParamStruct params;
-		params.movingCloudPointCount = 12000000;
-		params.toPersistentSettings();
+		const ccGui::ParamStruct params;
+		QVERIFY(params.decimateMeshOnMove);
+		QVERIFY(params.decimateCloudOnMove);
+		QCOMPARE(params.minLoDMeshSize, 2500000u);
+		QCOMPARE(params.minLoDCloudSize, 50000000u);
+	}
 
+	//! Saved values of the removed keys are ignored: no warning, no effect, and a save does not write them again
+	void removedKeysAreIgnored()
+	{
+		{
+			QSettings settings;
+			settings.beginGroup("OpenGL");
+			settings.remove("");
+			settings.setValue("movingCloudPointCount", QString("garbage"));
+			settings.setValue("movingMeshTriangleCount", QVariant::fromValue<qulonglong>(5000000000ull));
+		}
+
+		static int warnings = 0;
+		warnings            = 0;
+		const QtMessageHandler previous = qInstallMessageHandler([](QtMsgType type, const QMessageLogContext&, const QString&)
+		                                                         {
+			                                                         if (type != QtDebugMsg && type != QtInfoMsg)
+			                                                         {
+				                                                         ++warnings;
+			                                                         } });
 		ccGui::ParamStruct loaded;
 		loaded.fromPersistentSettings();
-		QCOMPARE(loaded.movingCloudPointCount, 12000000u);
+		qInstallMessageHandler(previous);
+		QCOMPARE(warnings, 0);
+		QCOMPARE(loaded.minLoDMeshSize, 2500000u);
+		QCOMPARE(loaded.minLoDCloudSize, 50000000u);
 
-		// the key is "movingCloudPointCount" in the group OpenGL
+		// a save from an empty group writes the original keys, not the removed ones
+		{
+			QSettings settings;
+			settings.beginGroup("OpenGL");
+			settings.remove("");
+		}
+		loaded.toPersistentSettings();
 		QSettings settings;
 		settings.beginGroup("OpenGL");
-		QCOMPARE(settings.value("movingCloudPointCount").toUInt(), 12000000u);
-	}
-
-	void dialogShowsAndAppliesMovingPointCount()
-	{
-		ccGui::ParamStruct params    = ccGui::Parameters();
-		params.movingCloudPointCount = 12000000;
-		ccGui::Set(params);
-
-		Dialog d;
-		QVERIFY(d.movingSpin && d.apply);
-		QCOMPARE(d.movingSpin->value(), 12.0);
-		QCOMPARE(d.movingSpin->suffix(), QString(" M. points"));
-		QCOMPARE(d.movingSpin->decimals(), 1);
-		QCOMPARE(d.movingSpin->minimum(), 0.1);
-		QCOMPARE(d.movingSpin->maximum(), 10000.0);
-
-		d.movingSpin->setValue(3.5);
-		d.apply->click();
-		QCOMPARE(ccGui::Parameters().movingCloudPointCount, 3500000u);
-	}
-
-	void dialogClampsMovingPointCountWithoutWrap()
-	{
-		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
-		Dialog         d;
-		QVERIFY(d.movingSpin && d.apply);
-		d.movingSpin->setValue(5000.0); // 5e9 does not fit 32 bits
-		d.apply->click();
-		QCOMPARE(ccGui::Parameters().movingCloudPointCount, maxUnsigned);
-		d.movingSpin->setValue(10000.0);
-		d.apply->click();
-		QCOMPARE(ccGui::Parameters().movingCloudPointCount, maxUnsigned);
-	}
-
-	void movingPointCountLoadIsSanitised()
-	{
-		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
-		const auto     loadWith    = [](const QVariant& value)
-		{
-			{
-				QSettings settings;
-				settings.beginGroup("OpenGL");
-				settings.setValue("movingCloudPointCount", value);
-			}
-			ccGui::ParamStruct loaded;
-			loaded.fromPersistentSettings();
-			return loaded.movingCloudPointCount;
-		};
-		QCOMPARE(loadWith(0), 100000u);
-		QCOMPARE(loadWith(5), 100000u);
-		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
-		QCOMPARE(loadWith(QString("garbage")), 400000000u);
-		QCOMPARE(loadWith(12000000), 12000000u);
-	}
-
-	void movingMeshTriangleCountDefault()
-	{
-		QCOMPARE(ccGui::ParamStruct().movingMeshTriangleCount, 100000000u);
-		QCOMPARE(ccGLDefaultMovingMeshTriangleCount, 100000000u);
-		QCOMPARE(ccGLDrawContext().movingMeshTriangleCount, 100000000u);
-	}
-
-	void movingMeshTriangleCountPersists()
-	{
-		ccGui::ParamStruct params;
-		params.movingMeshTriangleCount = 12000000;
-		params.toPersistentSettings();
-
-		ccGui::ParamStruct loaded;
-		loaded.fromPersistentSettings();
-		QCOMPARE(loaded.movingMeshTriangleCount, 12000000u);
-
-		// the key is "movingMeshTriangleCount" in the group OpenGL
-		QSettings settings;
-		settings.beginGroup("OpenGL");
-		QCOMPARE(settings.value("movingMeshTriangleCount").toUInt(), 12000000u);
-	}
-
-	void movingMeshTriangleCountClamps()
-	{
-		const unsigned maxUnsigned = std::numeric_limits<unsigned>::max();
-		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(0), 100000u);
-		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(5), 100000u);
-		QCOMPARE(ccGui::ParamStruct::ClampMovingMeshTriangleCount(5000000000ull), maxUnsigned);
-
-		const auto loadWith = [](const QVariant& value)
-		{
-			{
-				QSettings settings;
-				settings.beginGroup("OpenGL");
-				settings.setValue("movingMeshTriangleCount", value);
-			}
-			ccGui::ParamStruct loaded;
-			loaded.fromPersistentSettings();
-			return loaded.movingMeshTriangleCount;
-		};
-		QCOMPARE(loadWith(0), 100000u);
-		QCOMPARE(loadWith(QVariant::fromValue<qulonglong>(5000000000ull)), maxUnsigned);
-		QCOMPARE(loadWith(QString("garbage")), 100000000u);
-		QCOMPARE(loadWith(12000000), 12000000u);
-	}
-
-	void dialogAppliesMovingMeshTriangleCount()
-	{
-		ccGui::ParamStruct params      = ccGui::Parameters();
-		params.movingMeshTriangleCount = 12000000;
-		ccGui::Set(params);
-
-		Dialog d;
-		QVERIFY(d.movingMeshSpin && d.apply);
-		QCOMPARE(d.movingMeshSpin->value(), 12.0);
-		QCOMPARE(d.movingMeshSpin->suffix(), QString(" M. triangles"));
-		QCOMPARE(d.movingMeshSpin->decimals(), 1);
-		QCOMPARE(d.movingMeshSpin->minimum(), 0.1);
-		QCOMPARE(d.movingMeshSpin->maximum(), 10000.0);
-
-		d.movingMeshSpin->setValue(3.5);
-		d.apply->click();
-		QCOMPARE(ccGui::Parameters().movingMeshTriangleCount, 3500000u);
-
-		d.movingMeshSpin->setValue(5000.0); // 5e9 does not fit 32 bits
-		d.apply->click();
-		QCOMPARE(ccGui::Parameters().movingMeshTriangleCount, std::numeric_limits<unsigned>::max());
+		QVERIFY(!settings.contains("movingCloudPointCount"));
+		QVERIFY(!settings.contains("movingMeshTriangleCount"));
+		// positive control: the save did write the original settings
+		QVERIFY(settings.contains("minLoDMeshSize"));
+		QVERIFY(settings.contains("minLoDCloudSize"));
 	}
 
 	void dialogShowsAutomaticAtZero()

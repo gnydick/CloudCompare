@@ -24,7 +24,9 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 class TestDecimStep : public QObject
 {
@@ -53,6 +55,49 @@ class TestDecimStep : public QObject
 	{
 		const unsigned old = static_cast<unsigned>(std::ceil(static_cast<float>(100000001u) / 50000000u));
 		QCOMPARE(old, 2u);
+	}
+
+	//! Task 15: the cached limit is the setting "When moved, decimate ... over" times the factor of its kind
+	void cachedLimitIsSettingTimesFactor()
+	{
+		for (unsigned setting : {1u, 1000u, 2500000u, 50000000u})
+		{
+			const std::uint64_t meshLimit  = std::uint64_t(setting) * ccGLCachedMeshMovingFactor;
+			const std::uint64_t cloudLimit = std::uint64_t(setting) * ccGLCachedCloudMovingFactor;
+			if (meshLimit <= 0xFFFFFFFFull)
+			{
+				QCOMPARE(ccGLMovingLimit::CachedMesh(setting), ccGLMovingLimit::Of(static_cast<unsigned>(meshLimit)));
+			}
+			if (cloudLimit <= 0xFFFFFFFFull)
+			{
+				QCOMPARE(ccGLMovingLimit::CachedCloud(setting), ccGLMovingLimit::Of(static_cast<unsigned>(cloudLimit)));
+			}
+			for (unsigned count : {1u, 3000u, 10000000u, 4294967295u})
+			{
+				QCOMPARE(ccGLMovingLimit::CachedMesh(setting).step(count),
+				         ccGLDecimStepExact(count, static_cast<unsigned>(std::min<std::uint64_t>(meshLimit, 0xFFFFFFFFull))));
+				QCOMPARE(ccGLMovingLimit::CachedCloud(setting).step(count),
+				         ccGLDecimStepExact(count, static_cast<unsigned>(std::min<std::uint64_t>(cloudLimit, 0xFFFFFFFFull))));
+			}
+		}
+	}
+
+	//! The product saturates (no wrap), and a setting of 0 is the smallest limit (as Of(0))
+	void cachedLimitEdges()
+	{
+		QCOMPARE(ccGLMovingLimit::CachedMesh(4294967295u), ccGLMovingLimit::Of(4294967295u));
+		QCOMPARE(ccGLMovingLimit::CachedCloud(4294967295u), ccGLMovingLimit::Of(4294967295u));
+		QCOMPARE(ccGLMovingLimit::CachedMesh(4294967295u).step(4294967295u), 1u);
+		QCOMPARE(ccGLMovingLimit::CachedMesh(0), ccGLMovingLimit::Of(1));
+		QCOMPARE(ccGLMovingLimit::CachedCloud(0), ccGLMovingLimit::Of(1));
+		QVERIFY(ccGLMovingLimit::CachedMesh(0).any());
+	}
+
+	//! Positive control: the factors are not 1, so a draw that used the setting alone would fail the tests above
+	void factorsAreNotOne()
+	{
+		QVERIFY(ccGLMovingLimit::CachedMesh(1000) != ccGLMovingLimit::Of(1000));
+		QVERIFY(ccGLMovingLimit::CachedCloud(1000) != ccGLMovingLimit::Of(1000));
 	}
 };
 

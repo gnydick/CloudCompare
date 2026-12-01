@@ -36,7 +36,12 @@
     it is left out of the median and printed on stderr.
     A series whose draw takes the glBegin path (Fallback) prints that path and the program goes on.
     Options (key=value, after the positional arguments):
-      scene=grid|hidden30|materials16|materialsAlt|planes|trinormals   default grid
+      scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud   default grid
+        cloud:        one cloud of <triangleCount> points (CloudFixtures::MakeCloud, colors shown), with its LOD structure
+                      built before the series; needs moving=1. Two series, each one of moving level-0 frames:
+                        moving <perframe|cached> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n>
+                      perframe: the cloud cache is off, so the frame is the LOD pass of level 0 (the slow path);
+                      cached: the stride draw of the cloud cache, at most over x ccGLCachedCloudMovingFactor points
         grid:         MeshFixtures::MakeGrid of <triangleCount> triangles
         hidden30:     the grid, 30 % of its vertices hidden (MeshFixtures::HideVertices)
         materials16:  the grid, 16 textured materials in 16 blocks of triangles, shown (MeshFixtures::SetMaterialBlocks)
@@ -48,9 +53,11 @@
       zoom=<factor>       the view zooms toward the pivot (the centre of the scene box) by this factor (default 1:
                           the view holds the scene)
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
-      limit=<triangles>   triangles drawn while moving (CC_DRAW_CONTEXT::movingMeshTriangleCount, #118), 1 or more; needs
-                          moving=1. Default: ccGLDefaultMovingMeshTriangleCount. A cached mesh above the limit sends every
-                          N-th triangle, N = ceil(triangles / limit) (the Moving sequence; 'trianglesSent' shows it)
+      over=<count>        the setting "When moved, decimate meshes over" (CC_DRAW_CONTEXT::minLODTriangleCount), or
+                          "... clouds over" (minLODPointCount) with scene=cloud; 1 or more; needs moving=1.
+                          Default: the CC_DRAW_CONTEXT default. Both paths read it (task 15): the per-frame path decimates
+                          a mesh over it; a cached mesh sends at most over x ccGLCachedMeshMovingFactor triangles
+                          (ccGLMovingLimit::CachedMesh: every N-th triangle, 'trianglesSent' shows it)
       culling=0|1         the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
                           The per-frame series never cull. With 1, before the series, for each block size
                           (ccMeshBlockTriangles, then 16384) one line on stdout:
@@ -79,12 +86,15 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "StubDisplay.h"
 
 // Qt
 #include <QGuiApplication>
 #include <QOpenGLFramebufferObject>
+#include <QTest>
 
 // System
 #include <algorithm>
@@ -136,7 +146,8 @@ namespace
 		Materials16,
 		MaterialsAlt,
 		Planes,
-		TriNormals
+		TriNormals,
+		Cloud
 	};
 
 	const char* SceneName(Scene scene)
@@ -155,13 +166,15 @@ namespace
 			return "planes";
 		case Scene::TriNormals:
 			return "trinormals";
+		case Scene::Cloud:
+			return "cloud";
 		}
 		return "unknown";
 	}
 
 	bool ParseScene(const char* text, Scene& scene)
 	{
-		for (Scene candidate : {Scene::Grid, Scene::Hidden30, Scene::Materials16, Scene::MaterialsAlt, Scene::Planes, Scene::TriNormals})
+		for (Scene candidate : {Scene::Grid, Scene::Hidden30, Scene::Materials16, Scene::MaterialsAlt, Scene::Planes, Scene::TriNormals, Scene::Cloud})
 		{
 			if (std::strcmp(text, SceneName(candidate)) == 0)
 			{
@@ -187,8 +200,8 @@ namespace
 		bool          cloudCache    = true;
 		bool          tableChange   = false;
 		bool          culling       = false;
-		//! the limit of the Moving sequence (limit=); empty: the default
-		std::optional<unsigned long> limit;
+		//! the setting "When moved, decimate ... over" (over=); empty: the CC_DRAW_CONTEXT default
+		std::optional<unsigned long> over;
 	};
 
 	//! The meshes of a scene (the grids own their meshes; the planes are owned here)
@@ -252,6 +265,7 @@ namespace
 				case Scene::Grid:
 				case Scene::Planes:
 				case Scene::TriNormals:
+				case Scene::Cloud:
 					break;
 				}
 				if (!ok)
@@ -516,6 +530,140 @@ namespace
 		return true;
 	}
 
+	//! Times 'frames' moving level-0 frames of the cloud, its cache on or off; prints one result line
+	void RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full)
+	{
+		using Clock              = std::chrono::steady_clock;
+		QOpenGLFunctions_2_1& gl  = *h.gl();
+		CC_DRAW_CONTEXT&      ctx = h.context();
+		ccPointCloud::SetGLCacheEnabled(cached);
+
+		bool                   pathKnown = false;
+		bool                   mixed     = false;
+		ccPointCloud::DrawPath path      = ccPointCloud::DrawPath::Old;
+		ccGLDrawStats          last;
+		std::vector<double>    times;
+		times.reserve(frames);
+		for (unsigned f = 0; f < frames; ++f)
+		{
+			// a moving frame of the window: the LOD flags are reset once per paint, level 0
+			ctx.cameraMoving             = true;
+			ctx.currentLODLevel          = 0;
+			ctx.moreLODPointsAvailable   = false;
+			ctx.higherLODLevelsAvailable = false;
+			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+			ccGLDrawStats stats;
+			ctx.drawStats                 = &stats;
+			const Clock::time_point start = Clock::now();
+			cloud.draw(ctx);
+			if (full)
+			{
+				// full frame time: the GPU work of this frame is inside the timed region
+				gl.glFinish();
+			}
+			const Clock::time_point stop = Clock::now();
+			ctx.drawStats                = nullptr;
+			// drains the GPU queue outside the timed region, so each frame starts from the same state
+			gl.glFinish();
+
+			if (f != 0)
+			{
+				if (!pathKnown)
+				{
+					path      = cloud.lastDrawPath();
+					pathKnown = true;
+				}
+				else if (cloud.lastDrawPath() != path)
+				{
+					mixed = true;
+				}
+			}
+			last = stats;
+			times.push_back(std::chrono::duration<double, std::milli>(stop - start).count());
+		}
+		std::fprintf(stderr, "BenchMeshDraw: moving %s first_frame_ms=%.4f\n", cached ? "cached" : "perframe", times.front());
+		std::printf("moving %s path=%s ms=%.4f pointsSent=%llu lodPasses=%llu\n", cached ? "cached" : "perframe",
+		            mixed ? "Mixed" : (path == ccPointCloud::DrawPath::Cached ? "Cached" : "Old"),
+		            Median(std::vector<double>(times.begin() + 1, times.end())),
+		            static_cast<unsigned long long>(last.pointsSent), static_cast<unsigned long long>(last.lodPasses));
+	}
+
+	//! scene=cloud: one cloud, moving frames on the slow path (the LOD pass of level 0), then on the cached stride draw
+	/** \return the exit code of the program **/
+	int RunCloudScene(GLTestHarness& h, const Options& o)
+	{
+		StubDisplay                   display;
+		std::unique_ptr<ccPointCloud> cloud = CloudFixtures::MakeCloud(static_cast<unsigned>(o.triangleCount));
+		if (!cloud)
+		{
+			std::fprintf(stderr, "BenchMeshDraw: cannot build a cloud of %lu points\n", o.triangleCount);
+			return 1;
+		}
+		cloud->showColors(true);
+		cloud->setDisplay(&display); // an entity draws only in its own display
+
+		CC_DRAW_CONTEXT& ctx    = h.context();
+		ctx.display             = &display;
+		ctx.drawingFlags        = CC_DRAW_3D | CC_LOD_ACTIVATED;
+		ctx.decimateCloudOnMove = true;
+		ctx.stereoPassIndex     = 0;
+		if (o.over)
+		{
+			// the setting "When moved, decimate clouds over": both paths read it (task 15)
+			ctx.minLODPointCount = static_cast<unsigned>(*o.over);
+		}
+		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=1 over=%u\n",
+		             o.full ? "full" : "cpu", o.triangleCount, o.zoom, ctx.minLODPointCount);
+
+		int code = 0;
+		{
+			QOpenGLFramebufferObjectFormat fboFormat;
+			fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+			fboFormat.setInternalTextureFormat(GL_RGBA8);
+			QOpenGLFramebufferObject fbo(GLTestHarness::ImageSize, GLTestHarness::ImageSize, fboFormat);
+			if (!fbo.isValid() || !fbo.bind())
+			{
+				std::fprintf(stderr, "BenchMeshDraw: cannot bind a framebuffer\n");
+				code = 1;
+			}
+			else
+			{
+				// the view holds the cloud, centred on the centre of its box (the pivot)
+				SetView(*h.gl(), cloud->getOwnBB(), o.zoom);
+
+				// still frames until the LOD structure is ready (as in the application, the draw starts the build)
+				ccPointCloud::SetGLCacheEnabled(false);
+				ctx.cameraMoving    = false;
+				const bool lodReady = QTest::qWaitFor([&]()
+				                                      {
+					                                      ctx.currentLODLevel = 0;
+					                                      cloud->draw(ctx);
+					                                      h.gl()->glFinish();
+					                                      return cloud->hasUsableLOD(); },
+				                                      600000);
+				if (!lodReady)
+				{
+					std::fprintf(stderr, "BenchMeshDraw: the LOD structure of the cloud is not ready\n");
+					code = 1;
+				}
+				else
+				{
+					const unsigned n = static_cast<unsigned>(o.frames);
+					RunCloudSeries(h, *cloud, false, n, o.full);
+					RunCloudSeries(h, *cloud, true, n, o.full);
+					std::fflush(stdout);
+				}
+				fbo.release();
+			}
+		}
+		ccPointCloud::SetGLCacheEnabled(false);
+		// the cloud (and its GL buffers) goes before the harness releases the context
+		cloud->setDisplay(nullptr);
+		cloud.reset();
+		return code;
+	}
+
 	bool ParseUnsigned(const char* text, unsigned long& value)
 	{
 		char* end = nullptr;
@@ -597,15 +745,15 @@ namespace
 			// 1: the cached draws cull, and the share of skipped blocks is printed first
 			return ParseFlag(value, o.culling);
 		}
-		if (key == "limit")
+		if (key == "over")
 		{
-			// the most triangles that a moving frame of a cached mesh sends (#118)
-			unsigned long limit = 0;
-			if (!ParseUnsigned(value, limit) || limit == 0 || limit > 0xFFFFFFFFul)
+			// the one "decimate while moving" setting of both paths (task 15)
+			unsigned long over = 0;
+			if (!ParseUnsigned(value, over) || over == 0 || over > 0xFFFFFFFFul)
 			{
 				return false;
 			}
-			o.limit = limit;
+			o.over = over;
 			return true;
 		}
 		return false;
@@ -646,10 +794,16 @@ int main(int argc, char** argv)
 		std::fprintf(stderr, "BenchMeshDraw: tablechange=1 needs scene=hidden30\n");
 		ok = false;
 	}
-	if (ok && o.limit && !o.moving)
+	if (ok && o.over && !o.moving)
 	{
-		// a still frame never reads the limit (R3): the run would be labelled with a setting it did not have
-		std::fprintf(stderr, "BenchMeshDraw: limit= needs moving=1\n");
+		// a still frame never reads the setting (R3): the run would be labelled with a setting it did not have
+		std::fprintf(stderr, "BenchMeshDraw: over= needs moving=1\n");
+		ok = false;
+	}
+	if (ok && o.scene == Scene::Cloud && !o.moving)
+	{
+		// the cloud series compare the two paths of a moving frame only
+		std::fprintf(stderr, "BenchMeshDraw: scene=cloud needs moving=1\n");
 		ok = false;
 	}
 	if (ok && o.scene == Scene::TriNormals)
@@ -660,10 +814,10 @@ int main(int argc, char** argv)
 	}
 	if (!ok)
 	{
-		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [limit=<triangles>] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1]\n"
+		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud] "
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
-		                     "limit= needs moving=1; culling=1 also prints the share of skipped blocks)\n");
+		                     "over= and scene=cloud need moving=1; culling=1 also prints the share of skipped blocks)\n");
 		return 2;
 	}
 
@@ -684,6 +838,11 @@ int main(int argc, char** argv)
 		             version ? reinterpret_cast<const char*>(version) : "(null)");
 	}
 
+	if (o.scene == Scene::Cloud)
+	{
+		return RunCloudScene(h, o);
+	}
+
 	{
 		SceneMeshes s;
 		if (!BuildScene(o, h.context(), s))
@@ -701,17 +860,20 @@ int main(int argc, char** argv)
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
 		}
-		// the setting "Triangles drawn while moving" (#118): read by a moving frame only
-		ctx.movingMeshTriangleCount = o.limit ? static_cast<unsigned>(*o.limit) : ccGLDefaultMovingMeshTriangleCount;
+		// the setting "When moved, decimate meshes over": both paths read it, in a moving frame only (task 15)
+		if (o.over)
+		{
+			ctx.minLODTriangleCount = static_cast<unsigned>(*o.over);
+		}
 
 		unsigned long long triangles = 0;
 		for (ccMesh* mesh : s.meshes)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d limit=%u normals=%d cloudcache=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u normals=%d cloudcache=%d culling=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, ctx.movingMeshTriangleCount, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use
 		QOpenGLFramebufferObjectFormat fboFormat;

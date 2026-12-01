@@ -372,11 +372,16 @@ cc_bench_mesh_smoke( trinormals
 cc_bench_mesh_smoke( moving
     "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 )
-# moving with a limit (#118): the cached series send the Moving sequence, every 3rd triangle (N = ceil(2048 / 1000) = 3,
-# ceil(2048 / 3) = 683); the per-frame series draw every triangle (the mesh is below the L.O.D. threshold)
-cc_bench_mesh_smoke( movingLimit
-    "moving=1 limit=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 "
-    2048 3 moving=1 limit=1000 )
+# moving with the setting "When moved, decimate meshes over" at 1000 (task 15): both paths read it. The per-frame series
+# decimate (step ceil(3 x 2048 / 1000) = 7: ceil(2048 / 7) = 293 triangles); the cached series send at most
+# 1000 x ccGLCachedMeshMovingFactor triangles (TestMeshMovingDraw checks that count)
+cc_bench_mesh_smoke( movingOver
+    "moving=1 over=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=[0-9]+ trianglesSent=293 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ "
+    2048 3 moving=1 over=1000 )
+# a cloud of 300,000 points over the setting (100,000): the slow path is an LOD pass, the cached path a stride draw
+cc_bench_mesh_smoke( cloud
+    "scene=cloud points=300000 .*moving perframe path=Old ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=[1-9][0-9]*.*moving cached path=Cached ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 )
 cc_bench_mesh_smoke( zoom
     "zoom=4.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 zoom=4 )
@@ -398,8 +403,8 @@ cc_bench_mesh_smoke( culling1Draw
 cc_bench_mesh_smoke( culling0Zoom
     "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=1 "
     262144 3 culling=0 zoom=16 )
-# a still frame never reads the limit (R3): limit= without moving=1 is refused, so no run is labelled with it
-cc_bench_mesh_smoke( limitNeedsMoving "limit= needs moving=1" 2048 3 limit=10000000 )
+# a still frame never reads the setting (R3): over= without moving=1 is refused, so no run is labelled with it
+cc_bench_mesh_smoke( overNeedsMoving "over= needs moving=1" 2048 3 over=10000000 )
 
 # Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
 add_executable( TestCloudDrawStats

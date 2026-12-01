@@ -19,9 +19,12 @@
 // today's LOD pass (an index map, the old path).
 // An LOD pass is a draw with lodPasses >= 1 (owner ruling 12, 2026-11-28: bytesIndexLists stays for the cached LOD pass, #100).
 // Each image test asserts the view rule on each render (RenderWithViewRule).
+// One setting for both paths (task 15): the stride limit is "When moved, decimate clouds over" (minLODPointCount)
+// x ccGLCachedCloudMovingFactor.
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLDecimStep.h>
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryBudget.h>
 #include <ccGLMemoryResidency.h>
@@ -57,8 +60,12 @@ namespace
 
 	//! Cloud size of the tests (5 blocks: 4 full ones and one of 37,856 points)
 	constexpr unsigned Count = 300000;
-	//! LOD minimum of the tests: the cloud takes the LOD path
-	constexpr unsigned MinLODPointCount = 100000;
+	//! LOD minimum of the tests ("When moved, decimate clouds over"): the cloud takes the LOD path, and the stride limit
+	//! of a moving cached frame (this x ccGLCachedCloudMovingFactor) is the smallest one at or above 100,000
+	constexpr unsigned MinLODPointCount = (100000 + ccGLCachedCloudMovingFactor - 1) / ccGLCachedCloudMovingFactor;
+	//! The stride limit of a moving cached frame of the tests: step ceil(300,000 / MovingLimit) = 3
+	constexpr unsigned MovingLimit = MinLODPointCount * ccGLCachedCloudMovingFactor;
+	static_assert((Count + MovingLimit - 1) / MovingLimit == 3, "the factor is too large for the stride of the tests");
 	//! Longest wait for the LOD structure (ms)
 	constexpr int WaitMs = 30000;
 
@@ -89,7 +96,6 @@ namespace
 			ctx.drawingFlags          = CC_DRAW_3D | CC_LOD_ACTIVATED;
 			ctx.decimateCloudOnMove   = true;
 			ctx.minLODPointCount      = MinLODPointCount;
-			ctx.movingCloudPointCount = MinLODPointCount;
 			ctx.currentLODLevel       = 0;
 			ctx.stereoPassIndex       = 0;
 			ctx.cameraMoving          = false;
@@ -215,7 +221,7 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QVERIFY2(!image.isNull(), "view rule or GL failed");
 	QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
-	// step = ceil(300,000 / 100,000) = 3: floor(65,536 / 3) for each of the 4 full blocks, then floor(37,856 / 3)
+	// step = ceil(300,000 / MovingLimit) = 3: floor(65,536 / 3) for each of the 4 full blocks, then floor(37,856 / 3)
 	QCOMPARE(moving.pointsSent, std::uint64_t(4 * (65536 / 3) + 37856 / 3));
 	QCOMPARE(moving.pointsSent, DecimatedPointCount(Count, 3));
 	// the view rule holds every point in view: every block is drawn, one call per block
@@ -238,11 +244,13 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
 
 	// the same points as the decimated draw of the old path (the second stereo pass asks for no index map;
-	// ceil(300,000 / minLODPointCount) is the same step 3)
-	h.context().stereoPassIndex = 1;
+	// with minLODPointCount at MovingLimit, ceil(300,000 / minLODPointCount) is the same step 3)
+	h.context().stereoPassIndex  = 1;
+	h.context().minLODPointCount = MovingLimit;
 	ccGLDrawStats oldStats;
-	const QImage  oldDecimated  = Level0Frame(h, cloud, false, false, oldStats);
-	h.context().stereoPassIndex = 0;
+	const QImage  oldDecimated   = Level0Frame(h, cloud, false, false, oldStats);
+	h.context().minLODPointCount = MinLODPointCount;
+	h.context().stereoPassIndex  = 0;
 	QVERIFY(!oldDecimated.isNull());
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
 	QCOMPARE(oldStats.pointsSent, moving.pointsSent);
@@ -549,10 +557,12 @@ void TestCloudLODCachedDraw::smallThresholdIsClamped()
 	QVERIFY(clamp > 1);
 	QVERIFY(clamp < Count); // the unclamped step (300,000) is above the clamp
 
-	h.context().movingCloudPointCount = 1;
+	// the setting 1: the limit is the factor, the unclamped step ceil(300,000 / factor) is above the clamp
+	QVERIFY(Count / ccGLCachedCloudMovingFactor > clamp);
+	h.context().minLODPointCount = 1;
 	ccGLDrawStats moving;
-	const QImage  image               = Level0Frame(h, cloud, true, true, moving);
-	h.context().movingCloudPointCount = MinLODPointCount;
+	const QImage  image          = Level0Frame(h, cloud, true, true, moving);
+	h.context().minLODPointCount = MinLODPointCount;
 	QVERIFY2(!image.isNull(), "view rule or GL failed");
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(moving.pointsSent, DecimatedPointCount(Count, clamp));
@@ -563,10 +573,10 @@ void TestCloudLODCachedDraw::smallThresholdIsClamped()
 	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
 
 	// a value of 0 is the same as 1 (the smallest picture), not a division by zero
-	h.context().movingCloudPointCount = 0;
+	h.context().minLODPointCount = 0;
 	ccGLDrawStats zero;
 	QVERIFY(!Level0Frame(h, cloud, true, true, zero).isNull());
-	h.context().movingCloudPointCount = MinLODPointCount;
+	h.context().minLODPointCount = MinLODPointCount;
 	QCOMPARE(zero.pointsSent, moving.pointsSent);
 }
 

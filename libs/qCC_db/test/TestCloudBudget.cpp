@@ -133,7 +133,6 @@ namespace
 		ctx.drawingFlags             = CC_DRAW_3D | (lodActivated ? CC_LOD_ACTIVATED : 0);
 		ctx.decimateCloudOnMove      = decimateOnMove;
 		ctx.minLODPointCount         = MinLODPointCount;
-		ctx.movingCloudPointCount    = ccGLDefaultMovingCloudPointCount;
 		ctx.currentLODLevel          = 0;
 		ctx.stereoPassIndex          = 0;
 		ctx.cameraMoving             = false;
