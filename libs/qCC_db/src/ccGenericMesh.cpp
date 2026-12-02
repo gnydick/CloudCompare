@@ -410,6 +410,10 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	                     || s_globalVBOCreationFailed
 	                     || MACRO_NoShader(context);
 
+	// "Use VBOs" off (the user setting, or the automatic switch-off) closes the cache for a reason of its own (#206, owner
+	// ruling of 2026-12-01): the draw keeps the per-frame shader path; the immediate mode comes when that path fails (above)
+	flags.useVBOsOff = !context.useVBOs;
+
 	return flags;
 }
 
@@ -657,7 +661,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	using Kind = ccMeshBufferKind;
 
 	// step 2 of the frame order: is this mesh a candidate? (hidden SF values and hidden vertices are filtered by the kept index kind)
-	// A refused draw (flags.cacheRefused) still marks the family drawn and gives back its buffers, below
+	// A draw with a closed cache (flags.cacheClosed) still marks the family drawn and gives back its buffers, below
 	if (!s_glCacheEnabled)
 	{
 		return false;
@@ -709,9 +713,9 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const bool           familySelected = FamilySelected(*familyMesh);
 	vertexCache->markDrawn(familyRank, familySelected);
 	indexes->markDrawn(familyRank, familySelected);
-	if (flags.cacheRefused)
+	if (flags.cacheClosed())
 	{
-		// the draw from RAM (no shader, a failed normal LUT or VBO...; the glBegin path when a filter is on, B3): no GPU buffer of
+		// the draw from RAM (no shader, a failed normal LUT or VBO, "Use VBOs" off...; the glBegin path when a filter is on, B3): no GPU buffer of
 		// the family is used, so none is held (all or none); the family builds again when it returns to the cached path
 		vertexCache->releaseFamilyForSlowPath(*indexes, getUniqueID(), residency.frame());
 		return false;
@@ -1634,7 +1638,9 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			{
 				if (prog && !vbo.isCreated())
 				{
-					if (vbo.create())
+					// a test can refuse one creation (as a driver that cannot create the buffer)
+					const bool refusedByTest = std::exchange(ccGLBufferTestHooks::failNextMeshStreamBufferCreation, false);
+					if (!refusedByTest && vbo.create())
 					{
 						vbo.setUsagePattern(QOpenGLBuffer::StreamDraw);
 						vbo.bind();

@@ -231,6 +231,8 @@ class TestMeshCachedDraw : public QObject
 	void wireStaysDuringMotion();
 	void fallbackMeshStillDrawsPoints();
 	void slowPathMeshHoldsNoBytes();
+	void useVBOsOffDrawsPerFrame_data();
+	void useVBOsOffDrawsPerFrame();
 	void bindingsAreZeroAfterDraw_data();
 	void bindingsAreZeroAfterDraw();
 	void shortColorTableDrawsAsHidden();
@@ -522,6 +524,68 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QCOMPARE(slow.mesh->lastDrawPath(), DrawPath::Fallback);
 	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
 	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamNoFastPath);
+}
+
+void TestMeshCachedDraw::useVBOsOffDrawsPerFrame_data()
+{
+	addModeRows();
+}
+
+//! "Use VBOs" off (CC_DRAW_CONTEXT::useVBOs: the user setting, or the automatic switch-off) is the slow path kept as a backup
+//! (#206, owner ruling of 2026-12-01 "Try level 2 first"): the mesh leaves its GPU caches and holds no byte; it draws on the
+//! per-frame shader path. The picture is the picture of that path, so the picture of the cached draw.
+//! The per-frame path that fails then gives the immediate mode: TestMeshStreamBufferFailure.
+void TestMeshCachedDraw::useVBOsOffDrawsPerFrame()
+{
+	QFETCH(Mode, mode);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	grid.mesh->setName(QString()); // no PNG file
+
+	// reference: the per-frame picture with the mesh cache switched off ("Use VBOs" on, the default)
+	QVERIFY(ctx.useVBOs);
+	const QImage perFrame = Render(h, *grid.mesh, false);
+	QVERIFY(!perFrame.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	const double drawn = GLTestHarness::DrawnFraction(perFrame);
+	QVERIFY2(drawn > MinGridFraction, qPrintable(QString::number(drawn))); // two blank images would also be equal
+
+	// positive control: "Use VBOs" on, the mesh draws from its caches and holds their bytes
+	QVERIFY(applyMode(*grid.mesh, ctx, mode)); // the picking table gives the same color on the next pass
+	const QImage cached = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t meshBytes = MeshCacheBytes(*grid.mesh);
+	QVERIFY(meshBytes > 0);
+
+	// "Use VBOs" off: the per-frame shader path, no buffer held
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	ctx.useVBOs = false;
+	const QImage noVBO = Render(h, *grid.mesh, true);
+	QVERIFY(!noVBO.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.elementArrayBufferBinding(), 0);
+
+	// every pixel, every channel: the per-frame picture, and so the cached picture
+	QCOMPARE(DifferingPixels(noVBO, perFrame), 0);
+	QCOMPARE(DifferingPixels(noVBO, cached), 0);
+
+	// "Use VBOs" on again: the caches build again, the same picture
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	ctx.useVBOs = true;
+	const QImage again = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(MeshCacheBytes(*grid.mesh), meshBytes);
+	QCOMPARE(DifferingPixels(again, cached), 0);
 }
 
 namespace

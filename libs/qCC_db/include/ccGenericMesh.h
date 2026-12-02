@@ -480,6 +480,11 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		    Several materials do not refuse it either: its run table changes the material at each run (#9).
 		 **/
 		bool cacheRefused = false;
+		//! Whether "Use VBOs" is off (CC_DRAW_CONTEXT::useVBOs false: the user setting, or the automatic switch-off; #206)
+		/** The mesh leaves its GPU cache (cacheClosed) and draws on the per-frame shader path: this reason is not a
+		    reason of fallBackDisplay. The immediate mode comes only when the per-frame path fails (cacheRefused).
+		 **/
+		bool useVBOsOff = false;
 		//! The per-vertex tables that the evaluation dropped (ShortTable bits): each has less entries than the vertices
 		/** A dropped table is not shown: the mesh draws as if it were hidden (#209, #216; as ccPointCloud::getDrawingParameters).
 		    Every draw path reads only the tables that glParams shows, so no path reads a dropped table.
@@ -497,6 +502,13 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		bool severalMaterials() const
 		{
 			return (applyMaterials || showTextures) && !uniqueMaterial;
+		}
+
+		//! Whether the mesh cannot draw from its per-mesh GPU cache: the cache is refused, or "Use VBOs" is off
+		/** Computed from the flags: it cannot disagree with them. A closed cache holds no buffer (prepareCachedDraw). **/
+		bool cacheClosed() const
+		{
+			return cacheRefused || useVBOsOff;
 		}
 
 		//! Whether a draw from RAM must use the immediate mode (glBegin): the cache is refused, a filter is on, or several materials

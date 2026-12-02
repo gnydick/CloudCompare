@@ -241,6 +241,9 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static bool failNextAllocation;
 	//! The next rebuild() returns UnmapFailed, then the flag resets
 	static bool failNextUnmap;
+	//! The next creation of a per-frame VBO of the mesh shader path (ccGenericMesh::drawMeOnly) fails, then the flag resets
+	/** The mark of that failure stays for the process (as a real failure): a test that sets it needs a process of its own. **/
+	static bool failNextMeshStreamBufferCreation;
 	//! Number of glBufferSubData calls of the last upload() that returned Ok (written by upload(), never read by it)
 	static unsigned uploadSliceCount;
 	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)

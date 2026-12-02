@@ -304,6 +304,25 @@ target_link_libraries( TestMeshCacheDefault
 
 add_test( NAME TestMeshCacheDefault COMMAND TestMeshCacheDefault )
 
+# The per-frame VBOs of the mesh shader path cannot be created (#206): a process of its own, because the mark of the failure
+# stays for the process (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshStreamBufferFailure
+    TestMeshStreamBufferFailure.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshStreamBufferFailure PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshStreamBufferFailure
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshStreamBufferFailure COMMAND TestMeshStreamBufferFailure )
+
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
     BenchMeshDraw.cpp

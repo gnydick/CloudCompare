@@ -31,6 +31,7 @@
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
+bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
 std::function<void()> ccGLBufferTestHooks::onAllocate;
 

@@ -72,6 +72,7 @@ namespace
 		       && a.colorScale == b.colorScale
 		       && a.filterHiddenSF == b.filterHiddenSF
 		       && a.cacheRefused == b.cacheRefused
+		       && a.useVBOsOff == b.useVBOsOff
 		       && a.droppedShortTables == b.droppedShortTables
 		       && a.fallBackDisplay() == b.fallBackDisplay();
 	}
@@ -92,6 +93,7 @@ class TestMeshDisplayFlags : public QObject
 	void fallbackReasons_data();
 	void fallbackReasons();
 	void severalMaterialsKeepTheCache();
+	void useVBOsOffClosesTheCacheOnly();
 	void pickingTurnsOffColorsNormalsAndLight();
 	void pickingKeepsSFWithHiddenValues();
 	void hiddenSFSetsFilterOnly();
@@ -272,6 +274,8 @@ void TestMeshDisplayFlags::fallbackReasons()
 	// same triangles, and its run table changes the material at each run (#9)
 	QCOMPARE(flags.filterHiddenSF, reason == Reason::HiddenSFValues);
 	QCOMPARE(flags.cacheRefused, reason == Reason::NoShader);
+	QVERIFY(!flags.useVBOsOff);
+	QCOMPARE(flags.cacheClosed(), reason == Reason::NoShader);
 	QCOMPARE(flags.filterHiddenVertices, reason == Reason::VisibilityTable);
 	QCOMPARE(flags.sfMayHaveHiddenValues, reason == Reason::HiddenSFValues);
 	if (reason == Reason::TwoMaterials)
@@ -280,6 +284,30 @@ void TestMeshDisplayFlags::fallbackReasons()
 		QVERIFY(flags.showTextures);
 		QVERIFY(!flags.uniqueMaterial);
 	}
+}
+
+//! "Use VBOs" off (#206, owner ruling of 2026-12-01 "Try level 2 first"): the mesh leaves its GPU cache, for a reason of its own;
+//! it keeps the per-frame shader path (no fallback to glBegin)
+void TestMeshDisplayFlags::useVBOsOffClosesTheCacheOnly()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+
+	// positive control: "Use VBOs" on (the default) leaves the cache open
+	QVERIFY(ctx.useVBOs);
+	const auto on = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(!on.useVBOsOff);
+	QVERIFY(!on.cacheClosed());
+	QVERIFY(!on.fallBackDisplay());
+
+	ctx.useVBOs      = false;
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(flags.useVBOsOff);
+	QVERIFY(flags.cacheClosed());
+	QVERIFY(!flags.cacheRefused);
+	QVERIFY(!flags.fallBackDisplay());
 }
 
 //! Several materials shown no longer refuse the cache (#9); a draw from RAM still takes the glBegin path
