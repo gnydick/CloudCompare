@@ -82,7 +82,10 @@ enum class ccCloudCachePrepare
 };
 
 //! Whole-cloud GPU buffers of one ccPointCloud: one buffer per kind, for all its points
-/** Each buffer is built by the first 'prepare' that asks for it, and built again when
+/** A buffer holds every point, also above the count of one GL draw call (2,147,483,647 points, #212): GL sizes a buffer
+    in bytes (64-bit), and the draws of the cloud split their calls (ccGLDrawSplit).
+
+    Each buffer is built by the first 'prepare' that asks for it, and built again when
     the change stamp of its source, the point count or the GL share group differs.
     The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals},
     VisibleIndex {visibility, point count, 1}, VisibleStepIndex {visibility, point count, step}.
@@ -267,7 +270,8 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	void buildBoxes(const Sources& sources);
 
 	ccPointCloud& m_cloud;
-	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;
+	//! No limit on the entry count (#212): the draws of the cloud split their calls (ccGLDrawSplit)
+	std::array<ccGLSplitDrawBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
 	//! The kinds that the draws asked for, per view (B-3); declared before the reservation, whose callbacks read it
 	ccGLKindUse m_use;

@@ -48,7 +48,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	//! Change stamp values of the sources of the buffer (unused entries are 0)
 	using Stamps = std::array<std::uint64_t, 4>;
 
-	//! Largest entry count of a buffer: one draw call takes a signed 32-bit count
+	//! Largest entry count of a buffer of this class: one draw call takes a signed 32-bit count
+	/** A ccGLSplitDrawBufferSlot has no such limit. **/
 	static constexpr std::size_t MaxEntryCount = 2147483647;
 
 	//! Largest byte count of one glBufferSubData call of upload() (64 MiB)
@@ -84,7 +85,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	enum class Result
 	{
 		Ok,
-		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more than MaxEntryCount entries
+		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
@@ -155,6 +156,15 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	**/
 	static std::uint64_t LiveBufferCount();
 
+  protected:
+	//! How many entries a buffer of the slot can hold
+	enum class EntryLimit
+	{
+		OneDrawCall, //!< at most MaxEntryCount: one draw call can take every entry
+		None         //!< any count (the byte count is a GLsizeiptr): see ccGLSplitDrawBufferSlot
+	};
+	explicit ccGLBufferSlot(EntryLimit limit);
+
   private:
 	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
 	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
@@ -196,6 +206,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	};
 
 	CountedBuffer m_buffer;
+	//! Largest entry count of a build (MaxEntryCount, or no limit)
+	const std::size_t m_maxEntryCount;
 	//! Share group of the context that created the buffer (compared, never dereferenced)
 	const QOpenGLContextGroup* m_shareGroup;
 	Stamps                     m_stamps;
@@ -204,6 +216,20 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	std::size_t                m_entryCount;
 	std::size_t                m_byteCount;
 	unsigned                   m_rebuildCount;
+};
+
+//! A slot whose buffer can hold more entries than one GL draw call takes
+/** GL sizes a buffer in bytes (GLsizeiptr: 64-bit on a 64-bit build), so one buffer holds them; only a draw call is limited.
+    Unchecked here: the owner draws such a buffer through ccGLDrawSplit, which keeps each draw call within the limit.
+    The slots of the cloud cache are of this class (#212). The mesh caches use ccGLBufferSlot: their draws make one call.
+**/
+class QCC_DB_LIB_API ccGLSplitDrawBufferSlot : public ccGLBufferSlot
+{
+  public:
+	ccGLSplitDrawBufferSlot()
+	    : ccGLBufferSlot(EntryLimit::None)
+	{
+	}
 };
 
 //! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)

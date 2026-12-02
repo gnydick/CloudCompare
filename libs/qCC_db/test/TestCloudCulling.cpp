@@ -23,6 +23,7 @@
 // qCC_db
 #include <ccChunk.h>
 #include <ccGLBufferSlot.h>
+#include <ccGLDrawSplit.h>
 #include <ccGLDrawStats.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
@@ -283,6 +284,8 @@ class TestCloudCulling : public QObject
 	void boxTableFailureWarnsOnce();
 	void visibilityOnPartialView_data();
 	void visibilityOnPartialView();
+	void partialViewAboveTheDrawLimit_data();
+	void partialViewAboveTheDrawLimit();
 };
 
 void TestCloudCulling::cleanup()
@@ -862,6 +865,78 @@ void TestCloudCulling::visibilityOnPartialView()
 	QCOMPARE(DifferingPixels(r.cached, r.old), 0);
 	QCOMPARE(h.arrayBufferBinding(), 0);
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
+}
+
+void TestCloudCulling::partialViewAboveTheDrawLimit_data()
+{
+	QTest::addColumn<unsigned>("decimStep");
+	QTest::newRow("full draw") << 1u;
+	QTest::newRow("decimated draw") << 3u;
+}
+
+//! #212: a partial view of a cloud with more points than one draw call takes (a small injected limit)
+/** Full draw: a multi-draw names its ranges from entry 0, so it cannot name the points above the limit: every block is
+    sent, in ceil(count / limit) calls. Decimated draw: one run per block, so the view test still drops blocks; each kept
+    block of 65536 sends floor(65536 / 3) = 21845 points in ceil(21845 / 1000) = 22 calls.
+    The picture is the picture of the same view with the limit of GL.
+**/
+void TestCloudCulling::partialViewAboveTheDrawLimit()
+{
+	QFETCH(unsigned, decimStep);
+	constexpr std::size_t Limit = 1000;
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeOrderedCloud(Count);
+	QVERIFY(cloud);
+	if (decimStep > 1)
+	{
+		SetDecimation(h.context(), Count, decimStep);
+	}
+
+	// the limit of GL: a quarter of the X range holds blocks 1 and 2 of 5
+	bool              ok    = false;
+	const CullCompare whole = RenderPartialCulledAndNot(h, *cloud, 0.25, ok);
+	QVERIFY2(ok, "view rule or GL failed");
+	QVERIFY(whole.cachedPath);
+	QCOMPARE(whole.stats.blocksDrawn, std::uint64_t(2));
+	QVERIFY(GLTestHarness::DrawnFraction(whole.culled) > 0.0);
+
+	CullCompare   split;
+	std::size_t   largestCount = 0;
+	std::size_t   largestFirst = 0;
+	{
+		const ccGLDrawLimit::TestOverride override(Limit);
+		split = RenderPartialCulledAndNot(h, *cloud, 0.25, ok);
+		for (const ccGLDrawLimit::Piece& piece : override.pieces())
+		{
+			largestCount = std::max(largestCount, piece.count);
+			largestFirst = std::max(largestFirst, piece.first);
+		}
+	}
+	QVERIFY2(ok, "view rule or GL failed");
+	QVERIFY(split.cachedPath);
+	QCOMPARE(split.stats.blocksTotal, BlockCount(Count));
+	QCOMPARE(largestCount, Limit); // no range above the limit, and a full one exists
+	QVERIFY(largestFirst <= Limit);
+	if (decimStep == 1)
+	{
+		QCOMPARE(split.stats.blocksDrawn, BlockCount(Count));
+		QCOMPARE(split.stats.pointsSent, std::uint64_t(Count));
+		QCOMPARE(split.stats.cloudDrawCalls, std::uint64_t(Count / Limit)); // 300000 / 1000, no rest
+	}
+	else
+	{
+		const std::uint64_t blockPoints = ccChunk::SIZE / decimStep;
+		QCOMPARE(split.stats.blocksDrawn, std::uint64_t(2));
+		QCOMPARE(split.stats.pointsSent, 2 * blockPoints);
+		QCOMPARE(split.stats.cloudDrawCalls, 2 * ((blockPoints + Limit - 1) / Limit));
+	}
+	QCOMPARE(DifferingPixels(split.culled, whole.culled), 0);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), GLenum(GL_NO_ERROR));
 }
 
 QTEST_MAIN(TestCloudCulling)

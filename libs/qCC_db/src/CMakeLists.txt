@@ -35,6 +35,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawSplit.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.cpp

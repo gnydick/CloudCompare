@@ -53,7 +53,9 @@ namespace
 	using CachedDrawTestHelpers::DifferingPixels;
 	using CloudFixtures::BlockCount;
 	using CloudFixtures::DecimatedPointCount;
+	using CloudFixtures::HideEveryThird;
 	using CloudFixtures::MakeCloud;
+	using CloudFixtures::VisibleSent;
 	using CachedDrawTestHelpers::SetDecimation;
 
 	using DrawPath = ccPointCloud::DrawPath;
@@ -775,45 +777,6 @@ void TestCloudCachedDraw::destructorFreesBuffers()
 	cloud.reset();
 	QVERIFY(!h.gl()->glIsBuffer(id));
 }
-
-namespace
-{
-	//! Hides the points whose index modulo 3 is 'hiddenRest', shows the others
-	/** A write through the non-const getter, as the segment tool does (it touches the visibility stamp).
-	    \return false when the visibility table cannot be made
-	**/
-	bool HideEveryThird(ccPointCloud& cloud, unsigned hiddenRest)
-	{
-		if (!cloud.isVisibilityTableInstantiated() && !cloud.resetVisibilityArray())
-		{
-			return false;
-		}
-		ccGenericPointCloud::VisibilityTableType& visibility = cloud.getTheVisibilityArray();
-		for (unsigned i = 0; i < cloud.size(); ++i)
-		{
-			visibility[i] = (i % 3 == hiddenRest) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
-		}
-		return true;
-	}
-
-	//! Number of visible points among those that a draw of step 'decimStep' sends, the points i % 3 == hiddenRest hidden
-	/** The points of the draw (the old path's stride draw): per block of ccChunk::SIZE, the first floor(size / step) points
-	    of step 'decimStep' (as DecimatedPointCount). Counted from the rule of HideEveryThird, not from the code under test.
-	**/
-	std::uint64_t VisibleSent(unsigned count, unsigned hiddenRest, unsigned decimStep)
-	{
-		std::uint64_t total = 0;
-		for (unsigned start = 0; start < count; start += ccChunk::SIZE)
-		{
-			const unsigned block = std::min<unsigned>(ccChunk::SIZE, count - start);
-			for (unsigned k = 0; k < block / decimStep; ++k)
-			{
-				total += ((start + k * decimStep) % 3 != hiddenRest) ? 1 : 0;
-			}
-		}
-		return total;
-	}
-} // namespace
 
 void TestCloudCachedDraw::visibilityCachedEqualsOld_data()
 {

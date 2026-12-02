@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <limits>
 
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
@@ -105,7 +106,13 @@ void ccGLBufferSlot::CountedBuffer::destroy()
 }
 
 ccGLBufferSlot::ccGLBufferSlot()
-    : m_shareGroup(nullptr)
+    : ccGLBufferSlot(EntryLimit::OneDrawCall)
+{
+}
+
+ccGLBufferSlot::ccGLBufferSlot(EntryLimit limit)
+    : m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
+    , m_shareGroup(nullptr)
     , m_stamps{}
     , m_empty(false)
     , m_entryCount(0)
@@ -175,7 +182,8 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 		ccGLBufferTestHooks::onAllocate();
 	}
 
-	bool refused = (!gl || !group || entryCount > MaxEntryCount);
+	// a byte count above the range of GLsizeiptr is refused for every slot
+	bool refused = (!gl || !group || entryCount > m_maxEntryCount || byteCount > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()));
 	if (ccGLBufferTestHooks::failNextAllocation)
 	{
 		ccGLBufferTestHooks::failNextAllocation = false;

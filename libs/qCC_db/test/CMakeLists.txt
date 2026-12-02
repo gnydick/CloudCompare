@@ -626,6 +626,24 @@ target_link_libraries( TestCloudLargeBuffer
 
 add_test( NAME TestCloudLargeBuffer COMMAND TestCloudLargeBuffer )
 
+# Cloud above the count of one GL draw call: split draws from the GPU cache, with a small injected limit (#212; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudSplitDraw
+    TestCloudSplitDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+)
+
+set_target_properties( TestCloudSplitDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudSplitDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudSplitDraw COMMAND TestCloudSplitDraw )
+
 # Median and 90th percentile of durations (LOD frame-rate test, #65)
 add_executable( TestDurationSummary
     TestDurationSummary.cpp

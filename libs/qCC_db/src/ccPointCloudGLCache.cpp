@@ -173,12 +173,8 @@ namespace
 		return QString("[Cloud GPU cache] Cloud '%1' is drawn without GPU cache: %2").arg(cloud.getName(), reason);
 	}
 
-	QString AllocationFailureReason(Kind kind, std::size_t entryCount)
+	QString AllocationFailureReason(Kind kind)
 	{
-		if (entryCount > ccGLBufferSlot::MaxEntryCount)
-		{
-			return QString("a buffer (%1) needs %2 entries, more than one draw call takes").arg(KindName(kind)).arg(entryCount);
-		}
 		return QString("not enough GPU memory for a buffer (%1)").arg(KindName(kind));
 	}
 
@@ -785,7 +781,7 @@ ccCloudCachePrepare ccPointCloudGLCache::prepare(QOpenGLFunctions_2_1* gl, unsig
 			m_failure.setMark(s.markValues());
 			m_refusedBytes = 0; // a mark of the GL, not of the budget: room in the budget does not clear it
 			m_reservation.markAllocationFailed();
-			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind, s.pointCount)));
+			ccLog::Warning(Warning(m_cloud, AllocationFailureReason(kind)));
 			return Prepare::RebuildFailed;
 		}
 		if (result == ccGLBufferSlot::Result::UnmapFailed)
