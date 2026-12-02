@@ -287,6 +287,9 @@ class TestCloudCachedDraw : public QObject
 	void visibilityAllHiddenDrawsNothing();
 	void visibilityTableRemovedDrawsAll();
 	void sfRangeChangeEqualsFreshRender();
+	void shortTableDrawsAsHidden_data();
+	void shortTableDrawsAsHidden();
+	void shortNormalsWithLinesLeavesCache();
 };
 
 void TestCloudCachedDraw::cleanup()
@@ -1109,6 +1112,137 @@ void TestCloudCachedDraw::sfRangeChangeEqualsFreshRender()
 	}
 	h.makeCurrent();
 	cloud.reset();
+}
+
+//! Characterization test (#209): it pins what the draw does TODAY with a color, normal or SF table one entry shorter
+//! than the cloud. It is not a statement of the wanted behaviour (an owner decision, #209).
+/** getDrawingParameters drops a table with less entries than points on both paths: the cloud draws as if that table
+    were hidden. The cached path is never asked for the dropped kind, so it stays Cached, with no warning.
+    The expectation is independent of the short table: the image of the same cloud with the table hidden.
+**/
+void TestCloudCachedDraw::shortTableDrawsAsHidden_data()
+{
+	QTest::addColumn<CloudMode>("mode");
+	QTest::addColumn<bool>("cacheEnabled");
+	for (const CloudMode mode : {CloudMode::RGB, CloudMode::SF, CloudMode::NormalsLight})
+	{
+		QTest::addRow("%s, cache off", ModeName(mode)) << mode << false;
+		QTest::addRow("%s, cache on", ModeName(mode)) << mode << true;
+	}
+}
+
+void TestCloudCachedDraw::shortTableDrawsAsHidden()
+{
+	QFETCH(CloudMode, mode);
+	QFETCH(bool, cacheEnabled);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned            Count = 70000;
+	StubDisplay                   display;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), mode));
+	cloud->setDisplay(&display);
+	h.context().display = &display;
+
+	auto show = [&](bool state)
+	{
+		switch (mode)
+		{
+		case CloudMode::RGB:
+			cloud->showColors(state);
+			break;
+		case CloudMode::SF:
+			cloud->showSF(state);
+			break;
+		default:
+			cloud->showNormals(state);
+			break;
+		}
+	};
+	const DrawPath path = cacheEnabled ? DrawPath::Cached : DrawPath::Old;
+
+	const QImage full = Render(h, *cloud, cacheEnabled);
+	QCOMPARE(cloud->lastDrawPath(), path);
+	show(false);
+	const QImage hidden = Render(h, *cloud, cacheEnabled);
+	QCOMPARE(cloud->lastDrawPath(), path);
+	show(true);
+	QVERIFY(!full.isNull() && !hidden.isNull());
+	QVERIFY(DifferingPixels(full, hidden) > 0); // positive control: the table is visible when it is full
+
+	switch (mode)
+	{
+	case CloudMode::RGB:
+		cloud->rgbaColors()->resize(Count - 1);
+		break;
+	case CloudMode::SF:
+		QVERIFY(cloud->getCurrentDisplayedScalarField()->resizeSafe(Count - 1));
+		break;
+	default:
+		cloud->normals()->resize(Count - 1);
+		break;
+	}
+
+	WarningCounter warnings;
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		const QImage image = Render(h, *cloud, cacheEnabled);
+		QCOMPARE(cloud->lastDrawPath(), path);
+		QCOMPARE(DifferingPixels(image, hidden), 0);
+	}
+	QCOMPARE(warnings.cacheWarnings, 0);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+//! Characterization test (#209): it pins what the draw does TODAY when the normals table gets shorter than the cloud
+//! while the normal lines are shown. It is not a statement of the wanted behaviour (an owner decision, #209).
+/** The lines ask the cache for the NormalVector kind even when the point draw drops the normals: the check refuses the
+    whole cloud (one warning) and it draws on the old path; the RAM lines read the decompressed copy of the full table,
+    made when the lines were turned on. No exception: nothing decompresses the short table in this flow (turning the
+    lines on, or normalsHaveChanged, would: #182, TestNormalLines::shortNormalsTableKeepsOldBehaviour).
+**/
+void TestCloudCachedDraw::shortNormalsWithLinesLeavesCache()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned            Count = 70000;
+	StubDisplay                   display;
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::NoColor));
+	cloud->setDisplay(&display);
+	h.context().display = &display;
+	cloud->showNormalsAsLines(true);
+	QVERIFY(cloud->normalsAreDrawn());
+
+	// positive control: with the full table the lines draw from the cache
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cloud->glCache().entryCount(Kind::NormalVector), std::size_t(Count));
+
+	cloud->normals()->resize(Count - 1);
+
+	WarningCounter warnings;
+	for (int frame = 0; frame < 2; ++frame)
+	{
+		QVERIFY(!Render(h, *cloud, true).isNull());
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	}
+	QCOMPARE(warnings.cacheWarnings, 1);
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(warnings.cacheWarnings, 1);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
 }
 
 QTEST_MAIN(TestCloudCachedDraw)

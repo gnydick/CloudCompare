@@ -51,6 +51,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -275,6 +276,9 @@ class TestMeshCachedDraw : public QObject
 	void leaveWireframeKindStaysWithRoom();
 	void wireKindGoesWhenOtherMeshNeedsRoom();
 	void pictureAfterTrimEqualsBefore();
+	// last: a row that throws out of a draw leaves the GL state of that context as the throw left it
+	void shortTableUsedVertexOldPath_data();
+	void shortTableUsedVertexOldPath();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -2646,6 +2650,97 @@ void TestMeshCachedDraw::pictureAfterTrimEqualsBefore()
 	const QImage rebuilt = scene.paint(h, false, true);
 	QCOMPARE(scene.a().lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(DifferingPixels(rebuilt, after), 0);
+}
+
+//! Characterization test (#209): it pins what the draw does TODAY with a table shorter than the vertices, where a
+//! triangle uses a vertex with no entry. It is not a statement of the wanted behaviour (an owner decision, #209).
+/** The per-frame path reads the colors and the normals with ccArray::getValue (std::vector::at): the first read of a
+    missing entry throws std::out_of_range out of the draw. It reads the scalar field with ScalarField::getValue
+    (std::vector::operator[]): a read past the end, no exception (undefined behaviour; the test asserts only that no
+    exception leaves the draw). The cached path refuses the mesh (one warning naming the table) and the draw goes to
+    the per-frame path, which does the same reads. Debug builds assert at the read before it throws: skipped there.
+**/
+void TestMeshCachedDraw::shortTableUsedVertexOldPath_data()
+{
+	QTest::addColumn<Mode>("mode");
+	QTest::addColumn<bool>("cacheEnabled");
+	QTest::addColumn<bool>("throws");
+	QTest::addColumn<QString>("warning");
+	QTest::newRow("colors, cache off") << Mode::RGB << false << true << QString();
+	QTest::newRow("colors, cache on") << Mode::RGB << true << true << QString("color table");
+	QTest::newRow("normals, cache off") << Mode::VertexNormals << false << true << QString();
+	QTest::newRow("normals, cache on") << Mode::VertexNormals << true << true << QString("normals table");
+	QTest::newRow("SF, cache off") << Mode::SF << false << false << QString();
+	QTest::newRow("SF, cache on") << Mode::SF << true << false << QString("scalar field");
+}
+
+void TestMeshCachedDraw::shortTableUsedVertexOldPath()
+{
+#ifndef NDEBUG
+	QSKIP("debug builds assert at the read of the missing entry before it throws");
+#else
+	QFETCH(Mode, mode);
+	QFETCH(bool, cacheEnabled);
+	QFETCH(bool, throws);
+	QFETCH(QString, warning);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
+	grid.mesh->setName(QString());
+
+	// positive control: the full tables draw with no exception, on the path the switch gives
+	const QImage full = Render(h, *grid.mesh, cacheEnabled);
+	QVERIFY(!full.isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), cacheEnabled ? DrawPath::Cached : DrawPath::PerFrameShader);
+
+	// the table loses the entry of the largest vertex that a triangle uses
+	unsigned maxVertex = 0;
+	QVERIFY(LargestUsedVertex(*grid.mesh, maxVertex));
+	switch (mode)
+	{
+	case Mode::RGB:
+		grid.cloud->rgbaColors()->resize(maxVertex);
+		QCOMPARE(grid.cloud->rgbaColors()->size(), std::size_t(maxVertex));
+		break;
+	case Mode::VertexNormals:
+		grid.cloud->normals()->resize(maxVertex);
+		QCOMPARE(grid.cloud->normals()->size(), std::size_t(maxVertex));
+		break;
+	case Mode::SF:
+		QVERIFY(grid.sf->resizeSafe(maxVertex));
+		QCOMPARE(grid.sf->size(), std::size_t(maxVertex));
+		break;
+	default:
+		QFAIL("no row for this mode");
+	}
+	// no change notice: the checks of the cache read the table sizes on each draw (as shortColorTableUsesPerFramePath)
+
+	WarningCounter counter;
+	ccLog::RegisterInstance(&counter);
+
+	if (throws)
+	{
+		QVERIFY_THROWS_EXCEPTION(std::out_of_range, Render(h, *grid.mesh, cacheEnabled));
+	}
+	else
+	{
+		const QImage image = Render(h, *grid.mesh, cacheEnabled);
+		QVERIFY(!image.isNull());
+		qInfo("shortTableUsedVertexOldPath: %d pixels differ from the full-table image (a read past the end)", DifferingPixels(image, full));
+	}
+	// the per-frame path ran (the record is set before the reads)
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+
+	// the cached path refuses with one warning naming the table; the per-frame path warns nothing
+	const QString texts = counter.texts.join(" | ");
+	QVERIFY2(counter.cacheWarnings == (warning.isEmpty() ? 0 : 1), qPrintable(texts));
+	QVERIFY2(warning.isEmpty() || texts.contains(warning), qPrintable(texts));
+#endif
 }
 
 QTEST_MAIN(TestMeshCachedDraw)
