@@ -1018,7 +1018,7 @@
        <item>
         <widget class="QCheckBox" name="useVBOCheckBox">
          <property name="text">
-          <string>Try to load geometry on GPU for faster display</string>
+          <string>Use GPU for faster display (some hardware may not support it; the display then falls back to the CPU)</string>
          </property>
          <property name="checked">
           <bool>true</bool>
