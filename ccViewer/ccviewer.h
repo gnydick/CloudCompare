@@ -31,7 +31,7 @@
 
 class ccGLWindowInterface;
 class ccHObject;
-class Mouse3DInput;
+class cc3DMouseManager;
 
 //! Application main window
 class ccViewer : public QMainWindow
@@ -68,6 +68,9 @@ class ccViewer : public QMainWindow
 	    \return the first loaded entity/group
 	**/
 	ccHObject* addToDB(QStringList filenames);
+
+	//! The main window is visible: tells the 3D mouse manager (a waiting Direct HID dialog can show)
+	void on3DMouseMainWindowReady();
 
   public: // ccMainInterface compliance
 	QMainWindow* getMainWindow() override
@@ -163,15 +166,6 @@ class ccViewer : public QMainWindow
 	void toggleColorbarShown(bool);
 	void changeCurrentScalarField(bool);
 
-	// 3D mouse
-	void on3DMouseMove(std::vector<float>&);
-	void on3DMouseKeyUp(int);
-	void on3DMouseKeyDown(int);
-	void on3DMouseCMDKeyDown(int);
-	void on3DMouseCMDKeyUp(int);
-	void on3DMouseReleased();
-	void enable3DMouse(bool state);
-
 	// GL filters
 	void doEnableGLFilter();
 	void doDisableGLFilter();
@@ -199,19 +193,22 @@ class ccViewer : public QMainWindow
 	bool checkStereoMode();
 
   protected: // members
-	//! Releases any connected 3D mouse (if any)
-	void release3DMouse();
-
 	//! Associated GL context
 	ccGLWindowInterface* m_glWindow;
 
 	//! Currently selected object
 	ccHObject* m_selectedObject;
 
-	//! 3D mouse handler
-	Mouse3DInput* m_3dMouseInput;
+	//! 3D mouse manager (the back ends, the menu and the handlers); nullptr in a build with no 3D mouse support
+	cc3DMouseManager* m_3DMouseManager;
 
   private:
+	//! The answer of getSelectedEntities()
+	/** Only getSelectedEntities() reads or writes it. It builds it again from m_selectedObject at each call,
+	    so m_selectedObject stays the one record of the selection.
+	**/
+	mutable ccHObject::Container m_selectedEntities;
+
 	//! Associated GUI
 	Ui::ccViewerClass ui;
 };
