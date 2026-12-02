@@ -270,6 +270,30 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	glDrawParams& glParams = flags.glParams;
 	getDrawingParameters(glParams);
 
+	// a per-vertex table with less entries than the vertices is dropped: the mesh draws as if it were hidden (#209, #216;
+	// as ccPointCloud::getDrawingParameters). The draw paths read only the tables that the flags show: none reads it.
+	// An overridden color reads no table (the temporary color replaces the colors). The normals: below
+	const unsigned vertexCount = vertices.size();
+	if (!isColorOverridden())
+	{
+		if (glParams.showSF)
+		{
+			const ccScalarField::Shared sf = vertices.getCurrentDisplayedScalarField();
+			if (sf && sf->currentSize() < vertexCount)
+			{
+				glParams.showSF = false;
+				flags.droppedShortTables |= static_cast<unsigned>(ShortTable::ScalarField);
+				// as if the SF were hidden: the colors are shown if they are on
+				glParams.showColors = hasColors() && colorsShown();
+			}
+		}
+		if (glParams.showColors && (!vertices.rgbaColors() || vertices.rgbaColors()->currentSize() < vertexCount))
+		{
+			glParams.showColors = false;
+			flags.droppedShortTables |= static_cast<unsigned>(ShortTable::Colors);
+		}
+	}
+
 	// L.O.D.
 	const size_t triNum = size();
 	assert(!lodEnabled || context.minLODTriangleCount > 0); // the step below divides by it
@@ -342,6 +366,12 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 		// per-triangle or per-vertex normals?
 		flags.showTriNormals   = (hasTriNormals() && triNormsShown());
 		bool showVertexNormals = (vertices.hasNormals() && m_normalsDisplayed);
+		// a short normals table is dropped (see above); the per-triangle normals do not read it
+		if (showVertexNormals && !flags.showTriNormals && vertices.normals()->currentSize() < vertexCount)
+		{
+			showVertexNormals = false;
+			flags.droppedShortTables |= static_cast<unsigned>(ShortTable::Normals);
+		}
 		// fix 'showNorms'
 		glParams.showNorms = flags.showTriNormals || showVertexNormals;
 
@@ -1022,6 +1052,23 @@ void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
 	ccLog::Warning(QString("[Mesh GPU cache] Mesh '%1' is drawn without GPU cache: %2").arg(getName(), reason));
 }
 
+void ccGenericMesh::warnShortTablesDropped(unsigned droppedShortTables)
+{
+	static const std::array<std::pair<ShortTable, const char*>, 3> Names{{{ShortTable::ScalarField, "scalar field"},
+	                                                                       {ShortTable::Colors, "colors"},
+	                                                                       {ShortTable::Normals, "normals"}}};
+	for (const auto& [table, name] : Names)
+	{
+		const unsigned bit = static_cast<unsigned>(table);
+		if ((droppedShortTables & bit) == 0 || (m_warnedShortTables & bit) != 0)
+		{
+			continue;
+		}
+		m_warnedShortTables |= bit;
+		ccLog::Warning(QString("[Mesh] Mesh '%1' is drawn without its %2: the table has less entries than the vertices").arg(getName(), name));
+	}
+}
+
 // The mesh counters of the draw statistics ('stats' null: nothing is counted).
 // CountMeshDraw is the only writer of meshDrawCalls and trianglesSent: DrawMeshArrays, DrawMeshElements,
 // DrawMeshMultiArrays, DrawMeshMultiElements and MeshGLBeginBlocks call it. Every GL draw call of this file goes through one of them; nothing stops a new raw
@@ -1421,6 +1468,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		chosenFlags = evaluateDisplayFlags(context, *vertices, lodWanted(context));
 	}
 	const DisplayFlags& flags = chosenFlags;
+	// both evaluations drop the same tables (the L.O.D. does not change them)
+	warnShortTablesDropped(flags.droppedShortTables);
 
 	const glDrawParams&          glParams                    = flags.glParams;
 	const bool                   lodEnabled                  = flags.lodEnabled;

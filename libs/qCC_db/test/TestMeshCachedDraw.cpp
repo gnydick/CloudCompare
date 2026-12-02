@@ -233,8 +233,8 @@ class TestMeshCachedDraw : public QObject
 	void slowPathMeshHoldsNoBytes();
 	void bindingsAreZeroAfterDraw_data();
 	void bindingsAreZeroAfterDraw();
-	void shortColorTableUsesPerFramePath();
-	void shortSFUsesPerFramePath();
+	void shortColorTableDrawsAsHidden();
+	void shortSFDrawsAsHidden();
 	void unmapFailureDrawsPerFrameThenRetries();
 	void allocationFailureMarksAndWarnsOnce();
 	void failedMeshKeepsLOD();
@@ -276,9 +276,8 @@ class TestMeshCachedDraw : public QObject
 	void leaveWireframeKindStaysWithRoom();
 	void wireKindGoesWhenOtherMeshNeedsRoom();
 	void pictureAfterTrimEqualsBefore();
-	// last: a row that throws out of a draw leaves the GL state of that context as the throw left it
-	void shortTableUsedVertexOldPath_data();
-	void shortTableUsedVertexOldPath();
+	void shortTableUsedVertexDrawsAsHidden_data();
+	void shortTableUsedVertexDrawsAsHidden();
 
   private:
 	//! Still frame and motion frame of one mode on the cached path: the two images must be equal
@@ -548,7 +547,8 @@ void TestMeshCachedDraw::bindingsAreZeroAfterDraw_data()
 	// Wire binds an index buffer and three vertex buffers
 	QTest::newRow("cached draw") << BindingCase::CachedDraw << Mode::Wire << DrawPath::Cached;
 	QTest::newRow("cached draw without index buffer") << BindingCase::CachedDraw << Mode::TriNormals << DrawPath::Cached;
-	QTest::newRow("short color table") << BindingCase::ShortColorTable << Mode::RGB << DrawPath::PerFrameShader;
+	// a short table is dropped (#209, #216): the draw stays on the cached path, without the colors
+	QTest::newRow("short color table") << BindingCase::ShortColorTable << Mode::RGB << DrawPath::Cached;
 	// SF: the scalar field colors are written through a mapped buffer
 	QTest::newRow("injected unmap failure") << BindingCase::UnmapFailure << Mode::SF << DrawPath::PerFrameShader;
 	QTest::newRow("injected allocation failure") << BindingCase::AllocationFailure << Mode::RGB << DrawPath::PerFrameShader;
@@ -575,7 +575,7 @@ void TestMeshCachedDraw::bindingsAreZeroAfterDraw()
 		break;
 	case BindingCase::ShortColorTable:
 	{
-		// the last vertex has no color, and no triangle uses it (the per-frame path reads no missing color)
+		// the last vertex has no color, and no triangle uses it
 		unsigned maxVertex = 0;
 		QVERIFY(LargestUsedVertex(*grid.mesh, maxVertex));
 		QVERIFY(maxVertex + 1 < grid.cloud->size());
@@ -605,7 +605,9 @@ void TestMeshCachedDraw::bindingsAreZeroAfterDraw()
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
 }
 
-void TestMeshCachedDraw::shortColorTableUsesPerFramePath()
+//! A color table one entry short (no triangle uses the last vertex) is dropped (#209, #216): the mesh draws as if its
+//! colors were hidden, on the cached path, with one warning. A full table again shows the colors.
+void TestMeshCachedDraw::shortColorTableDrawsAsHidden()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -616,8 +618,12 @@ void TestMeshCachedDraw::shortColorTableUsesPerFramePath()
 	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
 	grid.mesh->setName(QString());
 
-	const QImage ref = Render(h, *grid.mesh, false);
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	const QImage ref = Render(h, *grid.mesh, true);
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	grid.mesh->showColors(false);
+	const QImage hidden = Render(h, *grid.mesh, true);
+	grid.mesh->showColors(true);
+	QVERIFY(DifferingPixels(ref, hidden) > 0); // positive control: the colors are visible
 
 	// the last vertex has no color, and no triangle uses it
 	unsigned maxVertex = 0;
@@ -632,24 +638,26 @@ void TestMeshCachedDraw::shortColorTableUsesPerFramePath()
 	for (int frame = 0; frame < 2; ++frame)
 	{
 		const QImage image = Render(h, *grid.mesh, true);
-		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
-		QVERIFY(image == ref);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(DifferingPixels(image, hidden), 0);
 	}
-	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
-	QVERIFY2(counter.texts.join(" | ").contains("color table"), qPrintable(counter.texts.join(" | ")));
-	// a failed check does not set the failed mark
+	QVERIFY2(counter.texts.size() == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.join(" | ").contains("is drawn without its colors"), qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(counter.texts.join(" | ")));
 	QVERIFY(!grid.mesh->vertexCacheForDraw()->failed());
 	QVERIFY(!grid.mesh->indexCache().failed());
 
-	// a full table again: the mesh returns to the cached path
+	// a full table again: the colors are shown, with no new warning
 	QVERIFY(grid.cloud->resizeTheRGBTable());
 	const QImage repaired = Render(h, *grid.mesh, true);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	QVERIFY(repaired == ref);
-	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.size() == 1, qPrintable(counter.texts.join(" | ")));
 }
 
-void TestMeshCachedDraw::shortSFUsesPerFramePath()
+//! A displayed SF one value short (no triangle uses the last vertex) is dropped (#209, #216): the mesh draws as if its
+//! SF were hidden, on the cached path, with one warning. No SF color buffer is built.
+void TestMeshCachedDraw::shortSFDrawsAsHidden()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -660,8 +668,13 @@ void TestMeshCachedDraw::shortSFUsesPerFramePath()
 	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::SF));
 	grid.mesh->setName(QString());
 
+	// the reference, on the per-frame path: no cached SF color buffer is built
 	const QImage ref = Render(h, *grid.mesh, false);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
+	grid.mesh->showSF(false);
+	const QImage hidden = Render(h, *grid.mesh, false);
+	grid.mesh->showSF(true);
+	QVERIFY(DifferingPixels(ref, hidden) > 0); // positive control: the SF is visible
 
 	// the last vertex has no scalar value, and no triangle uses it
 	unsigned maxVertex = 0;
@@ -676,11 +689,12 @@ void TestMeshCachedDraw::shortSFUsesPerFramePath()
 	for (int frame = 0; frame < 2; ++frame)
 	{
 		const QImage image = Render(h, *grid.mesh, true);
-		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
-		QVERIFY(image == ref);
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(DifferingPixels(image, hidden), 0);
 	}
-	QVERIFY2(counter.cacheWarnings == 1, qPrintable(counter.texts.join(" | ")));
-	QVERIFY2(counter.texts.join(" | ").contains("scalar field"), qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.size() == 1, qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.texts.join(" | ").contains("is drawn without its scalar field"), qPrintable(counter.texts.join(" | ")));
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(counter.texts.join(" | ")));
 	QCOMPARE(grid.mesh->vertexCacheForDraw()->slot(Kind::IdxSFColor).rebuildCount(), 0u);
 }
 
@@ -818,15 +832,14 @@ void TestMeshCachedDraw::clientPointerDrawWorksAfterCachedDraw()
 	QCOMPARE(gridB.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 	QVERIFY(imageOfB == referenceImageOfB);
 
-	// and with the switch on, for a mesh that the caches refuse: the same client pointer draw
-	unsigned maxVertex = 0;
-	QVERIFY(LargestUsedVertex(*gridB.mesh, maxVertex));
-	QVERIFY(maxVertex + 1 < gridB.cloud->size());
-	gridB.cloud->rgbaColors()->resize(gridB.cloud->size() - 1);
+	// and with the switch on, for a mesh that the caches refuse (a failed allocation of its first build): the same
+	// client pointer draw
 	const QImage imageOfA2 = Render(h, *gridA.mesh, true);
 	QCOMPARE(gridA.mesh->lastDrawPath(), DrawPath::Cached);
 	QVERIFY(imageOfA2 == referenceImageOfB);
+	ccGLBufferTestHooks::failNextAllocation = true;
 	const QImage imageOfB2 = Render(h, *gridB.mesh, true);
+	QVERIFY(!ccGLBufferTestHooks::failNextAllocation); // the injected failure was used by this draw
 	QCOMPARE(gridB.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 	QVERIFY(imageOfB2 == referenceImageOfB);
 }
@@ -2652,37 +2665,31 @@ void TestMeshCachedDraw::pictureAfterTrimEqualsBefore()
 	QCOMPARE(DifferingPixels(rebuilt, after), 0);
 }
 
-//! Characterization test (#209): it pins what the draw does TODAY with a table shorter than the vertices, where a
-//! triangle uses a vertex with no entry. It is not a statement of the wanted behaviour (an owner decision, #209).
-/** The per-frame path reads the colors and the normals with ccArray::getValue (std::vector::at): the first read of a
-    missing entry throws std::out_of_range out of the draw. It reads the scalar field with ScalarField::getValue
-    (std::vector::operator[]): a read past the end, no exception (undefined behaviour; the test asserts only that no
-    exception leaves the draw). The cached path refuses the mesh (one warning naming the table) and the draw goes to
-    the per-frame path, which does the same reads. Debug builds assert at the read before it throws: skipped there.
+//! #209, #216 (owner decision B): a color, normal or SF table shorter than the vertices, where a triangle uses a vertex
+//! with no entry, is dropped. The mesh draws as if that table were hidden, on both paths, with one warning per table.
+/** The expectation is independent of the short table: the image of the same mesh with that table hidden.
+    The cached path is never asked for the dropped kind: it stays Cached, and the cache warns nothing.
+    No exception leaves the draw, and no table entry past the end is read (a read would throw for the colors and the
+    normals, std::vector::at; it would assert in a debug build for all three).
 **/
-void TestMeshCachedDraw::shortTableUsedVertexOldPath_data()
+void TestMeshCachedDraw::shortTableUsedVertexDrawsAsHidden_data()
 {
 	QTest::addColumn<Mode>("mode");
 	QTest::addColumn<bool>("cacheEnabled");
-	QTest::addColumn<bool>("throws");
-	QTest::addColumn<QString>("warning");
-	QTest::newRow("colors, cache off") << Mode::RGB << false << true << QString();
-	QTest::newRow("colors, cache on") << Mode::RGB << true << true << QString("color table");
-	QTest::newRow("normals, cache off") << Mode::VertexNormals << false << true << QString();
-	QTest::newRow("normals, cache on") << Mode::VertexNormals << true << true << QString("normals table");
-	QTest::newRow("SF, cache off") << Mode::SF << false << false << QString();
-	QTest::newRow("SF, cache on") << Mode::SF << true << false << QString("scalar field");
+	QTest::addColumn<QString>("table");
+	QTest::newRow("colors, cache off") << Mode::RGB << false << QString("colors");
+	QTest::newRow("colors, cache on") << Mode::RGB << true << QString("colors");
+	QTest::newRow("normals, cache off") << Mode::VertexNormals << false << QString("normals");
+	QTest::newRow("normals, cache on") << Mode::VertexNormals << true << QString("normals");
+	QTest::newRow("SF, cache off") << Mode::SF << false << QString("scalar field");
+	QTest::newRow("SF, cache on") << Mode::SF << true << QString("scalar field");
 }
 
-void TestMeshCachedDraw::shortTableUsedVertexOldPath()
+void TestMeshCachedDraw::shortTableUsedVertexDrawsAsHidden()
 {
-#ifndef NDEBUG
-	QSKIP("debug builds assert at the read of the missing entry before it throws");
-#else
 	QFETCH(Mode, mode);
 	QFETCH(bool, cacheEnabled);
-	QFETCH(bool, throws);
-	QFETCH(QString, warning);
+	QFETCH(QString, table);
 
 	GLTestHarness h;
 	if (!h.create())
@@ -2693,10 +2700,33 @@ void TestMeshCachedDraw::shortTableUsedVertexOldPath()
 	QVERIFY(applyMode(*grid.mesh, h.context(), mode));
 	grid.mesh->setName(QString());
 
-	// positive control: the full tables draw with no exception, on the path the switch gives
+	auto show = [&](bool state)
+	{
+		switch (mode)
+		{
+		case Mode::RGB:
+			grid.mesh->showColors(state);
+			break;
+		case Mode::VertexNormals:
+			grid.mesh->showNormals(state);
+			grid.mesh->showTriNorms(false); // showNormals also sets the per-triangle normals (as applyMode)
+			break;
+		default:
+			grid.mesh->showSF(state);
+			break;
+		}
+	};
+	const DrawPath path = cacheEnabled ? DrawPath::Cached : DrawPath::PerFrameShader;
+
+	// the reference: the same mesh with the table hidden
 	const QImage full = Render(h, *grid.mesh, cacheEnabled);
-	QVERIFY(!full.isNull());
-	QCOMPARE(grid.mesh->lastDrawPath(), cacheEnabled ? DrawPath::Cached : DrawPath::PerFrameShader);
+	QCOMPARE(grid.mesh->lastDrawPath(), path);
+	show(false);
+	const QImage hidden = Render(h, *grid.mesh, cacheEnabled);
+	QCOMPARE(grid.mesh->lastDrawPath(), path);
+	show(true);
+	QVERIFY(!full.isNull() && !hidden.isNull());
+	QVERIFY(DifferingPixels(full, hidden) > 0); // positive control: the table is visible when it is full
 
 	// the table loses the entry of the largest vertex that a triangle uses
 	unsigned maxVertex = 0;
@@ -2718,29 +2748,30 @@ void TestMeshCachedDraw::shortTableUsedVertexOldPath()
 	default:
 		QFAIL("no row for this mode");
 	}
-	// no change notice: the checks of the cache read the table sizes on each draw (as shortColorTableUsesPerFramePath)
 
 	WarningCounter counter;
 	ccLog::RegisterInstance(&counter);
 
-	if (throws)
+	for (int frame = 0; frame < 3; ++frame)
 	{
-		QVERIFY_THROWS_EXCEPTION(std::out_of_range, Render(h, *grid.mesh, cacheEnabled));
+		QImage image;
+		try
+		{
+			image = Render(h, *grid.mesh, cacheEnabled);
+		}
+		catch (const std::exception& e)
+		{
+			QFAIL(qPrintable(QString("the draw threw: %1").arg(e.what())));
+		}
+		QCOMPARE(grid.mesh->lastDrawPath(), path);
+		QCOMPARE(DifferingPixels(image, hidden), 0);
 	}
-	else
-	{
-		const QImage image = Render(h, *grid.mesh, cacheEnabled);
-		QVERIFY(!image.isNull());
-		qInfo("shortTableUsedVertexOldPath: %d pixels differ from the full-table image (a read past the end)", DifferingPixels(image, full));
-	}
-	// the per-frame path ran (the record is set before the reads)
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 
-	// the cached path refuses with one warning naming the table; the per-frame path warns nothing
+	// one warning naming the table, for the three frames; none from the cache
 	const QString texts = counter.texts.join(" | ");
-	QVERIFY2(counter.cacheWarnings == (warning.isEmpty() ? 0 : 1), qPrintable(texts));
-	QVERIFY2(warning.isEmpty() || texts.contains(warning), qPrintable(texts));
-#endif
+	QVERIFY2(counter.texts.filter("is drawn without its " + table).size() == 1, qPrintable(texts));
+	QVERIFY2(counter.texts.size() == 1, qPrintable(texts));
+	QVERIFY2(counter.cacheWarnings == 0, qPrintable(texts));
 }
 
 QTEST_MAIN(TestMeshCachedDraw)

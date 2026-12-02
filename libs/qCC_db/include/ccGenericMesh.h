@@ -417,6 +417,14 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	**/
 	ccMeshBufferFill::Layout cacheLayout() const;
 
+	//! A per-vertex table that a draw drops when it has less entries than the vertices (one bit each)
+	enum class ShortTable : unsigned
+	{
+		ScalarField = 1u,
+		Colors      = 2u,
+		Normals     = 4u
+	};
+
 	//! Display flags of one draw of a mesh (for internal use)
 	/** The result of ccGenericMesh::evaluateDisplayFlags.
 	 **/
@@ -472,6 +480,17 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		    Several materials do not refuse it either: its run table changes the material at each run (#9).
 		 **/
 		bool cacheRefused = false;
+		//! The per-vertex tables that the evaluation dropped (ShortTable bits): each has less entries than the vertices
+		/** A dropped table is not shown: the mesh draws as if it were hidden (#209, #216; as ccPointCloud::getDrawingParameters).
+		    Every draw path reads only the tables that glParams shows, so no path reads a dropped table.
+		 **/
+		unsigned droppedShortTables = 0;
+
+		//! Whether the evaluation dropped this table
+		bool dropped(ShortTable table) const
+		{
+			return (droppedShortTables & static_cast<unsigned>(table)) != 0;
+		}
 
 		//! Whether materials or textures are shown and the triangles do not share one material
 		/** The per-frame shader path applies one material: a draw from RAM then uses the immediate mode. **/
@@ -491,6 +510,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Evaluates the display flags of one draw (for internal use)
 	/** No GL call. No registerEntity call. No write to a static.
 	    The method is not const: hasUniqueMaterial() keeps its result in a member of the mesh.
+	    It drops a color, normal or SF table with less entries than the vertices (DisplayFlags::droppedShortTables).
 	    \param context draw context
 	    \param vertices the vertices of this mesh
 	    \param lodEnabled whether the draw is decimated (see ccGenericMesh::lodWanted)
@@ -587,6 +607,12 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 
 	//! Logs a warning for a refused cached draw, once per mesh and per reason
 	void warnCachedDrawRefused(CachedDrawRefusal refusal);
+
+	//! Logs a warning for each table that a draw dropped (DisplayFlags::droppedShortTables), once per mesh and per table
+	void warnShortTablesDropped(unsigned droppedShortTables);
+
+	//! The tables that warnShortTablesDropped already named (ShortTable bits)
+	unsigned m_warnedShortTables = 0;
 
 	//! Index buffers of this mesh (null until the first call of indexCache)
 	std::unique_ptr<ccMeshIndexCache> m_indexCache;

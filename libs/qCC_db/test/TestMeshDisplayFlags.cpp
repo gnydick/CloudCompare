@@ -72,6 +72,7 @@ namespace
 		       && a.colorScale == b.colorScale
 		       && a.filterHiddenSF == b.filterHiddenSF
 		       && a.cacheRefused == b.cacheRefused
+		       && a.droppedShortTables == b.droppedShortTables
 		       && a.fallBackDisplay() == b.fallBackDisplay();
 	}
 } // namespace
@@ -101,6 +102,7 @@ class TestMeshDisplayFlags : public QObject
 	void shortVisibilityTableSetsNoFilter();
 	void lightAndNormalsGoTogether();
 	void colorOverrideClearsShowColors();
+	void shortTableDropRules();
 	void evaluationIsRepeatable_data();
 	void evaluationIsRepeatable();
 };
@@ -560,6 +562,65 @@ void TestMeshDisplayFlags::colorOverrideClearsShowColors()
 	QVERIFY(!withSF.glParams.showSF);
 	QVERIFY(!withSF.glParams.showColors);
 	QVERIFY(withSF.showOverridenColor);
+}
+
+//! The drop of a short per-vertex table (#209, #216) gives the flags of the same mesh with that table hidden
+void TestMeshDisplayFlags::shortTableDropRules()
+{
+	using Table = ccGenericMesh::ShortTable;
+	CC_DRAW_CONTEXT ctx;
+
+	// a short SF with the colors on: the colors are shown, as with the SF hidden
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, ctx, Mode::SF));
+		grid.mesh->showColors(true);
+		QVERIFY(grid.mesh->hasColors());
+		const auto full = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		QVERIFY(full.glParams.showSF && !full.glParams.showColors); // positive control
+		QCOMPARE(full.droppedShortTables, 0u);
+
+		QVERIFY(grid.sf->resizeSafe(grid.cloud->size() - 1));
+		const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		grid.mesh->showSF(false);
+		const auto hidden = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		QVERIFY(!flags.glParams.showSF && flags.glParams.showColors);
+		QVERIFY(!flags.filterHiddenSF);
+		QCOMPARE(flags.droppedShortTables, static_cast<unsigned>(Table::ScalarField));
+		QCOMPARE(flags.glParams.showColors, hidden.glParams.showColors);
+		QCOMPARE(flags.glParams.showNorms, hidden.glParams.showNorms);
+	}
+
+	// a short color table under a color override: no table is read, nothing is dropped
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, ctx, Mode::ColorOverride));
+		grid.cloud->rgbaColors()->resize(grid.cloud->size() - 1);
+		const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		QVERIFY(flags.showOverridenColor);
+		QCOMPARE(flags.droppedShortTables, 0u);
+	}
+
+	// short vertex normals: dropped when the vertex normals are shown, the light goes off as with no normals
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, ctx, Mode::VertexNormals));
+		QVERIFY(grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false).glParams.showNorms); // positive control
+		grid.cloud->normals()->resize(grid.cloud->size() - 1);
+		const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		QVERIFY(!flags.glParams.showNorms);
+		QVERIFY(!flags.lightIsEnabled);
+		QCOMPARE(flags.droppedShortTables, static_cast<unsigned>(Table::Normals));
+
+		// the per-triangle normals do not read the vertex normals: nothing is dropped
+		QVERIFY(applyMode(*grid.mesh, ctx, Mode::TriNormals));
+		const auto tri = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+		QVERIFY(tri.showTriNormals && tri.glParams.showNorms);
+		QCOMPARE(tri.droppedShortTables, 0u);
+	}
 }
 
 void TestMeshDisplayFlags::evaluationIsRepeatable_data()
