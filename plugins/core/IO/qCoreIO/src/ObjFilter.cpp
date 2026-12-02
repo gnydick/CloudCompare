@@ -22,6 +22,7 @@
 
 // Local
 #include "../include/ObjLine.h"
+#include "../include/ObjParsedLines.h"
 
 // qCC_db
 #include <ccByteProgress.h>
@@ -54,6 +55,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -565,8 +567,11 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 {
 	// the lines of the text, read in blocks with ordinary read calls: no QString per line, bounded memory, and a read
 	// error ends the text (no memory mapping: a failing page would crash) (#188)
-	ccUtf8LineStream reader(device);
-	const qint64     deviceSize = device.size();
+	// The blocks are parsed on worker threads; this thread reads the parsed lines in the order of the file, so all
+	// that depends on the lines before a line (counts, material, group, shift, first error) is as with one thread.
+	std::optional<ObjParsedLineStream> lines;
+	const qint64                       deviceSize = device.size();
+	m_readStats                                   = ReadStats();
 
 	// current vertex shift
 	CCVector3d Pshift(0, 0, 0);
@@ -638,56 +643,53 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 
 	try
 	{
-		unsigned                  lineCount = 0;
+		lines.emplace(device, m_readTuning.blockSize, m_readTuning.parseThreads);
+
+		unsigned                  lineCount = 0; // number of lines of the text read so far
 		unsigned                  polyCount = 0;
-		std::string_view          currentLine;
-		std::string               joinedLine;  // a line continued with '\' (its pieces joined)
-		ObjLine                   line;        // the parsed line (its buffers are kept from one line to the next)
-		std::vector<facetElement> currentFace; // (same)
+		ObjParsedLine             line;        // the parsed line (valid until the next one is read)
+		std::vector<facetElement> currentFace; // (its buffer is kept from one line to the next)
+
+		// every 2048 lines of the text: is the load cancelled? If not, the progress value
+		auto cancelRequested = [&pDlg, &lines, deviceSize]() -> bool
+		{
+			if (pDlg->wasCanceled())
+			{
+				return true;
+			}
+			pDlg->setValue(ccByteProgress::Value(lines->deviceBytesRead(), deviceSize));
+			QApplication::processEvents();
+			return false;
+		};
 
 		// 'continue' reads the next line
-		for (bool hasLine = reader.next(currentLine); hasLine; hasLine = reader.next(currentLine))
+		while (lines->next(line))
 		{
-			++lineCount;
-			if (pDlg && ((lineCount % 2048) == 0))
+			if (pDlg)
 			{
-				if (pDlg->wasCanceled())
+				// the lines read up to the first line of this one (comments and empty lines are read, not given)
+				const unsigned firstLine = line.lineNumber() - line.continuationLines();
+				if (firstLine / 2048 != lineCount / 2048 && cancelRequested())
 				{
 					error                          = true;
 					objWarnings[CANCELLED_BY_USER] = true;
 					break;
 				}
-				pDlg->setValue(ccByteProgress::Value(reader.deviceBytesRead(), deviceSize));
-				QApplication::processEvents();
-			}
-
-			// specific case for weird files
-			if (!currentLine.empty() && currentLine.back() == '\\')
-			{
-				joinedLine.assign(currentLine.data(), currentLine.size());
-				while (!joinedLine.empty() && joinedLine.back() == '\\')
+				// specific case for weird files: a line continued with '\' reads more lines
+				// (a cancel seen on one of them stops the join there: what is joined so far is still read as a line,
+				// and the lines not joined are the next lines)
+				for (unsigned joined = 1; joined <= line.continuationLines(); ++joined)
 				{
-					joinedLine.pop_back();
-					std::string_view nextLine; // stays empty at the end of the file
-					reader.next(nextLine);
-					joinedLine.append(nextLine.data(), nextLine.size());
-					++lineCount;
-					if (pDlg && ((lineCount % 2048) == 0))
+					if ((firstLine + joined) % 2048 == 0 && cancelRequested())
 					{
-						if (pDlg->wasCanceled())
-						{
-							error                          = true;
-							objWarnings[CANCELLED_BY_USER] = true;
-							break;
-						}
-						pDlg->setValue(ccByteProgress::Value(reader.deviceBytesRead(), deviceSize));
-						QApplication::processEvents();
+						error                          = true;
+						objWarnings[CANCELLED_BY_USER] = true;
+						line                           = lines->cut(line, joined);
+						break;
 					}
 				}
-				currentLine = joinedLine;
 			}
-
-			line.parse(currentLine);
+			lineCount = line.lineNumber();
 
 			// skip comments & empty lines
 			if (line.kind() == ObjLine::Kind::Skip)
@@ -816,7 +818,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				// update new group index
 				facesRead = 0;
 				// a rare line: the tokens of the QString reader
-				const QStringList tokens = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).simplified().split(QChar(' '), Qt::SkipEmptyParts);
+				const QStringList tokens = QString::fromUtf8(line.text().data(), static_cast<qsizetype>(line.text().size())).simplified().split(QChar(' '), Qt::SkipEmptyParts);
 				// get the group name
 				QString groupName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "default");
 				for (int i = 2; i < tokens.size(); ++i) // multiple parts?
@@ -1159,7 +1161,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				if (materials) // otherwise we have failed to load MTL file!!!
 				{
 					// a rare line: the text of the QString reader
-					QString mtlName = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
+					QString mtlName = QString::fromUtf8(line.text().data(), static_cast<qsizetype>(line.text().size())).mid(7).trimmed();
 					// DGM: in case there's space characters in the material name, we must read it again from the original line buffer
 					// QString mtlName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "");
 					currentMaterial        = (!mtlName.isEmpty() ? materials->findMaterialByName(mtlName) : -1);
@@ -1179,7 +1181,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					// we build the whole MTL filename + path
 					// DGM: in case there's space characters in the filename, we must read it again from the original line buffer
 					// QString mtlFilename = tokens[1];
-					QString mtlFilename = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
+					QString mtlFilename = QString::fromUtf8(line.text().data(), static_cast<qsizetype>(line.text().size())).mid(7).trimmed();
 					// remove any quotes around the filename (Photoscan 1.4 bug)
 					if (mtlFilename.startsWith("\""))
 					{
@@ -1238,6 +1240,16 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 		// not enough memory
 		objWarnings[NOT_ENOUGH_MEMORY] = true;
 		error                          = true;
+	}
+
+	// the reading is over: the worker threads stop (the blocks they did not start are not parsed)
+	if (lines)
+	{
+		m_readStats.blocks                = lines->blockCount();
+		m_readStats.blocksParsedByWorkers = lines->blocksParsedByWorkers();
+		m_readStats.blocksParsedAgain     = lines->blocksParsedAgain();
+		m_readStats.parseThreads          = lines->threadCount();
+		lines.reset();
 	}
 
 	// 1st check

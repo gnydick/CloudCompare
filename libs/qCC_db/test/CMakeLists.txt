@@ -59,6 +59,21 @@ target_link_libraries( TestParallelBlocks
 
 add_test( NAME TestParallelBlocks COMMAND TestParallelBlocks )
 
+# Tasks on worker threads, results in the order pushed (#188; no GL)
+add_executable( TestOrderedWorkers
+    TestOrderedWorkers.cpp
+)
+
+set_target_properties( TestOrderedWorkers PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestOrderedWorkers
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestOrderedWorkers COMMAND TestOrderedWorkers )
+
 # Change stamps on cloud, scalar field and color scale
 add_executable( TestSourceStamps
     TestSourceStamps.cpp

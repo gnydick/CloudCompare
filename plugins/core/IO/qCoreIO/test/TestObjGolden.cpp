@@ -19,11 +19,19 @@
     (floats as exact hexadecimal). The text must equal the snapshot in golden/obj-reader/<row>.txt.
     The snapshots were written by the reader of BASE f343f8f3 (QTextStream + QString), before the byte parser.
     A row marked 'digest' stores the SHA-256 of the text instead (large generated files).
+    The loader parses its text in blocks, on several threads (#188, step 2). The same rows, against the same
+    snapshots, are loaded again with small blocks on several threads (goldenInBlocks) and with the text cut in two
+    blocks at every line (goldenSplitAtEveryLine): a result must not depend on where a block ends, nor on the thread
+    that parsed it.
     Set CC_OBJ_GOLDEN_WRITE=1 to write the snapshots instead of comparing (only to record a deliberate change).
 **/
 
+// Local
+#include "FailingDevice.h"
+
 // qCoreIO
 #include <ObjFilter.h>
+#include <ObjLine.h>
 
 // qCC_db
 #include <ccHObject.h>
@@ -52,10 +60,16 @@
 #include <QWidget>
 
 // System
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace
 {
@@ -373,6 +387,17 @@ namespace
 		return obj;
 	}
 
+	//! 2046 vertices, then 'tail': line 2047 is the first line of 'tail' (the progress dialog is read at line 2048)
+	QByteArray Line2047File(const QByteArray& tail)
+	{
+		QByteArray obj;
+		for (int i = 0; i < 2046; ++i)
+		{
+			obj += "v " + QByteArray::number(i) + " 0 0\n";
+		}
+		return obj + tail;
+	}
+
 	QByteArray Utf16LE(const QByteArray& utf8)
 	{
 		QStringEncoder encoder(QStringConverter::Utf16LE, QStringConverter::Flag::WriteBom);
@@ -499,16 +524,364 @@ class TestObjGolden : public QObject
 		QTest::newRow("grid_plain") << GridFile() << Mtl << noShift << plain << true;
 		QTest::newRow("grid_progress") << GridFile() << Mtl << noShift << static_cast<int>(Run::Progress) << true;
 		QTest::newRow("grid_cancel") << GridFile() << Mtl << noShift << static_cast<int>(Run::Cancel) << false;
+
+		// a cancel seen on a continuation line (line 2048): the reader stops the join there and still reads what it
+		// joined; after a comment, the load goes on to the next line that is not a comment
+		// (snapshots of these four rows: written by the single-threaded byte reader of d3bc23c5, before the parallel one)
+		QTest::newRow("progress_in_continuation") << Line2047File("v 1 \\\n\\\n2 3\nvn 1 1 1\n") << QByteArray() << noShift << static_cast<int>(Run::Progress) << true;
+		QTest::newRow("cancel_in_continuation") << Line2047File("v 1 \\\n\\\n2 3\nvn 1 1 1\n") << QByteArray() << noShift << static_cast<int>(Run::Cancel) << false;
+		QTest::newRow("cancel_in_continued_comment") << Line2047File("# c \\\nx\nvn 1 1 1\nv 9 9 9\n") << QByteArray() << noShift << static_cast<int>(Run::Cancel) << false;
+		// the lines that the stopped join did not read are the next lines: 'vn' is read as a line of its own
+		// (snapshots of these two rows: by hand, from the rule of that reader; the text of cancel_in_continued_comment)
+		QTest::newRow("cancel_in_comment_continued_twice") << Line2047File("# c \\\ny \\\nvn 1 1 1\nv 9 9 9\n") << QByteArray() << noShift << static_cast<int>(Run::Cancel) << false;
+		// ... and a line among them that is continued over line 4096 is cut again there: "vn 1 1 1" is joined, and read
+		QTest::newRow("cancel_in_comment_continued_over_4096") << Line2047File("# \\\n" + QByteArray("\\\n").repeated(2048) + "vn 1 1 1\nv 9 9 9\n") << QByteArray() << noShift << static_cast<int>(Run::Cancel) << false;
+		QTest::newRow("cancel_in_continued_comment_then_other") << Line2047File("# c \\\nx\ns 1\nvn 1 1 1\n") << QByteArray() << noShift << static_cast<int>(Run::Cancel) << false;
 	}
 
 	void golden()
+	{
+		QByteArray           description;
+		ObjFilter::ReadStats stats;
+		DescribeLoad(Setup(), description, stats);
+		if (QTest::currentTestFailed())
+		{
+			return;
+		}
+		if (qgetenv("CC_OBJ_GOLDEN_WRITE") == "1")
+		{
+			QFile file(SnapshotName());
+			QVERIFY(file.open(QFile::WriteOnly));
+			file.write(description);
+			return;
+		}
+		CompareWithSnapshot(description, "default blocks");
+	}
+
+	void goldenInBlocks_data()
+	{
+		golden_data();
+	}
+
+	// small blocks on several threads: every row has many blocks, and the features of a row are in different blocks
+	void goldenInBlocks()
+	{
+		struct Tuning
+		{
+			std::size_t blockSize;
+			int         threads;
+		};
+		// a block holds whole lines: a block size of 1 gives blocks of one line or a few
+		const Tuning tunings[] = {{1, 4}, {1, 0}, {7, 3}, {64, 1}, {4096, 2}, {300, 16}};
+		for (const Tuning& tuning : tunings)
+		{
+			Setup setup;
+			setup.tuning.blockSize    = tuning.blockSize;
+			setup.tuning.parseThreads = tuning.threads;
+			QByteArray           description;
+			ObjFilter::ReadStats stats;
+			DescribeLoad(setup, description, stats);
+			if (QTest::currentTestFailed())
+			{
+				return;
+			}
+			CompareWithSnapshot(description, QString("blocks of %1 bytes on %2 threads").arg(tuning.blockSize).arg(tuning.threads));
+			if (QTest::currentTestFailed())
+			{
+				return;
+			}
+		}
+	}
+
+	void goldenSplitAtEveryLine_data()
+	{
+		golden_data();
+	}
+
+	// the text in two blocks, cut after each of its lines in turn: every line of a row is the first of a block once
+	void goldenSplitAtEveryLine()
+	{
+		QFETCH(QByteArray, obj);
+
+		// the first read of the device ends after a line: the reader gives the lines before as one block
+		std::vector<qint64> cuts;
+		for (qsizetype i = 0; i + 1 < obj.size(); ++i)
+		{
+			if (obj[i] == '\n' && i + 1 >= 4) // (a first read gives 4 bytes at least: the encoding is detected on them)
+			{
+				cuts.push_back(i + 1);
+			}
+		}
+		// a large row: 48 cuts, spread over the file, and the last 16 lines
+		if (cuts.size() > 64)
+		{
+			std::vector<qint64> some;
+			for (std::size_t i = 0; i < 48; ++i)
+			{
+				some.push_back(cuts[i * (cuts.size() - 16) / 48]);
+			}
+			some.insert(some.end(), cuts.end() - 16, cuts.end());
+			cuts = some;
+		}
+
+		unsigned loadsToTheEnd        = 0;
+		unsigned loadsInSeveralBlocks = 0;
+		for (qint64 cut : cuts)
+		{
+			Setup setup;
+			setup.tuning.blockSize    = static_cast<std::size_t>(2 * obj.size() + 1024); // a block can hold the file
+			setup.tuning.parseThreads = 2;
+			setup.readSizes           = {cut, std::numeric_limits<qint64>::max()};
+			QByteArray           description;
+			ObjFilter::ReadStats stats;
+			CC_FILE_ERROR        result = CC_FERR_NO_ERROR;
+			DescribeLoad(setup, description, stats, &result);
+			if (QTest::currentTestFailed())
+			{
+				return;
+			}
+			CompareWithSnapshot(description, QString("cut at byte %1").arg(cut));
+			if (QTest::currentTestFailed())
+			{
+				return;
+			}
+			// (a load that stops at an error or a cancel does not read the blocks after it)
+			if (result == CC_FERR_NO_ERROR)
+			{
+				++loadsToTheEnd;
+				if (stats.blocks >= 2)
+				{
+					++loadsInSeveralBlocks;
+				}
+			}
+		}
+		// the cuts did cut: a text of bytes (not UTF-16: its lines are not those of its bytes), read to its end, was
+		// in two blocks or more
+		if (!obj.startsWith("\xFF\xFE"))
+		{
+			QCOMPARE(loadsInSeveralBlocks, loadsToTheEnd);
+		}
+	}
+
+	// the blocks are parsed on the worker threads, and on the calling thread when there is none
+	void blocksAreParsedOnThreads()
+	{
+		const QByteArray obj = GridFile();
+
+		QByteArray           onWorkers;
+		ObjFilter::ReadStats workerStats;
+		{
+			Setup setup;
+			setup.tuning.blockSize    = 4096;
+			setup.tuning.parseThreads = 4;
+			DescribeLoad(obj, Mtl, ccGlobalShiftManager::NO_DIALOG, Run::Plain, false, setup, onWorkers, workerStats);
+		}
+		QByteArray           onCaller;
+		ObjFilter::ReadStats callerStats;
+		{
+			Setup setup;
+			setup.tuning.blockSize    = 4096;
+			setup.tuning.parseThreads = 0;
+			DescribeLoad(obj, Mtl, ccGlobalShiftManager::NO_DIALOG, Run::Plain, false, setup, onCaller, callerStats);
+		}
+		QVERIFY(!QTest::currentTestFailed());
+
+		// a block holds 4096 bytes at most (no line is longer): the file gives that many blocks at least
+		const unsigned fewestBlocks = static_cast<unsigned>(obj.size() / 4096);
+		QVERIFY(fewestBlocks > 20);
+		QVERIFY2(workerStats.blocks >= fewestBlocks, qPrintable(QString("%1 blocks").arg(workerStats.blocks)));
+		QCOMPARE(workerStats.parseThreads, 4u);
+		// with worker threads, the calling thread parses no block
+		QCOMPARE(workerStats.blocksParsedByWorkers, workerStats.blocks);
+
+		// no worker: the same blocks, all parsed by the calling thread (and the count above can be 0: it is counted)
+		QCOMPARE(callerStats.blocks, workerStats.blocks);
+		QCOMPARE(callerStats.parseThreads, 0u);
+		QCOMPARE(callerStats.blocksParsedByWorkers, 0u);
+
+		QCOMPARE(onWorkers, onCaller);
+		QVERIFY(onCaller.contains("triangles=3042")); // 39 x 39 x 2
+	}
+
+	// a line continued with '\' over the end of a block: the next block is parsed again, from the continued line
+	void continuedLineOverTheEndOfABlock()
+	{
+		const QByteArray continued = "v 1 \\\n2 3\nv 4 5 6\nv 7 8 \\\n\\\n9\n";
+		const QByteArray plain     = "v 1 2 3\nv 4 5 6\nv 7 8 9\n";
+
+		auto load = [this](const QByteArray& obj, qint64 cut, QByteArray& description, ObjFilter::ReadStats& stats)
+		{
+			Setup setup;
+			setup.tuning.blockSize    = 1024;
+			setup.tuning.parseThreads = 2;
+			setup.readSizes           = {cut, std::numeric_limits<qint64>::max()};
+			DescribeLoad(obj, QByteArray(), ccGlobalShiftManager::NO_DIALOG, Run::Plain, false, setup, description, stats);
+		};
+
+		// the same three points, however the text is written and cut
+		QByteArray           expected;
+		ObjFilter::ReadStats plainStats;
+		load(plain, plain.indexOf('\n') + 1, expected, plainStats);
+		QVERIFY(!QTest::currentTestFailed());
+		QVERIFY(expected.contains("points=3"));
+		QCOMPARE(plainStats.blocks, 2u);
+		QCOMPARE(plainStats.blocksParsedAgain, 0u); // no continued line: no block is parsed twice
+
+		unsigned parsedAgain = 0;
+		for (qsizetype i = 3; i + 1 < continued.size(); ++i)
+		{
+			if (continued[i] != '\n')
+			{
+				continue;
+			}
+			QByteArray           description;
+			ObjFilter::ReadStats stats;
+			load(continued, i + 1, description, stats);
+			QVERIFY(!QTest::currentTestFailed());
+			QCOMPARE(stats.blocks, 2u);
+			QVERIFY2(description == expected, qPrintable(QString("cut at byte %1:\n%2").arg(i + 1).arg(QString::fromUtf8(description))));
+			// the second block is parsed again exactly when the first one ends inside a continued line
+			const bool endsInContinuedLine = (i + 1 == 6 || i + 1 == 26 || i + 1 == 28);
+			QCOMPARE(stats.blocksParsedAgain, endsInContinuedLine ? 1u : 0u);
+			parsedAgain += stats.blocksParsedAgain;
+		}
+		QCOMPARE(parsedAgain, 3u);
+	}
+
+	void joiner_data()
+	{
+		QTest::addColumn<QByteArrayList>("lines");    // the lines of the text
+		QTest::addColumn<QByteArrayList>("expected"); // the joined lines, each one with the number of its last line
+
+		// the expectations: the rule of the reader before #188, applied by hand
+		// (a line that ends with '\' loses it and gets the next line, while the joined text ends with '\')
+		QTest::newRow("no continuation") << QByteArrayList{"v 1 2 3", "", "f 1 2 3"} << QByteArrayList{"1:v 1 2 3", "2:", "3:f 1 2 3"};
+		QTest::newRow("two lines") << QByteArrayList{"v 1 \\", "2 3", "v 4"} << QByteArrayList{"2:v 1 2 3", "3:v 4"};
+		QTest::newRow("three lines") << QByteArrayList{"a\\", "b\\", "c", "d"} << QByteArrayList{"3:abc", "4:d"};
+		QTest::newRow("only a backslash") << QByteArrayList{"a \\", "\\", "b"} << QByteArrayList{"3:a b"};
+		// the empty line uncovers the first '\': one more line is taken
+		QTest::newRow("double backslash then empty") << QByteArrayList{"a\\\\", "", "b", "c"} << QByteArrayList{"3:ab", "4:c"};
+		QTest::newRow("double backslash then text") << QByteArrayList{"a\\\\", "b", "c"} << QByteArrayList{"2:a\\b", "3:c"};
+		QTest::newRow("empty lines are lines") << QByteArrayList{"", "", "a"} << QByteArrayList{"1:", "2:", "3:a"};
+		// the end of the text: empty lines are added while the text ends with '\'
+		QTest::newRow("continued at the end") << QByteArrayList{"a", "b \\"} << QByteArrayList{"1:a", "3:b "};
+		QTest::newRow("double backslash at the end") << QByteArrayList{"b\\\\"} << QByteArrayList{"3:b"};
+	}
+
+	// the joiner alone (continuedLineOverTheEndOfABlock: through the loader, over the end of a block)
+	void joiner()
+	{
+		QFETCH(QByteArrayList, lines);
+		QFETCH(QByteArrayList, expected);
+
+		QByteArrayList actual;
+		ObjLineJoiner  joiner;
+		unsigned       lineNumber = 0;
+		for (const QByteArray& line : lines)
+		{
+			++lineNumber;
+			if (joiner.add(std::string_view(line.constData(), static_cast<std::size_t>(line.size()))))
+			{
+				actual << QByteArray::number(lineNumber) + ":" + QByteArray(joiner.line().data(), static_cast<qsizetype>(joiner.line().size()));
+			}
+		}
+		while (joiner.open())
+		{
+			++lineNumber;
+			if (joiner.add(std::string_view()))
+			{
+				actual << QByteArray::number(lineNumber) + ":" + QByteArray(joiner.line().data(), static_cast<qsizetype>(joiner.line().size()));
+			}
+		}
+		QCOMPARE(actual, expected);
+	}
+
+	// a join stopped after any of its lines: the lines not joined, read as new lines, end with the last one
+	// (ObjParsedBlock::OfCutLine reads them alone, with no line of the text after them)
+	void cutLineEndsWithItsLastPiece()
+	{
+		// every text of 1 to 6 lines made of these lines
+		const std::string_view alphabet[] = {"", "\\", "a", "a\\", "\\\\"};
+		const std::size_t      letters    = sizeof(alphabet) / sizeof(alphabet[0]);
+		unsigned               continuedLines = 0;
+		unsigned               cuts           = 0;
+		for (std::size_t length = 1; length <= 6; ++length)
+		{
+			std::size_t count = 1;
+			for (std::size_t i = 0; i < length; ++i)
+			{
+				count *= letters;
+			}
+			for (std::size_t code = 0; code < count; ++code)
+			{
+				std::vector<std::string_view> text;
+				for (std::size_t i = 0, c = code; i < length; ++i, c /= letters)
+				{
+					text.push_back(alphabet[c % letters]);
+				}
+				// the text is one continued line, whole with its last line
+				ObjLineJoiner whole;
+				bool          oneLine = true;
+				for (std::size_t i = 0; i < length && oneLine; ++i)
+				{
+					oneLine = (whole.add(text[i]) == (i + 1 == length));
+				}
+				if (!oneLine || whole.continuationLines() == 0)
+				{
+					continue;
+				}
+				++continuedLines;
+				for (std::size_t joined = 1; joined < length; ++joined)
+				{
+					ObjLineJoiner rest;
+					for (std::size_t i = joined + 1; i < length; ++i)
+					{
+						rest.add(text[i]);
+					}
+					++cuts;
+					QVERIFY2(!rest.open(), qPrintable(QString("text %1 of %2 lines, cut after line %3").arg(code).arg(length).arg(joined)));
+				}
+			}
+		}
+		// the texts were tried: 4 texts of 2 lines are one continued line ("\\" or "a\\", then "" or "a"), and more
+		QVERIFY(continuedLines > 100);
+		QVERIFY(cuts > continuedLines);
+
+		// positive control: a text that is not one whole line does leave a join open ("a\\" then "a\\")
+		ObjLineJoiner open;
+		open.add("a\\");
+		open.add("a\\");
+		QVERIFY(open.open());
+	}
+
+  private:
+	//! How a load reads its file (default: as the application does)
+	struct Setup
+	{
+		ObjFilter::ReadTuning tuning;
+		//! If not empty: the file is given by a device whose reads give these numbers of bytes, in turn
+		std::vector<qint64> readSizes;
+	};
+
+	static QString SnapshotName()
+	{
+		return QString(OBJ_GOLDEN_DIR) + "/" + QTest::currentDataTag() + ".txt";
+	}
+
+	//! Loads the file of the current row and describes the result
+	void DescribeLoad(const Setup& setup, QByteArray& description, ObjFilter::ReadStats& stats, CC_FILE_ERROR* resultCode = nullptr)
 	{
 		QFETCH(QByteArray, obj);
 		QFETCH(QByteArray, mtl);
 		QFETCH(int, shiftMode);
 		QFETCH(int, run);
 		QFETCH(bool, digest);
+		DescribeLoad(obj, mtl, shiftMode, static_cast<Run>(run), digest, setup, description, stats, resultCode);
+	}
 
+	//! Loads an OBJ file and describes the result: the return code, the log, the entities
+	void DescribeLoad(const QByteArray& obj, const QByteArray& mtl, int shiftMode, Run run, bool digest, const Setup& setup, QByteArray& description, ObjFilter::ReadStats& stats, CC_FILE_ERROR* resultCode = nullptr)
+	{
 		QTemporaryDir dir;
 		QVERIFY(dir.isValid());
 		const QString filename = dir.filePath("model.obj");
@@ -525,11 +898,11 @@ class TestObjGolden : public QObject
 		}
 
 		std::unique_ptr<QWidget> parent;
-		if (run != static_cast<int>(Run::Plain))
+		if (run != Run::Plain)
 		{
 			parent = std::make_unique<QWidget>();
 		}
-		if (run == static_cast<int>(Run::Cancel))
+		if (run == Run::Cancel)
 		{
 			// the loader runs the event loop every 2048 lines: the first pass cancels its progress dialog
 			QWidget* p = parent.get();
@@ -553,7 +926,24 @@ class TestObjGolden : public QObject
 		params._coordinatesShiftEnabled           = &shiftEnabled;
 		params._coordinatesShift                  = &shift;
 		params.parentWidget                       = parent.get();
-		const CC_FILE_ERROR result                = filter.loadFile(filename, container, params);
+		filter.setReadTuning(setup.tuning);
+		CC_FILE_ERROR result = CC_FERR_NO_ERROR;
+		if (setup.readSizes.empty())
+		{
+			result = filter.loadFile(filename, container, params);
+		}
+		else
+		{
+			// loadFile logs the name of the file, then reads it with loadDevice
+			ccLog::Print(QString("[OBJ] Loading ") + filename);
+			FailingDevice device(obj, obj.size(), FailingDevice::Stop::End, setup.readSizes);
+			result = filter.loadDevice(device, filename, container, params);
+		}
+		stats = filter.lastReadStats();
+		if (resultCode)
+		{
+			*resultCode = result;
+		}
 
 		QStringList text;
 		text << QString("result=%1").arg(static_cast<int>(result));
@@ -571,23 +961,20 @@ class TestObjGolden : public QObject
 		{
 			Describe(container.getChild(i), "  ", text);
 		}
-		QByteArray description = text.join('\n').toUtf8() + '\n';
+		description = text.join('\n').toUtf8() + '\n';
 		if (digest)
 		{
 			description = QString("lines=%1 sha256=%2\n").arg(text.size()).arg(QString::fromLatin1(QCryptographicHash::hash(description, QCryptographicHash::Sha256).toHex())).toUtf8();
 		}
-
-		const QString snapshot = QString(OBJ_GOLDEN_DIR) + "/" + QTest::currentDataTag() + ".txt";
 		// a checkout may turn the line ends of a snapshot into CRLF (.gitattributes: text=auto): a description has no CR
 		QVERIFY2(!description.contains('\r'), "a description must not contain a CR (escape it)");
-		if (qgetenv("CC_OBJ_GOLDEN_WRITE") == "1")
-		{
-			QFile file(snapshot);
-			QVERIFY(file.open(QFile::WriteOnly));
-			file.write(description);
-			return;
-		}
-		QFile file(snapshot);
+	}
+
+	//! The description must equal the snapshot of the current row; 'how' names the load in a failure
+	void CompareWithSnapshot(const QByteArray& description, const QString& how)
+	{
+		const QString snapshot = SnapshotName();
+		QFile         file(snapshot);
 		QVERIFY2(file.open(QFile::ReadOnly), qPrintable("no snapshot " + snapshot));
 		const QByteArray expected = file.readAll().replace("\r\n", "\n");
 		if (expected != description)
@@ -601,7 +988,7 @@ class TestObjGolden : public QObject
 				const QByteArray al = (i < a.size() ? a[i] : QByteArray("<none>"));
 				if (el != al)
 				{
-					QFAIL(qPrintable(QString("line %1 differs\n  expected: %2\n  actual:   %3").arg(i + 1).arg(QString::fromUtf8(el), QString::fromUtf8(al))));
+					QFAIL(qPrintable(QString("%1: line %2 differs\n  expected: %3\n  actual:   %4").arg(how).arg(i + 1).arg(QString::fromUtf8(el), QString::fromUtf8(al))));
 				}
 			}
 		}

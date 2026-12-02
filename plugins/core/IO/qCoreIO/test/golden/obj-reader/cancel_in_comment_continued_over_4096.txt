@@ -1,0 +1,6 @@
+result=9
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  3 [OBJ] Some normals in file were invalid. You should re-compute them (select entity, then "Edit > Normals > Compute")
+entities:

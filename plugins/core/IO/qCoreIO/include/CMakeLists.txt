@@ -7,6 +7,7 @@ target_sources( ${PROJECT_NAME}
         ${CMAKE_CURRENT_LIST_DIR}/MascaretFilter.h
         ${CMAKE_CURRENT_LIST_DIR}/ObjFilter.h
         ${CMAKE_CURRENT_LIST_DIR}/ObjLine.h
+        ${CMAKE_CURRENT_LIST_DIR}/ObjParsedLines.h
         ${CMAKE_CURRENT_LIST_DIR}/OFFFilter.h
         ${CMAKE_CURRENT_LIST_DIR}/PTXFilter.h
         ${CMAKE_CURRENT_LIST_DIR}/qCoreIO.h

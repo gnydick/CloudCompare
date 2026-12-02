@@ -248,6 +248,43 @@ void ccUtf8BlockReader::finish()
 	m_end -= PendingUtf8Bytes(std::string_view(m_data.get() + m_begin, m_end - m_begin));
 }
 
+ccUtf8OwnedBlockReader::ccUtf8OwnedBlockReader(QIODevice& device, std::size_t blockSize)
+    : m_blocks(device, blockSize)
+{
+}
+
+void ccUtf8OwnedBlockReader::readAhead()
+{
+	std::string_view block;
+	m_hasAhead = m_blocks.next(block);
+	if (m_hasAhead)
+	{
+		m_ahead.assign(block.data(), block.size());
+		m_aheadBytes = m_blocks.deviceBytesRead();
+	}
+}
+
+bool ccUtf8OwnedBlockReader::next(ccUtf8OwnedBlock& block)
+{
+	if (!m_started)
+	{
+		m_started = true;
+		readAhead();
+	}
+	if (!m_hasAhead)
+	{
+		return false;
+	}
+	block.m_text.swap(m_ahead);
+	block.m_deviceBytesRead = m_aheadBytes;
+	m_ahead.clear();
+	readAhead();
+	block.m_last = !m_hasAhead;
+	// the reader knows how the text ended once it gave its last block
+	block.m_endedBeforeDeviceEnd = block.m_last && m_blocks.endedBeforeDeviceEnd();
+	return true;
+}
+
 std::unique_ptr<ccUtf8File> ccUtf8File::Open(const QString& filename)
 {
 	QFile file(filename);
