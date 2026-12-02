@@ -19,8 +19,6 @@
 #include <ccUtf8Text.h>
 
 // System
-#include <cstddef>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -34,8 +32,8 @@ struct ObjCorner
 
 //! The content of one logical line of an OBJ file (continued lines already joined), parsed in place (#188)
 /** The parse reads nothing but the bytes of the line: no state of the file (counts, materials, groups).
-    The loader (ObjFilter::loadDevice) applies the lines in file order; the lines are parsed in blocks on worker
-    threads with this class (ObjParsedLines.h; #188, step 2).
+    The loader (ObjFilter::loadFile) applies the lines in file order; a future multi-threaded loader (#188, step 2)
+    can parse independent byte ranges with this class and apply the results in order.
     The rules are those of the QString reader it replaces: tokens of QString::simplified().split(' '), numbers of
     QString::toDouble / toFloat / toInt (ccUtf8Text). The only writer of the values is parse().
 **/
@@ -201,71 +199,4 @@ class ObjLine
 	float                  m_uv[2]           = {0.0f, 0.0f};
 	bool                   m_malformedCorner = false;
 	std::vector<ObjCorner> m_corners;
-};
-
-//! Joins the lines of an OBJ text that are continued with '\' into one line (#188)
-/** A line that ends with '\' goes on with the next line of the text: the '\' is removed, the next line is
-    appended, and so on while the joined text ends with '\'. So an empty next line uncovers the character before the
-    '\', and "a\\" then an empty line takes one more line. The only place of that rule: the lines of a block, the
-    line continued over the end of a block and the join that a cancel stops all come from add().
-**/
-class ObjLineJoiner
-{
-  public:
-	//! Adds the next line of the text; true when a whole line is there: line()
-	bool add(std::string_view physicalLine)
-	{
-		if (!m_open)
-		{
-			m_pieces.clear();
-			if (physicalLine.empty() || physicalLine.back() != '\\')
-			{
-				// the common case: the line is given as it is (not copied)
-				m_single = physicalLine;
-				return true;
-			}
-			m_joined.assign(physicalLine.data(), physicalLine.size());
-		}
-		else
-		{
-			m_joined.pop_back(); // the '\'
-			m_joined.append(physicalLine.data(), physicalLine.size());
-		}
-		m_pieces.emplace_back(physicalLine);
-		m_open = (!m_joined.empty() && m_joined.back() == '\\');
-		return !m_open;
-	}
-
-	//! Whether the line goes on with the next line of the text (add() gave false)
-	bool open() const
-	{
-		return m_open;
-	}
-
-	//! The line: whole after add() gave true, joined so far otherwise
-	/** Valid until the next add(), and as long as the text given to the last add() (a line that is not continued is
-	    not copied).
-	**/
-	std::string_view line() const
-	{
-		return m_pieces.empty() ? m_single : std::string_view(m_joined);
-	}
-
-	//! The lines of the text joined in line(), in order; none if the line is not continued
-	const std::vector<std::string>& pieces() const
-	{
-		return m_pieces;
-	}
-
-	//! Number of lines joined to the first one
-	std::size_t continuationLines() const
-	{
-		return m_pieces.empty() ? 0 : m_pieces.size() - 1;
-	}
-
-  private:
-	bool                     m_open = false;
-	std::string              m_joined; //!< open: not empty, ends with '\'
-	std::string_view         m_single; //!< a line that is not continued
-	std::vector<std::string> m_pieces;
 };

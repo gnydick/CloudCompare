@@ -201,51 +201,6 @@ namespace
 			return false;
 		}
 
-		// owned blocks (read on another thread): the same lines, and the last block tells it is the last
-		{
-			FailingDevice          ownedDevice(bytes, stopAt, stop, pieces);
-			ccUtf8OwnedBlockReader ownedBlocks(ownedDevice, blockSize);
-			ccUtf8OwnedBlock       owned;
-			QStringList            ownedLines;
-			bool                   ownedLast = false;
-			while (ownedBlocks.next(owned))
-			{
-				if (ownedLast)
-				{
-					why = "an owned block follows the one that tells it is the last";
-					return false;
-				}
-				ownedLast = owned.isLast();
-				// the block is moved first, as when it goes to a worker thread
-				const ccUtf8OwnedBlock moved = std::move(owned);
-				ccUtf8BlockLines       blockLines = moved.lines();
-				while (blockLines.next(line))
-				{
-					ownedLines << Decode(line);
-				}
-				if (moved.deviceBytesRead() <= 0 || moved.deviceBytesRead() > std::min<qint64>(stopAt, bytes.size()))
-				{
-					why = QString("an owned block tells %1 bytes read").arg(moved.deviceBytesRead());
-					return false;
-				}
-			}
-			if (ownedLines != expected)
-			{
-				why = QString("the lines of the owned blocks differ: %1 expected, %2 given").arg(expected.size()).arg(ownedLines.size());
-				return false;
-			}
-			if (ownedLast != !expected.isEmpty())
-			{
-				why = "the last owned block does not tell it is the last";
-				return false;
-			}
-			if (ownedBlocks.readError() != (stop == FailingDevice::Stop::Error))
-			{
-				why = "readError() of the owned blocks does not tell the stop";
-				return false;
-			}
-		}
-
 		// blocks: whole lines, and together the text of QTextStream::readAll
 		FailingDevice qtAllDevice(bytes, stopAt, stop);
 		const QString expectedText = QTextStream(&qtAllDevice).readAll();

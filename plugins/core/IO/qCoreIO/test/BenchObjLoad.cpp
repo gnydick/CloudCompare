@@ -14,30 +14,24 @@
 // ##########################################################################
 
 //! Load-time benchmark of the OBJ filter (#188): disk read, parse and mesh building
-/** Use: BenchObjLoad <file.obj> <megabytes> <runs> [<parse threads>]
+/** Use: BenchObjLoad <file.obj> <megabytes> <runs>
     If <file.obj> does not exist, the program first writes it: a textured grid mesh of about <megabytes> MB
     (Blender layout: 'mtllib', 'o', then every 'v', every 'vt', every 'vn', then 'usemtl' and the faces 'f v/vt/vn' x 3),
     and the MTL file beside it. An existing file is used as it is (the same file for a before / after comparison).
-    It prints eight lines on stdout:
+    It prints six lines on stdout:
       file bytes=<n> generated=<0|1>
       read runs=<n> ms=<median> MBps=<rate>
       scan_qt runs=<n> ms=<median>
       scan_bytes runs=<n> ms=<median>
-      load_1thread runs=<n> ms=<median>
       load runs=<n> ms=<median> result=<code> points=<n> triangles=<n>
-      parse threads=<n> blocks=<n> blocks_parsed_again=<n>
-      build ms=<load_1thread median - scan_bytes median>
+      build ms=<load median - scan_bytes median>
     'read' reads the bytes of the file from disk in 64 MB blocks (no parsing).
     'scan_qt' parses every line as the QString reader of BASE f343f8f3 did (QTextStream::readLine, simplified, split,
-    toDouble / toFloat / toInt), and 'scan_bytes' with the parser of the loader on one thread (ccUtf8LineStream,
-    ObjLine): read and parse, no mesh is built.
-    'load' is ObjFilter::loadFile with no parent widget (no progress dialog) and no global shift dialog. The loader
-    parses the text in blocks on worker threads: 'parse' tells how many threads it started (<parse threads> if
-    given, otherwise the loader's own choice), the number of blocks, and the blocks parsed twice (a line continued
-    with '\' over the end of a block).
-    'load_1thread' is the same load with no worker thread (the calling thread parses the blocks).
-    'build' is an estimate of the rest of the load (the mesh, its tables, the normals compression): the time of the
-    load on one thread minus the time of the parse on one thread.
+    toDouble / toFloat / toInt), and 'scan_bytes' as the loader does it now (ccUtf8LineStream, ObjLine):
+    read and parse, no mesh is built.
+    'load' is ObjFilter::loadFile with no parent widget (no progress dialog) and no global shift dialog.
+    'build' is an estimate of the rest of the load (the mesh, its tables, the normals compression): the load time
+    minus the time of the loader's parse path.
     Each run is printed on stderr. 'ms' is the median (nearest rank) of the runs.
     The page cache of the system holds the file after the first run: the read times are those of a cached file.
 **/
@@ -375,17 +369,13 @@ int main(int argc, char** argv)
 {
 	QApplication app(argc, argv);
 
-	unsigned long megabytes   = 0;
-	unsigned long runs        = 0;
-	unsigned long threadsArg  = 0;
-	const bool    threadsGiven = (argc == 5);
-	if ((argc != 4 && argc != 5) || !ParseUnsigned(argv[2], megabytes) || !ParseUnsigned(argv[3], runs) || megabytes == 0 || runs == 0
-	    || (threadsGiven && (!ParseUnsigned(argv[4], threadsArg) || threadsArg > 1024)))
+	unsigned long megabytes = 0;
+	unsigned long runs      = 0;
+	if (argc != 4 || !ParseUnsigned(argv[2], megabytes) || !ParseUnsigned(argv[3], runs) || megabytes == 0 || runs == 0)
 	{
-		std::fprintf(stderr, "Use: BenchObjLoad <file.obj> <megabytes> <runs> [<parse threads>]   (megabytes >= 1, runs >= 1; an existing file is used as it is; parse threads: 0 to 1024, default: the loader's choice)\n");
+		std::fprintf(stderr, "Use: BenchObjLoad <file.obj> <megabytes> <runs>   (megabytes >= 1, runs >= 1; an existing file is used as it is)\n");
 		return 2;
 	}
-	const int parseThreads = threadsGiven ? static_cast<int>(threadsArg) : -1;
 	const QString filename = QString::fromLocal8Bit(argv[1]);
 
 	bool generated = false;
@@ -432,53 +422,38 @@ int main(int argc, char** argv)
 	std::printf("scan_bytes runs=%zu ms=%lld\n", scanBytes.count(), static_cast<long long>(scanBytes.median()));
 	std::fflush(stdout);
 
-	int                  result    = 0;
-	unsigned             points    = 0;
-	unsigned             triangles = 0;
-	ObjFilter::ReadStats stats;
-	// the median time of 'runs' loads with 'threads' parse threads (negative: the loader's own choice)
-	auto timeLoads = [&](const char* name, int threads)
+	std::vector<std::int64_t> loadMs;
+	int                       result    = 0;
+	unsigned                  points    = 0;
+	unsigned                  triangles = 0;
+	for (unsigned long r = 0; r < runs; ++r)
 	{
-		std::vector<std::int64_t> loadMs;
-		for (unsigned long r = 0; r < runs; ++r)
-		{
-			ObjFilter             filter;
-			ObjFilter::ReadTuning tuning;
-			tuning.parseThreads = threads;
-			filter.setReadTuning(tuning);
-			ccHObject                    container;
-			FileIOFilter::LoadParameters params;
-			CCVector3d                   shift(0, 0, 0);
-			bool                         shiftEnabled = false;
-			params.alwaysDisplayLoadDialog            = false;
-			params.shiftHandlingMode                  = ccGlobalShiftManager::Mode::NO_DIALOG;
-			params._coordinatesShiftEnabled           = &shiftEnabled;
-			params._coordinatesShift                  = &shift;
-			params.parentWidget                       = nullptr;
+		ObjFilter                    filter;
+		ccHObject                    container;
+		FileIOFilter::LoadParameters params;
+		CCVector3d                   shift(0, 0, 0);
+		bool                         shiftEnabled = false;
+		params.alwaysDisplayLoadDialog            = false;
+		params.shiftHandlingMode                  = ccGlobalShiftManager::Mode::NO_DIALOG;
+		params._coordinatesShiftEnabled           = &shiftEnabled;
+		params._coordinatesShift                  = &shift;
+		params.parentWidget                       = nullptr;
 
-			QElapsedTimer t;
-			t.start();
-			result = static_cast<int>(filter.loadFile(filename, container, params));
-			loadMs.push_back(t.elapsed());
-			stats = filter.lastReadStats();
+		QElapsedTimer t;
+		t.start();
+		result = static_cast<int>(filter.loadFile(filename, container, params));
+		loadMs.push_back(t.elapsed());
 
-			ccHObject::Container meshes;
-			container.filterChildren(meshes, true, CC_TYPES::MESH, true);
-			ccHObject::Container clouds;
-			container.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
-			triangles = meshes.empty() ? 0 : static_cast<ccMesh*>(meshes.front())->size();
-			points    = clouds.empty() ? 0 : static_cast<ccPointCloud*>(clouds.front())->size();
-			std::fprintf(stderr, "BenchObjLoad: %s run %lu ms=%lld\n", name, r + 1, static_cast<long long>(loadMs.back()));
-		}
-		return ccDurationSummary::Of(loadMs);
-	};
-
-	const ccDurationSummary loadOneThread = timeLoads("load_1thread", 0);
-	std::printf("load_1thread runs=%zu ms=%lld\n", loadOneThread.count(), static_cast<long long>(loadOneThread.median()));
-	std::fflush(stdout);
-	const ccDurationSummary load = timeLoads("load", parseThreads);
+		ccHObject::Container meshes;
+		container.filterChildren(meshes, true, CC_TYPES::MESH, true);
+		ccHObject::Container clouds;
+		container.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+		triangles = meshes.empty() ? 0 : static_cast<ccMesh*>(meshes.front())->size();
+		points    = clouds.empty() ? 0 : static_cast<ccPointCloud*>(clouds.front())->size();
+		std::fprintf(stderr, "BenchObjLoad: load run %lu ms=%lld\n", r + 1, static_cast<long long>(loadMs.back()));
+	}
+	const ccDurationSummary load = ccDurationSummary::Of(loadMs);
 	std::printf("load runs=%zu ms=%lld result=%d points=%u triangles=%u\n", load.count(), static_cast<long long>(load.median()), result, points, triangles);
-	std::printf("parse threads=%u blocks=%u blocks_parsed_again=%u\n", stats.parseThreads, stats.blocks, stats.blocksParsedAgain);
-	std::printf("build ms=%lld\n", static_cast<long long>(loadOneThread.median() - scanBytes.median()));
+	std::printf("build ms=%lld\n", static_cast<long long>(load.median() - scanBytes.median()));
 	return result == 0 ? 0 : 1;
 }

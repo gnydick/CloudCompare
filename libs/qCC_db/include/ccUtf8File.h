@@ -28,7 +28,6 @@
 // System
 #include <cstddef>
 #include <memory>
-#include <string>
 #include <string_view>
 #include <vector>
 
@@ -131,48 +130,8 @@ class QCC_DB_LIB_API ccUtf8BlockReader
 	QString                         m_heldHigh; //!< a converted encoding: a high surrogate waiting for its pair
 };
 
-//! The lines of one block of ccUtf8BlockReader, as QTextStream::readLine gives them (#188)
-/** ccUtf8Text::LineReader, and the one rule it cannot know: the last line of a text that ended before the end of its
-    device keeps its final '\r' (ccUtf8BlockReader::endedBeforeDeviceEnd). The only place of that rule: the lines of a
-    device (ccUtf8LineStream) and the lines of a block read on another thread (ccUtf8OwnedBlock) both come from here.
-**/
-class ccUtf8BlockLines
-{
-  public:
-	//! No line
-	ccUtf8BlockLines() noexcept = default;
-
-	//! 'block' lives longer than this object; 'endedBeforeDeviceEnd': as the reader tells it once it gave 'block'
-	ccUtf8BlockLines(std::string_view block, bool endedBeforeDeviceEnd) noexcept
-	    : m_lines(block)
-	    , m_end(block.data() + block.size())
-	    , m_keepFinalCr(endedBeforeDeviceEnd && !block.empty() && block.back() == '\r')
-	{
-	}
-
-	//! Gives the next line (without its end of line); false at the end of the block
-	bool next(std::string_view& line) noexcept
-	{
-		if (!m_lines.next(line))
-		{
-			return false;
-		}
-		// LineReader drops a '\r' at the end of its text: at the end of a file, QTextStream does
-		if (m_keepFinalCr && line.data() + line.size() + 1 == m_end)
-		{
-			line = std::string_view(line.data(), line.size() + 1);
-		}
-		return true;
-	}
-
-  private:
-	ccUtf8Text::LineReader m_lines{std::string_view()};
-	const char*            m_end         = nullptr;
-	bool                   m_keepFinalCr = false;
-};
-
 //! The lines of a device as QTextStream::readLine gives them, as UTF-8 bytes, without a QString per line (#188)
-/** The blocks of ccUtf8BlockReader, cut into lines by ccUtf8BlockLines. A read error or a file that gets shorter
+/** The blocks of ccUtf8BlockReader, cut into lines by ccUtf8Text::LineReader. A read error or a file that gets shorter
     ends the lines where the reading stopped, as QTextStream does.
 **/
 class QCC_DB_LIB_API ccUtf8LineStream
@@ -191,13 +150,18 @@ class QCC_DB_LIB_API ccUtf8LineStream
 	{
 		while (!m_lines.next(line))
 		{
-			std::string_view block;
-			if (!m_blocks.next(block))
+			if (!m_blocks.next(m_block))
 			{
 				return false;
 			}
-			// the reader knows how the text ended when it gives the last block (a block before it ends with '\n')
-			m_lines = ccUtf8BlockLines(block, m_blocks.endedBeforeDeviceEnd());
+			m_lines = ccUtf8Text::LineReader(m_block);
+		}
+		// the last line of a text that a read error ended keeps its final '\r', as with QTextStream
+		// (LineReader drops it: at the end of a file, QTextStream does)
+		const char* blockEnd = m_block.data() + m_block.size();
+		if (line.data() + line.size() + 1 == blockEnd && blockEnd[-1] == '\r' && m_blocks.endedBeforeDeviceEnd())
+		{
+			line = std::string_view(line.data(), line.size() + 1);
 		}
 		return true;
 	}
@@ -221,81 +185,9 @@ class QCC_DB_LIB_API ccUtf8LineStream
 	}
 
   private:
-	ccUtf8BlockReader m_blocks;
-	ccUtf8BlockLines  m_lines; //!< the lines of the block given last
-};
-
-//! A block of ccUtf8BlockReader that owns its bytes: its lines can be read on another thread (#188)
-/** Filled by ccUtf8OwnedBlockReader only (no other writer): the block always holds a whole number of lines, and it
-    knows how its text ended. Its bytes are read through lines() only: the lines are those of ccUtf8LineStream.
-**/
-class ccUtf8OwnedBlock
-{
-  public:
-	//! An empty block (to be given to ccUtf8OwnedBlockReader::next)
-	ccUtf8OwnedBlock() = default;
-
-	//! Number of bytes of the block
-	std::size_t size() const noexcept
-	{
-		return m_text.size();
-	}
-
-	//! The lines of the block, as QTextStream::readLine gives them (valid as long as the block is not moved or filled)
-	ccUtf8BlockLines lines() const noexcept
-	{
-		return ccUtf8BlockLines(m_text, m_endedBeforeDeviceEnd);
-	}
-
-	//! Whether the text ends with this block
-	bool isLast() const noexcept
-	{
-		return m_last;
-	}
-
-	//! Bytes read from the device when the block was cut (for a progress value)
-	qint64 deviceBytesRead() const noexcept
-	{
-		return m_deviceBytesRead;
-	}
-
-  private:
-	friend class ccUtf8OwnedBlockReader;
-
-	std::string m_text;
-	bool        m_last                 = false;
-	bool        m_endedBeforeDeviceEnd = false;
-	qint64      m_deviceBytesRead      = 0;
-};
-
-//! The blocks of ccUtf8BlockReader, each one as an object that owns its bytes and knows whether it is the last (#188)
-/** For a text read on several threads: the calling thread reads the device, a block goes to another thread.
-    The reader is one block ahead (to know the last one): two blocks of memory, and the blocks the caller keeps.
-**/
-class QCC_DB_LIB_API ccUtf8OwnedBlockReader
-{
-  public:
-	//! Reads 'device' from its current position; 'device' is open for reading and lives longer than this reader
-	explicit ccUtf8OwnedBlockReader(QIODevice& device, std::size_t blockSize = ccUtf8BlockReader::DefaultBlockSize);
-
-	//! Gives the next block of the text (never empty); false at the end of the text
-	bool next(ccUtf8OwnedBlock& block);
-
-	//! Whether the text ended at a read error of the device
-	bool readError() const noexcept
-	{
-		return m_blocks.readError();
-	}
-
-  private:
-	//! Reads the block after the one given
-	void readAhead();
-
-	ccUtf8BlockReader m_blocks;
-	std::string       m_ahead;          //!< the next block
-	bool              m_hasAhead   = false;
-	bool              m_started    = false;
-	qint64            m_aheadBytes = 0; //!< bytes read from the device when 'm_ahead' was cut
+	ccUtf8BlockReader      m_blocks;
+	std::string_view       m_block; //!< the block of the lines given now
+	ccUtf8Text::LineReader m_lines{std::string_view()};
 };
 
 //! The whole text of a file as UTF-8 bytes, read as QTextStream reads it (#188)

@@ -52,20 +52,16 @@ target_link_libraries( BenchObjLoad
 # Smoke run of BenchObjLoad: a 1 MB file, 1 run; it checks the result lines (not a measurement)
 add_test( NAME BenchObjLoadSmoke COMMAND BenchObjLoad ${CMAKE_CURRENT_BINARY_DIR}/bench-smoke.obj 1 1 )
 set_tests_properties( BenchObjLoadSmoke PROPERTIES
-    PASS_REGULAR_EXPRESSION "file bytes=[0-9]+ generated=[01].*read runs=1 ms=[0-9]+ MBps=[0-9.]+.*scan_qt runs=1 ms=[0-9]+.*scan_bytes runs=1 ms=[0-9]+.*load_1thread runs=1 ms=[0-9]+.*load runs=1 ms=[0-9]+ result=0 points=[1-9][0-9]* triangles=[1-9][0-9]*.*parse threads=[0-9]+ blocks=[1-9][0-9]* blocks_parsed_again=0.*build ms=-?[0-9]+"
+    PASS_REGULAR_EXPRESSION "file bytes=[0-9]+ generated=[01].*read runs=1 ms=[0-9]+ MBps=[0-9.]+.*scan_qt runs=1 ms=[0-9]+.*scan_bytes runs=1 ms=[0-9]+.*load runs=1 ms=[0-9]+ result=0 points=[1-9][0-9]* triangles=[1-9][0-9]*.*build ms=-?[0-9]+"
     TIMEOUT 120
 )
 
 # Golden equivalence of the OBJ reader: each row's result must equal its snapshot in golden/obj-reader (#188)
 add_executable( TestObjGolden
     ${CMAKE_CURRENT_LIST_DIR}/TestObjGolden.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/FailingDevice.h
 )
 
 target_compile_definitions( TestObjGolden PRIVATE OBJ_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/golden/obj-reader" )
-
-# FailingDevice.h: the test device of the qCC_db text reader tests (it gives a file in chosen pieces)
-target_include_directories( TestObjGolden PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
 
 target_link_libraries( TestObjGolden
     PRIVATE
