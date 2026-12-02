@@ -411,10 +411,29 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Index cache of this mesh (created on the first call)
 	ccMeshIndexCache& indexCache();
 
-	//! Layout of the vertex buffers that this mesh draws from
-	/** Expanded when (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown()).
-	    It does not depend on entity picking, on the light or on the L.O.D.
+	//! The per-triangle data that a mesh shows (#213)
+	/** The one source of the buffer layout and of the per-triangle display flags (DisplayFlags::showTriNormals and
+	    DisplayFlags::showTextures): each of them is computed from these two values, so they cannot disagree.
 	**/
+	struct PerTriangleShown
+	{
+		//! Per-triangle normals: hasTriNormals() && triNormsShown()
+		bool triNormals = false;
+		//! Textures: hasTextures() && materialsShown()
+		bool textures = false;
+
+		//! Layout of the vertex buffers: Expanded when a per-triangle data is shown
+		/** It does not depend on entity picking, on the light or on the L.O.D.
+		 **/
+		QCC_DB_LIB_API ccMeshBufferFill::Layout layout() const;
+	};
+
+	//! The per-triangle data that this mesh shows now (the one reader of the mesh for PerTriangleShown)
+	PerTriangleShown perTriangleShown() const;
+
+	//! Layout of the vertex buffers that this mesh draws from now: perTriangleShown().layout()
+	/** A draw reads the layout of its flags (DisplayFlags::cacheLayout), not this one.
+	 **/
 	ccMeshBufferFill::Layout cacheLayout() const;
 
 	//! A per-vertex table that a draw drops when it has less entries than the vertices (one bit each)
@@ -446,10 +465,8 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		bool applyMaterials = false;
 		//! Whether materials are applied and all triangles share one material
 		bool uniqueMaterial = false;
-		//! Whether textures are shown (never with LOD)
-		bool showTextures = false;
-		//! Whether the shown normals are the per-triangle ones
-		bool showTriNormals = false;
+		//! The per-triangle data that the mesh shows (the input of showTextures, showTriNormals and cacheLayout)
+		PerTriangleShown perTriangle{};
 		//! Whether the light is on
 		bool lightIsEnabled = false;
 		//! Whether the temporary color replaces the colors (glParams.showColors is then false)
@@ -491,6 +508,27 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		 **/
 		unsigned droppedShortTables = 0;
 
+		//! Whether textures are shown (never with LOD, never in entity picking)
+		/** Computed from the flags: true only with the Expanded layout (cacheLayout). **/
+		bool showTextures() const
+		{
+			return perTriangle.textures && !lodEnabled && !entityPickingMode;
+		}
+
+		//! Whether the shown normals are the per-triangle ones (never in entity picking)
+		/** Computed from the flags: true only with the Expanded layout (cacheLayout). **/
+		bool showTriNormals() const
+		{
+			return perTriangle.triNormals && !entityPickingMode;
+		}
+
+		//! Layout of the vertex buffers of this draw
+		/** Computed from the flags: it cannot disagree with showTextures and showTriNormals (#213). **/
+		ccMeshBufferFill::Layout cacheLayout() const
+		{
+			return perTriangle.layout();
+		}
+
 		//! Whether the evaluation dropped this table
 		bool dropped(ShortTable table) const
 		{
@@ -501,7 +539,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		/** The per-frame shader path applies one material: a draw from RAM then uses the immediate mode. **/
 		bool severalMaterials() const
 		{
-			return (applyMaterials || showTextures) && !uniqueMaterial;
+			return (applyMaterials || showTextures()) && !uniqueMaterial;
 		}
 
 		//! Whether the mesh cannot draw from its per-mesh GPU cache: the cache is refused, or "Use VBOs" is off
@@ -611,7 +649,6 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal
 	{
-		LayoutMismatch,
 		ShortExpandedBuffer,
 		ShortIndexedBuffer,
 		RunTableMismatch

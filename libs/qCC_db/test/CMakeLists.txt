@@ -90,6 +90,21 @@ target_link_libraries( TestMeshStamps
 
 add_test( NAME TestMeshStamps COMMAND TestMeshStamps )
 
+# A sub-mesh always has a parent mesh (#213; no GL)
+add_executable( TestSubMeshParent
+    TestSubMeshParent.cpp
+)
+
+set_target_properties( TestSubMeshParent PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestSubMeshParent
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestSubMeshParent COMMAND TestSubMeshParent )
+
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp

@@ -30,33 +30,130 @@
 
 // System
 #include <cassert>
+#include <vector>
 
-ccSubMesh::ccSubMesh(ccMesh* parentMesh)
+ccSubMesh::ccSubMesh(ccMesh& parentMesh)
     : ccGenericMesh("Sub-mesh")
-    , m_associatedMesh(nullptr)
     , m_globalIterator(0)
+    , m_associatedMesh(&parentMesh)
 {
-	setAssociatedMesh(parentMesh); // must be called so as to set the right dependency!
+	m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE); // the mesh tells its sub-mesh of its updates
+	m_subMeshStamp.touch();
 
-	showColors(parentMesh ? parentMesh->colorsShown() : true);
-	showNormals(parentMesh ? parentMesh->normalsShown() : true);
-	showSF(parentMesh ? parentMesh->sfShown() : true);
+	showColors(parentMesh.colorsShown());
+	showNormals(parentMesh.normalsShown());
+	showSF(parentMesh.sfShown());
 }
 
-void ccSubMesh::setAssociatedMesh(ccMesh* mesh, bool unlinkPreviousOne /*=true*/)
+void ccSubMesh::setAssociatedMesh(ccMesh& mesh, bool unlinkPreviousOne /*=true*/)
 {
-	if (m_associatedMesh == mesh)
+	if (m_associatedMesh == &mesh)
 		return;
 
-	if (m_associatedMesh && unlinkPreviousOne)
+	if (unlinkPreviousOne)
 		m_associatedMesh->removeDependencyWith(this);
 
-	m_associatedMesh = mesh;
-
-	if (m_associatedMesh)
-		m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE);
+	m_associatedMesh = &mesh;
+	m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE);
 
 	m_subMeshStamp.touch();
+}
+
+//! The stand-in mesh of ccSubMeshLoadParent: an empty mesh with no vertices
+class ccSubMeshLoadParent::StandIn : public ccMesh
+{
+  public:
+	StandIn()
+	    : ccMesh(nullptr)
+	{
+		setName("Sub-mesh parent (file being read)");
+	}
+
+	//! The sub-meshes that are linked to this mesh (a sub-mesh declares a dependency with its mesh)
+	std::vector<ccSubMesh*> linked() const
+	{
+		std::vector<ccSubMesh*> subMeshes;
+		for (const auto& dependency : m_dependencies)
+		{
+			ccHObject* other = dependency.first;
+			if (other && other->isA(CC_TYPES::SUB_MESH) && static_cast<ccSubMesh*>(other)->getAssociatedMesh() == this)
+			{
+				subMeshes.push_back(static_cast<ccSubMesh*>(other));
+			}
+		}
+		return subMeshes;
+	}
+};
+
+ccSubMeshLoadParent::ccSubMeshLoadParent()
+    : m_standIn(std::make_unique<StandIn>())
+{
+}
+
+ccSubMeshLoadParent::~ccSubMeshLoadParent()
+{
+	ccHObject*     noRoot    = nullptr;
+	const unsigned discarded = discardUnlinked(noRoot);
+	if (discarded != 0)
+	{
+		// the reader ended before it gave them a mesh (a read error), or it did not call discardUnlinked
+		ccLog::Warning(QString("[ccSubMeshLoadParent] %1 sub-mesh(es) with no mesh were removed at the end of the load").arg(discarded));
+	}
+}
+
+ccSubMesh* ccSubMeshLoadParent::newSubMesh()
+{
+	return new ccSubMesh(*m_standIn);
+}
+
+bool ccSubMeshLoadParent::holds(const ccSubMesh& subMesh) const
+{
+	return subMesh.getAssociatedMesh() == m_standIn.get();
+}
+
+unsigned ccSubMeshLoadParent::discardUnlinked(ccHObject*& root)
+{
+	unsigned discarded = 0;
+	while (true)
+	{
+		// read again at each turn: a deleted sub-mesh takes its children with it
+		const std::vector<ccSubMesh*> linked = m_standIn->linked();
+		if (linked.empty())
+		{
+			break;
+		}
+
+		// the one that no other one holds in its sub-tree (so that no pointer of 'linked' is used after its deletion)
+		ccSubMesh* subMesh = linked.front();
+		for (bool moved = true; moved;)
+		{
+			moved = false;
+			for (ccSubMesh* other : linked)
+			{
+				if (other != subMesh && other->isAncestorOf(subMesh))
+				{
+					subMesh = other;
+					moved   = true;
+					break;
+				}
+			}
+		}
+
+		ccHObject* parent = subMesh->getParent();
+		if (parent)
+		{
+			// detach it from its parent first (and remove the dependency link, so that the parent does not delete it)
+			parent->removeDependencyWith(subMesh);
+			parent->removeChild(subMesh);
+		}
+		if (root == subMesh)
+		{
+			root = nullptr;
+		}
+		delete subMesh;
+		++discarded;
+	}
+	return discarded;
 }
 
 void ccSubMesh::notifyMeshDataChanged()
@@ -66,7 +163,7 @@ void ccSubMesh::notifyMeshDataChanged()
 
 ccMeshVertexCache* ccSubMesh::vertexCacheForDraw()
 {
-	return m_associatedMesh ? m_associatedMesh->vertexCacheForDraw() : nullptr;
+	return m_associatedMesh->vertexCacheForDraw();
 }
 
 void ccSubMesh::onUpdateOf(ccHObject* obj)
@@ -77,22 +174,22 @@ void ccSubMesh::onUpdateOf(ccHObject* obj)
 
 ccGenericPointCloud* ccSubMesh::getAssociatedCloud() const
 {
-	return m_associatedMesh ? m_associatedMesh->getAssociatedCloud() : nullptr;
+	return m_associatedMesh->getAssociatedCloud();
 }
 
 CCCoreLib::GenericTriangle* ccSubMesh::_getNextTriangle() // temporary object
 {
-	return m_associatedMesh && m_globalIterator < size() ? m_associatedMesh->_getTriangle(m_triIndexes[m_globalIterator++]) : nullptr;
+	return m_globalIterator < size() ? m_associatedMesh->_getTriangle(m_triIndexes[m_globalIterator++]) : nullptr;
 }
 
 CCCoreLib::VerticesIndexes* ccSubMesh::getNextTriangleVertIndexes()
 {
-	return m_associatedMesh && m_globalIterator < size() ? m_associatedMesh->getTriangleVertIndexes(m_triIndexes[m_globalIterator++]) : nullptr;
+	return m_globalIterator < size() ? m_associatedMesh->getTriangleVertIndexes(m_triIndexes[m_globalIterator++]) : nullptr;
 }
 
 bool ccSubMesh::interpolateNormals(unsigned triIndex, const CCVector3& P, CCVector3& N)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateNormals(getTriGlobalIndex(triIndex), P, N);
 
 	// shouldn't happen
@@ -102,7 +199,7 @@ bool ccSubMesh::interpolateNormals(unsigned triIndex, const CCVector3& P, CCVect
 
 bool ccSubMesh::interpolateNormalsBC(unsigned triIndex, const CCVector3d& w, CCVector3& N)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateNormalsBC(getTriGlobalIndex(triIndex), w, N);
 
 	// shouldn't happen
@@ -112,7 +209,7 @@ bool ccSubMesh::interpolateNormalsBC(unsigned triIndex, const CCVector3d& w, CCV
 
 bool ccSubMesh::interpolateColors(unsigned triIndex, const CCVector3& P, ccColor::Rgb& color)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateColors(getTriGlobalIndex(triIndex), P, color);
 
 	// shouldn't happen
@@ -122,7 +219,7 @@ bool ccSubMesh::interpolateColors(unsigned triIndex, const CCVector3& P, ccColor
 
 bool ccSubMesh::interpolateColorsBC(unsigned triIndex, const CCVector3d& w, ccColor::Rgb& color)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateColorsBC(getTriGlobalIndex(triIndex), w, color);
 
 	// shouldn't happen
@@ -132,7 +229,7 @@ bool ccSubMesh::interpolateColorsBC(unsigned triIndex, const CCVector3d& w, ccCo
 
 bool ccSubMesh::interpolateColors(unsigned triIndex, const CCVector3& P, ccColor::Rgba& color)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateColors(getTriGlobalIndex(triIndex), P, color);
 
 	// shouldn't happen
@@ -142,7 +239,7 @@ bool ccSubMesh::interpolateColors(unsigned triIndex, const CCVector3& P, ccColor
 
 bool ccSubMesh::interpolateColorsBC(unsigned triIndex, const CCVector3d& w, ccColor::Rgba& color)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->interpolateColorsBC(getTriGlobalIndex(triIndex), w, color);
 
 	// shouldn't happen
@@ -152,7 +249,7 @@ bool ccSubMesh::interpolateColorsBC(unsigned triIndex, const CCVector3d& w, ccCo
 
 bool ccSubMesh::getColorFromMaterial(unsigned triIndex, const CCVector3& P, ccColor::Rgba& color, bool interpolateColorIfNoTexture)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->getColorFromMaterial(getTriGlobalIndex(triIndex), P, color, interpolateColorIfNoTexture);
 
 	// shouldn't happen
@@ -162,7 +259,7 @@ bool ccSubMesh::getColorFromMaterial(unsigned triIndex, const CCVector3& P, ccCo
 
 bool ccSubMesh::getVertexColorFromMaterial(unsigned triIndex, unsigned char vertIndex, ccColor::Rgba& color, bool returnColorIfNoTexture)
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->getVertexColorFromMaterial(getTriGlobalIndex(triIndex), vertIndex, color, returnColorIfNoTexture);
 
 	// shouldn't happen
@@ -172,7 +269,7 @@ bool ccSubMesh::getVertexColorFromMaterial(unsigned triIndex, unsigned char vert
 
 CCCoreLib::GenericTriangle* ccSubMesh::_getTriangle(unsigned triIndex) // temporary object
 {
-	if (m_associatedMesh && triIndex < size())
+	if (triIndex < size())
 		return m_associatedMesh->_getTriangle(getTriGlobalIndex(triIndex));
 
 	// shouldn't happen
@@ -182,7 +279,7 @@ CCCoreLib::GenericTriangle* ccSubMesh::_getTriangle(unsigned triIndex) // tempor
 
 void ccSubMesh::getTriangleVertices(unsigned triangleIndex, CCVector3& A, CCVector3& B, CCVector3& C) const
 {
-	if (m_associatedMesh && triangleIndex < size())
+	if (triangleIndex < size())
 	{
 		m_associatedMesh->getTriangleVertices(getTriGlobalIndex(triangleIndex), A, B, C);
 	}
@@ -195,7 +292,7 @@ void ccSubMesh::getTriangleVertices(unsigned triangleIndex, CCVector3& A, CCVect
 
 CCCoreLib::VerticesIndexes* ccSubMesh::getTriangleVertIndexes(unsigned triangleIndex)
 {
-	if (m_associatedMesh && triangleIndex < size())
+	if (triangleIndex < size())
 		return m_associatedMesh->getTriangleVertIndexes(getTriGlobalIndex(triangleIndex));
 
 	// shouldn't happen
@@ -206,7 +303,7 @@ CCCoreLib::VerticesIndexes* ccSubMesh::getTriangleVertIndexes(unsigned triangleI
 ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool removeSelectedTriangles, IndexMap* newRemainingTriangleIndexes /*=nullptr*/)
 {
 	ccGenericPointCloud* vertices = getAssociatedCloud();
-	if (!vertices || !m_associatedMesh)
+	if (!vertices)
 	{
 		assert(false);
 		return nullptr;
@@ -256,11 +353,6 @@ ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool                    remo
                                                     const std::vector<int>& selectedTriangleIndexes,
                                                     IndexMap*               newRemainingTriangleIndexes /*=nullptr*/)
 {
-	if (!m_associatedMesh)
-	{
-		assert(false);
-		return nullptr;
-	}
 	if (selectedTriangleIndexes.size() < m_associatedMesh->size())
 	{
 		ccLog::Error(QString("[Sub-mesh %1] Internal error: input triangle indexes vector size is invalid").arg(getName()));
@@ -294,7 +386,7 @@ ccSubMesh* ccSubMesh::createNewSubMeshFromSelection(bool                    remo
 		return nullptr;
 	}
 
-	ccSubMesh* newSubMesh = new ccSubMesh(m_associatedMesh);
+	ccSubMesh* newSubMesh = new ccSubMesh(*m_associatedMesh);
 	if (!newSubMesh->reserve(size()))
 	{
 		ccLog::Error("[ccSubMesh::createNewSubMeshFromSelection] Not enough memory!");
@@ -367,8 +459,7 @@ bool ccSubMesh::normalsShown() const
 #define CC_SUB_MESH_TRANSIENT_CONST_TEST(method) \
 	bool ccSubMesh::method() const \
 	{ \
-		assert(m_associatedMesh); \
-		return m_associatedMesh ? m_associatedMesh->method() : false; \
+		return m_associatedMesh->method(); \
 	}
 
 CC_SUB_MESH_TRANSIENT_CONST_TEST(hasColors);
@@ -383,66 +474,61 @@ bool ccSubMesh::hasUniqueMaterial()
 {
 	// Despite overriding ccMesh, a submesh doesn't know how materials and per-triangle material indexes are modified.
 	// Thus we cannot trust the local m_hasUniqueMaterial optional, and we can only rely on the parent mesh's version.
-	return m_associatedMesh ? m_associatedMesh->hasUniqueMaterial() : false;
+	return m_associatedMesh->hasUniqueMaterial();
 }
 
 ccMaterialSet::Shared ccSubMesh::getMaterialSet() const
 {
-	assert(m_associatedMesh);
 	return m_associatedMesh->getMaterialSet();
 }
 
 int ccSubMesh::getTriangleMtlIndex(unsigned triangleIndex) const
 {
-	assert(m_associatedMesh);
 	return m_associatedMesh->getTriangleMtlIndex(getTriGlobalIndex(triangleIndex));
 }
 
 TextureCoordsContainer::Shared ccSubMesh::getTexCoordinatesTable() const
 {
-	assert(m_associatedMesh);
 	return m_associatedMesh->getTexCoordinatesTable();
 }
 
 void ccSubMesh::getTriangleTexCoordinates(unsigned triIndex, const TexCoords2D*& tx1, const TexCoords2D*& tx2, const TexCoords2D*& tx3) const
 {
-	assert(m_associatedMesh && triIndex < size());
+	assert(triIndex < size());
 	m_associatedMesh->getTriangleTexCoordinates(getTriGlobalIndex(triIndex), tx1, tx2, tx3);
 }
 
 bool ccSubMesh::hasPerTriangleTexCoordIndexes() const
 {
-	assert(m_associatedMesh);
 	return m_associatedMesh->hasPerTriangleTexCoordIndexes();
 }
 
 void ccSubMesh::getTriangleTexCoordinatesIndexes(unsigned triangleIndex, int& i1, int& i2, int& i3) const
 {
-	assert(m_associatedMesh && triangleIndex < size());
+	assert(triangleIndex < size());
 	m_associatedMesh->getTriangleTexCoordinatesIndexes(getTriGlobalIndex(triangleIndex), i1, i2, i3);
 }
 
 void ccSubMesh::getTriangleNormalIndexes(unsigned triangleIndex, int& i1, int& i2, int& i3) const
 {
-	assert(m_associatedMesh && triangleIndex < size());
+	assert(triangleIndex < size());
 	m_associatedMesh->getTriangleNormalIndexes(getTriGlobalIndex(triangleIndex), i1, i2, i3);
 }
 
 void ccSubMesh::getTriangleCompressedNormals(unsigned triangleIndex, CompressedNormType& Na, CompressedNormType& Nb, CompressedNormType& Nc) const
 {
-	assert(m_associatedMesh && triangleIndex < size());
+	assert(triangleIndex < size());
 	m_associatedMesh->getTriangleCompressedNormals(getTriGlobalIndex(triangleIndex), Na, Nb, Nc);
 }
 
 void ccSubMesh::getTriangleNormals(unsigned triangleIndex, const CCVector3*& Na, const CCVector3*& Nb, const CCVector3*& Nc) const
 {
-	assert(m_associatedMesh && triangleIndex < size());
+	assert(triangleIndex < size());
 	m_associatedMesh->getTriangleNormals(getTriGlobalIndex(triangleIndex), Na, Nb, Nc);
 }
 
 NormsIndexesTableType::Shared ccSubMesh::getTriNormsTable() const
 {
-	assert(m_associatedMesh);
 	return m_associatedMesh->getTriNormsTable();
 }
 
@@ -551,15 +637,12 @@ void ccSubMesh::refreshBB()
 {
 	m_bBox.clear();
 
-	if (m_associatedMesh)
+	for (unsigned globalIndex : m_triIndexes)
 	{
-		for (unsigned globalIndex : m_triIndexes)
-		{
-			CCCoreLib::GenericTriangle* tri = m_associatedMesh->_getTriangle(globalIndex);
-			m_bBox.add(*tri->_getA());
-			m_bBox.add(*tri->_getB());
-			m_bBox.add(*tri->_getC());
-		}
+		CCCoreLib::GenericTriangle* tri = m_associatedMesh->_getTriangle(globalIndex);
+		m_bBox.add(*tri->_getA());
+		m_bBox.add(*tri->_getB());
+		m_bBox.add(*tri->_getC());
 	}
 
 	notifyGeometryUpdate();
@@ -605,7 +688,7 @@ bool ccSubMesh::toFile_MeOnly(QFile& out, short dataVersion) const
 	// we can't save the associated mesh here (as it may already be saved)
 	// so instead we save it's unique ID (dataVersion>=29)
 	// WARNING: the mesh must be saved in the same BIN file! (responsibility of the caller)
-	uint32_t meshUniqueID = (m_associatedMesh ? static_cast<uint32_t>(m_associatedMesh->getUniqueID()) : 0);
+	uint32_t meshUniqueID = static_cast<uint32_t>(m_associatedMesh->getUniqueID());
 	if (out.write((const char*)&meshUniqueID, 4) < 0)
 		return WriteError();
 

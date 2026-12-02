@@ -362,7 +362,7 @@ class TestGPUMemoryPanel : public QObject
 		ccMesh*       mesh  = owned.get();
 		mesh->setName("mesh");
 		mesh->addChild(mesh->getAssociatedCloud()); // the mesh deletes its vertices
-		mesh->addChild(new ccSubMesh(mesh));        // and its sub-mesh
+		mesh->addChild(new ccSubMesh(*mesh));       // and its sub-mesh
 		addToTree(std::move(owned));
 		QVERIFY(!cloud->getMetaData("gpuRank").isValid());
 

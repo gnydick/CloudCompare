@@ -518,11 +518,11 @@ class TestMeshStamps : public QObject
 		QVERIFY(FillMesh(*otherMesh));
 
 		// the sub-meshes go before the meshes they point to
-		auto subMesh = std::make_unique<ccSubMesh>(mesh.get());
+		auto subMesh = std::make_unique<ccSubMesh>(*mesh);
 		QVERIFY(subMesh->reserve(2));
 		QVERIFY(subMesh->addTriangleIndex(0, 2));
 		QCOMPARE(subMesh->size(), 2u);
-		auto target = std::make_unique<ccSubMesh>(nullptr);
+		auto target = std::make_unique<ccSubMesh>(*otherMesh);
 
 		// the round trip writes 'subMesh' and reads it into 'target'
 		QTemporaryFile file;
@@ -570,7 +570,7 @@ class TestMeshStamps : public QObject
 			break;
 		}
 		case SubMeshAction::SetAssociatedMesh:
-			subMesh->setAssociatedMesh(otherMesh.get());
+			subMesh->setAssociatedMesh(*otherMesh);
 			QCOMPARE(subMesh->getAssociatedMesh(), otherMesh.get());
 			break;
 		case SubMeshAction::FromFile:
@@ -678,8 +678,8 @@ class TestMeshStamps : public QObject
 		QVERIFY(a.texCoordsStamp().current() != b.texCoordsStamp().current());
 		QVERIFY(a.materialIndexStamp().current() != b.materialIndexStamp().current());
 
-		ccSubMesh subA(nullptr);
-		ccSubMesh subB(nullptr);
+		ccSubMesh subA(a);
+		ccSubMesh subB(b);
 		QVERIFY(subA.subMeshStamp().current() != subB.subMeshStamp().current());
 	}
 };

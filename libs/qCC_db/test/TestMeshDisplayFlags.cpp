@@ -20,6 +20,7 @@
 #include <ccMaterial.h>
 #include <ccMaterialSet.h>
 #include <ccMesh.h>
+#include <ccMeshBufferFill.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
 
@@ -33,6 +34,8 @@
 
 // System
 #include <cmath>
+#include <type_traits>
+#include <utility>
 
 namespace
 {
@@ -62,8 +65,8 @@ namespace
 		       && a.filterHiddenVertices == b.filterHiddenVertices
 		       && a.applyMaterials == b.applyMaterials
 		       && a.uniqueMaterial == b.uniqueMaterial
-		       && a.showTextures == b.showTextures
-		       && a.showTriNormals == b.showTriNormals
+		       && a.showTextures() == b.showTextures()
+		       && a.showTriNormals() == b.showTriNormals()
 		       && a.lightIsEnabled == b.lightIsEnabled
 		       && a.showOverridenColor == b.showOverridenColor
 		       && a.entityPickingMode == b.entityPickingMode
@@ -76,6 +79,36 @@ namespace
 		       && a.droppedShortTables == b.droppedShortTables
 		       && a.fallBackDisplay() == b.fallBackDisplay();
 	}
+
+	//! Whether a caller can write the 'showTextures' value of the flags
+	template <class T, class = void>
+	struct CanWriteShowTextures : std::false_type
+	{
+	};
+	template <class T>
+	struct CanWriteShowTextures<T, std::void_t<decltype(std::declval<T&>().showTextures = true)>> : std::true_type
+	{
+	};
+
+	//! Whether a caller can write the 'showTriNormals' value of the flags
+	template <class T, class = void>
+	struct CanWriteShowTriNormals : std::false_type
+	{
+	};
+	template <class T>
+	struct CanWriteShowTriNormals<T, std::void_t<decltype(std::declval<T&>().showTriNormals = true)>> : std::true_type
+	{
+	};
+
+	//! Whether a caller can write the 'lodEnabled' value of the flags (the control of the two checks above)
+	template <class T, class = void>
+	struct CanWriteLodEnabled : std::false_type
+	{
+	};
+	template <class T>
+	struct CanWriteLodEnabled<T, std::void_t<decltype(std::declval<T&>().lodEnabled = true)>> : std::true_type
+	{
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(Reason)
@@ -107,6 +140,11 @@ class TestMeshDisplayFlags : public QObject
 	void shortTableDropRules();
 	void evaluationIsRepeatable_data();
 	void evaluationIsRepeatable();
+	void perTriangleFlagsAreNotStored();
+	void perTriangleFlagsNeedTheExpandedLayout();
+	void layoutOfTheFlagsIsTheLayoutOfTheMesh_data();
+	void layoutOfTheFlagsIsTheLayoutOfTheMesh();
+	void flagsKeepTheirLayoutWhenTheMeshChanges();
 };
 
 void TestMeshDisplayFlags::lodWantedFollowsTheContext()
@@ -156,7 +194,7 @@ void TestMeshDisplayFlags::lodOffKeepsWireAndTexture()
 	const auto a = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 	QVERIFY(!a.lodEnabled);
 	QVERIFY(a.showWired);
-	QVERIFY(a.showTextures);
+	QVERIFY(a.showTextures());
 	QVERIFY(a.applyMaterials);
 	QVERIFY(a.uniqueMaterial);
 	QCOMPARE(a.decimStep, 1u);
@@ -165,7 +203,7 @@ void TestMeshDisplayFlags::lodOffKeepsWireAndTexture()
 	const auto b = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, true);
 	QVERIFY(b.lodEnabled);
 	QVERIFY(!b.showWired);
-	QVERIFY(!b.showTextures);
+	QVERIFY(!b.showTextures());
 	QVERIFY(b.applyMaterials);
 	QVERIFY(b.decimStep > 1u);
 	QCOMPARE(b.decimStep, static_cast<unsigned>(std::ceil(TriangleCount * 3.0 / MinLODTriangleCount)));
@@ -194,7 +232,7 @@ void TestMeshDisplayFlags::plainModesGiveNoFallback()
 	QCOMPARE(flags.decimStep, 1u);
 	QVERIFY(!flags.filterHiddenVertices);
 	QCOMPARE(flags.showWired, mode == Mode::Wire);
-	QCOMPARE(flags.showTextures, mode == Mode::Texture);
+	QCOMPARE(flags.showTextures(), mode == Mode::Texture);
 	QCOMPARE(flags.applyMaterials, mode == Mode::Texture);
 	QCOMPARE(flags.uniqueMaterial, mode == Mode::Texture);
 	QCOMPARE(flags.entityPickingMode, mode == Mode::Picking);
@@ -207,7 +245,7 @@ void TestMeshDisplayFlags::plainModesGiveNoFallback()
 	const bool withNormals = (mode == Mode::VertexNormals || mode == Mode::TriNormals);
 	QCOMPARE(flags.glParams.showNorms, withNormals);
 	QCOMPARE(flags.lightIsEnabled, withNormals);
-	QCOMPARE(flags.showTriNormals, mode == Mode::TriNormals);
+	QCOMPARE(flags.showTriNormals(), mode == Mode::TriNormals);
 
 	const bool withColors = (mode == Mode::RGB || mode == Mode::Wire || mode == Mode::Stipple || mode == Mode::ClipPlane || mode == Mode::GLTransform);
 	QCOMPARE(flags.glParams.showColors, withColors);
@@ -281,7 +319,7 @@ void TestMeshDisplayFlags::fallbackReasons()
 	if (reason == Reason::TwoMaterials)
 	{
 		QVERIFY(flags.applyMaterials);
-		QVERIFY(flags.showTextures);
+		QVERIFY(flags.showTextures());
 		QVERIFY(!flags.uniqueMaterial);
 	}
 }
@@ -322,7 +360,7 @@ void TestMeshDisplayFlags::severalMaterialsKeepTheCache()
 
 	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 	QVERIFY(flags.applyMaterials);
-	QVERIFY(flags.showTextures);
+	QVERIFY(flags.showTextures());
 	QVERIFY(!flags.uniqueMaterial);
 	QVERIFY(!flags.cacheRefused);
 	// the per-frame shader path draws one material: a draw from RAM keeps the glBegin path
@@ -353,11 +391,11 @@ void TestMeshDisplayFlags::pickingTurnsOffColorsNormalsAndLight()
 	QVERIFY(!shown.entityPickingMode);
 	QVERIFY(shown.glParams.showColors);
 	QVERIFY(shown.glParams.showNorms);
-	QVERIFY(shown.showTriNormals);
+	QVERIFY(shown.showTriNormals());
 	QVERIFY(shown.lightIsEnabled);
 	QVERIFY(shown.applyMaterials);
 	QVERIFY(shown.uniqueMaterial);
-	QVERIFY(shown.showTextures);
+	QVERIFY(shown.showTextures());
 
 	ctx.drawingFlags |= CC_ENTITY_PICKING;
 	const auto picked = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
@@ -366,11 +404,11 @@ void TestMeshDisplayFlags::pickingTurnsOffColorsNormalsAndLight()
 	QVERIFY(!picked.glParams.showColors);
 	QVERIFY(!picked.glParams.showNorms);
 	QVERIFY(!picked.glParams.showSF);
-	QVERIFY(!picked.showTriNormals);
+	QVERIFY(!picked.showTriNormals());
 	QVERIFY(!picked.lightIsEnabled);
 	QVERIFY(!picked.applyMaterials);
 	QVERIFY(!picked.uniqueMaterial);
-	QVERIFY(!picked.showTextures);
+	QVERIFY(!picked.showTextures());
 	QVERIFY(!picked.showOverridenColor);
 	QVERIFY(!picked.fallBackDisplay());
 
@@ -553,7 +591,7 @@ void TestMeshDisplayFlags::lightAndNormalsGoTogether()
 	const auto sun = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
 	QVERIFY(sun.lightIsEnabled);
 	QVERIFY(sun.glParams.showNorms);
-	QVERIFY(!sun.showTriNormals);
+	QVERIFY(!sun.showTriNormals());
 	grid.mesh->forceSunLightOn(false);
 
 	// light, no normals shown: no light
@@ -646,7 +684,7 @@ void TestMeshDisplayFlags::shortTableDropRules()
 		// the per-triangle normals do not read the vertex normals: nothing is dropped
 		QVERIFY(applyMode(*grid.mesh, ctx, Mode::TriNormals));
 		const auto tri = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
-		QVERIFY(tri.showTriNormals && tri.glParams.showNorms);
+		QVERIFY(tri.showTriNormals() && tri.glParams.showNorms);
 		QCOMPARE(tri.droppedShortTables, 0u);
 	}
 }
@@ -687,6 +725,104 @@ void TestMeshDisplayFlags::evaluationIsRepeatable()
 
 	// the evaluation registers no entity
 	QCOMPARE(ctx.entityPicking.getLastID(), 0u);
+}
+
+void TestMeshDisplayFlags::perTriangleFlagsAreNotStored()
+{
+	// #213: the buffer layout and these two values come from one source, so no caller can set one of them alone
+	QVERIFY(!CanWriteShowTextures<ccGenericMesh::DisplayFlags>::value);
+	QVERIFY(!CanWriteShowTriNormals<ccGenericMesh::DisplayFlags>::value);
+	// the check can see a value that a caller can write
+	QVERIFY(CanWriteLodEnabled<ccGenericMesh::DisplayFlags>::value);
+}
+
+void TestMeshDisplayFlags::perTriangleFlagsNeedTheExpandedLayout()
+{
+	// every value of the four inputs: a per-triangle normal or a texture is shown only with the Expanded layout (#213)
+	unsigned shownWithExpanded = 0;
+	for (unsigned bits = 0; bits < 16; ++bits)
+	{
+		ccGenericMesh::DisplayFlags flags;
+		flags.perTriangle.triNormals = (bits & 1u) != 0;
+		flags.perTriangle.textures   = (bits & 2u) != 0;
+		flags.lodEnabled             = (bits & 4u) != 0;
+		flags.entityPickingMode      = (bits & 8u) != 0;
+
+		const bool expanded = (flags.cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+		QCOMPARE(expanded, flags.perTriangle.triNormals || flags.perTriangle.textures);
+		if (flags.showTriNormals() || flags.showTextures())
+		{
+			QVERIFY2(expanded, qPrintable(QString("inputs %1").arg(bits)));
+			++shownWithExpanded;
+		}
+		// the rules of the two values
+		QCOMPARE(flags.showTriNormals(), flags.perTriangle.triNormals && !flags.entityPickingMode);
+		QCOMPARE(flags.showTextures(), flags.perTriangle.textures && !flags.lodEnabled && !flags.entityPickingMode);
+	}
+	// without picking: 3 of the 4 (triNormals, textures) pairs show a value with no LOD, and 2 with LOD (textures alone shows nothing)
+	QCOMPARE(shownWithExpanded, 5u);
+}
+
+void TestMeshDisplayFlags::layoutOfTheFlagsIsTheLayoutOfTheMesh_data()
+{
+	QTest::addColumn<Mode>("mode");
+	QTest::addColumn<bool>("expanded");
+
+	QTest::newRow("RGB") << Mode::RGB << false;
+	QTest::newRow("per-triangle normals") << Mode::TriNormals << true;
+	QTest::newRow("texture") << Mode::Texture << true;
+}
+
+void TestMeshDisplayFlags::layoutOfTheFlagsIsTheLayoutOfTheMesh()
+{
+	QFETCH(Mode, mode);
+	QFETCH(bool, expanded);
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, mode));
+	ctx.minLODTriangleCount = MinLODTriangleCount;
+
+	const ccMeshBufferFill::Layout expected = expanded ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
+	QVERIFY(grid.mesh->cacheLayout() == expected);
+
+	// the layout does not depend on the L.O.D. or on entity picking
+	for (bool lod : {false, true})
+	{
+		for (bool picking : {false, true})
+		{
+			CC_DRAW_CONTEXT drawCtx = ctx;
+			if (picking)
+			{
+				drawCtx.drawingFlags |= CC_ENTITY_PICKING;
+			}
+			const auto flags = grid.mesh->evaluateDisplayFlags(drawCtx, *grid.cloud, lod);
+			QCOMPARE(flags.entityPickingMode, picking);
+			QVERIFY(flags.cacheLayout() == expected);
+			QVERIFY(!(flags.showTriNormals() || flags.showTextures()) || flags.cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+		}
+	}
+}
+
+void TestMeshDisplayFlags::flagsKeepTheirLayoutWhenTheMeshChanges()
+{
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+	CC_DRAW_CONTEXT ctx;
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::TriNormals));
+
+	const auto flags = grid.mesh->evaluateDisplayFlags(ctx, *grid.cloud, false);
+	QVERIFY(flags.showTriNormals());
+	QVERIFY(flags.cacheLayout() == ccMeshBufferFill::Layout::Expanded);
+
+	// the mesh changes after the evaluation: its own layout follows (so the check below can see a change)
+	grid.mesh->showTriNorms(false);
+	QVERIFY(grid.mesh->cacheLayout() == ccMeshBufferFill::Layout::Indexed);
+
+	// the flags of the draw still agree with themselves: before #213 the draw read the layout of the mesh a second time
+	QVERIFY(flags.showTriNormals());
+	QVERIFY(flags.cacheLayout() == ccMeshBufferFill::Layout::Expanded);
 }
 
 QTEST_MAIN(TestMeshDisplayFlags)

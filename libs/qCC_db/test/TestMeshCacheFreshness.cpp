@@ -1146,13 +1146,13 @@ void TestMeshCacheFreshness::apply(Change change, Scene& scene, CC_DRAW_CONTEXT&
 		break;
 	}
 	case Change::SubMeshSetAssociatedMesh:
-		grid.sub->setAssociatedMesh(scene.gridB.mesh.get());
+		grid.sub->setAssociatedMesh(*scene.gridB.mesh);
 		QCOMPARE(grid.sub->getAssociatedMesh(), scene.gridB.mesh.get());
 		break;
 	case Change::SubMeshFromFile:
 	{
 		// the triangles 1, 4, 7...
-		ccSubMesh other(mesh);
+		ccSubMesh other(*mesh);
 		for (unsigned t = 1; t < TriangleCount; t += 3)
 		{
 			QVERIFY(other.addTriangleIndex(t));

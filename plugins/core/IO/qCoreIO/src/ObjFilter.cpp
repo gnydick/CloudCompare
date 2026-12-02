@@ -1355,7 +1355,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 						continue;
 					}
 
-					ccSubMesh* subTri = new ccSubMesh(baseMesh);
+					ccSubMesh* subTri = new ccSubMesh(*baseMesh);
 					if (subTri->reserve(endIndex - startIndex))
 					{
 						subTri->addTriangleIndex(startIndex, endIndex);

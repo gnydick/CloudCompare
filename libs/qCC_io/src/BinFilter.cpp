@@ -521,10 +521,11 @@ static void HandleSubMesh(IncompleteEntityLinkerContext& linkerContext)
 		{
 		case ccSerializableObject::LoadingContext::Dependency::SUBMESH_ASSOCIATED_MESH:
 		{
-			ccHObject* mesh = FindRobust(linkerContext.root, subMesh, linkerContext.loadingContext.oldToNewIDMap, depIt->objectID, CC_TYPES::MESH);
+			// a mesh only: a sub-mesh is not the mesh of another sub-mesh (ToMesh gives null for it)
+			ccMesh* mesh = ccHObjectCaster::ToMesh(FindRobust(linkerContext.root, subMesh, linkerContext.loadingContext.oldToNewIDMap, depIt->objectID, CC_TYPES::MESH));
 			if (mesh)
 			{
-				subMesh->setAssociatedMesh(ccHObjectCaster::ToMesh(mesh));
+				subMesh->setAssociatedMesh(*mesh);
 				hasAssociatedMesh = true;
 			}
 			else
@@ -554,11 +555,12 @@ static void HandleSubMesh(IncompleteEntityLinkerContext& linkerContext)
 			return;
 		}
 
-		auto* subMeshParent = subMesh->getParent();
-		if (subMeshParent && subMeshParent->isA(CC_TYPES::MESH))
+		auto*   subMeshParent = subMesh->getParent();
+		ccMesh* parentMesh    = (subMeshParent && subMeshParent->isA(CC_TYPES::MESH)) ? ccHObjectCaster::ToMesh(subMeshParent) : nullptr;
+		if (parentMesh)
 		{
 			ccLog::Warning(QString("[BIN] Automatically replacing it by its parent '%1'...").arg(subMeshParent->getName()));
-			subMesh->setAssociatedMesh(ccHObjectCaster::ToMesh(subMeshParent));
+			subMesh->setAssociatedMesh(*parentMesh);
 		}
 		else
 		{
@@ -1157,8 +1159,11 @@ CC_FILE_ERROR BinFilter::LoadFileV2(QFile& in, ccHObject& container, int flags, 
 		return CC_FERR_CONSOLE_ERROR;
 	}
 
+	// the context first: it gives the sub-meshes of the file their parent until they are linked to their mesh (#213)
+	ccHObject::LoadingContext loadingContext(static_cast<short>(binVersion), flags);
+
 	// call the CC object factory
-	ccHObject* root = ccHObject::New(classID);
+	ccHObject* root = ccHObject::NewForLoading(classID, loadingContext);
 	if (!root)
 	{
 		return CC_FERR_MALFORMED_FILE;
@@ -1173,8 +1178,6 @@ CC_FILE_ERROR BinFilter::LoadFileV2(QFile& in, ccHObject& container, int flags, 
 		pDlg->setRange(0, 0);
 		pDlg->show();
 	}
-
-	ccHObject::LoadingContext loadingContext(static_cast<short>(binVersion), flags);
 
 	if (classID == CC_TYPES::CUSTOM_H_OBJECT)
 	{
@@ -1316,6 +1319,18 @@ CC_FILE_ERROR BinFilter::LoadFileV2(QFile& in, ccHObject& container, int flags, 
 				// TODO: we should also check that other entities with global shift not too far away
 				// have not already been loaded. In which case we should 'translate' the current entity?
 			}
+		}
+	}
+
+	// no sub-mesh leaves the reader without its mesh (#213): the ones that the loop above did not link are removed
+	// (a sub-mesh that the file did not fully give, so that it is not in the list of the incomplete entities)
+	if (loadingContext.subMeshLoadParent)
+	{
+		const unsigned discarded = loadingContext.subMeshLoadParent->discardUnlinked(root);
+		if (discarded != 0)
+		{
+			ccLog::Warning(QString("[BIN] %1 sub-mesh(es) with no associated mesh in the file were removed").arg(discarded));
+			linkerContext.hasBrokenDependencies = true;
 		}
 	}
 

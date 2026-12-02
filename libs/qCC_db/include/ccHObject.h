@@ -44,11 +44,21 @@ class QCC_DB_LIB_API ccHObject : public ccObject
 	/** \warning Objects depending on other structures (such as meshes
 	    or polylines that should be linked with point clouds playing the
 	    role of vertices) are returned 'naked'.
+	    A sub-mesh is not made this way: it needs its mesh (#213). A file reader calls NewForLoading.
 	    \param objectType object type
 	    \param name object name (optional)
 	    \return instantiated object (if type is valid) or 0
 	**/
 	static ccHObject* New(CC_CLASS_ENUM objectType, const char* name = nullptr);
+
+	//! Static factory of the file readers: as New, and it also makes a sub-mesh
+	/** A sub-mesh is linked to the stand-in mesh of the context (ccSubMeshLoadParent): the reader gives it its mesh
+	    when every object of the file is read. A sub-mesh that gets no mesh is deleted at the end of the load.
+	    \param objectType object type
+	    \param context loading context of the file
+	    \return instantiated object (if type is valid) or 0
+	**/
+	static ccHObject* NewForLoading(CC_CLASS_ENUM objectType, LoadingContext& context);
 
 	//! Static factory (version to be used by external plugin factories)
 	/** Two strings are used as keys, one for the plugin name and one for the class name.

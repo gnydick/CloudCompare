@@ -191,7 +191,7 @@ namespace MeshFixtures
 		}
 
 		// sub-mesh of every third triangle
-		grid.sub = std::make_unique<ccSubMesh>(grid.mesh.get());
+		grid.sub = std::make_unique<ccSubMesh>(*grid.mesh);
 		for (unsigned t = 0; t < triangleCount; t += 3)
 		{
 			if (!grid.sub->addTriangleIndex(t))

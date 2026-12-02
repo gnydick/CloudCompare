@@ -310,9 +310,9 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	flags.applyMaterials     = false;
 	flags.uniqueMaterial     = false;
 	flags.showOverridenColor = false;
-	flags.showTextures       = false;
-	flags.showTriNormals     = false;
 	flags.lightIsEnabled     = false;
+	// the per-triangle data: read once, for the buffer layout and for showTextures and showTriNormals (#213)
+	flags.perTriangle = perTriangleShown();
 
 	// in the case we need to display scalar field colors (this can also impact the entity picking mode)
 	flags.sfMayHaveHiddenValues = false;
@@ -358,27 +358,24 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 			glParams.showSF = false; // we keep it only if point with 'NaN' SF values are hidden)
 		}
 		flags.applyMaterials = false;
-		flags.showTextures   = false;
 		flags.lightIsEnabled = false;
 	}
 	else
 	{
 		// per-triangle or per-vertex normals?
-		flags.showTriNormals   = (hasTriNormals() && triNormsShown());
 		bool showVertexNormals = (vertices.hasNormals() && m_normalsDisplayed);
 		// a short normals table is dropped (see above); the per-triangle normals do not read it
-		if (showVertexNormals && !flags.showTriNormals && vertices.normals()->currentSize() < vertexCount)
+		if (showVertexNormals && !flags.showTriNormals() && vertices.normals()->currentSize() < vertexCount)
 		{
 			showVertexNormals = false;
 			flags.droppedShortTables |= static_cast<unsigned>(ShortTable::Normals);
 		}
 		// fix 'showNorms'
-		glParams.showNorms = flags.showTriNormals || showVertexNormals;
+		glParams.showNorms = flags.showTriNormals() || showVertexNormals;
 
 		// materials & textures
 		flags.applyMaterials = (hasMaterials() && materialsShown());
 		flags.uniqueMaterial = (flags.applyMaterials && hasUniqueMaterial());
-		flags.showTextures   = (hasTextures() && materialsShown() && !lodEnabled);
 
 		// whether to enable light or not
 		flags.lightIsEnabled = m_forceSunLightOn || MACRO_LightIsEnabled(context);
@@ -486,10 +483,22 @@ void ccGenericMesh::removeFromDisplay(const ccGenericGLDisplay* win)
 	ccShiftedObject::removeFromDisplay(win);
 }
 
+ccMeshBufferFill::Layout ccGenericMesh::PerTriangleShown::layout() const
+{
+	return (triNormals || textures) ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
+}
+
+ccGenericMesh::PerTriangleShown ccGenericMesh::perTriangleShown() const
+{
+	PerTriangleShown shown;
+	shown.triNormals = (hasTriNormals() && triNormsShown());
+	shown.textures   = (hasTextures() && materialsShown());
+	return shown;
+}
+
 ccMeshBufferFill::Layout ccGenericMesh::cacheLayout() const
 {
-	const bool expanded = (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown());
-	return expanded ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
+	return perTriangleShown().layout();
 }
 
 //! Attributes of the GLSL program that draws a mesh with the given flags
@@ -507,7 +516,7 @@ static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 	{
 		attributes |= ccGLSL::ATTR_COL_FLAG;
 	}
-	if (flags.showTextures)
+	if (flags.showTextures())
 	{
 		// the cached draw also uses the program without this attribute, for its runs with no texture
 		attributes |= ccGLSL::ATTR_TEX_FLAG;
@@ -668,12 +677,9 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 
 	// a sub-mesh draws from the vertex cache of its parent, with its own index cache
+	// (a sub-mesh always has a parent, #213: 'parentMesh' is null only for a mesh that is not a sub-mesh)
 	ccSubMesh* const subMesh    = dynamic_cast<ccSubMesh*>(this);
 	ccMesh* const    parentMesh = subMesh ? subMesh->getAssociatedMesh() : nullptr;
-	if (subMesh && !parentMesh)
-	{
-		return false;
-	}
 
 	ccMeshVertexCache* vertexCache = nullptr;
 	ccMeshIndexCache*  indexes     = nullptr;
@@ -772,14 +778,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 
 	// step 4: the buffers of this draw, from the layout and the flags
-	const bool expanded = (cacheLayout() == ccMeshBufferFill::Layout::Expanded);
-	if (!expanded && (flags.showTriNormals || flags.showTextures))
-	{
-		// the indexed set has no per-triangle data (the layout rule and the flags disagree)
-		assert(false);
-		warnCachedDrawRefused(CachedDrawRefusal::LayoutMismatch);
-		return false;
-	}
+	// the layout of the flags: the per-triangle normals and the textures are shown only with the Expanded layout (#213)
+	const bool expanded = (flags.cacheLayout() == ccMeshBufferFill::Layout::Expanded);
 
 	struct Wanted
 	{
@@ -808,7 +808,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	if (attributes & ccGLSL::ATTR_NOR_FLAG)
 	{
 		// one float per entry: the index of the normal in the LUT texture
-		const Kind normalKind = flags.showTriNormals ? Kind::ExpTriNormal : (expanded ? Kind::ExpVertexNormal : Kind::IdxVertexNormal);
+		const Kind normalKind = flags.showTriNormals() ? Kind::ExpTriNormal : (expanded ? Kind::ExpVertexNormal : Kind::IdxVertexNormal);
 		wanted[wantedCount++] = Wanted{normalKind, ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE};
 	}
 	if (attributes & ccGLSL::ATTR_TEX_FLAG)
@@ -975,7 +975,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	draw.sequence                       = sequence;
 	const std::size_t sequenceTriangles = static_cast<std::size_t>(draw.count) / EntriesPerTriangle(draw.primitive);
 	draw.runs                           = nullptr;
-	if (flags.applyMaterials || flags.showTextures)
+	if (flags.applyMaterials || flags.showTextures())
 	{
 		// the same list as the buffers of the sequence (kept, Moving): 'prepare' made it fresh for these inputs
 		draw.runs = indexes->runs(draw.sequence, inputs);
@@ -1022,9 +1022,6 @@ void ccGenericMesh::warnCachedDrawRefused(CachedDrawRefusal refusal)
 	const char* reason = "unknown";
 	switch (refusal)
 	{
-	case CachedDrawRefusal::LayoutMismatch:
-		reason = "the buffer layout has no per-triangle data for the shown normals or texture";
-		break;
 	case CachedDrawRefusal::ShortExpandedBuffer:
 		reason = "a GPU buffer has less entries than the triangles need";
 		break;
@@ -1344,7 +1341,7 @@ void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CON
 			state = std::make_unique<MeshRunState>(glFunc,
 			                                       context,
 			                                       materials.get(),
-			                                       flags.showTextures,
+			                                       flags.showTextures(),
 			                                       flags.lightIsEnabled,
 			                                       isColorOverridden(),
 			                                       *draw.prog,
@@ -1482,8 +1479,8 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 	const bool                   filterHiddenVertices        = flags.filterHiddenVertices;
 	const bool                   applyMaterials              = flags.applyMaterials;
 	const bool                   uniqueMaterial              = flags.uniqueMaterial;
-	const bool                   showTextures                = flags.showTextures;
-	const bool                   showTriNormals              = flags.showTriNormals;
+	const bool                   showTextures                = flags.showTextures();
+	const bool                   showTriNormals              = flags.showTriNormals();
 	const bool                   lightIsEnabled              = flags.lightIsEnabled;
 	const bool                   showOverridenColor          = flags.showOverridenColor;
 	const bool                   entityPickingMode           = flags.entityPickingMode;

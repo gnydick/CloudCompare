@@ -140,8 +140,9 @@ ccHObject* ccHObject::New(CC_CLASS_ENUM objectType, const char* name /*=nullptr*
 		// warning: no associated vertices --> retrieved later
 		return new ccMesh(nullptr);
 	case CC_TYPES::SUB_MESH:
-		// warning: no associated mesh --> retrieved later
-		return new ccSubMesh(nullptr);
+		// a sub-mesh needs its mesh (#213): 'new ccSubMesh(mesh)', or NewForLoading for a file reader
+		ccLog::Warning("[ccHObject::New] A sub-mesh can't be constructed without its mesh");
+		return nullptr;
 	case CC_TYPES::MESH_GROUP:
 		// warning: deprecated
 		ccLog::Warning("[ccHObject::New] Mesh groups are deprecated!");
@@ -229,6 +230,21 @@ ccHObject* ccHObject::New(CC_CLASS_ENUM objectType, const char* name /*=nullptr*
 	}
 
 	return nullptr;
+}
+
+ccHObject* ccHObject::NewForLoading(CC_CLASS_ENUM objectType, LoadingContext& context)
+{
+	if (objectType == CC_TYPES::SUB_MESH)
+	{
+		// the mesh of the sub-mesh is known only once all the objects are read: until then, the stand-in mesh of the context
+		if (!context.subMeshLoadParent)
+		{
+			context.subMeshLoadParent = std::make_shared<ccSubMeshLoadParent>();
+		}
+		return context.subMeshLoadParent->newSubMesh();
+	}
+
+	return New(objectType);
 }
 
 ccHObject* ccHObject::New(const QString& pluginId, const QString& classId, const char* name)
@@ -1082,7 +1098,7 @@ bool ccHObject::fromFile(QFile& in, LoadingContext& context)
 		}
 
 		// create corresponding child object
-		ccHObject* child = New(classID);
+		ccHObject* child = NewForLoading(classID, context);
 
 		// specific case of custom objects (defined by plugins)
 		if ((classID & CC_TYPES::CUSTOM_H_OBJECT) == CC_TYPES::CUSTOM_H_OBJECT)

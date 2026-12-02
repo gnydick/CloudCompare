@@ -338,7 +338,7 @@ namespace
 			subject = grid.mesh.get();
 			if (onSubMesh)
 			{
-				sub = std::make_unique<ccSubMesh>(grid.mesh.get());
+				sub = std::make_unique<ccSubMesh>(*grid.mesh);
 				for (unsigned g : {5u, 2u, 7u})
 				{
 					if (!sub->addTriangleIndex(g))

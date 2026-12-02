@@ -80,7 +80,7 @@ namespace
 	//! A second sub-mesh of the grid: the triangles 1, 4, 7...
 	std::unique_ptr<ccSubMesh> MakeSecondSubMesh(ccMesh& parent)
 	{
-		std::unique_ptr<ccSubMesh> sub = std::make_unique<ccSubMesh>(&parent);
+		std::unique_ptr<ccSubMesh> sub = std::make_unique<ccSubMesh>(parent);
 		for (unsigned t = 1; t < parent.size(); t += 3)
 		{
 			if (!sub->addTriangleIndex(t))
@@ -293,10 +293,7 @@ void TestSubMeshCachedDraw::subMeshHoldsNoVertexBuffer()
 		ccMeshVertexCache* parentCache = small.mesh->vertexCacheForDraw();
 		QVERIFY(parentCache);
 		QCOMPARE(small.sub->vertexCacheForDraw(), parentCache);
-
-		ccSubMesh orphan(nullptr);
-		QVERIFY(orphan.getAssociatedMesh() == nullptr);
-		QVERIFY(orphan.vertexCacheForDraw() == nullptr);
+		// a sub-mesh with no mesh does not exist (#213, TestSubMeshParent)
 	}
 
 	GLTestHarness h;

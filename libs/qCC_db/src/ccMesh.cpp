@@ -1406,7 +1406,7 @@ bool ccMesh::merge(const ccMesh* mesh, bool createSubMesh)
 		// triangles count (after merge)
 		const unsigned triNumAfter = size();
 
-		ccSubMesh* subMesh = new ccSubMesh(this);
+		ccSubMesh* subMesh = new ccSubMesh(*this);
 		if (subMesh->reserve(triNumAfter - triNumBefore))
 		{
 			subMesh->addTriangleIndex(triNumBefore, triNumAfter);
@@ -2077,7 +2077,7 @@ ccMesh* ccMesh::createNewMeshFromSelection(bool              removeSelectedTrian
 					{
 						newSubMesh->setEnabled(subMesh->isEnabled());
 						newSubMesh->setVisible(subMesh->isVisible());
-						newSubMesh->setAssociatedMesh(newMesh);
+						newSubMesh->setAssociatedMesh(*newMesh);
 						newMesh->addChild(newSubMesh);
 					}
 					else
