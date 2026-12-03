@@ -45,6 +45,7 @@
 
 // CCAppCommon
 #include <cc3DMouseCredit.h>
+#include <ccSceneSelection.h>
 
 // 3D mouse manager
 #ifdef CC_3DMOUSE_SUPPORT
@@ -57,7 +58,6 @@ static ccCameraParamEditDlg* s_cpeDlg = nullptr;
 ccViewer::ccViewer(QWidget* parent, Qt::WindowFlags flags)
     : QMainWindow(parent, flags)
     , m_glWindow(nullptr)
-    , m_selectedObject(nullptr)
     , m_3DMouseManager(nullptr)
 {
 	ui.setupUi(this);
@@ -319,37 +319,22 @@ void ccViewer::doActionDeleteSelectedEntity()
 	if (!currentRoot)
 		return;
 
-	ccHObject::Container toCheck;
-	toCheck.push_back(currentRoot);
-
-	while (!toCheck.empty())
+	if (currentRoot->isSelected())
 	{
-		ccHObject* obj = toCheck.back();
-		toCheck.pop_back();
-
-		if (obj->isSelected())
-		{
-			if (obj->getParent())
-			{
-				obj->getParent()->addDependency(obj, ccHObject::DP_DELETE_OTHER); // we force deletion!
-				obj->getParent()->removeChild(obj);
-			}
-			else
-			{
-				delete obj;
-				obj = nullptr;
-			}
-		}
-		else
-		{
-			for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
-			{
-				toCheck.push_back(obj->getChild(i));
-			}
-		}
+		// the whole scene: the 3D view lets go of the root before its deletion
+		removeFromDB(currentRoot, true);
+		return;
 	}
 
+	ccSceneSelection::DeleteSelectedBelow(currentRoot);
+
+	updateSelectedMenu();
 	m_glWindow->redraw();
+}
+
+ccHObject* ccViewer::selectedObject() const
+{
+	return ccSceneSelection::First(m_glWindow ? m_glWindow->getSceneDB() : nullptr);
 }
 
 void ccViewer::selectEntity(ccHObject* toSelect)
@@ -358,14 +343,20 @@ void ccViewer::selectEntity(ccHObject* toSelect)
 	if (!currentRoot)
 		return;
 
-	currentRoot->setSelected_recursive(false);
+	ccSceneSelection::SelectOnly(currentRoot, toSelect);
+	updateSelectedMenu();
+
+	m_glWindow->redraw();
+}
+
+void ccViewer::updateSelectedMenu()
+{
 	ui.menuSelectSF->clear();
 	ui.menuSelected->setEnabled(false);
 
+	ccHObject* toSelect = selectedObject();
 	if (toSelect)
 	{
-		toSelect->setSelected(true);
-
 		ui.actionShowColors->blockSignals(true);
 		ui.actionShowNormals->blockSignals(true);
 		ui.actionShowMaterials->blockSignals(true);
@@ -420,11 +411,7 @@ void ccViewer::selectEntity(ccHObject* toSelect)
 		ui.actionShowMaterials->blockSignals(false);
 		ui.actionShowScalarField->blockSignals(false);
 		ui.actionShowColorRamp->blockSignals(false);
-
-		m_selectedObject = toSelect;
 	}
-
-	m_glWindow->redraw();
 }
 
 bool ccViewer::checkForLoadedEntities()
@@ -480,8 +467,8 @@ ccHObject* ccViewer::addToDB(QStringList filenames)
 	ccHObject* currentRoot = m_glWindow->getSceneDB();
 	if (currentRoot)
 	{
-		m_selectedObject = nullptr;
 		m_glWindow->setSceneDB(nullptr);
+		updateSelectedMenu();
 		m_glWindow->redraw();
 		delete currentRoot;
 		currentRoot = nullptr;
@@ -622,6 +609,7 @@ void ccViewer::removeFromDB(ccHObject* obj, bool autoDelete /*=true*/)
 		}
 	}
 
+	updateSelectedMenu();
 	m_glWindow->redraw();
 }
 
@@ -1001,46 +989,47 @@ void ccViewer::setIsoView2()
 
 void ccViewer::toggleColorsShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showColors(state);
+	selected->showColors(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleNormalsShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showNormals(state);
+	selected->showNormals(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleMaterialsShown(bool state)
 {
-	if (m_selectedObject && m_selectedObject->isKindOf(CC_TYPES::MESH))
+	ccHObject* selected = selectedObject();
+	if (selected && selected->isKindOf(CC_TYPES::MESH))
 	{
-		static_cast<ccGenericMesh*>(m_selectedObject)->showMaterials(state);
+		static_cast<ccGenericMesh*>(selected)->showMaterials(state);
 		m_glWindow->redraw();
 	}
 }
 
 void ccViewer::toggleScalarShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showSF(state);
+	selected->showSF(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleColorbarShown(bool state)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud)
 		return;
 	cloud->showSFColorsScale(state);
@@ -1049,10 +1038,7 @@ void ccViewer::toggleColorbarShown(bool state)
 
 void ccViewer::changeCurrentScalarField(bool state)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud)
 		return;
 
@@ -1090,10 +1076,11 @@ void ccViewer::setGlobalZoom()
 
 void ccViewer::zoomOnSelectedEntity()
 {
-	if (!m_glWindow || !m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!m_glWindow || !selected)
 		return;
 
-	ccBBox box = m_selectedObject->getDisplayBB_recursive(false, m_glWindow);
+	ccBBox box = selected->getDisplayBB_recursive(false, m_glWindow);
 	m_glWindow->updateConstellationCenterAndZoom(&box);
 	m_glWindow->redraw();
 }
@@ -1133,12 +1120,8 @@ void ccViewer::on3DMouseMainWindowReady()
 
 const ccHObject::Container& ccViewer::getSelectedEntities() const
 {
-	// built again at each call: m_selectedObject is the one record of the selection
-	m_selectedEntities.clear();
-	if (m_selectedObject)
-	{
-		m_selectedEntities.push_back(m_selectedObject);
-	}
+	// built again at each call: the 'selected' flags of the scene are the one record of the selection
+	m_selectedEntities = ccSceneSelection::Selected(m_glWindow ? m_glWindow->getSceneDB() : nullptr);
 	return m_selectedEntities;
 }
 
@@ -1251,10 +1234,7 @@ static QAction* FindAction(const QList<QAction*>& actions, const QString& name)
 
 void ccViewer::selectNextSF(int deltaPos)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud || !cloud->hasScalarFields())
 		return;
 

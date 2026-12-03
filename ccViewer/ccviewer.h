@@ -192,20 +192,25 @@ class ccViewer : public QMainWindow
 	//! Checks whether stereo mode can be stopped (if necessary) or not
 	bool checkStereoMode();
 
+	//! The selected entity, read from the scene at each call (nullptr with none)
+	/** No pointer to it is kept: a deleted entity is not in the scene.
+	 **/
+	ccHObject* selectedObject() const;
+
+	//! Makes the 'Selected' menu match selectedObject()
+	void updateSelectedMenu();
+
   protected: // members
 	//! Associated GL context
 	ccGLWindowInterface* m_glWindow;
-
-	//! Currently selected object
-	ccHObject* m_selectedObject;
 
 	//! 3D mouse manager (the back ends, the menu and the handlers); nullptr in a build with no 3D mouse support
 	cc3DMouseManager* m_3DMouseManager;
 
   private:
 	//! The answer of getSelectedEntities()
-	/** Only getSelectedEntities() reads or writes it. It builds it again from m_selectedObject at each call,
-	    so m_selectedObject stays the one record of the selection.
+	/** Only getSelectedEntities() reads or writes it. It builds it again from the 'selected' flags of the scene
+	    at each call (ccSceneSelection): the scene is the one record of the selection.
 	**/
 	mutable ccHObject::Container m_selectedEntities;
 

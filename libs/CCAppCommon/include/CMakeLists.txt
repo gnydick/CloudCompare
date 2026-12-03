@@ -10,6 +10,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccOptions.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPickOneElementDlg.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPluginManager.h
+		${CMAKE_CURRENT_LIST_DIR}/ccSceneSelection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccStereoModeDlg.h
 		${CMAKE_CURRENT_LIST_DIR}/ccTranslationManager.h
 )
