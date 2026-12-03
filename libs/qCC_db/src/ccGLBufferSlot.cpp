@@ -26,11 +26,14 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cstring>
 #include <limits>
 
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
+bool     ccGLBufferTestHooks::failNextUploadMap   = false;
+bool     ccGLBufferTestHooks::failNextUploadUnmap = false;
 bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
 std::function<void()> ccGLBufferTestHooks::onAllocate;
@@ -67,11 +70,69 @@ namespace
 {
 	//! GL buffer objects that slots hold (ccGLBufferSlot::LiveBufferCount): written by CountedBuffer only
 	std::atomic<std::uint64_t> s_liveBuffers{0};
+	//! upload() calls per route (ccGLBufferSlot::MappedUploadCount, SlicedUploadCount): written by upload() only
+	std::atomic<std::uint64_t> s_mappedUploads{0};
+	std::atomic<std::uint64_t> s_slicedUploads{0};
+
+	//! Copies byteCount bytes (at least 1) into the bound buffer through one write-only mapping
+	/** \return false when the content of the buffer is not defined: no mapping, or glUnmapBuffer returned GL_FALSE
+	 **/
+	bool WriteMapped(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
+	{
+		if (ccGLBufferTestHooks::failNextUploadMap)
+		{
+			ccGLBufferTestHooks::failNextUploadMap = false;
+			return false;
+		}
+
+		void* mapped = gl->glMapBuffer(target, GL_WRITE_ONLY);
+		if (!mapped)
+		{
+			// the implementation found no memory for the mapping: its error must not speak for a later call
+			DropPendingErrors(gl);
+			return false;
+		}
+		std::memcpy(mapped, src, byteCount);
+		bool unmapped = (gl->glUnmapBuffer(target) != GL_FALSE);
+		if (ccGLBufferTestHooks::failNextUploadUnmap)
+		{
+			ccGLBufferTestHooks::failNextUploadUnmap = false;
+			unmapped                                 = false;
+		}
+		return unmapped;
+	}
+
+	//! Copies byteCount bytes into the bound buffer with glBufferSubData, in slices of UploadSliceBytes, in order
+	/** In slices: one very large glBufferSubData call can stall or fail in a driver.
+	    \return the number of glBufferSubData calls
+	**/
+	unsigned WriteSliced(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
+	{
+		const char* bytes  = static_cast<const char*>(src);
+		unsigned    slices = 0;
+		for (std::size_t offset = 0; offset < byteCount; offset += ccGLBufferSlot::UploadSliceBytes)
+		{
+			const std::size_t size = (std::min)(ccGLBufferSlot::UploadSliceBytes, byteCount - offset);
+			gl->glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size), bytes + offset);
+			++slices;
+		}
+		return slices;
+	}
 } // namespace
 
 std::uint64_t ccGLBufferSlot::LiveBufferCount()
 {
 	return s_liveBuffers.load(std::memory_order_relaxed);
+}
+
+std::uint64_t ccGLBufferSlot::MappedUploadCount()
+{
+	return s_mappedUploads.load(std::memory_order_relaxed);
+}
+
+std::uint64_t ccGLBufferSlot::SlicedUploadCount()
+{
+	return s_slicedUploads.load(std::memory_order_relaxed);
 }
 
 ccGLBufferSlot::CountedBuffer::~CountedBuffer()
@@ -248,17 +309,20 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 		return result;
 	}
 
-	// in slices: one very large glBufferSubData call can stall or fail in a driver
 	const GLenum target = static_cast<GLenum>(type);
 	unsigned     slices = 0;
 	if (byteCount != 0 && src)
 	{
-		const char* bytes = static_cast<const char*>(src);
-		for (std::size_t offset = 0; offset < byteCount; offset += UploadSliceBytes)
+		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204)
+		if (WriteMapped(gl, target, src, byteCount))
 		{
-			const std::size_t size = (std::min)(UploadSliceBytes, byteCount - offset);
-			gl->glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size), bytes + offset);
-			++slices;
+			s_mappedUploads.fetch_add(1, std::memory_order_relaxed);
+		}
+		else
+		{
+			// the data store is still there after a failed mapping: the slices write every byte of it
+			slices = WriteSliced(gl, target, src, byteCount);
+			s_slicedUploads.fetch_add(1, std::memory_order_relaxed);
 		}
 	}
 	gl->glBindBuffer(target, 0);

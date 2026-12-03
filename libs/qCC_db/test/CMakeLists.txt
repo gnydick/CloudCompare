@@ -601,6 +601,22 @@ target_link_libraries( TestCloudGLCache
 
 add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
 
+# The two write routes of ccGLBufferSlot::upload: mapped, and sliced when the mapping fails (needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLBufferUpload
+    TestGLBufferUpload.cpp
+)
+
+set_target_properties( TestGLBufferUpload PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLBufferUpload
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLBufferUpload COMMAND TestGLBufferUpload )
+
 # Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudCachedDraw
     TestCloudCachedDraw.cpp
