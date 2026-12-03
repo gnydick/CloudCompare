@@ -6,11 +6,13 @@
 //   node scripts/tests/tier.mjs merge                every test of the test build
 //   node scripts/tests/tier.mjs heavy                the tests labelled heavy
 //
-// Tier declaration: a CTest label. LABELS merge (over about 1 s) or LABELS heavy; no label = fast.
+// Tier declaration: a CTest label (LABELS merge or LABELS heavy; no label = fast). Owner, 2026-12-02:
+// "Just keep all tests to run on commit": no test carries a label, so fast runs every test of a touched component.
 // Component names come from the "components" key of .claude/machinery/config.json (name=path-prefix);
 // the tests of a component are the ones that CMake registers under build/<path-prefix>.
 // The test build is the preset win-release (build/). Nothing here builds: build first, then commit.
-// Owner decisions, 2026-12-02: commit wait at most 30 s, push wait at most 5 min.
+// Owner decisions, 2026-12-02: push wait at most 5 min; the earlier 30 s commit limit was replaced by
+// "keep all tests to run on commit" (a qCC_db commit runs about 2 minutes of tests).
 
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';

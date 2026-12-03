@@ -2,7 +2,7 @@
   "worktree": "always",
   "tiers": {
     "assignment": "propose-per-commit",
-    "declaration": "CTest label: LABELS merge (a test over about 1 s) or LABELS heavy; no label = fast",
+    "declaration": "No labels (owner 2026-12-02: keep all tests to run on commit): every test of a touched component runs at each commit; merge runs the whole suite",
     "fast": "node scripts/tests/tier.mjs fast <components>",
     "merge": "node scripts/tests/tier.mjs merge",
     "heavy": "node scripts/tests/tier.mjs heavy"
