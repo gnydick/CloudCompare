@@ -12,7 +12,10 @@
 #   FAILED lines, and lines whose ms is not a number (n/a), are left out and counted.
 #   warmupSettled=0 on a line (#204): the bench could not get a steady speed before it timed that result. The result
 #   stays in the median; its table cell gets the mark "(not steady)", and the last line counts such results.
-#   A line without warmupSettled= (a mesh line, a bench without the warm-up) says nothing about it: no mark.
+#   A line without warmupSettled= (a mesh line, a bench without the warm-up) had no warm-up: it can get no mark, so
+#   "How to read this" names each version and object whose results had none ("no warm-up yet; its speed may not be steady").
+#   order=<random|scan> on a cloud line: the order of its points. A line without it is read as random (the order of a
+#   bench without the option). A row whose two versions drew different orders gets a "*" and a note under its table.
 #   A cloud "Switch colors" line: ms is the time of a picture that switches (msSwitch=); msStill= is not in the tables.
 # Output (Markdown):
 #   Grouped by size (little, large), then object (cloud, mesh); one row per scenario ("Situation"), in plain words:
@@ -46,7 +49,7 @@ function cell(o, s, n) {
 	next
 }
 /^round=/ {
-	build = ""; object = ""; size = ""; n = ""; series = ""; ms = ""; settled = ""
+	build = ""; object = ""; size = ""; n = ""; series = ""; ms = ""; settled = ""; pointOrder = ""
 	for (i = 1; i <= NF; i++) {
 		if ($i ~ /^build=/) build = value($i)
 		else if ($i ~ /^object=/) object = value($i)
@@ -54,6 +57,7 @@ function cell(o, s, n) {
 		else if ($i ~ /^n=/) { n = value($i); series = $(i + 1) " " $(i + 2) }
 		else if ($i ~ /^ms=/) ms = value($i)
 		else if ($i ~ /^warmupSettled=/) settled = value($i)
+		else if ($i ~ /^order=/) pointOrder = value($i)
 	}
 	if (object == "obj" || series == "" ) {
 		next
@@ -77,6 +81,12 @@ function cell(o, s, n) {
 		order[++keys] = key
 	}
 	times[key, build] = times[key, build] " " ms
+	if (pointOrder != "") {
+		orderOf[key, build] = pointOrder
+	}
+	if (settled == "") {
+		noWarmUp[build, object]++
+	}
 	if (settled == "0") {
 		unsteady[key, build]++
 		unsteadyTotal++
@@ -100,10 +110,19 @@ function commas(number,    text) {
 function mark(key, build) {
 	return ((key, build) in unsteady) ? " (not steady)" : ""
 }
+# the order of the points of a series: a line that does not name it comes from a bench that makes random order only
+function order_of(key, build) {
+	return ((key, build) in orderOf) ? orderOf[key, build] : "random"
+}
 # one table row: the medians of two series (each one a key and a build)
 function row(label, oursKey, oursBuild, theirsKey, theirsBuild,    ours, theirs) {
 	ours = median(times[oursKey, oursBuild])
 	theirs = median(times[theirsKey, theirsBuild])
+	if (ours != "" && theirs != "" && order_of(oursKey, oursBuild) != order_of(theirsKey, theirsBuild)) {
+		# not the same object on both sides: say so at the row
+		label = label " *"
+		differentOrders = sprintf("ours in %s order, the original in %s order", order_of(oursKey, oursBuild), order_of(theirsKey, theirsBuild))
+	}
 	printf("| %s | %s%s | %s%s | %s |\n", label, fmt_ms(ours), mark(oursKey, oursBuild), fmt_ms(theirs), mark(theirsKey, theirsBuild), times_faster(ours, theirs))
 }
 END {
@@ -133,9 +152,23 @@ END {
 	if (internal) {
 		print "- **Old drawing method** (rows for us only): our version sending the object again for every picture, as the original does."
 	}
-	print "- Before it measures, the program draws some pictures without measuring, until the speed is steady."
-	print "  - **(not steady)** next to a number: the speed was still changing. Do not trust that number much."
-	print "  - A graphics card that saves power can cause this. It starts slow and speeds up."
+	print "- Warm-up: before it measures, a version draws some pictures without measuring, until the speed is steady."
+	print "  - A graphics card that saves power starts slow and speeds up. Without a warm-up, a number can be too slow."
+	print "  - **(not steady)** next to a number: there was a warm-up, but the speed was still changing. Do not trust that number much."
+	split("branch baseline", builds, " ")
+	buildName["branch"] = "Our version"; buildName["baseline"] = "Original"
+	objectWord["cloud"] = "point clouds"; objectWord["mesh"] = "meshes"
+	for (bi = 1; bi <= 2; bi++) {
+		for (oi = 1; oi <= 2; oi++) {
+			if ((builds[bi], objects[oi]) in noWarmUp) {
+				printf("  - %s, %s: no warm-up yet; its speed may not be steady. (%d result(s).)%s\n", buildName[builds[bi]], objectWord[objects[oi]], noWarmUp[builds[bi], objects[oi]], builds[bi] == "baseline" ? " A too-slow Original number makes \"Times faster\" too big." : "")
+				anyNoWarmUp = 1
+			}
+		}
+	}
+	if (!anyNoWarmUp) {
+		print "  - Every result here had a warm-up."
+	}
 	print "- Nothing is thinned out to save time: every part on the screen is drawn."
 	print "- The situations:"
 	print "  - **Just look at it**: the whole object is on the screen. Nothing changes."
@@ -161,6 +194,7 @@ END {
 			}
 			printf("\n### %s (%s %s)\n", objectName[objects[oi]], commas(count), unit[objects[oi]])
 			print ""
+			differentOrders = ""
 			print "| Situation | Our version (ms) | Original (ms) | Times faster |"
 			print "|---|---|---|---|"
 			for (ki = 1; ki in kinds; ki++) {
@@ -174,10 +208,22 @@ END {
 					row(kindName[kinds[ki]] " (both: old drawing method)", c SUBSEP w " perframe", "branch", c SUBSEP w " perframe", "baseline")
 				}
 			}
+			if (differentOrders != "") {
+				print ""
+				printf("%s* Not the same object on both sides: %s.%s", "\\", differentOrders, "\n")
+				print "  - Scan order: points that are neighbours in space are neighbours in the file, as a scanner writes them."
+				print "  - Random order: the points are mixed up."
+				print "  - Our version can skip the parts off the screen only with scan order. So this row is not a fair like-for-like test."
+			}
 		}
 	}
 	print ""
 	printf("Not counted: %d run(s) that failed, %d result(s) with no time (the original cannot keep the object on the graphics card).\n", failed + 0, skipped + 0)
 	printf("Not steady: %d result(s) were measured while the speed was still changing.\n", unsteadyTotal + 0)
+	noWarmUpTotal = 0
+	for (k in noWarmUp) {
+		noWarmUpTotal += noWarmUp[k]
+	}
+	printf("No warm-up: %d result(s) were measured with no warm-up; nothing checked that their speed was steady.\n", noWarmUpTotal)
 }
 ' "${1:--}"

@@ -77,12 +77,15 @@
   - Each cloud line ends with `warmupFrames=<n> warmupSettled=<0|1>`. `0` means the speed was not steady.
   - A graphics card that saves power starts at a low clock. Then the first series of a process may not settle.
   - The summary marks such a number with "(not steady)" and counts them in its last line.
-  - A line without `warmupSettled=` (a mesh line, the baseline bench today) gets no mark: nothing is known.
+  - A line without `warmupSettled=` (a mesh line, the baseline bench today) had no warm-up. It can get no mark.
+    - The summary then says, per version and object: "no warm-up yet; its speed may not be steady".
+    - Its last line counts the results with no warm-up.
 - A zoomed cloud has its points in scan order (`order=scan` on the line; the bench option `order=random|scan`).
   - The points follow a grid, as a scanner sweeps. Then each block of points is one small part of the object.
   - Our version skips the blocks off the screen: `blocksDrawn` is smaller than `blocksTotal`.
   - With `order=random` every block spreads over the whole object, and no view skips one.
   - The baseline bench must make the same cloud for `scenario=zoom`. Until it does, the two builds draw different clouds in that cell.
+    - The summary reads `order=` (a line without it counts as random). It marks such a row with `*` and a note under the table.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
   - With culling on, our zoomed mesh sends fewer triangles: the blocks off the screen are skipped.
   - A cut cloud sends every point on both builds: the shader drops the hidden ones.
