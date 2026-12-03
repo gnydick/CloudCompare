@@ -31,6 +31,15 @@ function cmakeCacheValue(key) {
   return line ? line.slice(line.indexOf('=') + 1) : '';
 }
 
+// A tier that runs tests needs a build that has them: with BUILD_TESTING off, ctest finds no test and
+// exits 0, so the tier would pass with nothing tested
+function requireTestingOn() {
+  const value = cmakeCacheValue('BUILD_TESTING');
+  if (!/^(ON|1|TRUE|YES|Y)$/i.test(value)) {
+    fail(`tier: the build at ${build} has no tests (BUILD_TESTING=${value || 'not set'} in CMakeCache.txt). Fix: cmake --preset win-release (it sets BUILD_TESTING=ON), then cmake --build --preset win-release`);
+  }
+}
+
 // ctest sits next to the cmake that configured the test build (never a ctest found on PATH)
 function ctestPath() {
   const cmake = cmakeCacheValue('CMAKE_COMMAND');
@@ -82,7 +91,7 @@ function hasTests(dir) {
 function checkFresh() {
   const ninja = cmakeCacheValue('CMAKE_MAKE_PROGRAM');
   if (!ninja || !existsSync(ninja)) fail(`tier: ninja not found (CMAKE_MAKE_PROGRAM=${ninja}). Fix: cmake --preset win-release`);
-  const r = spawnSync(ninja, ['-C', build, '-n'], { encoding: 'utf8' });
+  const r = spawnSync(ninja, ['-C', build, '-n'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); // a very stale build lists many steps
   if (r.error || r.status !== 0) fail(`tier: "ninja -n" failed in ${build}: ${r.error?.message ?? r.stderr}`);
   const steps = r.stdout.split(/\r?\n/).filter((l) => /^\[\d+\/\d+\]/.test(l));
   // the deploy failure of the two applications (#39), and the version stamp that runs at every build
@@ -96,38 +105,42 @@ function checkFresh() {
   return 0;
 }
 
-const [mode, ...rest] = process.argv.slice(2);
-let status;
-switch (mode) {
-  case 'check-fresh':
-    status = checkFresh();
-    break;
-  case 'fast': {
-    if (!rest.length) fail('tier: fast needs at least one component name');
-    const known = components();
-    let failed = 0;
-    let ran = 0;
-    for (const name of rest) {
-      const prefix = known.get(name);
-      if (prefix === undefined) fail(`tier: unknown component "${name}" (known: ${[...known.keys()].join(', ')})`);
-      const dir = join(build, prefix);
-      if (!hasTests(dir)) { say(`fast_tier: component ${name} has no tests in ${dir}`); continue; }
-      ++ran;
-      if (runCTest(['--test-dir', dir, '-LE', 'merge|heavy']) !== 0) ++failed;
-    }
-    say(`test_tier: ${failed} of ${ran} component test runs failed (fast)`);
-    status = failed ? 1 : 0;
-    break;
+function fastTier(names) {
+  if (!names.length) fail('tier: fast needs at least one component name');
+  const known = components();
+  let failed = 0;
+  let ran = 0;
+  for (const name of names) {
+    const prefix = known.get(name);
+    if (prefix === undefined) fail(`tier: unknown component "${name}" (known: ${[...known.keys()].join(', ')})`);
+    const dir = join(build, prefix);
+    if (!existsSync(dir)) { say(`fast_tier: component ${name} is not in the test build (no folder ${dir}): none of its tests ran`); continue; }
+    if (!hasTests(dir)) { say(`fast_tier: component ${name} has no tests in ${dir}`); continue; }
+    ++ran;
+    if (runCTest(['--test-dir', dir, '-LE', 'merge|heavy']) !== 0) ++failed;
   }
-  case 'merge':
-    status = runCTest(['--test-dir', build]);
-    say(`test_tier: ${status ? 1 : 0} of 1 test runs failed (merge)`);
-    break;
-  case 'heavy':
-    status = runCTest(['--test-dir', build, '-L', 'heavy', '--no-tests=ignore']);
-    say(`test_tier: ${status ? 1 : 0} of 1 test runs failed (heavy)`);
-    break;
-  default:
-    fail('tier: usage: node scripts/tests/tier.mjs check-fresh | fast <component>... | merge | heavy');
+  say(`test_tier: ${failed} of ${ran} component test runs failed (fast)`);
+  return failed ? 1 : 0;
 }
-process.exit(status);
+
+// A whole-build tier: one ctest run. noTests: what ctest does when it finds no test (error | ignore)
+function wholeBuildTier(name, noTests, args) {
+  const status = runCTest(['--test-dir', build, ...args, `--no-tests=${noTests}`]);
+  say(`test_tier: ${status ? 1 : 0} of 1 test runs failed (${name})`);
+  return status;
+}
+
+// Each mode states whether it runs tests; the ones that do are refused on a build without tests
+const modes = {
+  'check-fresh': { runsTests: false, run: () => checkFresh() },
+  fast: { runsTests: true, run: (names) => fastTier(names) },
+  merge: { runsTests: true, run: () => wholeBuildTier('merge', 'error', []) },
+  // no test carries the label heavy yet: an empty heavy tier is not a failure
+  heavy: { runsTests: true, run: () => wholeBuildTier('heavy', 'ignore', ['-L', 'heavy']) },
+};
+
+const [modeName, ...rest] = process.argv.slice(2);
+const mode = Object.hasOwn(modes, modeName ?? '') ? modes[modeName] : undefined;
+if (!mode) fail('tier: usage: node scripts/tests/tier.mjs check-fresh | fast <component>... | merge | heavy');
+if (mode.runsTests) requireTestingOn();
+process.exit(mode.run(rest));

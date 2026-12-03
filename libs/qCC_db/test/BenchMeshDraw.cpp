@@ -114,6 +114,8 @@
                           colors: frame 0 switches to the second field, frame 2 back to the first, and so on; the odd frames
                             change nothing. msSwitch: the median of the switch frames; msStill: that of the still frames;
                             'ms' is msSwitch (the user action), or msStill when no frame switches (hold=1: msSwitch=n/a).
+                            msStill is the picture right after a switch; a picture with no switch before it is the
+                            view time (scenario=view).
                             The warm-up runs both kinds of frame, and each kind must settle.
                           The warm-up ends on a whole number of rounds of the scenario (colors 4 frames, cut 2), so frame 0
                             of the timed series makes its change; up to 3 more frames run after the frame time settled.
@@ -493,16 +495,16 @@ namespace
 			EveryOtherFrame, //!< the even frames switch (frame 0: the second field, frame 2: the first), the odd frames change nothing (#204)
 		};
 
-		//! Prepares the clouds (the vertices clouds of a mesh scene): colors adds the second scalar field, cut the visibility table
-		/** \param box the box of the object (the scene)
-		    \return empty with a message on stderr when a cloud cannot be prepared
-		**/
 		//! hold=1 (#204): beforeFrame makes no change, it sets the view only
 		void holdChange()
 		{
 			m_hold = true;
 		}
 
+		//! Prepares the clouds (the vertices clouds of a mesh scene): colors adds the second scalar field, cut the visibility table
+		/** \param box the box of the object (the scene)
+		    \return empty with a message on stderr when a cloud cannot be prepared
+		**/
 		static std::optional<ScenarioRun> Make(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames, ColorSwitch colorSwitch)
 		{
 			ScenarioRun run(scenario, std::move(clouds), box, frames, colorSwitch);

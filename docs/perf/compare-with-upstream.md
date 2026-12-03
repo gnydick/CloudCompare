@@ -63,6 +63,7 @@
     - `colors`: the shown scalar field switches to a second one.
       - Our cloud bench switches before every other picture. It times the switch pictures and the still pictures apart (`msSwitch=`, `msStill=`).
       - `ms=` of that line is `msSwitch`: a picture with a switch. The summary reads `ms=`.
+      - `msStill` is the picture right after a switch; a picture with no switch before it is the `view` time.
     - `cut`: before each picture, one half of the object is hidden, then the other half (as the segment tool).
   - object: mesh (flat grid), cloud (colored points).
   - size: a little over the limit, a lot over the limit.
