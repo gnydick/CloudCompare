@@ -14,7 +14,8 @@
 // #                                                                        #
 // ##########################################################################
 
-// Whole-cloud GPU cache of a point cloud (ccPointCloudGLCache) and the sliced upload of ccGLBufferSlot.
+// Whole-cloud GPU cache of a point cloud (ccPointCloudGLCache) and the sliced upload of ccGLBufferSlot
+// (the route of a failed mapping; both routes: TestGLBufferUpload).
 // These tests prepare buffers only: no image is drawn, so no view is set (view rule: draw tests only).
 
 // qCC_db
@@ -235,6 +236,7 @@ void TestCloudGLCache::cleanup()
 {
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
+	ccGLBufferTestHooks::failNextUploadMap  = false;
 }
 
 void TestCloudGLCache::glCacheSwitchDefaultsOn()
@@ -282,7 +284,10 @@ void TestCloudGLCache::slicedUploadKeepsContent()
 	ccGLBufferSlot slot;
 	const ccGLBufferSlot::Stamps stamps{1, 0, 0, 0};
 	ccGLBufferTestHooks::uploadSliceCount = 12345;
+	// no mapping: the slices alone write the buffer (an upload of 0 bytes maps nothing, and leaves the flag set)
+	ccGLBufferTestHooks::failNextUploadMap = true;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, src.empty() ? nullptr : src.data(), byteCount, words, stamps), ccGLBufferSlot::Result::Ok);
+	QCOMPARE(ccGLBufferTestHooks::failNextUploadMap, words == 0);
 	QCOMPARE(ccGLBufferTestHooks::uploadSliceCount, slices);
 	QCOMPARE(slot.byteCount(), static_cast<std::size_t>(byteCount));
 	QCOMPARE(h.arrayBufferBinding(), 0);

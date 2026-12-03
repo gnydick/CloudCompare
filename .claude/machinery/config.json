@@ -1,7 +1,20 @@
 {
   "worktree": "always",
   "tiers": {
-    "assignment": "propose-per-commit"
+    "assignment": "propose-per-commit",
+    "declaration": "No labels (owner 2026-12-02: keep all tests to run on commit): every test of a touched component runs at each commit; merge runs the whole suite",
+    "fast": "node scripts/tests/tier.mjs fast <components>",
+    "merge": "node scripts/tests/tier.mjs merge",
+    "heavy": "node scripts/tests/tier.mjs heavy"
   },
-  "reviewBeforeMain": "agent"
+  "reviewBeforeMain": "agent",
+  "components": {
+    "qCC_db": "libs/qCC_db",
+    "glWindow": "libs/qCC_glWindow",
+    "io": "libs/qCC_io",
+    "appcommon": "libs/CCAppCommon",
+    "coreio": "plugins/core/IO/qCoreIO",
+    "qCC": "qCC",
+    "ccViewer": "ccViewer"
+  }
 }

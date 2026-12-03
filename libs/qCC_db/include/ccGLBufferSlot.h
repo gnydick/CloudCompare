@@ -52,7 +52,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	/** A ccGLSplitDrawBufferSlot has no such limit. **/
 	static constexpr std::size_t MaxEntryCount = 2147483647;
 
-	//! Largest byte count of one glBufferSubData call of upload() (64 MiB)
+	//! Largest byte count of one glBufferSubData call of the fallback route of upload() (64 MiB)
 	static constexpr std::size_t UploadSliceBytes = std::size_t(64) << 20;
 
 	//! Usage hint of the buffers of every whole-object cache (mesh vertex, mesh index, cloud)
@@ -89,8 +89,12 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
-	//! Sizes the buffer with glBufferData, then copies src with glBufferSubData. Leaves the binding at 0.
-	/** The copy goes in slices of UploadSliceBytes, in order (one glBufferSubData call per slice).
+	//! Sizes the buffer with glBufferData, then copies src into it. Leaves the binding at 0.
+	/** The copy goes through one write-only mapping (glMapBuffer), as in rebuild(): the mapped route.
+	    With glBufferSubData the next draw of a large buffer waited for the copy (#204).
+	    When the mapping fails (no pointer, or glUnmapBuffer returns GL_FALSE), the same call writes every byte again
+	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok.
+	    MappedUploadCount() and SlicedUploadCount() tell which route ran.
 	    On a failure the buffer is released.
 	    \param gl the GL functions of the current context
 	    \param type vertex buffer or index buffer
@@ -155,6 +159,15 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	    counts until then too. GL thread only, like the slots; the counter itself is atomic.
 	**/
 	static std::uint64_t LiveBufferCount();
+
+	//! Number of upload() calls of the process that wrote their bytes through the mapping (the mapped route)
+	/** Every slot of the process counts. An upload of 0 bytes writes nothing and counts in neither route.
+	    GL thread only, like the slots; the counter itself is atomic. A reader takes the difference of two readings.
+	**/
+	static std::uint64_t MappedUploadCount();
+	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed)
+	/** See MappedUploadCount. **/
+	static std::uint64_t SlicedUploadCount();
 
   protected:
 	//! How many entries a buffer of the slot can hold
@@ -241,10 +254,16 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static bool failNextAllocation;
 	//! The next rebuild() returns UnmapFailed, then the flag resets
 	static bool failNextUnmap;
+	//! The next upload() of at least 1 byte gets no mapping (as when glMapBuffer returns null: it is not called), then the flag resets
+	/** That upload writes through the sliced route. **/
+	static bool failNextUploadMap;
+	//! The next upload() of at least 1 byte maps and copies, then takes its unmap as failed (as when glUnmapBuffer returns GL_FALSE), then the flag resets
+	/** That upload writes every byte again through the sliced route. **/
+	static bool failNextUploadUnmap;
 	//! The next creation of a per-frame VBO of the mesh shader path (ccGenericMesh::drawMeOnly) fails, then the flag resets
 	/** The mark of that failure stays for the process (as a real failure): a test that sets it needs a process of its own. **/
 	static bool failNextMeshStreamBufferCreation;
-	//! Number of glBufferSubData calls of the last upload() that returned Ok (written by upload(), never read by it)
+	//! Number of glBufferSubData calls of the last upload() that returned Ok: 0 on the mapped route (written by upload(), never read by it)
 	static unsigned uploadSliceCount;
 	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)
 	static std::function<void()> onAllocate;

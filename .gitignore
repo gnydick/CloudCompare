@@ -154,3 +154,6 @@ vcpkg_installed/
 .claude/machinery/observations.json
 # compare-with-upstream results (owner, 2026-12-01: not kept in git)
 docs/perf/results/
+# git worktrees of Claude sessions (each holds its own checkout; the pre-push hook needs a clean tree)
+.claude/worktrees/
+.superpowers/

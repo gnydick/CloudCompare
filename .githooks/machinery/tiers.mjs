@@ -61,7 +61,9 @@ function fast(root) {
 // otherwise the tests would judge a tree the push does not carry. git hands the pre-push hook one
 // line per ref on stdin: `<local ref> <local sha> <remote ref> <remote sha>`; a deletion has an
 // all-zero local sha and nothing to test.
-const MAIN = 'refs/heads/main';
+// This project's main branch is master (owner, 2026-12-03: "master, not main").
+// Local edit of the installed machinery file: a machinery reinstall writes 'main' back.
+const MAIN = 'refs/heads/master';
 const ZERO = /^0{40}$/;
 function merge(root) {
   const pushes = fs.readFileSync(0, 'utf8').split('\n').map((l) => l.trim().split(/\s+/)).filter((f) => f.length === 4 && f[2] === MAIN && !ZERO.test(f[1]));

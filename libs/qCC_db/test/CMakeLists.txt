@@ -439,9 +439,11 @@ cc_bench_mesh_smoke( movingNoDecimate
 cc_bench_mesh_smoke( movingNoLod
     "moving=1 over=1000 decimate=1 lod=0 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 over=1000 lod=0 )
-# a cloud over the setting with decimate=0 or lod=0: no LOD structure, no LOD pass, every point on both paths
+# a cloud over the setting with decimate=0 or lod=0: no LOD structure, no LOD pass, every point on both paths.
+# Every cloud series warms up first (#204): its line ends with the warm-up words (see "An honest cloud bench" below)
+set( CC_SMOKE_WARMUP "warmupFrames=[1-9][0-9]* warmupSettled=[01]" )
 cc_bench_mesh_smoke( cloudNoDecimate
-    "scene=cloud points=300000 .*decimate=0 lod=1.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
+    "scene=cloud points=300000 .*decimate=0 lod=1.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0 [^\n]*order=random ${CC_SMOKE_WARMUP}.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0 [^\n]*order=random ${CC_SMOKE_WARMUP}"
     300000 3 scene=cloud moving=1 over=100000 decimate=0 )
 cc_bench_mesh_smoke( cloudNoLod
     "scene=cloud points=300000 .*decimate=1 lod=0.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
@@ -505,14 +507,19 @@ cc_bench_mesh_smoke( scenarioCutGrid
     "cut cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 .*cut perframe path=Fallback ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 "
     2048 3 full scene=grid scenario=cut decimate=0 )
 # Cloud of 4096 points: one block of ccChunk::SIZE (65,536), spread over the whole 10 x 10 square, so no view of the
-# centre skips it. Every scenario sends every point on both paths, with no LOD pass (decimation off)
+# centre skips it. Every scenario sends every point on both paths, with no LOD pass (decimation off).
+# Each line names the order of the points (scan for zoom, else random) and its warm-up (#204)
 foreach( scenario view zoom colors )
+    set( order random )
+    if( scenario STREQUAL "zoom" )
+        set( order scan )
+    endif()
     cc_bench_mesh_smoke( scenario_${scenario}_Cloud
-        "scene=cloud points=4096 .*${scenario} cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*${scenario} perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+        "scene=cloud points=4096 .*${scenario} cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0 [^\n]*order=${order} ${CC_SMOKE_WARMUP}.*${scenario} perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0 [^\n]*order=${order} ${CC_SMOKE_WARMUP}"
         4096 3 full scene=cloud scenario=${scenario} decimate=0 )
 endforeach()
 cc_bench_mesh_smoke( scenarioOrbitCloud
-    "scene=cloud points=4096 .*moving=1 .*orbit cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*orbit perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    "scene=cloud points=4096 .*moving=1 .*orbit cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0 [^\n]*order=random ${CC_SMOKE_WARMUP}.*orbit perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0 [^\n]*order=random ${CC_SMOKE_WARMUP}"
     4096 3 full scene=cloud scenario=orbit decimate=0 moving=1 )
 # cut on a cloud (#202): the cached series draws from the cloud cache and sends the visible points only (the element buffer
 # of the visible points); the perframe series (cache off) sends every point with its visibility, and the shader drops the
@@ -523,6 +530,49 @@ cc_bench_mesh_smoke( scenarioOrbitCloud
 cc_bench_mesh_smoke( scenarioCutCloud
     "scene=cloud points=4096 .*cut cached path=Cached ms=[0-9.]+ pointsSent=2051 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
     4096 3 full scene=cloud scenario=cut decimate=0 )
+# An honest cloud bench (#204). Every cloud series runs untimed warm-up frames first; its line says how many, and whether
+# the frame time settled (a tiny frame need not settle: either value passes; the line must say it). 'order' names the
+# order of the points
+# (CC_SMOKE_WARMUP; the smokes cloudNoDecimate, scenario_<scenario>_Cloud and scenarioOrbitCloud check the warm-up words)
+# colors on a cloud: frame 0 and frame 2 switch the field, frame 1 and frame 3 change nothing; the switch frames and the
+# still frames are timed apart. The counters are those of the last frame. A switch sends the colors of every point again:
+# 4096 points x 4 bytes = 16384 bytes (the cached path makes the color buffer again, the old path streams it).
+# The old path streams the colors of a scalar field in every frame, switch or not: its counter does not tell the frames
+# apart, so only the cached line shows the kind of the last frame. 3 frames: the last one is a switch
+cc_bench_mesh_smoke( cloudColorsSwitchFrame
+    "colors cached path=Cached [^\n]*bytesBufferBuilds=16384 bytesStreamUploads=0 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+.*colors perframe path=Old [^\n]*bytesBufferBuilds=0 bytesStreamUploads=16384 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+"
+    4096 3 full scene=cloud scenario=colors decimate=0 )
+# 4 frames: the last one is a still frame, the cached path sends nothing again
+cc_bench_mesh_smoke( cloudColorsStillFrame
+    "colors cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+.*colors perframe path=Old [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+"
+    4096 4 full scene=cloud scenario=colors decimate=0 )
+# hold=1: no frame switches, so there is no switch time (n/a, never 0); series=pc: perframe first.
+# frametimes=1: on stderr (before the result lines), the time of every warm-up frame and of every timed frame (4 here)
+cc_bench_mesh_smoke( cloudColorsHold
+    "series=pc hold=1.*colors perframe warmup_ms=([0-9.]+,)+[^0-9.,].*colors perframe frame_ms=[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+,[^0-9.,].*colors perframe path=Old [^\n]*msSwitch=n/a msStill=[0-9.]+.*colors cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 [^\n]*msSwitch=n/a msStill=[0-9.]+"
+    4096 4 full scene=cloud scenario=colors decimate=0 hold=1 series=pc frametimes=1 )
+# The scan-order cloud (order=scan; scenario=zoom takes it): the points follow a Z-order walk of a 1024 x 1024 grid over
+# the 10 x 10 square, so a block of ccChunk::SIZE (65,536) points holds a compact part of the square.
+# 1,048,576 points: one point per cell; 16 blocks, each a square of 256 x 256 cells (2.5 x 2.5), a 4 x 4 board.
+# The zoomed view (the half sizes of the fit view, 5 x 1.05 = 5.25 high and 5.25 x 1920 / 1080 = 9.33 wide, divided by 4)
+# holds x 5 -+ 2.33 and y 5 -+ 1.31: inside the 4 middle squares (2.5 .. 7.5), 0.17 (70 pixels) away from the others.
+# The cached series draws those 4 blocks: 4 x 65,536 = 262,144 points. The old path never culls
+cc_bench_mesh_smoke( cloudZoomScanOrder
+    "zoom cached path=Cached ms=[0-9.]+ pointsSent=262144 [^\n]*blocksDrawn=4 blocksTotal=16 [^\n]*order=scan .*zoom perframe path=Old ms=[0-9.]+ pointsSent=1048576 [^\n]*order=scan "
+    1048576 3 full scene=cloud scenario=zoom decimate=0 )
+# the control: the same view of the cloud in random order skips no block (every block spreads over the whole square)
+cc_bench_mesh_smoke( cloudZoomRandomOrder
+    "zoom cached path=Cached ms=[0-9.]+ pointsSent=1048576 [^\n]*blocksDrawn=16 blocksTotal=16 [^\n]*order=random "
+    1048576 3 full scene=cloud scenario=zoom decimate=0 order=random )
+# order=scan with another scenario: the whole cloud is on screen, every block is drawn
+cc_bench_mesh_smoke( cloudViewScanOrder
+    "view cached path=Cached ms=[0-9.]+ pointsSent=1048576 [^\n]*blocksDrawn=16 blocksTotal=16 [^\n]*order=scan "
+    1048576 3 full scene=cloud scenario=view decimate=0 order=scan )
+# order= is an option of the cloud; another word than random or scan is refused
+cc_bench_mesh_smoke( orderNeedsCloud "order= needs scene=cloud" 2048 3 order=scan )
+cc_bench_mesh_smoke( orderRefusesWord "order= is random or scan" 4096 3 scene=cloud moving=1 order=grid )
+# series= and hold= are options of a cloud scenario
+cc_bench_mesh_smoke( seriesNeedsCloudScenario "series=, frametimes= and hold= need scene=cloud with scenario=" 2048 3 series=pc )
 # the scenario sets the view, the culling and the caches: an option that would change them is refused; orbit is the only
 # moving scenario; the scenarios have a grid and a cloud only
 cc_bench_mesh_smoke( scenarioRefusesZoom "scenario= sets zoom=" 2048 3 scenario=view zoom=2 )
@@ -600,6 +650,22 @@ target_link_libraries( TestCloudGLCache
 )
 
 add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
+
+# The two write routes of ccGLBufferSlot::upload: mapped, and sliced when the mapping fails (needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLBufferUpload
+    TestGLBufferUpload.cpp
+)
+
+set_target_properties( TestGLBufferUpload PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLBufferUpload
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLBufferUpload COMMAND TestGLBufferUpload )
 
 # Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudCachedDraw

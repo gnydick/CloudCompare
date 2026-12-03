@@ -31,6 +31,7 @@
 - Same arguments and the same output lines as on our branch, so one script reads both.
 - The baseline bench accepts `decimate=0|1` and `lod=0|1`, with the same meaning (see the `BenchMeshDraw.cpp` header).
 - The baseline bench accepts `scenario=view|orbit|zoom|colors|cut` with the same set-up of each frame (issue #201, comment "Bench interface" and its addendum).
+  - Issue #204 changed the cloud series of our bench: a warm-up, the scan-order cloud for zoom, colors split in switch and still pictures. The baseline bench owes the same three changes.
   - Its `cached` series prints `ms=n/a`.
 - An option upstream does not have (GPU cache, culling, table change) stops with a message.
 - A value upstream cannot give prints `n/a`, never `0`.
@@ -59,7 +60,10 @@
     - `view`: the whole object on screen; nothing changes.
     - `orbit`: the camera turns once around the object (the only moving camera: `moving=1`).
     - `zoom`: 4 times closer, toward the centre.
-    - `colors`: before each picture, the shown scalar field switches to a second one.
+    - `colors`: the shown scalar field switches to a second one.
+      - Our cloud bench switches before every other picture. It times the switch pictures and the still pictures apart (`msSwitch=`, `msStill=`).
+      - `ms=` of that line is `msSwitch`: a picture with a switch. The summary reads `ms=`.
+      - `msStill` is the picture right after a switch; a picture with no switch before it is the `view` time.
     - `cut`: before each picture, one half of the object is hidden, then the other half (as the segment tool).
   - object: mesh (flat grid), cloud (colored points).
   - size: a little over the limit, a lot over the limit.
@@ -68,6 +72,21 @@
   - Decimation is off in every cell (`decimate=0`). Neither build thins the object out.
   - The time difference itself tells the user to bring the triangle count down.
   - The L.O.D. switch is not an axis. With decimation off, it changes nothing in either build.
+- A cloud series of our bench warms up first (issue #204).
+  - It draws untimed pictures until 5 in a row are within 5 % of each other.
+  - It gives up after 200 pictures or 3 seconds.
+  - Each cloud line ends with `warmupFrames=<n> warmupSettled=<0|1>`. `0` means the speed was not steady.
+  - A graphics card that saves power starts at a low clock. Then the first series of a process may not settle.
+  - The summary marks such a number with "(not steady)" and counts them in its last line.
+  - A line without `warmupSettled=` (a mesh line, the baseline bench today) had no warm-up. It can get no mark.
+    - The summary then says, per version and object: "no warm-up yet; its speed may not be steady".
+    - Its last line counts the results with no warm-up.
+- A zoomed cloud has its points in scan order (`order=scan` on the line; the bench option `order=random|scan`).
+  - The points follow a grid, as a scanner sweeps. Then each block of points is one small part of the object.
+  - Our version skips the blocks off the screen: `blocksDrawn` is smaller than `blocksTotal`.
+  - With `order=random` every block spreads over the whole object, and no view skips one.
+  - The baseline bench must make the same cloud for `scenario=zoom`. Until it does, the two builds draw different clouds in that cell.
+    - The summary reads `order=` (a line without it counts as random). It marks such a row with `*` and a note under the table.
 - The sent counts on each line (`trianglesSent`, `pointsSent`) show the work each build did.
   - With culling on, our zoomed mesh sends fewer triangles: the blocks off the screen are skipped.
   - A cut cloud sends every point on both builds: the shader drops the hidden ones.
