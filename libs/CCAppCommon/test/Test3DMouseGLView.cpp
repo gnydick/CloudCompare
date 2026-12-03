@@ -612,21 +612,63 @@ class Test3DMouseGLView : public QObject
 		QVERIFY(Near(RotationOf(view.win->getViewportParameters().viewMat), ccGLUtils::GenerateViewMat(axis, 0.5, 0.25)));
 	}
 
-	//! Measured: setFocalDistance emits no camera signal in viewer-centered mode (ccGLWindowInterface.cpp:1417)
-	/** So an outside focal-distance write in that mode gives no epoch change (see the task report).
+	//! A focal distance write emits the camera position signal in every camera mode (owner ruling 2026-12-02)
+	/** The object-centered rows are the positive control: they emitted before the ruling too.
+	    A write of the current value emits nothing: the count is of changes, not of calls.
 	**/
-	void focalDistanceWriteInViewerCenteredModeEmitsNoSignal()
+	void focalDistanceWriteEmitsCameraSignalInEveryMode_data()
 	{
-		SHOW_VIEW(view);
-		view.setCamera(CameraState::ViewerCenteredOrtho);
-		QSignalSpy cameraPos(view.win->signalEmitter(), &ccGLWindowSignalEmitter::cameraPosChanged);
-		view.win->setFocalDistance(view.win->getViewportParameters().getFocalDistance() * 2.0);
-		QCOMPARE(cameraPos.count(), 0);
+		AddCameraStateRows();
+	}
 
-		view.setCamera(CameraState::ObjectCenteredOrtho);
-		cameraPos.clear();
+	void focalDistanceWriteEmitsCameraSignalInEveryMode()
+	{
+		QFETCH(CameraState, state);
+		SHOW_VIEW(view);
+		view.setCamera(state);
+
+		int        count = 0;
+		CCVector3d sent(0, 0, 0);
+		QObject    context;
+		connect(view.win->signalEmitter(), &ccGLWindowSignalEmitter::cameraPosChanged, &context, [&](const CCVector3d& P)
+		        {
+			        ++count;
+			        sent = P;
+		        });
+
+		view.win->setFocalDistance(view.win->getViewportParameters().getFocalDistance());
+		QCOMPARE(count, 0);
+
 		view.win->setFocalDistance(view.win->getViewportParameters().getFocalDistance() * 2.0);
-		QCOMPARE(cameraPos.count(), 1); // the positive control: object-centered mode emits
+		QCOMPARE(count, 1);
+		QVERIFY(Near(sent, view.win->getViewportParameters().getCameraCenter()));
+	}
+
+	//! An outside focal distance write during a driver motion drops the next frame, in every camera mode
+	/** The object-centered rows are the positive control.
+	**/
+	void externalFocalDistanceWriteDropsFrame_data()
+	{
+		AddCameraStateRows();
+	}
+
+	void externalFocalDistanceWriteDropsFrame()
+	{
+		QFETCH(CameraState, state);
+		SHOW_VIEW(view);
+		view.setCamera(state);
+		Rig rig(view);
+		QVERIFY(rig.backEnd);
+
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
+		const ccGLMatrixd first = rig.readAffine();
+
+		view.win->setFocalDistance(view.win->getViewportParameters().getFocalDistance() * 2.0);
+		const Camera before(*view.win);
+
+		rig.frame(Pose(ccNavTest::ZAxis, 0.6, 0.1, first.getTranslationAsVec3D() + CCVector3d(1, 0, 0)));
+		QVERIFY2(Near(view.win->getViewportParameters().viewMat, before.viewMat), "the frame applied after an outside focal distance write");
+		QCOMPARE(rig.motionFalseWrites(), 1);
 	}
 
 	//! The selection box holds the display boxes of the selected entities that the view shows, and no other

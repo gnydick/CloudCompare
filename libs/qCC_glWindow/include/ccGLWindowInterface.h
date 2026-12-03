@@ -301,6 +301,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	void setCameraFocalToFitWidth(double width);
 
 	//! Sets the focal distance
+	/** Emits the 'cameraPosChanged' signal on a change, in every camera mode.
+	 **/
 	void setFocalDistance(double focalDistance);
 
 	//! Set perspective state/mode

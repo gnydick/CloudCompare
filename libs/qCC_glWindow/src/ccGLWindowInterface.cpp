@@ -1449,10 +1449,8 @@ void ccGLWindowInterface::setFocalDistance(double focalDistance)
 	{
 		m_viewportParams.setFocalDistance(focalDistance);
 
-		if (m_viewportParams.objectCenteredView)
-		{
-			Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
-		}
+		// in every mode: in viewer-centered mode the position is the same, but the zoom of the camera is not
+		Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
 
 		invalidateViewport();
 		invalidateVisualization();
