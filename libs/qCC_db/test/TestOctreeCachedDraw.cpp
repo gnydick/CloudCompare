@@ -20,6 +20,7 @@
 
 // qCC_db
 #include <ccCameraSensor.h>
+#include <ccColorBasedEntityPicking.h>
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawContext.h>
 #include <ccGLDrawStats.h>
@@ -203,6 +204,53 @@ namespace
 		return Draw(h, reference, false);
 	}
 
+	//! Gives the octree a frustum intersector: a camera above the cloud (a box of 10 x 10 x 1), at 'x', looking down
+	/** A part of the cells is in its frustum. **/
+	bool IntersectFromAbove(ccOctree& octree, float x)
+	{
+		ccCameraSensor::IntrinsicParameters parameters;
+		parameters.vFOV_rad    = 0.5f;
+		parameters.arrayWidth  = 100;
+		parameters.arrayHeight = 100;
+		parameters.zNear_mm    = 0.1f;
+		parameters.zFar_mm     = 20.0f;
+		ccCameraSensor sensor(parameters);
+		ccGLMatrix     pose;
+		pose.setTranslation(CCVector3(x, 5, 6));
+		sensor.setRigidTransformation(pose);
+		std::vector<unsigned> inFrustum;
+		return octree.intersectWithFrustum(&sensor, inFrustum);
+	}
+
+	//! Pixels of an image, by color: the ones of 'color', and the ones of neither 'color' nor the clear color
+	struct PixelCount
+	{
+		int ofColor = 0;
+		int other   = 0;
+	};
+	PixelCount CountPixels(const QImage& image, const ccColor::Rgb& color)
+	{
+		// the clear color, from an image that no draw touched
+		const QRgb clear = GLTestHarness::BlankImage().pixel(0, 0);
+		PixelCount count;
+		for (int y = 0; y < image.height(); ++y)
+		{
+			for (int x = 0; x < image.width(); ++x)
+			{
+				const QRgb p = image.pixel(x, y);
+				if (qRed(p) == color.r && qGreen(p) == color.g && qBlue(p) == color.b)
+				{
+					++count.ofColor;
+				}
+				else if (qRed(p) != qRed(clear) || qGreen(p) != qGreen(clear) || qBlue(p) != qBlue(clear))
+				{
+					++count.other;
+				}
+			}
+		}
+		return count;
+	}
+
 	//! The cloud of the tests: colors, normals and one SF (displayed, and the output SF: the mean of a cell reads it)
 	std::unique_ptr<ccPointCloud> MakeTestCloud()
 	{
@@ -359,21 +407,9 @@ class TestOctreeCachedDraw : public QObject
 		ApplyLook(*cloud, h.context(), Look::Plain);
 		constexpr int level = 4;
 
-		// a camera above the cloud (a box of 10 x 10 x 1), looking down: a part of the cells is in its frustum
-		const auto intersect = [&](ccOctree& octree, float x)
+		const auto intersect = [](ccOctree& octree, float x)
 		{
-			ccCameraSensor::IntrinsicParameters parameters;
-			parameters.vFOV_rad    = 0.5f;
-			parameters.arrayWidth  = 100;
-			parameters.arrayHeight = 100;
-			parameters.zNear_mm    = 0.1f;
-			parameters.zFar_mm     = 20.0f;
-			ccCameraSensor sensor(parameters);
-			ccGLMatrix     pose;
-			pose.setTranslation(CCVector3(x, 5, 6));
-			sensor.setRigidTransformation(pose);
-			std::vector<unsigned> inFrustum;
-			return octree.intersectWithFrustum(&sensor, inFrustum);
+			return IntersectFromAbove(octree, x);
 		};
 		const auto oldPathPicture = [&](float x)
 		{
@@ -662,7 +698,7 @@ class TestOctreeCachedDraw : public QObject
 
 	// --- every mode ---
 
-	void pickingStaysOnOldPath_data()
+	void pickingPicture_data()
 	{
 		QTest::addColumn<ccOctree::DisplayMode>("mode");
 		QTest::addColumn<int>("level");
@@ -675,12 +711,75 @@ class TestOctreeCachedDraw : public QObject
 			}
 		}
 	}
-	void pickingStaysOnOldPath()
+	void pickingPicture()
 	{
-		// the old path does not draw the picking color (WIRE: green; MEAN_CUBES: the default material; #176):
-		// an entity picking draw stays on the old path, so its picture is the one of today
+		// an entity picking draw of a new octree draws from the GPU buffers, with the picture of the old path (#230)
 		QFETCH(ccOctree::DisplayMode, mode);
-		CachedPictureEqualsOldPath(mode, ccOctree::DrawPath::OldPath);
+		CachedPictureEqualsOldPath(mode);
+	}
+
+	void pickingDrawsThePickingColor_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::addColumn<bool>("gpuCopies");
+		QTest::addColumn<bool>("frustum");
+		for (bool gpuCopies : {true, false})
+		{
+			const QString path = gpuCopies ? "cached" : "old path";
+			QTest::newRow(qPrintable("WIRE " + path)) << ccOctree::WIRE << gpuCopies << false;
+			QTest::newRow(qPrintable("WIRE with a frustum intersector " + path)) << ccOctree::WIRE << gpuCopies << true;
+			QTest::newRow(qPrintable("MEAN_POINTS " + path)) << ccOctree::MEAN_POINTS << gpuCopies << false;
+			QTest::newRow(qPrintable("MEAN_CUBES " + path)) << ccOctree::MEAN_CUBES << gpuCopies << false;
+		}
+	}
+	void pickingDrawsThePickingColor()
+	{
+		// #230: every drawn pixel of an entity picking draw has the picking color, in each mode and on each path,
+		// whatever the cloud shows (colors and normals here) and whatever the draw before it showed
+		QFETCH(ccOctree::DisplayMode, mode);
+		QFETCH(bool, gpuCopies);
+		QFETCH(bool, frustum);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		constexpr int level = 4;
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		if (frustum)
+		{
+			QVERIFY(IntersectFromAbove(*octree, 5));
+		}
+		const ccOctree::DrawPath expectedPath = gpuCopies ? ccOctree::DrawPath::Cached : ccOctree::DrawPath::OldPath;
+
+		// the picking color of the first entity of an empty picking table (the proxy of the octree), from the table itself
+		const ccColor::Rgb pickingColor = ccColorBasedEntityPicking::IDToColor(1);
+
+		// the shown draw first: the old path of MEAN_POINTS and MEAN_CUBES compiles its display list for it
+		ApplyLook(*cloud, h.context(), Look::ColorsNormals);
+		const Shot shown = Draw(h, octree, gpuCopies);
+		QCOMPARE(shown.path, expectedPath);
+		// the observer is alive: the shown picture has other colors than the picking color
+		QVERIFY(CountPixels(shown.image, pickingColor).other > 0);
+
+		// the picking draw: the flags of the context change, the cloud shows the same
+		h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
+		const Shot picking       = Draw(h, octree, gpuCopies);
+		QCOMPARE(picking.path, expectedPath);
+		const PixelCount pixels = CountPixels(picking.image, pickingColor);
+		QVERIFY2(pixels.ofColor > 0, "the picking draw drew no pixel in the picking color");
+		QCOMPARE(pixels.other, 0);
+		QCOMPARE(h.arrayBufferBinding(), 0);
+
+		// the shown draw after it: its picture is not the one of the picking draw
+		ApplyLook(*cloud, h.context(), Look::ColorsNormals);
+		const Shot shownAgain = Draw(h, octree, gpuCopies);
+		QCOMPARE(shownAgain.path, expectedPath);
+		QCOMPARE(DifferingPixels(shownAgain.image, shown.image), 0);
 	}
 
 	void pickingAfterACachedDraw_data()
@@ -692,8 +791,8 @@ class TestOctreeCachedDraw : public QObject
 	}
 	void pickingAfterACachedDraw()
 	{
-		// a picking draw between two cached draws: the picking picture of a new octree, the buffers stay, and the
-		// old path draws the shown state again when it takes over after it
+		// a picking draw between two cached draws: it draws from the buffers of the shown draw (nothing is built),
+		// the buffers stay, and the old path draws the shown state when it takes over after it
 		QFETCH(ccOctree::DisplayMode, mode);
 
 		GLTestHarness h;
@@ -715,8 +814,10 @@ class TestOctreeCachedDraw : public QObject
 		ApplyLook(*cloud, h.context(), Look::Picking);
 		const Shot pickingReference = DrawReference(h, *cloud, level, mode);
 		const Shot picking          = Draw(h, octree, true);
-		QCOMPARE(picking.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(picking.path, ccOctree::DrawPath::Cached);
 		QCOMPARE(DifferingPixels(picking.image, pickingReference.image), 0);
+		// the positions of the cells are the ones of the shown draw
+		QCOMPARE(octree->glBufferBuildCount(), builds);
 
 		ApplyLook(*cloud, h.context(), Look::Colors);
 		const Shot shown = Draw(h, octree, true);
@@ -724,10 +825,71 @@ class TestOctreeCachedDraw : public QObject
 		QCOMPARE(DifferingPixels(shown.image, shownReference.image), 0);
 		QCOMPARE(octree->glBufferBuildCount(), builds);
 
-		// the GPU copies go off: the display list that the picking draw compiled is not the shown picture
+		// the GPU copies go off: the old path draws the shown picture
 		const Shot oldPath = Draw(h, octree, false);
 		QCOMPARE(oldPath.path, ccOctree::DrawPath::OldPath);
 		QCOMPARE(DifferingPixels(oldPath.image, shownReference.image), 0);
+	}
+
+	// --- the old path (the backup) ---
+
+	void oldPathDrawsTheCloudAfterAChange_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::newRow("MEAN_POINTS") << ccOctree::MEAN_POINTS;
+		QTest::newRow("MEAN_CUBES") << ccOctree::MEAN_CUBES;
+	}
+	void oldPathDrawsTheCloudAfterAChange()
+	{
+		// #230: the display list of the old path is the picture of the current state of the cloud. The reference of
+		// each state is a new octree (its list is compiled for that state).
+		QFETCH(ccOctree::DisplayMode, mode);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		constexpr int level = 4;
+		ApplyLook(*cloud, h.context(), Look::Colors);
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		Shot last = Draw(h, octree, false);
+		QCOMPARE(last.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(octree->glListBuildCount(), 1u);
+
+		const auto check = [&](const char* what)
+		{
+			const Shot reference = DrawReference(h, *cloud, level, mode);
+			QVERIFY2(!reference.image.isNull(), what);
+			// the observer is alive: the change gives another picture
+			QVERIFY2(DifferingPixels(reference.image, last.image) > 0, what);
+			const unsigned lists = octree->glListBuildCount();
+			const Shot     shot  = Draw(h, octree, false);
+			QVERIFY2(shot.path == ccOctree::DrawPath::OldPath, what);
+			QVERIFY2(DifferingPixels(shot.image, reference.image) == 0, what);
+			QVERIFY2(octree->glListBuildCount() == lists + 1, what);
+			// no change: the list is not compiled again (a guard: true before #230 also)
+			const Shot again = Draw(h, octree, false);
+			QVERIFY2(DifferingPixels(again.image, reference.image) == 0, what);
+			QVERIFY2(octree->glListBuildCount() == lists + 1, what);
+			last = shot;
+		};
+
+		QVERIFY(cloud->setColor(ccColor::Rgb(250, 20, 20)));
+		check("color change of the cloud");
+
+		ApplyLook(*cloud, h.context(), Look::SF);
+		check("color source change of the cloud (RGB to SF)");
+
+		ApplyLook(*cloud, h.context(), Look::SFNormals);
+		check("normals shown");
+
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		check("no color and no normal shown");
 	}
 
 	void pictureComparisonCanFail()

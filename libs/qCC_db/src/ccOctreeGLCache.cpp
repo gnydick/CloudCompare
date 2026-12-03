@@ -184,19 +184,11 @@ void main()
 )";
 } // namespace
 
-struct ccOctreeGLCache::Sources
+//! The stamps of the display (WIRE with an intersector: 'colorSource' is the stamp of the intersector), and what a build reads besides
+struct ccOctreeGLCache::Sources : ccOctreeDisplayStamps
 {
-	std::uint64_t structure   = 0;
-	std::uint64_t points      = 0;
-	std::uint64_t normals     = 0;
-	std::uint64_t colorSource = 0; //!< the colors stamp (Rgb), the stamp of the displayed SF (SF) or the stamp of the intersector (WIRE); else 0
 	const ccOctreeFrustumIntersector* intersector = nullptr; //!< WIRE: gives the color and the line width of each cell (or nullptr)
-	std::uint64_t colorValues = 0; //!< SF: the stamp of the SF whose values give the mean of a cell (the output SF of the cloud); else 0
-	int               level     = 0;
-	ccOctreeCellColor color     = ccOctreeCellColor::None;
-	std::size_t       cellCount = 0;
-	//! Whether the cloud can give the cell colors of 'color' (always true for None)
-	bool colorsAvailable = true;
+	std::size_t                       cellCount   = 0;
 
 	//! Values of the failed mark
 	Values markValues(unsigned kindBits) const
@@ -530,14 +522,13 @@ unsigned ccOctreeGLCache::totalRebuildCount() const
 	return total;
 }
 
-ccOctreeGLCache::Sources ccOctreeGLCache::readSources(int level, ccOctreeCellColor color) const
+ccOctreeDisplayStamps ccOctreeDisplayStamps::Read(const ccOctree& octree, const ccPointCloud& cloud, int level, ccOctreeCellColor color)
 {
-	Sources s;
+	ccOctreeDisplayStamps s;
 
-	// the stamps first: a change that lands during the reads below gives one more rebuild
-	s.structure = m_octree.structureStamp().current();
-	s.points    = m_cloud.pointsStamp().current();
-	s.normals   = m_cloud.normalsStamp().current();
+	s.structure = octree.structureStamp().current();
+	s.points    = cloud.pointsStamp().current();
+	s.normals   = cloud.normalsStamp().current();
 	s.level     = level;
 	s.color     = color;
 	switch (color)
@@ -545,14 +536,14 @@ ccOctreeGLCache::Sources ccOctreeGLCache::readSources(int level, ccOctreeCellCol
 	case ccOctreeCellColor::None:
 		break;
 	case ccOctreeCellColor::Rgb:
-		s.colorSource     = m_cloud.colorsStamp().current();
-		s.colorsAvailable = m_cloud.hasColors();
+		s.colorSource     = cloud.colorsStamp().current();
+		s.colorsAvailable = cloud.hasColors();
 		break;
 	case ccOctreeCellColor::SF:
 	{
 		// the mean of a cell reads the output SF of the cloud; the displayed SF gives its color
-		const ccScalarField::Shared displayed = m_cloud.getCurrentDisplayedScalarField();
-		const ccScalarField*        values    = static_cast<const ccScalarField*>(m_cloud.getCurrentOutScalarField().get());
+		const ccScalarField::Shared displayed = cloud.getCurrentDisplayedScalarField();
+		const ccScalarField*        values    = static_cast<const ccScalarField*>(cloud.getCurrentOutScalarField().get());
 		s.colorsAvailable                     = displayed && displayed->getColorScale() && values;
 		if (s.colorsAvailable)
 		{
@@ -562,6 +553,16 @@ ccOctreeGLCache::Sources ccOctreeGLCache::readSources(int level, ccOctreeCellCol
 		break;
 	}
 	}
+
+	return s;
+}
+
+ccOctreeGLCache::Sources ccOctreeGLCache::readSources(int level, ccOctreeCellColor color) const
+{
+	Sources s;
+
+	// the stamps first: a change that lands during the reads below gives one more rebuild
+	static_cast<ccOctreeDisplayStamps&>(s) = ccOctreeDisplayStamps::Read(m_octree, m_cloud, level, color);
 
 	const bool levelExists = level >= 0 && level <= CCCoreLib::DgmOctree::MAX_OCTREE_LEVEL;
 	s.cellCount            = levelExists ? m_octree.getCellNumber(static_cast<unsigned char>(level)) : 0;

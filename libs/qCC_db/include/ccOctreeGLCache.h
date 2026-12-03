@@ -21,6 +21,7 @@
 #include "ccGLCacheFailureState.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
+#include "ccOctreeDisplayStamps.h"
 #include "qCC_db.h"
 
 // System
@@ -61,14 +62,6 @@ enum class ccOctreeBufferKind
 	CubeCenters,
 	CubeNormals,
 	Count
-};
-
-//! Where the color of a cell comes from
-enum class ccOctreeCellColor
-{
-	None, //!< one color for all the cells (the current GL color)
-	Rgb,  //!< the average of the RGB colors of the points of the cell
-	SF    //!< the color of the mean value of the displayed scalar field over the points of the cell
 };
 
 //! GPU buffers of the display of one ccOctree, and its cached draws (#176)

@@ -86,6 +86,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccNormalVectors.h
 		${CMAKE_CURRENT_LIST_DIR}/ccObject.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctree.h
+		${CMAKE_CURRENT_LIST_DIR}/ccOctreeDisplayStamps.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.h
