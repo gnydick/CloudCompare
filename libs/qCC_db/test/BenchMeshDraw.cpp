@@ -97,6 +97,14 @@
                         Two series, cached then perframe, in the format of the scene, with the scenario as first word:
                           <scenario> <cached|perframe> path=... culling=1 ms=... (mesh: the line above)
                           <scenario> <cached|perframe> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n> (cloud)
+                              submitMs=<median> cloudDrawCalls=<n> blocksDrawn=<n> blocksTotal=<n> bytesBufferBuilds=<n>
+                              bytesStreamUploads=<n>
+                            (cloud, #204) submitMs: the median time of the draw() call alone (before the glFinish of 'full').
+                            The counters are those of the last frame (ccGLDrawStats).
+                        Diagnostic options of a cloud scenario (#204; they change the run, so stderr names them):
+                          series=<letters>   the series, in order: c = cached, p = perframe (default cp; cpcp runs the pair twice)
+                          frametimes=1       on stderr, the time of every frame of each series (ms), warm-up included
+                          hold=1             the scenario makes no change between frames (colors: the shown field stays)
                         On stderr, once, for the view of frame 0:
                           BenchMeshDraw: <scenario> objectCentre=(x,y,z) viewCentre=(x,y,z)
                         viewCentre: the point at the picture centre, at the object's depth, read back from the GL matrices
@@ -287,6 +295,10 @@ namespace
 		std::optional<Scenario> scenario;
 		//! the first option given that a scenario sets itself (zoom=, culling=, cloudcache=, tablechange=); empty: none
 		std::string scenarioSetKey;
+		//! the diagnostic options of a cloud scenario (#204): series=, frametimes=, hold=
+		std::string series     = "cp";
+		bool        frameTimes = false;
+		bool        hold       = false;
 
 		bool decimates() const { return decimate.value_or(moving); }
 		bool lodActivated() const { return lod.value_or(moving); }
@@ -452,6 +464,12 @@ namespace
 		/** \param box the box of the object (the scene)
 		    \return empty with a message on stderr when a cloud cannot be prepared
 		**/
+		//! hold=1 (#204): beforeFrame makes no change, it sets the view only
+		void holdChange()
+		{
+			m_hold = true;
+		}
+
 		static std::optional<ScenarioRun> Make(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames)
 		{
 			ScenarioRun run(scenario, std::move(clouds), box, frames);
@@ -496,7 +514,7 @@ namespace
 		//! Sets the change and the view of frame 'f' (call it outside the timed region)
 		void beforeFrame(QOpenGLFunctions_2_1& gl, unsigned f)
 		{
-			switch (m_scenario)
+			switch (m_hold ? Scenario::View : m_scenario)
 			{
 			case Scenario::Colors:
 				// the other field than in the frame before (frame 0 shows the second one)
@@ -607,6 +625,7 @@ namespace
 		}
 
 		Scenario                     m_scenario;
+		bool                         m_hold = false;
 		std::vector<ccPointCloud*>   m_clouds;
 		std::vector<std::pair<int, int>> m_fields; //!< colors: the first and the second scalar field of each cloud
 		ccBBox                       m_box;
@@ -823,8 +842,10 @@ namespace
 	    \param beforeFrame called before each frame, outside the timed region (may be empty)
 	**/
 	void RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full, bool moving, const char* label,
-	                    const BeforeFrame& beforeFrame)
+	                    const BeforeFrame& beforeFrame, bool frameTimes = false)
 	{
+		std::vector<double> submitTimes;
+		submitTimes.reserve(frames);
 		using Clock              = std::chrono::steady_clock;
 		QOpenGLFunctions_2_1& gl  = *h.gl();
 		CC_DRAW_CONTEXT&      ctx = h.context();
@@ -853,6 +874,7 @@ namespace
 			ctx.drawStats                 = &stats;
 			const Clock::time_point start = Clock::now();
 			cloud.draw(ctx);
+			const Clock::time_point submitted = Clock::now();
 			if (full)
 			{
 				// full frame time: the GPU work of this frame is inside the timed region
@@ -860,6 +882,7 @@ namespace
 			}
 			const Clock::time_point stop = Clock::now();
 			ctx.drawStats                = nullptr;
+			submitTimes.push_back(std::chrono::duration<double, std::milli>(submitted - start).count());
 			// drains the GPU queue outside the timed region, so each frame starts from the same state
 			gl.glFinish();
 
@@ -879,10 +902,25 @@ namespace
 			times.push_back(std::chrono::duration<double, std::milli>(stop - start).count());
 		}
 		std::fprintf(stderr, "BenchMeshDraw: %s %s first_frame_ms=%.4f\n", label, cached ? "cached" : "perframe", times.front());
-		std::printf("%s %s path=%s ms=%.4f pointsSent=%llu lodPasses=%llu\n", label, cached ? "cached" : "perframe",
+		if (frameTimes)
+		{
+			std::fprintf(stderr, "BenchMeshDraw: %s %s frame_ms=", label, cached ? "cached" : "perframe");
+			for (double t : times)
+			{
+				std::fprintf(stderr, "%.2f,", t);
+			}
+			std::fprintf(stderr, "\n");
+		}
+		std::printf("%s %s path=%s ms=%.4f pointsSent=%llu lodPasses=%llu submitMs=%.4f cloudDrawCalls=%llu blocksDrawn=%llu blocksTotal=%llu"
+		            " bytesBufferBuilds=%llu bytesStreamUploads=%llu\n",
+		            label, cached ? "cached" : "perframe",
 		            mixed ? "Mixed" : (path == ccPointCloud::DrawPath::Cached ? "Cached" : "Old"),
 		            Median(std::vector<double>(times.begin() + 1, times.end())),
-		            static_cast<unsigned long long>(last.pointsSent), static_cast<unsigned long long>(last.lodPasses));
+		            static_cast<unsigned long long>(last.pointsSent), static_cast<unsigned long long>(last.lodPasses),
+		            Median(std::vector<double>(submitTimes.begin() + 1, submitTimes.end())),
+		            static_cast<unsigned long long>(last.cloudDrawCalls), static_cast<unsigned long long>(last.blocksDrawn),
+		            static_cast<unsigned long long>(last.blocksTotal), static_cast<unsigned long long>(last.bytesBufferBuilds),
+		            static_cast<unsigned long long>(last.bytesStreamUploads));
 	}
 
 	//! scene=cloud: one cloud, moving frames on the slow path (the LOD pass of level 0), then on the cached stride draw
@@ -967,8 +1005,18 @@ namespace
 					const char*       label = ScenarioName(*o.scenario);
 					const BeforeFrame hook  = [&](unsigned f)
 					{ run->beforeFrame(*h.gl(), f); };
-					RunCloudSeries(h, *cloud, true, n, o.full, o.moving, label, hook);
-					RunCloudSeries(h, *cloud, false, n, o.full, o.moving, label, hook);
+					if (o.hold)
+					{
+						run->holdChange();
+					}
+					if (o.series != "cp" || o.hold)
+					{
+						std::fprintf(stderr, "BenchMeshDraw: diagnostic run (#204): series=%s hold=%d\n", o.series.c_str(), o.hold ? 1 : 0);
+					}
+					for (char which : o.series)
+					{
+						RunCloudSeries(h, *cloud, which == 'c', n, o.full, o.moving, label, hook, o.frameTimes);
+					}
 					std::fflush(stdout);
 				}
 				else
@@ -1087,6 +1135,19 @@ namespace
 			}
 			(key == "decimate" ? o.decimate : o.lod) = flag;
 			return true;
+		}
+		if (key == "series")
+		{
+			o.series = value;
+			return !o.series.empty() && o.series.find_first_not_of("cp") == std::string::npos;
+		}
+		if (key == "frametimes")
+		{
+			return ParseFlag(value, o.frameTimes);
+		}
+		if (key == "hold")
+		{
+			return ParseFlag(value, o.hold);
 		}
 		if (key == "over")
 		{
