@@ -21,7 +21,7 @@
 - TDD: a failing test first (skill `machinery:testing`). Expectations come from the input (bytes written), never from a run.
 - `ccGLBufferSlot` is shared by the cloud and mesh caches: both keep working; the mesh suites stay green.
 - The fallback route stays reachable and tested (a test hook forces a map failure), as `ccGLBufferTestHooks` already does for other failures.
-- Test tier: every new test of this plan (and every new bench smoke test) is labelled `merge` in `cmake/TestTiers.cmake`, in the block of its folder. Owner, 2026-12-02: "let's keep those tests in merge to main". Run them with `ctest --preset win-release -R <name>` (the fast tier skips them).
+- Test tier: every new test of this plan (and every new bench smoke test) stays in the fast tier (no label): it runs at each commit. Owner, 2026-12-02: "actually, keep those tests at commit" (replaces "keep those tests in merge to main"). Keep each new test short; report its time; the qCC_db fast tier must stay under 30 s (22.7 s before this plan).
 - No new dependency. GL work on the GUI thread only.
 - Build from Bash: `cmd //c "M:\claude-tmp\env.bat cmake --build --preset win-release --target <targets>"`. Run tests: `node scripts/tests/tier.mjs fast <component>` or `ctest --preset win-release -R <regex>` with `CC_TEST_REQUIRE_GL=1`.
 - Commits: `git commit -m "<msg> (#204)" -- <paths>`; message ends with the two trailer lines of the session. The commit hook refuses a stale build: build first.
