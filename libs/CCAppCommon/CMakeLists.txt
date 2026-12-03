@@ -94,4 +94,21 @@ if( BUILD_TESTING )
 	)
 
 	add_test( NAME TestGPUMemoryPanel COMMAND TestGPUMemoryPanel )
+
+	# Scene selection: the selection read from the 'selected' flags, as ccViewer uses it (#221; no GL)
+	add_executable( TestSceneSelection
+		test/TestSceneSelection.cpp
+	)
+
+	set_target_properties( TestSceneSelection PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestSceneSelection
+		PRIVATE
+			CCAppCommon
+			Qt6::Test
+	)
+
+	add_test( NAME TestSceneSelection COMMAND TestSceneSelection )
+
+	add_subdirectory( test )
 endif()

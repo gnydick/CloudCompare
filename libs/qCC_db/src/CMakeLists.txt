@@ -8,6 +8,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccBBox.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccBlockBoxes.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccBox.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccCameraPose.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccCircle.cpp

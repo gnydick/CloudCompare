@@ -18,7 +18,9 @@
 // qCC
 #include "ccGLWindow.h"
 #include "ccGLWindowStereo.h"
+#include "ccPaintedFrameHit.h"
 #include "ccRenderingTools.h"
+#include "ccViewVolume.h"
 
 // qCC_db
 #include <cc2DLabel.h>
@@ -46,6 +48,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSettings>
+#include <QThread>
 #include <QTouchEvent>
 #include <QWheelEvent>
 
@@ -475,6 +478,7 @@ ccGLWindowInterface::~ccGLWindowInterface()
 
 	delete m_fbo;
 	m_fbo = nullptr;
+	invalidatePaintedCamera();
 
 	delete m_fbo2;
 	m_fbo2 = nullptr;
@@ -875,6 +879,9 @@ bool ccGLWindowInterface::initialize()
 
 void ccGLWindowInterface::uninitializeGL()
 {
+	// no depth buffer can be read after this call
+	invalidatePaintedCamera();
+
 	if (!m_initialized)
 	{
 		return;
@@ -914,6 +921,9 @@ void ccGLWindowInterface::onResizeGL(int w, int h)
 
 	// update OpenGL viewport
 	setGLViewport(0, 0, w, h);
+
+	// the depth buffer of the last 3D paint has another size (or is not the same buffer any more)
+	invalidatePaintedCamera();
 
 	invalidateVisualization();
 	deprecate3DLayer();
@@ -1439,10 +1449,8 @@ void ccGLWindowInterface::setFocalDistance(double focalDistance)
 	{
 		m_viewportParams.setFocalDistance(focalDistance);
 
-		if (m_viewportParams.objectCenteredView)
-		{
-			Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
-		}
+		// in every mode: in viewer-centered mode the position is the same, but the zoom of the camera is not
+		Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
 
 		invalidateViewport();
 		invalidateVisualization();
@@ -1781,14 +1789,21 @@ void ccGLWindowInterface::updateProjectionMatrix()
 	m_validProjectionMatrix = true;
 }
 
-ccGLMatrixd ccGLWindowInterface::computeModelViewMatrix() const
+ccGLMatrixd ccGLWindowInterface::computeModelViewScaleMatrix() const
 {
-	ccGLMatrixd viewMatd = m_viewportParams.computeViewMatrix();
-
 	ccGLMatrixd scaleMatd = m_viewportParams.computeScaleMatrix(m_glViewport);
 
 	scaleMatd.data()[0] *= m_displayScale.x;
 	scaleMatd.data()[5] *= m_displayScale.y;
+
+	return scaleMatd;
+}
+
+ccGLMatrixd ccGLWindowInterface::computeModelViewMatrix() const
+{
+	ccGLMatrixd viewMatd = m_viewportParams.computeViewMatrix();
+
+	ccGLMatrixd scaleMatd = computeModelViewScaleMatrix();
 
 	return scaleMatd * viewMatd;
 }
@@ -1820,6 +1835,11 @@ void ccGLWindowInterface::getGLCameraParameters(ccGLCameraParameters& params)
 	// get/compute the projection matrix
 	params.projectionMat = getProjectionMatrix();
 
+	getGLCameraScalars(params);
+}
+
+void ccGLWindowInterface::getGLCameraScalars(ccGLCameraParameters& params) const
+{
 	// viewport
 	params.viewport[0] = m_glViewport.x();
 	params.viewport[1] = m_glViewport.y();
@@ -2324,6 +2344,7 @@ void ccGLWindowInterface::startOpenGLPicking(const PickingParameters& params)
 	// we have to clear the display to be sure there's no color
 	glFunc->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 	glFunc->glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+	onDepthCleared();
 
 	// get context
 	CC_DRAW_CONTEXT CONTEXT;
@@ -3080,8 +3101,10 @@ void ccGLWindowInterface::drawCustomLight()
 	GLfloat d = static_cast<GLfloat>(CC_DISPLAYED_CUSTOM_LIGHT_LENGTH * computeActualPixelSize());
 
 	// force line width
-	glFunc->glPushAttrib(GL_LINE_BIT);
+	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the star is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 
 	glFunc->glBegin(GL_LINES);
 	glFunc->glVertex3f(m_customLightPos[0] - d, m_customLightPos[1], m_customLightPos[2]);
@@ -3092,7 +3115,7 @@ void ccGLWindowInterface::drawCustomLight()
 	glFunc->glVertex3f(m_customLightPos[0], m_customLightPos[1], m_customLightPos[2] + d);
 	glFunc->glEnd();
 
-	glFunc->glPopAttrib(); // GL_LINE_BIT
+	glFunc->glPopAttrib(); // GL_LINE_BIT | GL_DEPTH_BUFFER_BIT
 }
 
 void ccGLWindowInterface::setPivotVisibility(PivotVisibility vis)
@@ -4127,6 +4150,12 @@ void ccGLWindowInterface::removeFBOSafe(ccFrameBufferObject*& fbo)
 	// if QT tries to redraw window during object destruction
 	if (fbo)
 	{
+		if (&fbo == &m_fbo)
+		{
+			// the depths of the last 3D paint go away with the main FBO
+			invalidatePaintedCamera();
+		}
+
 		ccFrameBufferObject* _fbo = fbo;
 		fbo                       = nullptr;
 		delete _fbo;
@@ -4144,6 +4173,12 @@ bool ccGLWindowInterface::initFBOSafe(ccFrameBufferObject*& fbo, int w, int h)
 	{
 		// nothing to do
 		return true;
+	}
+
+	if (&fbo == &m_fbo)
+	{
+		// the main FBO gets a new depth buffer
+		invalidatePaintedCamera();
 	}
 
 	// we "disconnect" the current FBO to avoid wrong display/errors
@@ -4471,6 +4506,239 @@ void ccGLWindowInterface::cancelAutoPickRequest()
 	m_autoPickPollTimer.stop();
 }
 
+GLfloat ccGLWindowInterface::getNearestGLDepth(int x, int y, int halfSize, const QRect& bounds)
+{
+	// largest window: the buffer is on the stack
+	constexpr int                         MaxSide = 2 * ccPaintedFrameHit::MaxHalfSize + 1;
+	std::array<GLfloat, MaxSide * MaxSide> depths;
+
+	halfSize           = std::clamp(halfSize, 0, ccPaintedFrameHit::MaxHalfSize);
+	const QRect window = QRect(x - halfSize, y - halfSize, 2 * halfSize + 1, 2 * halfSize + 1).intersected(bounds);
+	if (window.isEmpty())
+	{
+		return INVALID_DEPTH;
+	}
+
+	doMakeCurrent();
+
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		assert(false);
+		return INVALID_DEPTH;
+	}
+
+	{
+		DepthSourceBinding depthSource(*this);
+
+		// a pixel outside the buffer has no defined value: it must not look like a depth
+		depths.fill(INVALID_DEPTH);
+		glFunc->glReadPixels(window.x(), window.y(), window.width(), window.height(), GL_DEPTH_COMPONENT, GL_FLOAT, depths.data());
+	}
+
+	logGLError("getNearestGLDepth");
+
+	GLfloat      nearest = INVALID_DEPTH;
+	const size_t count   = static_cast<size_t>(window.width()) * static_cast<size_t>(window.height());
+	for (size_t i = 0; i < count; ++i)
+	{
+		// a value that is not a number fails both tests
+		if (depths[i] >= 0.0f && depths[i] < nearest)
+		{
+			nearest = depths[i];
+		}
+	}
+
+	return nearest;
+}
+
+void ccGLWindowInterface::recordPaintedCamera(const ccGLMatrixd& modelViewMat, const ccGLMatrixd& projectionMat)
+{
+	// hitTestPaintedFrame reads the main FBO only. With no main FBO there is no record:
+	// the default buffer loses its depths in the same paint (the trihedron clears them).
+	// A pass that draws to another buffer (screen capture to its own FBO) changes no depth of the main FBO: its record stays.
+	if (!drawsToHitBuffer())
+	{
+		return;
+	}
+
+	// cost per 3D pass: a fixed number of values (two 4x4 matrices and some scalars); no GL call, nothing per entity
+	// the matrices are the ones that this pass gave to OpenGL (in stereo mode, the projection is the one of one eye)
+	m_paintedCamera.camera.modelViewMat  = modelViewMat;
+	m_paintedCamera.camera.projectionMat = projectionMat;
+	getGLCameraScalars(m_paintedCamera.camera);
+	m_paintedCamera.stereo = m_stereoModeEnabled;
+	m_paintedCamera.valid  = true;
+}
+
+bool ccGLWindowInterface::drawsToHitBuffer() const
+{
+	return m_fbo && m_activeFbo == m_fbo;
+}
+
+void ccGLWindowInterface::invalidatePaintedCamera()
+{
+	m_paintedCamera = PaintedCamera();
+}
+
+void ccGLWindowInterface::onDepthCleared()
+{
+	if (drawsToHitBuffer())
+	{
+		invalidatePaintedCamera();
+	}
+}
+
+bool ccGLWindowInterface::getViewVolume(ccViewVolume& volume)
+{
+	// a view of size 0 has no projection (and no aspect ratio)
+	if (glWidth() <= 0 || glHeight() <= 0)
+	{
+		return false;
+	}
+
+	const ccGLMatrixd scaleMatd = computeModelViewScaleMatrix();
+
+	return ccViewVolume::FromProjection(getProjectionMatrix(), m_viewportParams.perspectiveView, scaleMatd.data()[0], scaleMatd.data()[5], volume);
+}
+
+bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit)
+{
+	// GL work and the members of the view stay on the thread of the view: this test comes first
+	if (QThread::currentThread() != asQObject()->thread())
+	{
+		return false;
+	}
+
+	// stereo: the view now, and the painted frame (the two can differ before the next paint)
+	if (m_stereoModeEnabled || !m_paintedCamera.valid || m_paintedCamera.stereo)
+	{
+		return false;
+	}
+
+	// the depths of the record are in the main FBO
+	if (!m_fbo)
+	{
+		return false;
+	}
+
+	QOpenGLContext* context = getOpenGLContext();
+	if (!context || !context->isValid())
+	{
+		return false;
+	}
+
+	const ccGLCameraParameters& camera = m_paintedCamera.camera;
+
+	// RayToPixel gives a pixel relative to the viewport origin: it gets a camera with the origin (0, 0),
+	// and the origin of the painted viewport is added for the read and the unprojection (which are absolute)
+	const QRect viewport(camera.viewport[0], camera.viewport[1], camera.viewport[2], camera.viewport[3]);
+	CCVector2i  pixel;
+	{
+		ccGLCameraParameters atOrigin = camera;
+		atOrigin.viewport[0]          = 0;
+		atOrigin.viewport[1]          = 0;
+		if (!ccPaintedFrameHit::RayToPixel(atOrigin, origin, direction, pixel))
+		{
+			return false;
+		}
+		pixel.x += viewport.x();
+		pixel.y += viewport.y();
+	}
+
+	// view volume of the painted camera (not of the live one)
+	// the scale of the painted model-view matrix (scale * rigid view matrix) is the norm of its rows
+	const double* mv     = camera.modelViewMat.data();
+	const double  scaleX = CCVector3d(mv[0], mv[4], mv[8]).norm();
+	const double  scaleY = CCVector3d(mv[1], mv[5], mv[9]).norm();
+	ccViewVolume  volume;
+	if (!ccViewVolume::FromProjection(camera.projectionMat, camera.perspective, scaleX, scaleY, volume))
+	{
+		return false;
+	}
+
+	const int halfSize = ccPaintedFrameHit::WindowHalfSize(aperture, volume.right - volume.left, viewport.width());
+
+	const GLfloat depth = getNearestGLDepth(pixel.x, pixel.y, halfSize, viewport);
+	if (!(depth < INVALID_DEPTH))
+	{
+		return false;
+	}
+
+	// The points of the painted frame at that depth are on one plane in world coordinates
+	// (a plane of constant eye depth, in both projection modes). Three of them give the plane.
+	const double z  = static_cast<double>(depth);
+	const double cx = pixel.x + 0.5;
+	const double cy = pixel.y + 0.5;
+	CCVector3d   P0;
+	CCVector3d   P1;
+	CCVector3d   P2;
+	if (!camera.unproject(CCVector3d(cx, cy, z), P0)
+	    || !camera.unproject(CCVector3d(cx + 1.0, cy, z), P1)
+	    || !camera.unproject(CCVector3d(cx, cy + 1.0, z), P2))
+	{
+		return false;
+	}
+	CCVector3d   normal     = (P1 - P0).cross(P2 - P0);
+	const double normalNorm = normal.norm();
+	if (!std::isfinite(normalNorm) || !(normalNorm > 0.0))
+	{
+		return false;
+	}
+	normal /= normalNorm;
+
+	// the hit is the point of the ray on that plane
+	const double slope = direction.dot(normal);
+	if (!std::isfinite(slope) || slope == 0.0)
+	{
+		return false;
+	}
+	const CCVector3d candidate = origin + direction * ((P0 - origin).dot(normal) / slope);
+
+	if (!ccPaintedFrameHit::AcceptHit(origin, direction, candidate, selectionBox))
+	{
+		return false;
+	}
+
+	hit = candidate;
+	return true;
+}
+
+bool ccGLWindowInterface::getCursorPosOnNearPlane(CCVector3d& P)
+{
+	return getNearPlanePos(doMapFromGlobal(QCursor::pos()), P);
+}
+
+bool ccGLWindowInterface::getNearPlanePos(const QPoint& localPos, CCVector3d& P)
+{
+	if (glWidth() <= 0 || glHeight() <= 0)
+	{
+		return false;
+	}
+
+	const CCVector2i pixel = ccPaintedFrameHit::CursorToGLPixel(localPos, getDevicePixelRatio(), glHeight());
+	if (pixel.x < 0 || pixel.y < 0 || pixel.x >= glWidth() || pixel.y >= glHeight())
+	{
+		return false;
+	}
+
+	ccGLCameraParameters camera;
+	getGLCameraParameters(camera);
+
+	// window depth 0 = the near plane
+	CCVector3d nearPoint;
+	if (!camera.unproject(CCVector3d(pixel.x, pixel.y, 0.0), nearPoint)
+	    || !std::isfinite(nearPoint.x)
+	    || !std::isfinite(nearPoint.y)
+	    || !std::isfinite(nearPoint.z))
+	{
+		return false;
+	}
+
+	P = nearPoint;
+	return true;
+}
+
 void ccGLWindowInterface::lockRotationAxis(bool state, const CCVector3d& axis)
 {
 	m_rotationAxisLocked = state;
@@ -4503,6 +4771,8 @@ void ccGLWindowInterface::drawCross()
 	// force line width
 	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the cross is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 	if (getDisplayParameters().displayCrossOnTop)
 	{
 		// display the cross on top of the entities
@@ -4543,6 +4813,9 @@ void ccGLWindowInterface::drawTrihedron()
 
 	float trihedronCenterX = halfW - trihedronLength - 10.0f * m_captureMode.zoomFactor;
 	float trihedronCenterY = halfH - trihedronLength - 5.0f * m_captureMode.zoomFactor;
+
+	// the GL list of the trihedron clears the depths of the bound buffer
+	onDepthCleared();
 
 	glFunc->glMatrixMode(GL_MODELVIEW);
 	glFunc->glPushMatrix();
@@ -5571,14 +5844,7 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 		glSetCustomLightParameters(glFunc);
 		glEnableCustomLight(glFunc);
-
-		if (!m_captureMode.enabled
-		    && m_currentLODState.level == 0
-		    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
-		{
-			// we display it as a litle 3D star
-			drawCustomLight();
-		}
+		// (the star of the light is drawn after the entities: see below)
 	}
 
 	// we draw 3D entities
@@ -5593,6 +5859,9 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 	}
 
 	glFunc->glPopAttrib(); // GL_ENABLE_BIT
+
+	// the depth buffer now holds the 3D scene of this camera (#53)
+	recordPaintedCamera(modelViewMat, projectionMat);
 
 	// update LOD information
 	// (before the auto-pick, which needs it; it reads only the LOD state and the flags that the scene draw set)
@@ -5627,6 +5896,17 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	// do this before drawing the pivot!
 	autoPickAfterScene(CONTEXT, renderingParams);
+
+	// The star of the custom light writes no depth, so it comes after the entities
+	// (an entity drawn after it would cover it, also when the star is in front).
+	if (m_customLightEnabled
+	    && !m_captureMode.enabled
+	    && m_currentLODState.level == 0
+	    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
+	{
+		// we display it as a litle 3D star
+		drawCustomLight();
+	}
 
 	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
 	{
@@ -6087,6 +6367,10 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 		if (clearMask != GL_NONE)
 		{
 			glFunc->glClear(clearMask);
+			if (clearMask & GL_DEPTH_BUFFER_BIT)
+			{
+				onDepthCleared();
+			}
 		}
 	}
 
@@ -6622,6 +6906,11 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 	if (m_fbo != fbo)
 	{
 		delete fbo;
+	}
+	else
+	{
+		// the capture drew to the main FBO: its depths are not the ones of a paint of the view any more
+		invalidatePaintedCamera();
 	}
 	fbo = nullptr;
 
@@ -7658,7 +7947,11 @@ void ccGLWindowInterface::drawPivot()
 	const double scale = symbolRadius * computeActualPixelSize();
 	glFunc->glScaled(scale, scale, scale);
 
+	// the pivot symbol is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glPushAttrib(GL_DEPTH_BUFFER_BIT);
+	glFunc->glDepthMask(GL_FALSE);
 	glFunc->glCallList(m_pivotGLList);
+	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT
 
 	glFunc->glPopMatrix();
 }

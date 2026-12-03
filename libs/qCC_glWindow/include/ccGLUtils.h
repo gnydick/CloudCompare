@@ -88,4 +88,17 @@ class CCGLWINDOW_LIB_API ccGLUtils
 	static ccGLMatrixd GenerateViewMat(const CCVector3d& vertDir,
 	                                   double            vertAngle_rad,
 	                                   double            orthoAngle_rad);
+
+	//! Inverse of GenerateViewMat(vertDir, vertAngle_rad, orthoAngle_rad)
+	/** The angles come from the view direction only: the roll about the camera Z axis is dropped.
+	    When the view direction is the vertical direction, the vertical angle comes from the camera X axis.
+	    \param viewMat view matrix (only its rotation part is read)
+	    \param vertDir vertical direction (unit vector)
+	    \param[out] vertAngle_rad rotation angle about the vertical direction, in [-pi, pi]
+	    \param[out] orthoAngle_rad rotation angle about the orthogonal direction, in [-pi/2, pi/2]
+	**/
+	static void ViewMatToLockedAngles(const ccGLMatrixd& viewMat,
+	                                  const CCVector3d&  vertDir,
+	                                  double&            vertAngle_rad,
+	                                  double&            orthoAngle_rad);
 };

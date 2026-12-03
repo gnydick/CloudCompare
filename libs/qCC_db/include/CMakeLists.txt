@@ -13,6 +13,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccBlockBoxes.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBox.h
 		${CMAKE_CURRENT_LIST_DIR}/ccByteProgress.h
+		${CMAKE_CURRENT_LIST_DIR}/ccCameraPose.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCircle.h
@@ -35,6 +36,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccExternalFactory.h
 		${CMAKE_CURRENT_LIST_DIR}/ccExtru.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFacet.h
+		${CMAKE_CURRENT_LIST_DIR}/ccFiniteValues.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFastMarchingForNormsDirection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFileUtils.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFlags.h

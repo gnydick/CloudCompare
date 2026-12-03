@@ -130,4 +130,9 @@ namespace ccPS
 	{
 		return QStringLiteral("Shortcuts");
 	}
+	//! 3D mouse back-end setting: "auto", "driver" or "hid" (no group)
+	inline QString Mouse3DBackEnd()
+	{
+		return QStringLiteral("3DMouseBackEnd");
+	}
 }; // namespace ccPS

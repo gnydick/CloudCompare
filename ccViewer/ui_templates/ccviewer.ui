@@ -165,23 +165,12 @@ QStatusBar
      <addaction name="actionSetPivotRotationOnly"/>
      <addaction name="actionSetPivotOff"/>
     </widget>
-    <widget class="QMenu" name="menu3DMouse">
-     <property name="title">
-      <string>3D mouse</string>
-     </property>
-     <property name="icon">
-      <iconset resource="../../qCC/icons.qrc">
-       <normaloff>:/CC/images/im3DxLogo.png</normaloff>:/CC/images/im3DxLogo.png</iconset>
-     </property>
-     <addaction name="actionEnable3DMouse"/>
-    </widget>
     <addaction name="actionDisplayParameters"/>
     <addaction name="actionEditCamera"/>
     <addaction name="separator"/>
     <addaction name="menuStandardViews"/>
     <addaction name="menuPerspective"/>
     <addaction name="menuRotationSymbol"/>
-    <addaction name="menu3DMouse"/>
     <addaction name="menuLights"/>
     <addaction name="actionGlobalZoom"/>
     <addaction name="actionEnableStereo"/>
@@ -624,14 +613,6 @@ QStatusBar
    </property>
    <property name="shortcutContext">
     <enum>Qt::ApplicationShortcut</enum>
-   </property>
-  </action>
-  <action name="actionEnable3DMouse">
-   <property name="checkable">
-    <bool>true</bool>
-   </property>
-   <property name="text">
-    <string>Enable</string>
    </property>
   </action>
   <action name="actionZoomOnSelectedEntity">

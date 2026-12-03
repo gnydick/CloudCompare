@@ -187,6 +187,9 @@ class MainWindow : public QMainWindow
 	//! Updates the 'Properties' view
 	void updatePropertiesView() override;
 
+	//! The main window is visible and the splash screen is closed (the 3D mouse "main window ready" event)
+	void on3DMouseMainWindowReady();
+
   private:
 	//! Creates a new 3D GL sub-window
 	ccGLWindowInterface* new3DView()
