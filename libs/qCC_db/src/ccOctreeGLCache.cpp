@@ -18,8 +18,10 @@
 
 // Local
 #include "../include/ccBox.h"
+#include "../include/ccCameraSensor.h"
 #include "../include/ccGLDrawStats.h"
 #include "../include/ccGLInstancing.h"
+#include "../include/ccGLObjectPriority.h"
 #include "../include/ccIncludeGL.h"
 #include "../include/ccLog.h"
 #include "../include/ccNormalVectors.h"
@@ -61,7 +63,7 @@ namespace
 	}
 
 	// the buffers that each display mode holds (a draw releases the others)
-	constexpr unsigned WireKinds   = Bit(Kind::WireLines);
+	constexpr unsigned WireKinds   = Bit(Kind::WireLines) | Bit(Kind::WireColors);
 	constexpr unsigned PointsKinds = Bit(Kind::GravityCenters) | Bit(Kind::CellColors) | Bit(Kind::CellNormals);
 	constexpr unsigned CubesKinds  = Bit(Kind::CubeCorners) | Bit(Kind::CubeCenters) | Bit(Kind::CellColors) | Bit(Kind::CubeNormals);
 
@@ -82,6 +84,7 @@ namespace
 	// codes of the warnings (the memory of the warnings keeps one entry per code)
 	constexpr int BuildCode   = 1;
 	constexpr int ProgramCode = 2;
+	constexpr int BudgetCode  = 3;
 
 	//! Bytes of one entry of the buffer of a kind
 	constexpr std::size_t BytesPerEntry(Kind kind)
@@ -95,6 +98,7 @@ namespace
 		case Kind::CubeCenters:
 		case Kind::CubeNormals:
 			return 3 * sizeof(GLfloat);
+		case Kind::WireColors:
 		case Kind::CellColors:
 			return 4 * sizeof(GLubyte);
 		case Kind::Count:
@@ -185,7 +189,8 @@ struct ccOctreeGLCache::Sources
 	std::uint64_t structure   = 0;
 	std::uint64_t points      = 0;
 	std::uint64_t normals     = 0;
-	std::uint64_t colorSource = 0; //!< the colors stamp (Rgb) or the stamp of the displayed SF (SF); 0 for None
+	std::uint64_t colorSource = 0; //!< the colors stamp (Rgb), the stamp of the displayed SF (SF) or the stamp of the intersector (WIRE); else 0
+	const ccOctreeFrustumIntersector* intersector = nullptr; //!< WIRE: gives the color and the line width of each cell (or nullptr)
 	std::uint64_t colorValues = 0; //!< SF: the stamp of the SF whose values give the mean of a cell (the output SF of the cloud); else 0
 	int               level     = 0;
 	ccOctreeCellColor color     = ccOctreeCellColor::None;
@@ -210,6 +215,8 @@ struct ccOctreeGLCache::Sources
 		case Kind::CubeCorners:
 		case Kind::CubeCenters:
 			return Stamps{structure, l, 0, 0};
+		case Kind::WireColors:
+			return Stamps{structure, l, colorSource, 0};
 		case Kind::GravityCenters:
 			return Stamps{structure, l, points, 0};
 		case Kind::CellColors:
@@ -230,6 +237,7 @@ struct ccOctreeGLCache::Sources
 		switch (kind)
 		{
 		case Kind::WireLines:
+		case Kind::WireColors:
 			return cellCount * WireVerticesPerCell;
 		case Kind::CubeCorners:
 			return CubeCornerCount;
@@ -256,7 +264,11 @@ struct ccOctreeGLCache::Fill
 	bool                 colorGaps = false; //!< a cell had no SF color
 	bool                 failed    = false; //!< a cell could not be read
 
+	const ccOctreeFrustumIntersector* intersector = nullptr;
+	std::vector<WireRun>              wireRuns;
+
 	std::vector<GLfloat> wire;
+	std::vector<GLubyte> wireColors;
 	std::vector<GLfloat> gravity;
 	std::vector<GLubyte> colors;
 	std::vector<GLfloat> normals;
@@ -270,6 +282,8 @@ struct ccOctreeGLCache::Fill
 		{
 		case Kind::WireLines:
 			return wire.data();
+		case Kind::WireColors:
+			return wireColors.data();
 		case Kind::GravityCenters:
 			return gravity.data();
 		case Kind::CellColors:
@@ -325,6 +339,36 @@ struct ccOctreeGLCache::Fill
 			Push(w, b.x, b.y, b.z);
 			Push(w, a.x, b.y, a.z);
 			Push(w, a.x, b.y, b.z);
+		}
+
+		if (fill.kinds & Bit(Kind::WireColors))
+		{
+			// the colors and the line widths of the old path (ccOctree::DrawCellAsABox)
+			const ccOctreeFrustumIntersector::OctreeCellVisibility place = fill.intersector->positionFromFrustum(cell.truncatedCode, cell.level);
+			const bool                                             thick = (place != ccOctreeFrustumIntersector::CELL_OUTSIDE_FRUSTUM);
+			const ccColor::Rgb& rgb = !thick ? ccColor::green : (place == ccOctreeFrustumIntersector::CELL_INSIDE_FRUSTUM) ? ccColor::magenta
+			                                                                                                                : ccColor::blue;
+			const GLint first = static_cast<GLint>(fill.wireColors.size() / 4);
+			for (std::size_t v = 0; v < WireVerticesPerCell; ++v)
+			{
+				fill.wireColors.push_back(rgb.r);
+				fill.wireColors.push_back(rgb.g);
+				fill.wireColors.push_back(rgb.b);
+				fill.wireColors.push_back(ccColor::MAX);
+			}
+			if (fill.wireRuns.empty() || fill.wireRuns.back().thick != thick)
+			{
+				try
+				{
+					fill.wireRuns.push_back(WireRun{first, 0, thick});
+				}
+				catch (const std::bad_alloc&)
+				{
+					fill.failed = true;
+					return false;
+				}
+			}
+			fill.wireRuns.back().count += static_cast<GLsizei>(WireVerticesPerCell);
 		}
 
 		if (fill.kinds & Bit(Kind::GravityCenters))
@@ -391,7 +435,48 @@ struct ccOctreeGLCache::Fill
 ccOctreeGLCache::ccOctreeGLCache(ccOctree& octree, ccPointCloud& cloud)
     : m_octree(octree)
     , m_cloud(cloud)
+    , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
+	// the cloud is evicted: the buffers of its octree go with it (no GL call: the slots release through QOpenGLBuffer)
+	m_reservation.setOnEvict([this]() { evictIfRequested(); });
+}
+
+bool ccOctreeGLCache::markHolds(const Values& values)
+{
+	if (!m_failure.isMarked(values))
+	{
+		// no mark, or a mark that a change of a value cleared
+		m_refusedBytes = 0;
+		return false;
+	}
+	// a mark of the budget: the next build tries again when the reservation can fit the bytes
+	if (m_refusedBytes != 0 && m_reservation.canFit(m_refusedBytes))
+	{
+		m_failure.clearMark();
+		m_refusedBytes = 0;
+		return false;
+	}
+	return true;
+}
+
+void ccOctreeGLCache::evictIfRequested()
+{
+	if (m_reservation.evictRequested())
+	{
+		// no mark: the next draw asks the residency again (it refuses, or names targets, while the room is not there)
+		releaseBuffers(); // drops the request
+	}
+}
+
+void ccOctreeGLCache::settleReservation()
+{
+	// a shrink: the reserve of 'prepare' covered the peak of its builds
+	if (!m_reservation.resize(byteCount()))
+	{
+		// unreachable while every build stays within the bytes reserved for it; all or none if it ever happens
+		assert(false);
+		releaseBuffers();
+	}
 }
 
 // the slots free their buffers through QOpenGLBuffer, and the program through its Qt guard: no GL call is made here
@@ -404,6 +489,9 @@ void ccOctreeGLCache::releaseBuffers()
 		slot.release();
 	}
 	m_colorsHaveGaps = false;
+	m_wireRuns.clear();
+	// no buffer, no byte of the budget
+	m_reservation.clear();
 }
 
 void ccOctreeGLCache::release()
@@ -413,6 +501,7 @@ void ccOctreeGLCache::release()
 	m_programGroup  = nullptr;
 	m_programFailed = false;
 	m_failure.clear();
+	m_refusedBytes = 0;
 }
 
 std::size_t ccOctreeGLCache::byteCount() const
@@ -485,6 +574,7 @@ void ccOctreeGLCache::fail(const Sources& s, unsigned kindBits)
 	// no draw holds a part of the buffers of a mode: all go
 	releaseBuffers();
 	m_failure.setMark(s.markValues(kindBits));
+	m_refusedBytes = 0; // not a mark of the budget: room in the budget does not clear it
 }
 
 bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsigned kindBits, unsigned modeBits, ccGLDrawStats* stats)
@@ -492,7 +582,12 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	assert(gl && (kindBits & ~modeBits) == 0);
 	const ccGLBindingReset bindingReset(gl);
 
-	if (s.cellCount == 0 || m_failure.isMarked(s.markValues(kindBits)))
+	// the draw of the cloud's object, first: the owner ID and the rank of the cloud (its buffers are part of the cloud)
+	m_reservation.setOwnerId(m_cloud.getUniqueID());
+	m_reservation.markDrawn(ccGLRankOf(m_cloud, ccGLProcessMemoryResidency()), m_cloud.isSelected());
+	evictIfRequested();
+
+	if (s.cellCount == 0 || markHolds(s.markValues(kindBits)))
 	{
 		return false;
 	}
@@ -513,6 +608,8 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	}
 	if (stale == 0)
 	{
+		// the buffers of another mode may have gone
+		settleReservation();
 		return true;
 	}
 
@@ -524,6 +621,60 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 		}
 	};
 
+	// the budget, before any build: the buffers held now (the old copy of a stale buffer lives until its new one is
+	// built), plus the new buffers. 'askedBytes' is what a build from no buffer needs.
+	std::uint64_t askedBytes = 0;
+	std::uint64_t peakBytes  = byteCount();
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		const Kind kind = static_cast<Kind>(i);
+		if (kindBits & Bit(kind))
+		{
+			const std::uint64_t bytes = static_cast<std::uint64_t>(s.entryCount(kind)) * BytesPerEntry(kind);
+			askedBytes += bytes;
+			if (stale & Bit(kind))
+			{
+				peakBytes += bytes;
+			}
+		}
+	}
+	if (peakBytes > m_reservation.bytes())
+	{
+		switch (m_reservation.reserveFor(peakBytes))
+		{
+		case ccGLReserveResult::Taken:
+			break;
+		case ccGLReserveResult::Evicting:
+			// the targets give back their bytes in this frame: no build now, no buffer (all or none), no mark
+			releaseBuffers();
+			return false;
+		case ccGLReserveResult::Refused:
+			releaseBuffers();
+			m_failure.setMark(s.markValues(kindBits));
+			m_refusedBytes = askedBytes;
+			if (m_failure.warningIsDue(BudgetCode, s.markValues(kindBits)))
+			{
+				const ccGLMemoryBudget& budget = m_reservation.budget();
+				ccLog::Warning(QString("[Octree GPU cache] Octree of cloud '%1' is not resident on the GPU: it asks for %2 bytes, the budget is %3 bytes, %4 bytes in use (it is drawn on the slow path)")
+				                   .arg(m_cloud.getName())
+				                   .arg(peakBytes)
+				                   .arg(budget.limit())
+				                   .arg(budget.inUse()));
+			}
+			return false;
+		}
+	}
+
+	// every exit below leaves the reservation at the bytes held
+	struct Settle
+	{
+		ccOctreeGLCache& cache;
+		~Settle()
+		{
+			cache.settleReservation();
+		}
+	} const settle{*this};
+
 	// the content of the stale buffers, in one walk of the cells
 	Fill                 fill;
 	std::vector<GLfloat> corners;
@@ -532,8 +683,11 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 		fill.kinds = stale & ~Bit(Kind::CubeCorners);
 		fill.color = s.color;
 		fill.cloud = &m_cloud;
+		fill.intersector = s.intersector;
 		if (stale & Bit(Kind::WireLines))
 			fill.wire.reserve(s.cellCount * WireVerticesPerCell * 3);
+		if (stale & Bit(Kind::WireColors))
+			fill.wireColors.reserve(s.cellCount * WireVerticesPerCell * 4);
 		if (stale & Bit(Kind::GravityCenters))
 			fill.gravity.reserve(s.cellCount * 3);
 		if (stale & Bit(Kind::CellColors))
@@ -601,8 +755,13 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 		if (m_slots[i].upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, data, bytes, entries, s.stamps(kind)) != ccGLBufferSlot::Result::Ok)
 		{
 			fail(s, kindBits);
+			m_reservation.markAllocationFailed();
 			warn("a GPU buffer cannot be built");
 			return false;
+		}
+		if (kind == Kind::WireColors)
+		{
+			m_wireRuns.swap(fill.wireRuns);
 		}
 		if (kind == Kind::CellColors)
 		{
@@ -617,32 +776,70 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	return true;
 }
 
-bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, ccGLDrawStats* stats)
+bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats)
 {
-	const Sources s = readSources(level, ccOctreeCellColor::None);
-	if (!prepare(gl, s, WireKinds, WireKinds, stats))
+	Sources s = readSources(level, ccOctreeCellColor::None);
+	if (intersector)
+	{
+		s.intersector = intersector;
+		s.colorSource = intersectorStamp;
+	}
+	if (!prepare(gl, s, Bit(Kind::WireLines) | (intersector ? Bit(Kind::WireColors) : 0u), WireKinds, stats))
 	{
 		return false;
 	}
 
-	ccGLBufferSlot& lines = m_slots[static_cast<std::size_t>(Kind::WireLines)];
-	if (!lines.bind())
-	{
-		assert(false);
-		return false;
-	}
 	const ccGLBindingReset bindingReset(gl);
+	ccGLBufferSlot&        lines = m_slots[static_cast<std::size_t>(Kind::WireLines)];
+	bool                   bound = lines.bind();
 	gl->glEnableClientState(GL_VERTEX_ARRAY);
 	gl->glVertexPointer(3, GL_FLOAT, 0, nullptr);
-	gl->glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(lines.entryCount()));
-	gl->glDisableClientState(GL_VERTEX_ARRAY);
-
-	if (stats)
+	if (intersector)
 	{
-		stats->octreeDrawCalls += 1;
+		bound = m_slots[static_cast<std::size_t>(Kind::WireColors)].bind() && bound;
+		gl->glEnableClientState(GL_COLOR_ARRAY);
+		gl->glColorPointer(4, GL_UNSIGNED_BYTE, 0, nullptr);
+	}
+
+	// a buffer that 'prepare' made fresh always binds; without it nothing is drawn (never from a null pointer)
+	assert(bound);
+	std::uint64_t calls = 0;
+	if (bound && !intersector)
+	{
+		gl->glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(lines.entryCount()));
+		calls = 1;
+	}
+	else if (bound)
+	{
+		// the cells in their order: a line width cannot change inside a draw call
+		for (const WireRun& run : m_wireRuns)
+		{
+			if (run.thick)
+			{
+				gl->glPushAttrib(GL_LINE_BIT);
+				gl->glLineWidth(2.0f);
+			}
+			gl->glDrawArrays(GL_LINES, run.first, run.count);
+			if (run.thick)
+			{
+				gl->glPopAttrib(); // GL_LINE_BIT
+			}
+		}
+		calls = m_wireRuns.size();
+	}
+
+	gl->glDisableClientState(GL_VERTEX_ARRAY);
+	if (intersector)
+	{
+		gl->glDisableClientState(GL_COLOR_ARRAY);
+	}
+
+	if (bound && stats)
+	{
+		stats->octreeDrawCalls += calls;
 		stats->octreeCellsSent += s.cellCount;
 	}
-	return true;
+	return bound;
 }
 
 bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats)

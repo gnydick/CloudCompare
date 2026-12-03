@@ -19,6 +19,8 @@
 // Local
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLMemoryBudget.h"
+#include "ccGLMemoryResidency.h"
 #include "qCC_db.h"
 
 // System
@@ -26,18 +28,21 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 class QOpenGLContext;
 class QOpenGLContextGroup;
 class QOpenGLFunctions_2_1;
 class QOpenGLShaderProgram;
 class ccOctree;
+class ccOctreeFrustumIntersector;
 class ccPointCloud;
 struct ccGLDrawStats;
 
 //! Kinds of GL buffers of the display of an octree (#176)
 /** Every kind but CubeCorners has its entries in the order of the cells of the displayed level.
     WireLines: 24 x 3 GL_FLOAT per cell (the 12 edges of its box, as GL_LINES).
+    WireColors: 24 x 4 GL_UNSIGNED_BYTE per cell (the color of its place in the frustum of the intersector, for each vertex of WireLines).
     GravityCenters: 3 GL_FLOAT per cell (the center of gravity of its points).
     CellColors: 4 GL_UNSIGNED_BYTE per cell (the average color of its points, or the color of its mean SF value; alpha 255).
     CellNormals: 3 GL_FLOAT per cell (the average normal of its points).
@@ -48,6 +53,7 @@ struct ccGLDrawStats;
 enum class ccOctreeBufferKind
 {
 	WireLines,
+	WireColors,
 	GravityCenters,
 	CellColors,
 	CellNormals,
@@ -82,7 +88,11 @@ enum class ccOctreeCellColor
     Each draw needs a current GL context, on its thread, and leaves the GL_ARRAY_BUFFER binding, the client array
     state and the program binding as it found them (0, disabled, none).
     The destructor and release() need no current context: the buffers are freed only through ccGLBufferSlot.
-    The buffers are not in the GPU memory budget yet (#176: open owner question on their place in the residency).
+    GPU memory budget (owner ruling 2026-12-03, "part of the cloud"): the cache holds a reservation of
+    ccGLProcessMemoryResidency() with the owner ID and the rank of the cloud, so its bytes are in the row of the cloud and
+    it is evicted with the cloud (a whole object). Outside a draw it holds exactly byteCount() bytes. A draw that builds
+    reserves first the bytes at the peak of its builds. Refused: nothing is built, every buffer is released, the failed mark
+    is set (one log line) until the reservation can fit the bytes. Evicting: the same with no mark; the next draw tries again.
 
     The octree and the cloud must outlive the cache (the octree owns it).
 **/
@@ -95,9 +105,16 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	ccOctreeGLCache(const ccOctreeGLCache&)            = delete;
 	ccOctreeGLCache& operator=(const ccOctreeGLCache&) = delete;
 
-	//! Draws the boxes of the cells of 'level' as lines, in one glDrawArrays call, with the current GL color
-	/** \return false when nothing was drawn (see the class) **/
-	bool drawWire(QOpenGLFunctions_2_1* gl, int level, ccGLDrawStats* stats);
+	//! Draws the boxes of the cells of 'level' as lines
+	/** With no intersector: one glDrawArrays call, with the current GL color.
+	    With an intersector, the picture of the old path: a cell outside the frustum is green with the current line width,
+	    a cell inside is magenta and an intersecting cell is blue, both with line width 2. The cells are drawn in their
+	    order: one glDrawArrays call per run of cells of equal line width (owner ruling 2026-12-03).
+	    \param intersector the frustum intersector of the octree, or nullptr
+	    \param intersectorStamp a value that differs after each change of the result of the intersector (read with it only)
+	    \return false when nothing was drawn (see the class)
+	**/
+	bool drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats);
 
 	//! Draws one point per cell of 'level' (its center of gravity), in one glDrawArrays call, with the fixed pipeline
 	/** \param color None: the current GL color; else one color per cell (the color array)
@@ -140,6 +157,20 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	bool prepare(QOpenGLFunctions_2_1* gl, const Sources& sources, unsigned kindBits, unsigned modeBits, ccGLDrawStats* stats);
 	//! Releases every buffer and sets the failed mark for these sources and kinds
 	void fail(const Sources& sources, unsigned kindBits);
+	//! The failed mark for these values; a mark of the budget is cleared when the reservation can fit its bytes
+	bool markHolds(const ccGLCacheFailureState::Values& values);
+	//! Releases every buffer when the residency asks for the bytes (the cloud is evicted). No GL call.
+	void evictIfRequested();
+	//! Makes the reservation byteCount()
+	void settleReservation();
+
+	//! Cells of equal line width that follow each other in the WireLines buffer
+	struct WireRun
+	{
+		GLint   first; //!< first vertex
+		GLsizei count; //!< vertex count
+		bool    thick; //!< line width 2 (inside or intersecting the frustum); else the current width
+	};
 	//! The cube program of the current share group (nullptr: it cannot be made; one warning)
 	QOpenGLShaderProgram* cubeProgram(QOpenGLContext* context);
 
@@ -147,8 +178,14 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccOctreeBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
+	//! The bytes of the buffers in the budget, with the owner ID and the rank of the cloud (given back by releaseBuffers and by the destructor)
+	ccGLMemoryReservation m_reservation;
+	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)
+	std::uint64_t m_refusedBytes = 0;
 	//! Whether a cell of the CellColors buffer has no SF color (written by each build of that buffer)
 	bool m_colorsHaveGaps = false;
+	//! The runs of the WireColors buffer (written by each build of that buffer, cleared with it)
+	std::vector<WireRun> m_wireRuns;
 	std::unique_ptr<QOpenGLShaderProgram> m_program;
 	//! Share group of the context that made m_program (compared, never dereferenced)
 	const QOpenGLContextGroup* m_programGroup = nullptr;

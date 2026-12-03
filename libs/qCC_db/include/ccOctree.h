@@ -256,6 +256,8 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	std::unique_ptr<ccOctreeGLCache> m_glCache;
 	//! See structureStamp
 	mutable ccChangeStamp m_structureStamp;
+	//! Change stamp of the result of m_frustumIntersector (touched by intersectWithFrustum; read by the GPU buffer cache)
+	mutable ccChangeStamp m_frustumStamp;
 	//! See lastDrawPath
 	DrawPath m_lastDrawPath;
 	//! Whether the last draw that was not an entity picking draw was a cached draw

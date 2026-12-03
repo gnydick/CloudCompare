@@ -279,9 +279,7 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 		glFunc->glDisable(GL_LIGHTING);
 		ccGL::Color(glFunc, pickingColor ? *pickingColor : ccColor::green);
 
-		// With a frustum intersector the old path draws: its cells have three colors and two line widths, in the
-		// order of the cells (#176: open owner question on the one draw call of that picture)
-		cached = cache && !m_frustumIntersector && cache->drawWire(glFunc, m_displayedLevel, context.drawStats);
+		cached = cache && cache->drawWire(glFunc, m_displayedLevel, m_frustumIntersector, m_frustumStamp.current(), context.drawStats);
 		if (!cached)
 		{
 			// this display mode is too heavy to be stored as a GL list
@@ -694,6 +692,8 @@ bool ccOctree::intersectWithFrustum(ccCameraSensor* sensor, std::vector<unsigned
 	// get points of cells in frustum
 	std::vector<std::pair<unsigned, CCVector3>> pointsToTest;
 	m_frustumIntersector->computeFrustumIntersectionWithOctree(pointsToTest, inCameraFrustum, globalPlaneCoefficients, globalCorners, globalEdges, globalCenter);
+	// the colors and the line widths of the WIRE display changed
+	m_frustumStamp.touch();
 
 	// project points
 	for (const auto& idVecPair : pointsToTest)

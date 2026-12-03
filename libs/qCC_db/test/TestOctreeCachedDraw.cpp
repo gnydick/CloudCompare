@@ -24,6 +24,7 @@
 #include <ccGLDrawContext.h>
 #include <ccGLDrawStats.h>
 #include <ccGLInstancing.h>
+#include <ccGLMemoryResidency.h>
 #include <ccOctree.h>
 #include <ccOctreeProxy.h>
 #include <ccPointCloud.h>
@@ -39,6 +40,7 @@
 #include <QTest>
 
 // System
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -129,6 +131,41 @@ namespace
 		octree->setDisplayMode(mode);
 		return octree;
 	}
+
+	//! An octree that tells the line width runs of its frustum intersector (the cells in order, from the intersector itself)
+	class ProbeOctree : public ccOctree
+	{
+	  public:
+		using ccOctree::ccOctree;
+
+		//! Number of runs of cells of equal line width at a level: the old path draws a cell outside the frustum
+		//! with the current width, and the others with width 2
+		std::uint64_t widthRuns(int level)
+		{
+			struct Count
+			{
+				const ccOctreeFrustumIntersector* intersector;
+				std::uint64_t                     runs  = 0;
+				bool                              thick = false;
+			} count{m_frustumIntersector};
+			void* parameters[]{&count};
+			executeFunctionForAllCellsAtLevel(
+			    static_cast<unsigned char>(level),
+			    [](const CCCoreLib::DgmOctree::octreeCell& cell, void** p, CCCoreLib::NormalizedProgress*)
+			    {
+				    Count&     c     = *static_cast<Count*>(p[0]);
+				    const bool thick = c.intersector->positionFromFrustum(cell.truncatedCode, cell.level) != ccOctreeFrustumIntersector::CELL_OUTSIDE_FRUSTUM;
+				    if (c.runs == 0 || thick != c.thick)
+				    {
+					    ++c.runs;
+					    c.thick = thick;
+				    }
+				    return true;
+			    },
+			    parameters);
+			return count.runs;
+		}
+	};
 
 	//! One draw of an octree
 	struct Shot
@@ -279,8 +316,15 @@ class TestOctreeCachedDraw : public QObject
 	}
 
   private Q_SLOTS:
+	void init()
+	{
+		// room for every buffer; a test that needs less sets its own limit
+		ccGLProcessMemoryResidency().budget().setLimit(std::numeric_limits<std::uint64_t>::max());
+	}
+
 	void cleanup()
 	{
+		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 		ccPointCloud::SetGLCacheEnabled(true);
 		ccGLInstancing::TestHooks::forceUnsupported = false;
 	}
@@ -303,7 +347,8 @@ class TestOctreeCachedDraw : public QObject
 
 	void wireWithFrustumIntersector()
 	{
-		// the three colors of the frustum intersector, as the old path draws them (the old path still draws them: #176)
+		// the three colors and the two line widths of the frustum intersector, as the old path draws them:
+		// one draw call per run of cells of equal line width, in the order of the cells (owner ruling 2026-12-03, #176)
 		GLTestHarness h;
 		if (!h.create())
 		{
@@ -312,48 +357,197 @@ class TestOctreeCachedDraw : public QObject
 		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
 		QVERIFY(cloud);
 		ApplyLook(*cloud, h.context(), Look::Plain);
-
-		// a camera above the middle of the cloud (a box of 10 x 10 x 1), looking down: a part of the cells is in its frustum
-		ccCameraSensor::IntrinsicParameters parameters;
-		parameters.vFOV_rad    = 0.5f;
-		parameters.arrayWidth  = 100;
-		parameters.arrayHeight = 100;
-		parameters.zNear_mm    = 0.1f;
-		parameters.zFar_mm     = 20.0f;
-		ccCameraSensor sensor(parameters);
-		ccGLMatrix     pose;
-		pose.setTranslation(CCVector3(5, 5, 6));
-		sensor.setRigidTransformation(pose);
-
 		constexpr int level = 4;
-		Shot          shots[2];
-		for (int i = 0; i < 2; ++i)
+
+		// a camera above the cloud (a box of 10 x 10 x 1), looking down: a part of the cells is in its frustum
+		const auto intersect = [&](ccOctree& octree, float x)
 		{
-			ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
-			QVERIFY(octree);
+			ccCameraSensor::IntrinsicParameters parameters;
+			parameters.vFOV_rad    = 0.5f;
+			parameters.arrayWidth  = 100;
+			parameters.arrayHeight = 100;
+			parameters.zNear_mm    = 0.1f;
+			parameters.zFar_mm     = 20.0f;
+			ccCameraSensor sensor(parameters);
+			ccGLMatrix     pose;
+			pose.setTranslation(CCVector3(x, 5, 6));
+			sensor.setRigidTransformation(pose);
 			std::vector<unsigned> inFrustum;
-			QVERIFY(octree->intersectWithFrustum(&sensor, inFrustum));
-			shots[i] = Draw(h, octree, i == 1);
-			QVERIFY(!shots[i].image.isNull());
+			return octree.intersectWithFrustum(&sensor, inFrustum);
+		};
+		const auto oldPathPicture = [&](float x)
+		{
+			ccOctree::Shared reference = MakeOctree(*cloud, level, ccOctree::WIRE);
+			if (!reference || !intersect(*reference, x))
+			{
+				return Shot();
+			}
+			return Draw(h, reference, false);
+		};
+
+		QSharedPointer<ProbeOctree> octree(new ProbeOctree(cloud.get()));
+		QVERIFY(octree->build() > 0);
+		octree->setDisplayedLevel(level);
+		octree->setDisplayMode(ccOctree::WIRE);
+		QVERIFY(intersect(*octree, 5));
+		const std::uint64_t cells = octree->getCellNumber(level);
+		const std::uint64_t runs  = octree->widthRuns(level);
+		// the observer is alive: the cells have both line widths
+		QVERIFY2(runs > 1 && runs < cells, qPrintable(QString("%1 runs, %2 cells").arg(runs).arg(cells)));
+
+		const Shot reference = oldPathPicture(5);
+		QVERIFY(!reference.image.isNull());
+		QCOMPARE(reference.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(reference.stats.octreeDrawCalls, 3 * cells);
+
+		for (int frame = 0; frame < 2; ++frame)
+		{
+			const Shot cached = Draw(h, octree, true);
+			QCOMPARE(cached.path, ccOctree::DrawPath::Cached);
+			QCOMPARE(DifferingPixels(cached.image, reference.image), 0);
+			QCOMPARE(cached.stats.octreeDrawCalls, runs);
+			QCOMPARE(cached.stats.octreeCellsSent, cells);
+			QCOMPARE(cached.stats.bytesBufferBuilds > 0, frame == 0);
 		}
-		QCOMPARE(DifferingPixels(shots[1].image, shots[0].image), 0);
-		QCOMPARE(shots[1].path, ccOctree::DrawPath::OldPath);
 
 		// the observer is alive: the picture holds the three colors
 		int green   = 0;
 		int magenta = 0;
 		int blue    = 0;
-		for (int y = 0; y < shots[1].image.height(); ++y)
+		for (int y = 0; y < reference.image.height(); ++y)
 		{
-			for (int x = 0; x < shots[1].image.width(); ++x)
+			for (int x = 0; x < reference.image.width(); ++x)
 			{
-				const QRgb p = shots[1].image.pixel(x, y);
+				const QRgb p = reference.image.pixel(x, y);
 				green += (qRed(p) == 0 && qGreen(p) == 255 && qBlue(p) == 0) ? 1 : 0;
 				magenta += (qRed(p) == 255 && qGreen(p) == 0 && qBlue(p) == 255) ? 1 : 0;
 				blue += (qRed(p) == 0 && qGreen(p) == 0 && qBlue(p) == 255) ? 1 : 0;
 			}
 		}
 		QVERIFY2(green > 0 && magenta > 0 && blue > 0, qPrintable(QString("green %1, magenta %2, blue %3").arg(green).arg(magenta).arg(blue)));
+
+		// another frustum: the colors and the runs are built again
+		const unsigned builds = octree->glBufferBuildCount();
+		QVERIFY(intersect(*octree, 2));
+		const Shot moved          = Draw(h, octree, true);
+		const Shot movedReference = oldPathPicture(2);
+		QVERIFY(!movedReference.image.isNull());
+		QVERIFY(DifferingPixels(movedReference.image, reference.image) > 0);
+		QCOMPARE(moved.path, ccOctree::DrawPath::Cached);
+		QVERIFY(octree->glBufferBuildCount() > builds);
+		QCOMPARE(DifferingPixels(moved.image, movedReference.image), 0);
+		QCOMPARE(moved.stats.octreeDrawCalls, std::uint64_t(octree->widthRuns(level)));
+	}
+
+	// --- GPU memory budget: the buffers of the octree are part of its cloud (owner ruling 2026-12-03, #176) ---
+
+	void bytesCountInTheOwnerOfTheCloud()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		const std::uint64_t  inUse     = residency.budget().inUse();
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
+		QVERIFY(octree);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		// the bytes of the wire buffer, from the structure: 24 vertices of 3 floats per cell
+		const std::uint64_t wireBytes = std::uint64_t(octree->getCellNumber(level)) * 24 * 3 * sizeof(float);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.budget().inUse(), inUse + wireBytes);
+
+		// another mode: the bytes of the wire buffer go, those of the points come (3 floats per cell)
+		octree->setDisplayMode(ccOctree::MEAN_POINTS);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(octree->getCellNumber(level)) * 3 * sizeof(float));
+
+		// the old path takes over, then the octree ends: no byte stays
+		octree->setDisplayMode(ccOctree::WIRE);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		octree.reset();
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.budget().inUse(), inUse);
+	}
+
+	void aRefusedBudgetDrawsOnTheOldPath()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+		const Shot       reference = DrawReference(h, *cloud, level, ccOctree::WIRE);
+		ccOctree::Shared octree    = MakeOctree(*cloud, level, ccOctree::WIRE);
+		QVERIFY(octree);
+		const std::uint64_t wireBytes = std::uint64_t(octree->getCellNumber(level)) * 24 * 3 * sizeof(float);
+
+		// one byte short: nothing is built, the old path draws the same picture
+		residency.budget().setLimit(residency.budget().inUse() + wireBytes - 1);
+		for (int frame = 0; frame < 2; ++frame)
+		{
+			const Shot refused = Draw(h, octree, true);
+			QCOMPARE(refused.path, ccOctree::DrawPath::OldPath);
+			QCOMPARE(DifferingPixels(refused.image, reference.image), 0);
+			QCOMPARE(refused.stats.bytesBufferBuilds, std::uint64_t(0));
+			QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		}
+		QCOMPARE(octree->glBufferBuildCount(), 0u);
+
+		// the room comes: the next draw is cached
+		residency.budget().setLimit(residency.budget().inUse() + wireBytes);
+		const Shot fits = Draw(h, octree, true);
+		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
+		QCOMPARE(DifferingPixels(fits.image, reference.image), 0);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+	}
+
+	void evictedWithItsCloud()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, ccOctree::WIRE);
+		QVERIFY(octree);
+		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
+		const unsigned builds = octree->glBufferBuildCount();
+
+		// the residency evicts the cloud (a whole object): the buffers of its octree go with it
+		residency.evictOwnerNow(cloud->getUniqueID());
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
+
+		// the room is still there: the next draw builds again
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QVERIFY(octree->glBufferBuildCount() > builds);
+		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
 	}
 
 	// --- MEAN_POINTS ---
