@@ -115,6 +115,9 @@ if( OPTION_BUILD_CCVIEWER )
 	add_subdirectory( ccViewer )
 endif()
 
+# Test tiers: the labels of the slow tests (after every folder that adds tests)
+include( TestTiers )
+
 function(list_sources_recursive output_var search_dir)
 	set(options "")
 	set(oneValueArgs "")
