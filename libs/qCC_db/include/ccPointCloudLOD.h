@@ -29,6 +29,7 @@
 #include <cstdint>
 
 class Frustum;
+struct ccGLDrawStats;
 class ccPointCloud;
 class ccPointCloudLODThread;
 
@@ -195,8 +196,9 @@ class ccPointCloudLOD
 
 	//! Test all cells visibility with a given frustum
 	/** Automatically calls resetVisibility
-	 **/
-	uint32_t flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes = nullptr);
+	    \param stats optional draw statistics: the time of the reset goes to lodResetNs and the time of the test to lodVisibilityNs
+	**/
+	uint32_t flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes = nullptr, ccGLDrawStats* stats = nullptr);
 
 	//! Builds an index map with the remaining visible points
 	LODIndexSet& getIndexMap(unsigned char level, unsigned& maxCount, unsigned& remainingPointsAtThisLevel);

@@ -1406,7 +1406,7 @@ bool ccMesh::merge(const ccMesh* mesh, bool createSubMesh)
 		// triangles count (after merge)
 		const unsigned triNumAfter = size();
 
-		ccSubMesh* subMesh = new ccSubMesh(this);
+		ccSubMesh* subMesh = new ccSubMesh(*this);
 		if (subMesh->reserve(triNumAfter - triNumBefore))
 		{
 			subMesh->addTriangleIndex(triNumBefore, triNumAfter);
@@ -1539,6 +1539,13 @@ void ccMesh::notifyMeshDataChanged()
 	m_texCoordsStamp.touch();
 }
 
+void ccMesh::resetHasUniqueMaterial()
+{
+	ccGenericMesh::resetHasUniqueMaterial();
+	// the one notice of a write of the material indexes (each writer calls it after its last write)
+	m_materialIndexStamp.touch();
+}
+
 void ccMesh::releaseGLCache()
 {
 	ccGenericMesh::releaseGLCache();
@@ -1582,6 +1589,67 @@ bool ccMesh::reserve(size_t n)
 	}
 
 	return m_triVertIndexes->reserveSafe(n);
+}
+
+bool ccMesh::reserveMore(size_t count)
+{
+	const size_t needed   = m_triVertIndexes->size() + count;
+	const size_t capacity = m_triVertIndexes->capacity();
+	if (needed <= capacity)
+	{
+		return true;
+	}
+	// geometric growth: the copies of a mesh filled triangle by triangle stay linear in its size (#190)
+	const size_t grown = std::max(needed, capacity + capacity / 2);
+	if (reserve(grown))
+	{
+		return true;
+	}
+	// not enough memory for the larger capacity: the triangles asked for may still fit
+	return grown != needed && reserve(needed);
+}
+
+namespace
+{
+	//! Releases the capacity of a table above its size (it keeps it without enough memory for the copy)
+	template <class Table>
+	void ShrinkTable(Table& table)
+	{
+		if (table.capacity() > table.size())
+		{
+			try
+			{
+				table.shrink_to_fit();
+			}
+			catch (const std::bad_alloc&)
+			{
+				// not enough memory to copy the table: it keeps its capacity
+			}
+		}
+	}
+} // namespace
+
+void ccMesh::shrinkToFit()
+{
+	if (size() < capacity())
+	{
+		resize(size());
+	}
+
+	// resize() keeps the capacity of the tables (std::vector): release it
+	ShrinkTable(*m_triVertIndexes);
+	if (m_triMtlIndexes)
+	{
+		ShrinkTable(*m_triMtlIndexes);
+	}
+	if (m_texCoordIndexes)
+	{
+		ShrinkTable(*m_texCoordIndexes);
+	}
+	if (m_triNormalIndexes)
+	{
+		ShrinkTable(*m_triNormalIndexes);
+	}
 }
 
 bool ccMesh::resize(size_t n)
@@ -1633,6 +1701,7 @@ void ccMesh::swapTriangles(unsigned index1, unsigned index2)
 	if (m_triMtlIndexes)
 	{
 		m_triMtlIndexes->swap(index1, index2);
+		resetHasUniqueMaterial();
 	}
 	if (m_texCoordIndexes)
 	{
@@ -2008,7 +2077,7 @@ ccMesh* ccMesh::createNewMeshFromSelection(bool              removeSelectedTrian
 					{
 						newSubMesh->setEnabled(subMesh->isEnabled());
 						newSubMesh->setVisible(subMesh->isVisible());
-						newSubMesh->setAssociatedMesh(newMesh);
+						newSubMesh->setAssociatedMesh(*newMesh);
 						newMesh->addChild(newSubMesh);
 					}
 					else
@@ -2114,6 +2183,11 @@ ccMesh* ccMesh::createNewMeshFromSelection(bool              removeSelectedTrian
 			{
 				newIndexesOfRemainingTriangles->at(triId) = -1;
 			}
+		}
+		if (m_triMtlIndexes)
+		{
+			// the material indexes moved (the notice of 'resize' is skipped when it fails)
+			resetHasUniqueMaterial();
 		}
 
 		// update the mesh size

@@ -179,6 +179,15 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	**/
 	bool reserve(size_t n);
 
+	//! Makes room for 'count' more triangles (the vertex indexes and every per-triangle table)
+	/** The capacity grows geometrically (by half at least): a mesh filled a few triangles at a time copies its tables
+	    a number of times that grows with the logarithm of its size, not with its size (#190).
+	    Without enough memory for the larger capacity, it reserves just the room asked for.
+	    Call shrinkToFit when the mesh is complete: it releases the unused capacity.
+	    \return true if the method succeeds, false otherwise (not enough memory)
+	**/
+	bool reserveMore(size_t count);
+
 	//! Resizes the array of vertex indexes (3 per triangle)
 	/** If the new number of elements is smaller than the actual size,
 	    the overflooding elements will be deleted.
@@ -188,11 +197,10 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	bool resize(size_t n);
 
 	//! Removes unused capacity
-	inline void shrinkToFit()
-	{
-		if (size() < capacity())
-			resize(size());
-	}
+	/** The vertex indexes and every per-triangle table release the memory above their size (#194).
+	    Without enough memory for the copy, a table keeps its capacity.
+	**/
+	void shrinkToFit();
 
 	/*********************************************************/
 	/**************    PER-TRIANGLE NORMALS    ***************/
@@ -465,11 +473,28 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	{
 		return m_texCoordsStamp;
 	}
+	//! Change stamp of the per-triangle material indexes (read by GPU buffer caches)
+	/** resetHasUniqueMaterial() touches it. Each write of the table in this class ends with that call.
+	    A write through getTriangleMtlIndexesTable() is not seen until the writer calls resetHasUniqueMaterial().
+	**/
+	inline ccChangeStamp& materialIndexStamp() const
+	{
+		return m_materialIndexStamp;
+	}
+
+	//! Resets the unique material flag and touches materialIndexStamp
+	void resetHasUniqueMaterial() override;
 
 	//! Returns the vertex cache of this mesh (created on the first call)
 	/** The sub-meshes of this mesh draw from it too.
 	 **/
 	ccMeshVertexCache* vertexCacheForDraw() override;
+
+	//! Returns the vertex cache of this mesh if it exists (no creation)
+	ccMeshVertexCache* existingVertexCache() const
+	{
+		return m_vertexCache.get();
+	}
 
 	//! Releases the index buffers and the vertex buffers of this mesh
 	/** Its sub-meshes build the vertex buffers again on their next draw.
@@ -602,10 +627,11 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	triangleNormalsIndexesSet::Shared m_triNormalIndexes;
 
   private: // members
-	//! Change stamps (see trianglesStamp, triNormalsStamp, texCoordsStamp)
+	//! Change stamps (see trianglesStamp, triNormalsStamp, texCoordsStamp, materialIndexStamp)
 	mutable ccChangeStamp m_trianglesStamp;
 	mutable ccChangeStamp m_triNormalsStamp;
 	mutable ccChangeStamp m_texCoordsStamp;
+	mutable ccChangeStamp m_materialIndexStamp;
 
 	//! Vertex attribute buffers of this mesh and of its sub-meshes (null until the first call of vertexCacheForDraw)
 	std::unique_ptr<ccMeshVertexCache> m_vertexCache;

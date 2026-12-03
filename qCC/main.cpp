@@ -32,11 +32,14 @@
 
 // qCC_db
 #include <ccColorScalesManager.h>
+#include <ccGLDrawStats.h>
 #include <ccIncludeGL.h>
 #include <ccLog.h>
 #include <ccNormalVectors.h>
+#include <ccPointCloud.h>
 
 // qCC_glWindow
+#include <ccGLWindowInterface.h>
 #include <ccGuiParameters.h>
 
 // qCC_io
@@ -99,6 +102,29 @@ int main(int argc, char** argv)
 #endif
 
 	bool commandLine = IsCommandLine(argc, argv);
+
+	// Start-up switches (environment variables, read once here, before the main window exists).
+	// Value 0 turns a change off. Every task that adds a switch adds its line to this list.
+	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line ("[DrawStats]") in the console
+	//   CC_ASYNC_AUTOPICK=0         auto-pick of the pivot reads the depth synchronously (as before #73)
+	//   CC_CLOUD_GL_CACHE=0         point clouds draw without their whole-cloud GPU cache (as before #67)
+	//   CC_CLOUD_CULLING=0          cached cloud draws send every block, also those outside the view (as before #69)
+	if (qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS") == QLatin1String("1"))
+	{
+		ccGLDrawStats::SetEnabled(true);
+	}
+	if (qEnvironmentVariable("CC_ASYNC_AUTOPICK") == QLatin1String("0"))
+	{
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+	}
+	if (qEnvironmentVariable("CC_CLOUD_GL_CACHE") == QLatin1String("0"))
+	{
+		ccPointCloud::SetGLCacheEnabled(false);
+	}
+	if (qEnvironmentVariable("CC_CLOUD_CULLING") == QLatin1String("0"))
+	{
+		ccPointCloud::SetBlockCullingEnabled(false);
+	}
 
 	// Convert the input arguments to QString before the application is initialized
 	// (as it will force utf8, which might prevent from properly reading filenames from the command line)
@@ -255,6 +281,9 @@ int main(int argc, char** argv)
 		{
 			splash->close();
 		}
+
+		// the 3D mouse "main window ready" event: a waiting Direct HID dialog can show now
+		mainWindow->on3DMouseMainWindowReady();
 
 		if (argc > lastArgumentIndex)
 		{

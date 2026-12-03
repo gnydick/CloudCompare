@@ -15,6 +15,7 @@
 // ##########################################################################
 
 // qCC_db
+#include <ccGLDecimStep.h>
 #include <ccMesh.h>
 #include <ccMeshBufferFill.h>
 #include <ccParallelBlocks.h>
@@ -35,6 +36,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 using ccMeshBufferFill::Layout;
@@ -199,6 +201,8 @@ namespace
 		SubMeshTriangleEqualsParentSize,
 		ParentShrinksUnderSubMesh,
 		ParentVertexOutsideSubMesh,
+		ShortVisibility,
+		FullVisibility,
 	};
 
 	constexpr unsigned AllNeeds = ccMeshBufferFill::NeedRGBA
@@ -220,6 +224,35 @@ namespace
 			{
 				kept.push_back(l);
 			}
+		}
+		return kept;
+	}
+
+	//! Kept triangles of a mesh or a sub-mesh, with a plain serial loop: the test of the glBegin path, written again here
+	/** A null filter is off. The visibility first (each vertex POINT_VISIBLE), then the SF (each vertex has a color).
+	 **/
+	std::vector<unsigned> ScanKeptTriangles(const ccGenericMesh&                             mesh,
+	                                        const ccMesh&                                    parent,
+	                                        const ccSubMesh*                                 sub,
+	                                        const ccScalarField*                             sf,
+	                                        const ccGenericPointCloud::VisibilityTableType* visibility)
+	{
+		std::vector<unsigned> kept;
+		for (unsigned l = 0; l < mesh.size(); ++l)
+		{
+			const unsigned                    g  = sub ? sub->getTriGlobalIndex(l) : l;
+			const CCCoreLib::VerticesIndexes* ti = parent.getTriangleVertIndexes(g);
+			if (visibility
+			    && ((*visibility)[ti->i1] != CCCoreLib::POINT_VISIBLE || (*visibility)[ti->i2] != CCCoreLib::POINT_VISIBLE
+			        || (*visibility)[ti->i3] != CCCoreLib::POINT_VISIBLE))
+			{
+				continue;
+			}
+			if (sf && !(sf->getValueColor(ti->i1) && sf->getValueColor(ti->i2) && sf->getValueColor(ti->i3)))
+			{
+				continue;
+			}
+			kept.push_back(l);
 		}
 		return kept;
 	}
@@ -305,7 +338,7 @@ namespace
 			subject = grid.mesh.get();
 			if (onSubMesh)
 			{
-				sub = std::make_unique<ccSubMesh>(grid.mesh.get());
+				sub = std::make_unique<ccSubMesh>(*grid.mesh);
 				for (unsigned g : {5u, 2u, 7u})
 				{
 					if (!sub->addTriangleIndex(g))
@@ -328,12 +361,46 @@ namespace
 
 	//! The value one past the end of each filled buffer: a fill must not write it
 	constexpr unsigned PastEndSentinel = 0xDEADBEEF;
+
+	using Runs = std::vector<ccMeshBufferFill::Run>;
+
+	//! Material runs of a sequence, with a plain serial loop over getTriangleMtlIndex (null sequence: every triangle)
+	Runs ScanRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence)
+	{
+		Runs         runs;
+		const size_t count = sequence ? sequence->size() : mesh.size();
+		for (size_t i = 0; i < count; ++i)
+		{
+			const unsigned local    = sequence ? (*sequence)[i] : static_cast<unsigned>(i);
+			const int      material = mesh.getTriangleMtlIndex(local);
+			if (!runs.empty() && runs.back().material == material)
+			{
+				++runs.back().count;
+			}
+			else
+			{
+				runs.push_back(ccMeshBufferFill::Run{static_cast<unsigned>(i), 1u, material});
+			}
+		}
+		return runs;
+	}
+
+	//! How a row of runsEqualBruteForce gives the materials
+	enum class MaterialLayout
+	{
+		Blocks16,   //!< 16 materials, in blocks of triangles
+		Alternating, //!< 3 materials, a new one at each triangle
+		OneMaterial  //!< 1 material
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(FillKind)
 Q_DECLARE_METATYPE(Break)
 Q_DECLARE_METATYPE(Hide)
 Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
+Q_DECLARE_METATYPE(MaterialLayout)
+Q_DECLARE_METATYPE(std::vector<ccMeshBufferFill::Run>)
+Q_DECLARE_METATYPE(std::vector<ccBlockBoxes::Range>)
 
 class TestMeshBufferFill : public QObject
 {
@@ -547,6 +614,30 @@ class TestMeshBufferFill : public QObject
 			}
 			std::vector<float> out(expected.size());
 			ccMeshBufferFill::FillVertexNormalIndexes(nullptr, cloud, out.data(), Mode::Parallel);
+			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
+		}
+	}
+
+	//! The normal vectors (#63): 3 values per vertex, equal to getPointNormal, in parallel and in serial mode
+	void normalVectorsEqualPointNormals()
+	{
+		const ccPointCloud& cloud = *m_big.cloud;
+		const unsigned      verts = cloud.size();
+		QVERIFY(cloud.normals() && cloud.normals()->size() >= verts);
+
+		std::vector<PointCoordinateType> expected;
+		expected.reserve(static_cast<size_t>(verts) * 3);
+		for (unsigned i = 0; i < verts; ++i)
+		{
+			const CCVector3& n = cloud.getPointNormal(i);
+			expected.push_back(n.x);
+			expected.push_back(n.y);
+			expected.push_back(n.z);
+		}
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			std::vector<PointCoordinateType> out(expected.size(), static_cast<PointCoordinateType>(-7));
+			ccMeshBufferFill::FillVertexNormalVectors(cloud, out.data(), mode);
 			QCOMPARE(FirstMismatch(out, expected), qint64(-1));
 		}
 	}
@@ -899,6 +990,11 @@ class TestMeshBufferFill : public QObject
 		QTest::newRow("parent vertex out of range outside the sub-mesh, indexed") << Break::ParentVertexOutsideSubMesh << true << unsigned(NeedRGBA | NeedVertexNormals | NeedSF) << SourceCheck::Ok;
 		// a source that no buffer needs is not checked
 		QTest::newRow("short RGBA table, not needed") << Break::ShortRGBA << false << unsigned(NeedVertexNormals | NeedSF) << SourceCheck::Ok;
+		// the vertex filter reads one visibility entry per cloud vertex
+		QTest::newRow("no visibility table") << Break::Nothing << false << unsigned(NeedVisibility) << SourceCheck::ShortVisibility;
+		QTest::newRow("short visibility table") << Break::ShortVisibility << false << unsigned(NeedVisibility) << SourceCheck::ShortVisibility;
+		QTest::newRow("full visibility table") << Break::FullVisibility << false << unsigned(NeedVisibility) << SourceCheck::Ok;
+		QTest::newRow("short visibility table, not needed") << Break::ShortVisibility << false << AllNeeds << SourceCheck::Ok;
 	}
 
 	void sourceChecks()
@@ -966,6 +1062,13 @@ class TestMeshBufferFill : public QObject
 			// triangle 7 is not in the sub-mesh (every third triangle)
 			QVERIFY(7 % 3 != 0);
 			mesh.getTriangleVertIndexes(7)->i3 = cloud.size();
+			break;
+		case Break::ShortVisibility:
+			QVERIFY(cloud.resetVisibilityArray());
+			cloud.getTheVisibilityArray().resize(cloud.size() - 1);
+			break;
+		case Break::FullVisibility:
+			QVERIFY(cloud.resetVisibilityArray());
 			break;
 		}
 
@@ -1056,7 +1159,7 @@ class TestMeshBufferFill : public QObject
 		{
 			// the output is replaced, not appended to
 			std::vector<unsigned> kept{1234u, 5678u};
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, kept, mode);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, kept, mode);
 			QCOMPARE(kept, expected);
 		}
 	}
@@ -1074,12 +1177,110 @@ class TestMeshBufferFill : public QObject
 			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
 			std::vector<unsigned> parallelKept;
 			std::vector<unsigned> serialKept;
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, parallelKept, Mode::Parallel);
-			ccMeshBufferFill::KeptTriangles(subject, *grid.sf, serialKept, Mode::Serial);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, parallelKept, Mode::Parallel);
+			ccMeshBufferFill::KeptTriangles(subject, grid.sf, nullptr, serialKept, Mode::Serial);
 			QVERIFY(!serialKept.empty());
 			QVERIFY(serialKept.size() < subject.size());
 			QCOMPARE(parallelKept, serialKept);
 			QCOMPARE(serialKept, ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, *grid.sf));
+		}
+	}
+
+	//! The vertex filter alone: 30 % of the vertices hidden; the list equals a plain loop; serial equals parallel (#7)
+	void keptHiddenVerticesEqualsBruteForce()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+		QVERIFY(grid.mesh->size() > 2 * ccParallel::DefaultBlockSize);
+		QVERIFY(grid.cloud->size() > ccParallel::DefaultBlockSize);
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&        subject  = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const std::vector<unsigned> expected = ScanKeptTriangles(subject, *grid.mesh, onSubMesh ? grid.sub.get() : nullptr, nullptr, &visibility);
+			// the filter hides some triangles, not all
+			QVERIFY(!expected.empty());
+			QVERIFY(expected.size() < subject.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				// the output is replaced, not appended to
+				std::vector<unsigned> kept{1234u, 5678u};
+				ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, mode);
+				QCOMPARE(kept, expected);
+			}
+		}
+	}
+
+	//! Both filters: the list holds the triangles that pass both (hidden SF values and hidden vertices, #7)
+	void keptBothFiltersEqualsBruteForce()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		ApplyHide(Hide::BelowStart, grid);
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.3));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&        subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const ccSubMesh*            sub     = onSubMesh ? grid.sub.get() : nullptr;
+			const std::vector<unsigned> both    = ScanKeptTriangles(subject, *grid.mesh, sub, grid.sf, &visibility);
+			const std::vector<unsigned> sfOnly  = ScanKeptTriangles(subject, *grid.mesh, sub, grid.sf, nullptr);
+			const std::vector<unsigned> visOnly = ScanKeptTriangles(subject, *grid.mesh, sub, nullptr, &visibility);
+			// each filter hides triangles that the other one keeps: the test sees both
+			QVERIFY(!both.empty());
+			QVERIFY(both.size() < sfOnly.size());
+			QVERIFY(both.size() < visOnly.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				std::vector<unsigned> kept;
+				ccMeshBufferFill::KeptTriangles(subject, grid.sf, &visibility, kept, mode);
+				QCOMPARE(kept, both);
+			}
+		}
+	}
+
+	//! Every vertex hidden: no triangle is kept
+	void everyVertexHiddenKeepsNone()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		QVERIFY(MeshFixtures::HideVertices(grid, 1.0));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh& subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			QVERIFY(subject.size() != 0);
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				std::vector<unsigned> kept{1234u};
+				ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, mode);
+				QVERIFY(kept.empty());
+			}
+		}
+	}
+
+	//! Both filters off: every triangle is kept, in order
+	void noFilterKeepsEveryTriangle()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(SmallTriangleCount, grid));
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			std::vector<unsigned> expected(subject.size());
+			for (unsigned l = 0; l < subject.size(); ++l)
+			{
+				expected[l] = l;
+			}
+			std::vector<unsigned> kept;
+			ccMeshBufferFill::KeptTriangles(subject, nullptr, nullptr, kept, Mode::Parallel);
+			QCOMPARE(kept, expected);
 		}
 	}
 
@@ -1125,7 +1326,7 @@ class TestMeshBufferFill : public QObject
 		}
 
 		std::vector<unsigned> kept;
-		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		ccMeshBufferFill::KeptTriangles(*kc.subject, kc.grid.sf, nullptr, kept, Mode::Parallel);
 		QCOMPARE(kept, expectedKept);
 
 		for (Mode mode : {Mode::Parallel, Mode::Serial})
@@ -1167,7 +1368,7 @@ class TestMeshBufferFill : public QObject
 		KeptCase kc;
 		QVERIFY(kc.make(onSubMesh));
 		std::vector<unsigned> kept;
-		ccMeshBufferFill::KeptTriangles(*kc.subject, *kc.grid.sf, kept, Mode::Parallel);
+		ccMeshBufferFill::KeptTriangles(*kc.subject, kc.grid.sf, nullptr, kept, Mode::Parallel);
 		QCOMPARE(kept.size(), onSubMesh ? size_t(2) : size_t(3));
 
 		for (Mode mode : {Mode::Parallel, Mode::Serial})
@@ -1249,6 +1450,414 @@ class TestMeshBufferFill : public QObject
 		QVERIFY(!ccMeshBufferFill::MaxGlobalTriangleIndex(*empty.sub, untouched, mode));
 		QVERIFY(!ccMeshBufferFill::MaxParentVertexIndex(*empty.mesh, mode).any);
 		QCOMPARE(untouched, 123u);
+	}
+
+	void runsEqualBruteForce_data()
+	{
+		QTest::addColumn<MaterialLayout>("layout");
+
+		QTest::newRow("blocks of 16") << MaterialLayout::Blocks16;
+		QTest::newRow("alternating") << MaterialLayout::Alternating;
+		QTest::newRow("one material") << MaterialLayout::OneMaterial;
+	}
+
+	//! The runs of every triangle: serial equals parallel equals a plain loop (#9)
+	void runsEqualBruteForce()
+	{
+		QFETCH(MaterialLayout, layout);
+
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		switch (layout)
+		{
+		case MaterialLayout::Blocks16:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+			break;
+		case MaterialLayout::Alternating:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 3, true));
+			break;
+		case MaterialLayout::OneMaterial:
+			QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 1, false));
+			break;
+		}
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh& subject  = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			const Runs           expected = ScanRuns(subject, nullptr);
+			// the plain loop finds the layout of the row
+			switch (layout)
+			{
+			case MaterialLayout::Blocks16:
+				QCOMPARE(expected.size(), size_t(16));
+				break;
+			case MaterialLayout::Alternating:
+				// the sub-mesh holds every third triangle: one material only
+				QCOMPARE(expected.size(), onSubMesh ? size_t(1) : static_cast<size_t>(subject.size()));
+				break;
+			case MaterialLayout::OneMaterial:
+				QCOMPARE(expected.size(), size_t(1));
+				break;
+			}
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				// the output is replaced, not appended to
+				Runs runs{ccMeshBufferFill::Run{7u, 7u, 7}};
+				ccMeshBufferFill::MaterialRuns(subject, nullptr, runs, mode);
+				QVERIFY(runs == expected);
+			}
+		}
+	}
+
+	//! A material index below 0 is a value as any other: 0,0,-1,-1,1 gives 3 runs (#9)
+	void negativeIndexIsARun()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(5, grid));
+		ccMesh& mesh = *grid.mesh;
+		QCOMPARE(mesh.size(), 5u);
+		QVERIFY(mesh.reservePerTriangleMtlIndexes());
+		for (int material : {0, 0, -1, -1, 1})
+		{
+			mesh.addTriangleMtlIndex(material);
+		}
+
+		const Runs expected{{0u, 2u, 0}, {2u, 2u, -1}, {4u, 1u, 1}};
+		QVERIFY(ScanRuns(mesh, nullptr) == expected);
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == expected);
+		}
+	}
+
+	//! A triangle with no entry in the material table gives -1: no table, or a short table (#9)
+	void noMaterialEntryGivesMinusOne()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(5, grid));
+		ccMesh& mesh = *grid.mesh;
+		QVERIFY(!mesh.hasPerTriangleMtlIndexes());
+
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 5u, -1}}));
+		}
+
+		// 3 entries for 5 triangles; a kept entry past the mesh's size gives -1 too
+		QVERIFY(mesh.reservePerTriangleMtlIndexes());
+		for (int material : {2, 2, 4})
+		{
+			mesh.addTriangleMtlIndex(material);
+		}
+		const std::vector<unsigned> sequence{0u, 2u, 3u, 4u, 99u};
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs;
+			ccMeshBufferFill::MaterialRuns(mesh, nullptr, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 2u, 2}, {2u, 1u, 4}, {3u, 2u, -1}}));
+			ccMeshBufferFill::MaterialRuns(mesh, &sequence, runs, mode);
+			QVERIFY(runs == (Runs{{0u, 1u, 2}, {1u, 1u, 4}, {2u, 3u, -1}}));
+		}
+	}
+
+	//! The runs of a kept list equal a plain loop over the kept triangles; serial equals parallel (#9)
+	void runsOfKeptSequence()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+		// a small share: the kept list of the mesh still crosses a block
+		QVERIFY(MeshFixtures::HideVertices(grid, 0.05));
+		const ccGenericPointCloud::VisibilityTableType& visibility = std::as_const(*grid.cloud).getTheVisibilityArray();
+
+		for (bool onSubMesh : {false, true})
+		{
+			const ccGenericMesh&  subject = onSubMesh ? static_cast<const ccGenericMesh&>(*grid.sub) : *grid.mesh;
+			std::vector<unsigned> kept;
+			ccMeshBufferFill::KeptTriangles(subject, nullptr, &visibility, kept, Mode::Serial);
+			// the filter hides some triangles, not all; the kept list crosses a block
+			QVERIFY(!kept.empty());
+			QVERIFY(kept.size() < subject.size());
+			if (!onSubMesh)
+			{
+				QVERIFY(kept.size() > ccParallel::DefaultBlockSize);
+			}
+
+			const Runs expected = ScanRuns(subject, &kept);
+			QVERIFY(expected.size() > 1);
+			// the runs count the positions of the kept list, not the triangle numbers
+			QCOMPARE(static_cast<size_t>(expected.back().first + expected.back().count), kept.size());
+
+			for (Mode mode : {Mode::Parallel, Mode::Serial})
+			{
+				Runs runs;
+				ccMeshBufferFill::MaterialRuns(subject, &kept, runs, mode);
+				QVERIFY(runs == expected);
+			}
+		}
+	}
+
+	//! An empty sequence gives no run: an empty kept list, and a mesh with no triangle (#9)
+	void emptySequenceHasNoRuns()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeTexturedGrid(SmallTriangleCount, 2, grid));
+		MeshFixtures::Grid empty;
+		QVERIFY(MeshFixtures::MakeGrid(0, empty));
+
+		const std::vector<unsigned> none;
+		for (Mode mode : {Mode::Parallel, Mode::Serial})
+		{
+			Runs runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*grid.mesh, &none, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*grid.sub, &none, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*empty.mesh, nullptr, runs, mode);
+			QVERIFY(runs.empty());
+
+			runs = Runs{ccMeshBufferFill::Run{1u, 1u, 1}};
+			ccMeshBufferFill::MaterialRuns(*empty.sub, nullptr, runs, mode);
+			QVERIFY(runs.empty());
+		}
+	}
+
+	void cutAtRunsKeepsTriangleSet_data()
+	{
+		using Range = ccBlockBoxes::Range;
+		QTest::addColumn<Runs>("runs");
+		QTest::addColumn<std::vector<Range>>("ranges");
+		const Runs three{{0u, 10u, 0}, {10u, 5u, 1}, {15u, 20u, 2}};
+		QTest::newRow("no range") << three << std::vector<Range>{};
+		QTest::newRow("no run") << Runs{} << std::vector<Range>{{0, 5}};
+		QTest::newRow("one range, the whole sequence") << three << std::vector<Range>{{0, 35}};
+		QTest::newRow("one range across every border") << three << std::vector<Range>{{3, 30}};
+		QTest::newRow("a range inside one run") << three << std::vector<Range>{{16, 4}};
+		QTest::newRow("ranges that skip a run") << three << std::vector<Range>{{0, 4}, {20, 3}, {30, 5}};
+		QTest::newRow("ranges at the run borders") << three << std::vector<Range>{{9, 1}, {10, 1}, {14, 2}};
+		QTest::newRow("a range past the sequence end") << three << std::vector<Range>{{33, 10}, {50, 5}};
+		QTest::newRow("negative and empty ranges") << three << std::vector<Range>{{-4, 6}, {5, 0}, {7, -2}, {12, 1}};
+		QTest::newRow("a run with a negative material") << Runs{{0u, 4u, -1}, {4u, 4u, 3}} << std::vector<Range>{{2, 4}};
+	}
+
+	//! The cut ranges hold the triangles that are both in a run and in a range, in sequence order, each with its run's material (#19)
+	void cutAtRunsKeepsTriangleSet()
+	{
+		using Range = ccBlockBoxes::Range;
+		QFETCH(Runs, runs);
+		QFETCH(std::vector<Range>, ranges);
+
+		// brute force: every position in sequence order, with the material of its run, kept when a range holds it
+		std::vector<std::pair<long long, int>> expected;
+		for (const ccMeshBufferFill::Run& run : runs)
+		{
+			for (long long p = run.first; p < static_cast<long long>(run.first) + run.count; ++p)
+			{
+				for (const Range& range : ranges)
+				{
+					if (range.count > 0 && p >= range.first && p < static_cast<long long>(range.first) + range.count)
+					{
+						expected.emplace_back(p, run.material);
+						break;
+					}
+				}
+			}
+		}
+
+		// the calls of the cut, decoded: 3 entries per triangle (the arrays name entries; the offsets are bytes of GLuint)
+		ccMeshBufferFill::RunCuts cuts;
+		cuts.set(std::vector<Range>{{0, 50}, {60, 7}}, 3); // replaced
+		cuts.set(ranges, 3);
+
+		std::vector<std::pair<long long, int>> got;
+		std::size_t                            runIndex = 0;
+		bool                                   inOrder  = true;
+		cuts.forEachRun(runs.data(),
+		                runs.size(),
+		                [&](const ccMeshBufferFill::RunCuts::Call& call)
+		                {
+			                inOrder = inOrder && call.rangeCount > 0;
+			                // the call belongs to one run, after the run of the call before
+			                const long long callFirst = call.firsts[0] / 3;
+			                while (runIndex < runs.size() && runs[runIndex].first + runs[runIndex].count <= static_cast<unsigned>(callFirst))
+			                {
+				                ++runIndex;
+			                }
+			                inOrder                         = inOrder && runIndex < runs.size();
+			                const ccMeshBufferFill::Run run = runIndex < runs.size() ? runs[runIndex] : ccMeshBufferFill::Run{0u, 0u, 0};
+			                inOrder                         = inOrder && call.material == run.material;
+			                std::uint64_t triangles         = 0;
+			                for (GLsizei i = 0; i < call.rangeCount; ++i)
+			                {
+				                const long long first = call.firsts[i] / 3;
+				                const long long count = call.counts[i] / 3;
+				                inOrder = inOrder && count > 0 && call.firsts[i] % 3 == 0 && call.counts[i] % 3 == 0;
+				                inOrder = inOrder && reinterpret_cast<std::uintptr_t>(call.offsets[i]) == static_cast<std::uintptr_t>(first) * 3 * sizeof(GLuint);
+				                inOrder = inOrder && first >= static_cast<long long>(run.first) && first + count <= static_cast<long long>(run.first) + run.count;
+				                for (long long p = first; p < first + count; ++p)
+				                {
+					                got.emplace_back(p, call.material);
+				                }
+				                triangles += static_cast<std::uint64_t>(count);
+			                }
+			                inOrder = inOrder && triangles == call.triangles;
+			                ++runIndex;
+		                });
+		QVERIFY(inOrder);
+		QVERIFY(got == expected);
+	}
+
+	//! The ranges of the visible blocks of a mesh with 16 materials, cut at its runs: the same triangles, in order (#19)
+	void cutAtRunsOfAMesh()
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(BigTriangleCount, grid));
+		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, false));
+		Runs runs;
+		ccMeshBufferFill::MaterialRuns(*grid.mesh, nullptr, runs, Mode::Parallel);
+		QCOMPARE(runs.size(), std::size_t(16));
+
+		// blocks 0 and 2 of 3 (block 2 is short): two ranges
+		std::vector<char>                visible{1, 0, 1};
+		std::vector<ccBlockBoxes::Range> ranges;
+		ccBlockBoxes::MergeVisible(visible, 65536, BigTriangleCount, ranges);
+		QCOMPARE(ranges.size(), std::size_t(2));
+
+		ccMeshBufferFill::RunCuts cuts;
+		cuts.set(ranges, 3);
+		std::vector<unsigned> got;
+		bool                  materials = true;
+		std::size_t           calls     = 0;
+		cuts.forEachRun(runs.data(),
+		                runs.size(),
+		                [&](const ccMeshBufferFill::RunCuts::Call& call)
+		                {
+			                ++calls;
+			                for (GLsizei i = 0; i < call.rangeCount; ++i)
+			                {
+				                for (GLint p = call.firsts[i] / 3; p < (call.firsts[i] + call.counts[i]) / 3; ++p)
+				                {
+					                materials = materials && call.material == grid.mesh->getTriangleMtlIndex(static_cast<unsigned>(p));
+					                got.push_back(static_cast<unsigned>(p));
+				                }
+			                }
+		                });
+		QVERIFY(materials);
+		std::vector<unsigned> expected;
+		for (unsigned t = 0; t < BigTriangleCount; ++t)
+		{
+			if (t < 65536 || t >= 2 * 65536)
+			{
+				expected.push_back(t);
+			}
+		}
+		QVERIFY(got == expected);
+		// the runs in block 1 only are not sent: fewer calls than runs
+		QVERIFY(calls < runs.size());
+	}
+
+	//! I-1 of #19: the cuts reuse their storage from one frame to the next (no allocation per frame); a run with no
+	//! drawn position makes no call
+	void runCutsReuseTheirStorage()
+	{
+		using Range = ccBlockBoxes::Range;
+		// one run per triangle (as the bench scene materialsAlt): 1,000,000 runs
+		Runs runs;
+		for (unsigned t = 0; t < 1000000; ++t)
+		{
+			runs.push_back(ccMeshBufferFill::Run{t, 1u, static_cast<int>(t % 2)});
+		}
+		ccMeshBufferFill::RunCuts cuts;
+		const GLsizei*            firstFrame = nullptr;
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			// frame 0: 3 ranges; then 2 (fewer): the arrays stay where they are
+			cuts.set(frame == 0 ? std::vector<Range>{{10, 2}, {500000, 3}, {999990, 10}} : std::vector<Range>{{20, 1}, {999999, 1}}, 3);
+			std::size_t    calls   = 0;
+			const GLsizei* storage = nullptr;
+			cuts.forEachRun(runs.data(),
+			                runs.size(),
+			                [&](const ccMeshBufferFill::RunCuts::Call& call)
+			                {
+				                ++calls;
+				                storage = call.counts;
+			                });
+			// one call per drawn triangle (each one is a run): 2 + 3 + 10, then 1 + 1
+			QCOMPARE(calls, std::size_t(frame == 0 ? 15 : 2));
+			if (frame == 0)
+			{
+				firstFrame = storage;
+			}
+			else
+			{
+				QCOMPARE(storage, firstFrame);
+			}
+		}
+	}
+
+	//! The Moving sequence is every N-th entry of its source, from entry 0 (#118): Full (no list) and Kept (a list)
+	void strideIsEveryNth()
+	{
+		// a plain loop is the reference, apart from the code under test
+		const std::vector<unsigned> kept{3, 4, 9, 10, 11, 20, 21, 40, 41, 42, 43};
+		for (unsigned step : {0u, 1u, 2u, 3u, 4u, 10u, 11u, 12u, 1000u})
+		{
+			for (std::size_t count : {std::size_t(0), std::size_t(1), std::size_t(7), std::size_t(11), std::size_t(12)})
+			{
+				const unsigned n = std::max(step, 1u);
+				// Full: the local numbers 0 to count - 1
+				std::vector<unsigned> full;
+				for (std::size_t i = 0; i < count; i += n)
+				{
+					full.push_back(static_cast<unsigned>(i));
+				}
+				std::vector<unsigned> out{77u, 78u}; // replaced
+				ccMeshBufferFill::StrideTriangles(count, nullptr, step, out);
+				QCOMPARE(out, full);
+
+				// Kept: the entries of the list; a count past its size reads the list only
+				std::vector<unsigned> fromList;
+				for (std::size_t i = 0; i < std::min(count, kept.size()); i += n)
+				{
+					fromList.push_back(kept[i]);
+				}
+				out = {77u};
+				ccMeshBufferFill::StrideTriangles(count, &kept, step, out);
+				QCOMPARE(out, fromList);
+			}
+		}
+	}
+
+	//! N = ccGLDecimStepExact(count, limit): the Moving sequence holds ceil(count / N) triangles, at or below the limit
+	void strideCountAtOrBelowLimit()
+	{
+		for (unsigned count : {1u, 2u, 99u, 100u, 101u, 65536u, 200001u})
+		{
+			for (unsigned limit : {1u, 2u, 3u, 50u, 100u, 65535u, 100000u, 4000000000u})
+			{
+				const unsigned        n = ccGLMovingLimit::Of(limit).step(count);
+				std::vector<unsigned> out;
+				ccMeshBufferFill::StrideTriangles(count, nullptr, n, out);
+				QCOMPARE(n, ccGLDecimStepExact(count, limit));
+				QCOMPARE(out.size(), static_cast<std::size_t>((static_cast<std::uint64_t>(count) + n - 1) / n));
+				QVERIFY2(out.size() <= limit, qPrintable(QString("count %1, limit %2: %3 entries").arg(count).arg(limit).arg(out.size())));
+				// the largest stride that stays at or below the limit: one step less would pass it
+				QVERIFY(n == 1 || (static_cast<std::uint64_t>(count) + (n - 1) - 1) / (n - 1) > limit);
+			}
+		}
+		// no limit: every triangle
+		QCOMPARE(ccGLMovingLimit::None().step(65536u), 1u);
+		QVERIFY(!ccGLMovingLimit::None().any());
+		QVERIFY(ccGLMovingLimit::Of(0).any());
 	}
 };
 

@@ -85,6 +85,7 @@
 // CCAppCommon
 #include <ccCameraParamEditDlg.h>
 #include <ccDisplaySettingsDlg.h>
+#include <ccGPUMemoryPanel.h>
 #include <ccPickOneElementDlg.h>
 #include <ccStereoModeDlg.h>
 #include <ccTranslationManager.h>
@@ -291,6 +292,21 @@ MainWindow::MainWindow()
 		        Qt::QueuedConnection); // we don't call updateUI because there's no need to update the properties dialog
 	}
 
+	// GPU memory panel (#112): the priority list of every cloud and mesh of the DB tree
+	{
+		auto* panel = new ccGPUMemoryPanel([this]() -> ccHObject*
+		                                   { return m_ccRoot ? m_ccRoot->getRootEntity() : nullptr; });
+		connect(panel, &ccGPUMemoryPanel::priorityChanged, this, [this]()
+		        { redrawAll(); });
+
+		QDockWidget* dock = new QDockWidget(tr("GPU memory"), this);
+		dock->setObjectName("DockableGPUMemory");
+		dock->setWidget(panel);
+		addDockWidget(Qt::LeftDockWidgetArea, dock);
+		dock->hide();
+		m_ui->menuDisplay->addAction(dock->toggleViewAction());
+	}
+
 	// MDI Area
 	{
 		m_mdiArea = new QMdiArea(this);
@@ -452,9 +468,37 @@ void MainWindow::decreasePointSize()
 void MainWindow::setupInputDevices()
 {
 #ifdef CC_3DMOUSE_SUPPORT
-	m_3DMouseManager = new cc3DMouseManager(this, this);
+	cc3DMouseAppConfig config;
+	config.app        = this;
+	config.hidName    = QStringLiteral("CloudCompare");
+	config.navlibName = QStringLiteral("CloudCompare3DAccel");
+	config.viewFinder = [](int viewID) -> ccGLWindowInterface*
+	{
+		std::vector<ccGLWindowInterface*> glWindows;
+		GetGLWindows(glWindows);
+		for (ccGLWindowInterface* win : glWindows)
+		{
+			if (win->getUniqueID() == viewID)
+			{
+				return win;
+			}
+		}
+		return nullptr;
+	};
+
+	m_3DMouseManager = new cc3DMouseManager(config, this);
 	m_ui->menuFile->insertMenu(m_ui->actionCloseAll, m_3DMouseManager->menu());
 	m_ui->menuFile->insertSeparator(m_ui->actionCloseAll);
+#endif
+}
+
+void MainWindow::on3DMouseMainWindowReady()
+{
+#ifdef CC_3DMOUSE_SUPPORT
+	if (m_3DMouseManager)
+	{
+		m_3DMouseManager->mainWindowReady();
+	}
 #endif
 }
 
@@ -725,6 +769,7 @@ void MainWindow::connectActions()
 	connect(m_ui->actionRefresh, &QAction::triggered, this, &MainWindow::refreshAll);
 	connect(m_ui->actionRefreshGPUCache, &QAction::triggered, this, &MainWindow::doActionRefreshGPUCache);
 	connect(m_ui->actionTestFrameRate, &QAction::triggered, this, &MainWindow::testFrameRate);
+	connect(m_ui->actionTestLODFrameRate, &QAction::triggered, this, &MainWindow::testLODFrameRate);
 	connect(m_ui->actionToggleCenteredPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowCenteredPerspective);
 	connect(m_ui->actionToggleViewerBasedPerspective, &QAction::triggered, this, &MainWindow::toggleActiveWindowViewerBasedPerspective);
 	connect(m_ui->actionShowCursor3DCoordinates, &QAction::toggled, this, &MainWindow::toggleActiveWindowShowCursorCoords);
@@ -7793,6 +7838,13 @@ void MainWindow::testFrameRate()
 		win->startFrameRateTest();
 }
 
+void MainWindow::testLODFrameRate()
+{
+	ccGLWindowInterface* win = getActiveGLWindow();
+	if (win)
+		win->startLODFrameRateTest();
+}
+
 void MainWindow::showDisplaySettings()
 {
 	ccDisplaySettingsDlg displayOptionsDlg(this);
@@ -11879,6 +11931,7 @@ void MainWindow::updateMenus()
 	m_ui->actionTranslateRotate->setEnabled(hasMdiChild && hasSelectedEntities);
 	m_ui->actionPointPicking->setEnabled(hasMdiChild && hasLoadedEntities);
 	m_ui->actionTestFrameRate->setEnabled(hasMdiChild);
+	m_ui->actionTestLODFrameRate->setEnabled(hasMdiChild);
 	m_ui->actionRenderToFile->setEnabled(hasMdiChild);
 	m_ui->actionToggleSunLight->setEnabled(hasMdiChild);
 	m_ui->actionToggleCustomLight->setEnabled(hasMdiChild);
@@ -12792,6 +12845,7 @@ void MainWindow::populateActionList()
 	m_actions.push_back(m_ui->actionToggleViewerBasedPerspective);
 	m_actions.push_back(m_ui->actionRefresh);
 	m_actions.push_back(m_ui->actionTestFrameRate);
+	m_actions.push_back(m_ui->actionTestLODFrameRate);
 	m_actions.push_back(m_ui->actionRenderToFile);
 	m_actions.push_back(m_ui->actionAboutPlugins);
 	m_actions.push_back(m_ui->actionConvertToRGB);

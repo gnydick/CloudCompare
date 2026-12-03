@@ -246,6 +246,8 @@ class ccDBRoot : public QAbstractItemModel
 	}
 	void enableBubbleViewMode();
 	void editLabelScalarValue();
+	void moveSelectionToGPUTop();
+	void moveSelectionToGPUBottom();
 
   Q_SIGNALS:
 	void selectionChanged();
@@ -337,6 +339,8 @@ class ccDBRoot : public QAbstractItemModel
 	QAction* m_enableBubbleViewMode;
 	//! Context menu action: change current scalar value (via a 2D label)
 	QAction* m_editLabelScalarValue;
+	QAction* m_gpuMoveToTop;
+	QAction* m_gpuMoveToBottom;
 
 	//! Last context menu pos
 	QPoint m_contextMenuPos;

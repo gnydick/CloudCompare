@@ -1,0 +1,7 @@
+result=11
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  1 [OBJ] 4 points, 1 faces
+  3 [OBJ] Malformed file: indexes go higher than the number of elements! (v=8/tc=-1/n=-1)
+entities:

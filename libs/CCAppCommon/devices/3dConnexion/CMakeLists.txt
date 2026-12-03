@@ -1,7 +1,75 @@
 if(WIN32)
 	option( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE "Build with 3DxWare (3D mouse support)" OFF )
+	option( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB "Build with the 3Dconnexion Navlib (3D mouse support)" OFF )
 endif()
 option( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI "Build with hidapi (3D mouse support)" OFF )
+
+# Navlib (3DxWare SDK 4): HID is the back end of Auto without the driver and of the Direct HID setting,
+# and the former 3DxWare SDK is a different back end of the same device
+if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB )
+	if( NOT OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
+		message( FATAL_ERROR "OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB needs OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI" )
+	endif()
+	if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
+		message( FATAL_ERROR "OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB excludes OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE" )
+	endif()
+endif()
+
+# 3D mouse core: the code that includes no SDK header (back-end setting, settings reader, selection, log helper,
+# back-end interfaces, the supervisor, the driver probe, the view helpers of a motion,
+# the Navlib session core with its own types, port and view interfaces, the view object of a 3D view,
+# and the Navlib session back end over a port).
+# It builds in each 3D mouse build, and for the tests with no 3D mouse option.
+if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
+	add_library( CC3DMouseCore STATIC )
+
+	target_sources( CC3DMouseCore
+		PRIVATE
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEndSetting.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEndSetting.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseLog.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseLog.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSelection.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSelection.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseBackEnd.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseTiming.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseSupervisor.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseDriverProbe.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseDriverProbe.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseViewHelpers.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseViewHelpers.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseView.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavTypes.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavPort.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionCore.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionCore.cpp
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseGLView.h
+			${CMAKE_CURRENT_LIST_DIR}/cc3DMouseGLView.cpp
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionBackEnd.h
+			${CMAKE_CURRENT_LIST_DIR}/ccNavSessionBackEnd.cpp
+	)
+
+	# cc3DMouseSupervisor and ccNavSessionCore are Q_OBJECTs
+	set_target_properties( CC3DMouseCore PROPERTIES AUTOMOC ON )
+
+	# CCAppCommon is a shared library: the static core goes into it
+	set_target_properties( CC3DMouseCore PROPERTIES POSITION_INDEPENDENT_CODE ON )
+
+	target_include_directories( CC3DMouseCore
+		PUBLIC
+			${CMAKE_CURRENT_LIST_DIR}
+		PRIVATE
+			# ccPersistentSettings.h only (header only: no link to CCPluginAPI)
+			$<TARGET_PROPERTY:CCPluginAPI,SOURCE_DIR>/include
+	)
+
+	target_link_libraries( CC3DMouseCore
+		PUBLIC
+			QCC_GL_LIB
+			Qt6::Widgets
+	)
+endif()
 
 if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE ) # former 3DxWare SDK (Windows only)
 
@@ -35,6 +103,8 @@ if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE ) # former 3DxWare SDK (Windows only)
 	)
 
 	target_compile_definitions( ${PROJECT_NAME} PUBLIC CC_3DMOUSE_SUPPORT )
+
+	target_link_libraries( ${PROJECT_NAME} PRIVATE CC3DMouseCore )
 
 	function( target_link_3DxWARE ) # 1 argument: ARGV0 = target
 		if( OPTION_SUPPORT_3DMOUSE_WITH_3DxWARE )
@@ -91,6 +161,8 @@ elseif( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
 
 	target_compile_definitions( ${PROJECT_NAME} PUBLIC CC_3DMOUSE_SUPPORT )
 
+	target_link_libraries( ${PROJECT_NAME} PRIVATE CC3DMouseCore )
+
 	# Used by Mouse3DInput.{h,cpp} and Mouse3DInput_hid.{h,cpp} to enable
 	# the HID-based path. Defined as PUBLIC so that consumers (qCC,
 	# ccViewer) also see it when compiling their mainwindow.cpp files.
@@ -101,4 +173,32 @@ elseif( OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI )
 	endif()
 
 	target_link_libraries( ${PROJECT_NAME} PUBLIC hidapi::hidapi )
+
+	if( OPTION_SUPPORT_3DMOUSE_WITH_NAVLIB ) # 3Dconnexion Navlib (3DxWare SDK 4, Windows only)
+		# The SDK is not in the repository: TDxWare_SDK_DIR names the builder's own SDK folder (its TDxWare_SDKConfig.cmake)
+		find_package( TDxWare_SDK 4.0 CONFIG )
+		if( NOT TDxWare_SDK_FOUND )
+			message( FATAL_ERROR "3DxWare SDK 4 not found: set TDxWare_SDK_DIR to your own 3DxWare SDK folder (the one with TDxWare_SDKConfig.cmake)" )
+		endif()
+
+		# The adapter: the only sources that include SDK headers
+		target_sources( ${PROJECT_NAME}
+			PRIVATE
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibFunctions.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibRealFunctions.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibValue.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibValue.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibPort.cpp
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibBackEnd.h
+				${CMAKE_CURRENT_LIST_DIR}/ccNavlibBackEnd.cpp
+		)
+
+		# The SDK target 3DxWare::Navlib has no IMPORTED_LOCATION: link its variables, PRIVATE (no public header names the SDK)
+		target_include_directories( ${PROJECT_NAME} PRIVATE ${TDxWare_INCLUDE_DIRS} )
+		target_link_libraries( ${PROJECT_NAME} PRIVATE ${TDxWare_LIBRARIES} )
+
+		# No run-time library is installed: the driver installs TDxNavLib.dll
+		target_compile_definitions( ${PROJECT_NAME} PRIVATE CC_3DMOUSE_NAVLIB )
+	endif()
 endif()

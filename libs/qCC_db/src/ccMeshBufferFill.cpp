@@ -21,13 +21,18 @@
 // Local
 #include "../include/ccAdvancedTypes.h"
 #include "../include/ccMesh.h"
+#include "../include/ccNormalVectors.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
 #include "../include/ccSubMesh.h"
 
 // System
+#include <algorithm>
+#include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <new>
 #include <vector>
 
 static_assert(sizeof(PointCoordinateType) == sizeof(float), "the position buffer holds floats");
@@ -370,6 +375,29 @@ void ccMeshBufferFill::FillVertexNormalIndexes(const ccMesh* parent, const ccPoi
 	}
 }
 
+void ccMeshBufferFill::FillVertexNormalVectors(const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode)
+{
+	const size_t entryCount = cloud.size();
+	if (!dst || entryCount == 0)
+	{
+		return;
+	}
+	const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
+	// the precondition (see the header): the callers check it first; release builds do not check it here
+	assert(table && table->size() >= entryCount);
+
+	const CompressedNormType* codes = table->data();
+	// the table of the normal vectors is made here, on this thread, before the threads read it
+	const ccNormalVectors* vectors = ccNormalVectors::GetUniqueInstance();
+	ForEach(entryCount, mode, [codes, vectors, dst](size_t i)
+	        {
+		        const CCVector3& n   = vectors->getNormal(codes[i]);
+		        PointCoordinateType* out = dst + i * 3;
+		        out[0]                   = n.x;
+		        out[1]                   = n.y;
+		        out[2]                   = n.z; });
+}
+
 void ccMeshBufferFill::FillTriNormalIndexes(const ccMesh& parent, float* dst, ccParallel::Mode mode)
 {
 	const size_t triCount = parent.size();
@@ -454,30 +482,51 @@ void ccMeshBufferFill::FillWire(const ccGenericMesh& mesh, Layout layout, unsign
 	FillWireOf(source, source.count, AllLocal{}, layout, dst, mode);
 }
 
-void ccMeshBufferFill::KeptTriangles(const ccGenericMesh& mesh, const ccScalarField& sf, std::vector<unsigned>& kept, ccParallel::Mode mode)
+void ccMeshBufferFill::KeptTriangles(const ccGenericMesh&              mesh,
+                                     const ccScalarField*              sf,
+                                     const std::vector<unsigned char>* visibility,
+                                     std::vector<unsigned>&            kept,
+                                     ccParallel::Mode                  mode)
 {
 	kept.clear();
 	const TriangleSource source = Resolve(mesh);
-	if (source.count == 0 || !source.parent || !sf.getColorScale())
+	if (source.count == 0 || !source.parent || (sf && !sf->getColorScale()))
 	{
 		// no triangle, or no value with a color (see FillSFColors)
 		return;
 	}
 
-	// pass 1: one bit per vertex, set when its value has a color (a block of vertices writes whole words only)
+	// the vertices that the filters can keep: those of the shortest table of a filter that is on
+	const bool anyFilter   = (sf || visibility);
+	size_t     vertexCount = 0;
+	if (sf && visibility)
+	{
+		vertexCount = std::min(static_cast<size_t>(sf->size()), visibility->size());
+	}
+	else if (sf)
+	{
+		vertexCount = sf->size();
+	}
+	else if (visibility)
+	{
+		vertexCount = visibility->size();
+	}
+
+	// pass 1: one bit per vertex, set when each filter that is on keeps it (a block of vertices writes whole words only)
 	static_assert(ccParallel::DefaultBlockSize % BitsPerWord == 0, "two blocks of vertices never write the same word");
-	const size_t               valueCount = sf.size();
-	std::vector<std::uint64_t> shownBits((valueCount + BitsPerWord - 1) / BitsPerWord, 0);
-	std::uint64_t*             words = shownBits.data();
-	const ccScalarField*       field = &sf;
+	std::vector<std::uint64_t> shownBits((vertexCount + BitsPerWord - 1) / BitsPerWord, 0);
+	std::uint64_t*             words  = shownBits.data();
+	const unsigned char*       states = visibility ? visibility->data() : nullptr;
 	ccParallel::ForBlocks(
-	    valueCount,
+	    vertexCount,
 	    ccParallel::DefaultBlockSize,
-	    [words, field](size_t begin, size_t end)
+	    [words, sf, states](size_t begin, size_t end)
 	    {
 		    for (size_t v = begin; v < end; ++v)
 		    {
-			    if (field->getValueColor(static_cast<unsigned>(v)))
+			    // the order of the glBegin path: the visibility first, then the SF color
+			    const bool visible = !states || states[v] == CCCoreLib::POINT_VISIBLE;
+			    if (visible && (!sf || sf->getValueColor(static_cast<unsigned>(v))))
 			    {
 				    words[v / BitsPerWord] |= (std::uint64_t(1) << (v % BitsPerWord));
 			    }
@@ -485,9 +534,9 @@ void ccMeshBufferFill::KeptTriangles(const ccGenericMesh& mesh, const ccScalarFi
 	    },
 	    mode);
 
-	const auto shown = [words, valueCount](unsigned v)
+	const auto shown = [anyFilter, words, vertexCount](unsigned v)
 	{
-		return v < valueCount && ((words[v / BitsPerWord] >> (v % BitsPerWord)) & 1u) != 0;
+		return !anyFilter || (v < vertexCount && ((words[v / BitsPerWord] >> (v % BitsPerWord)) & 1u) != 0);
 	};
 	const auto isKept = [&source, &shown](size_t l)
 	{
@@ -557,6 +606,157 @@ void ccMeshBufferFill::FillKeptWire(const ccGenericMesh& mesh, const std::vector
 		return;
 	}
 	FillWireOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
+}
+
+void ccMeshBufferFill::StrideTriangles(std::size_t sourceCount, const std::vector<unsigned>* source, unsigned step, std::vector<unsigned>& out)
+{
+	const std::size_t n     = std::max(step, 1u);
+	const std::size_t count = source ? std::min(sourceCount, source->size()) : sourceCount;
+	// ceil(count / n) entries; entry e is source entry e * n (at most count - 1: no product wraps)
+	const std::size_t size = (count == 0) ? 0 : (count - 1) / n + 1;
+	out.clear();
+	out.resize(size);
+	for (std::size_t e = 0; e < size; ++e)
+	{
+		out[e] = source ? (*source)[e * n] : static_cast<unsigned>(e * n);
+	}
+}
+
+void ccMeshBufferFill::MaterialRuns(const ccGenericMesh& mesh, const std::vector<unsigned>* sequence, std::vector<Run>& runs, ccParallel::Mode mode)
+{
+	runs.clear();
+	const TriangleSource source = Resolve(mesh);
+	const size_t         count  = sequence ? sequence->size() : source.count;
+	if (count == 0)
+	{
+		return;
+	}
+
+	// the table of the ccMesh that holds the triangles (the shared pointer stays on this thread)
+	const ccMesh::triangleMaterialIndexesSet::Shared table      = source.parent ? source.parent->getTriangleMtlIndexesTable() : nullptr;
+	const int*                                       indexes    = table ? table->data() : nullptr;
+	const size_t                                     indexCount = table ? table->size() : 0;
+	const unsigned*                                  entries    = sequence ? sequence->data() : nullptr;
+
+	// the material index at position i of the sequence (-1: no entry)
+	const auto materialAt = [&source, entries, indexes, indexCount](size_t i) -> int
+	{
+		const size_t l = entries ? entries[i] : i;
+		if (l >= source.count)
+		{
+			return -1;
+		}
+		const unsigned g = source.global(l);
+		return g < indexCount ? indexes[g] : -1;
+	};
+	// whether a run starts at position i (the first position, or a new material index)
+	const auto startsRun = [&materialAt](size_t i)
+	{
+		return i == 0 || materialAt(i) != materialAt(i - 1);
+	};
+
+	// pass 1: the run starts of each block, a prefix sum (the write offset of each block)
+	const size_t        blockSize = ccParallel::DefaultBlockSize;
+	std::vector<size_t> offsets((count + blockSize - 1) / blockSize + 1, 0);
+	size_t*             offsetData = offsets.data();
+	ccParallel::ForBlocks(
+	    count,
+	    blockSize,
+	    [&startsRun, offsetData, blockSize](size_t begin, size_t end)
+	    {
+		    size_t n = 0;
+		    for (size_t i = begin; i < end; ++i)
+		    {
+			    n += (startsRun(i) ? 1 : 0);
+		    }
+		    offsetData[begin / blockSize + 1] = n;
+	    },
+	    mode);
+	for (size_t b = 1; b < offsets.size(); ++b)
+	{
+		offsets[b] += offsets[b - 1];
+	}
+
+	// pass 2: the start and the material of each run, then its count (up to the next start)
+	runs.resize(offsets.back());
+	Run* out = runs.data();
+	ccParallel::ForBlocks(
+	    count,
+	    blockSize,
+	    [&startsRun, &materialAt, offsetData, blockSize, out](size_t begin, size_t end)
+	    {
+		    size_t o = offsetData[begin / blockSize];
+		    for (size_t i = begin; i < end; ++i)
+		    {
+			    if (startsRun(i))
+			    {
+				    out[o++] = Run{static_cast<unsigned>(i), 0u, materialAt(i)};
+			    }
+		    }
+	    },
+	    mode);
+	const size_t runCount = runs.size();
+	ccParallel::ForBlocks(
+	    runCount,
+	    blockSize,
+	    [out, runCount, count](size_t begin, size_t end)
+	    {
+		    for (size_t r = begin; r < end; ++r)
+		    {
+			    const size_t next = (r + 1 < runCount) ? out[r + 1].first : count;
+			    out[r].count      = static_cast<unsigned>(next - out[r].first);
+		    }
+	    },
+	    mode);
+}
+
+void ccMeshBufferFill::RunCuts::set(const ccBlockBoxes::Selection& blocks, std::size_t blockSize, std::size_t sequenceTriangles, unsigned entries)
+{
+	try
+	{
+		// positive, ascending, not overlapping (MergeVisible); the storage of the last set is reused
+		blocks.ranges(blockSize, sequenceTriangles, m_ranges);
+		sizeCallArrays(entries);
+	}
+	catch (const std::bad_alloc&)
+	{
+		m_ranges.clear();
+		throw;
+	}
+}
+
+void ccMeshBufferFill::RunCuts::set(const std::vector<ccBlockBoxes::Range>& ranges, unsigned entries)
+{
+	try
+	{
+		m_ranges.clear();
+		for (const ccBlockBoxes::Range& range : ranges)
+		{
+			// the part of the range in [0, the largest GLint)
+			const std::int64_t first = std::max<std::int64_t>(range.first, 0);
+			const std::int64_t end   = std::min<std::int64_t>(static_cast<std::int64_t>(range.first) + std::max<GLsizei>(range.count, 0),
+                                                         std::numeric_limits<GLint>::max());
+			if (first < end)
+			{
+				m_ranges.push_back(ccBlockBoxes::Range{static_cast<GLint>(first), static_cast<GLsizei>(end - first)});
+			}
+		}
+		sizeCallArrays(entries);
+	}
+	catch (const std::bad_alloc&)
+	{
+		m_ranges.clear();
+		throw;
+	}
+}
+
+void ccMeshBufferFill::RunCuts::sizeCallArrays(unsigned entries)
+{
+	m_entries = entries;
+	// a resize within the capacity allocates nothing
+	m_counts.resize(m_ranges.size());
+	m_firsts.resize(m_ranges.size());
+	m_offsets.resize(m_ranges.size());
 }
 
 bool ccMeshBufferFill::MaxVertexIndex(const ccGenericMesh& mesh, unsigned& maxIndex, ccParallel::Mode mode)
@@ -648,6 +848,14 @@ ccMeshBufferFill::SourceCheck ccMeshBufferFill::CheckSources(const ccGenericMesh
 		if (!sf || sf->size() < cloudSize)
 		{
 			return SourceCheck::ShortSF;
+		}
+	}
+	if (needs & NeedVisibility)
+	{
+		// const: a read must not touch the visibility stamp
+		if (cloud.getTheVisibilityArray().size() < cloudSize)
+		{
+			return SourceCheck::ShortVisibility;
 		}
 	}
 

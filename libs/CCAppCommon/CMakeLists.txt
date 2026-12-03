@@ -53,4 +53,62 @@ if( BUILD_TESTING )
 			-DUI_FILE=${CMAKE_CURRENT_SOURCE_DIR}/ui/displaySettingsDlg.ui
 			-P ${CMAKE_CURRENT_SOURCE_DIR}/test/CheckDecimateTooltip.cmake
 	)
+
+	find_package( Qt6 REQUIRED COMPONENTS Test )
+
+	# Display settings dialog: the GPU memory budget for clouds (#71)
+	# (the text of the automatic value needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+	add_executable( TestDisplaySettingsDlg
+		test/TestDisplaySettingsDlg.cpp
+	)
+
+	set_target_properties( TestDisplaySettingsDlg PROPERTIES AUTOMOC ON )
+
+	target_include_directories( TestDisplaySettingsDlg
+		PRIVATE
+			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+	)
+
+	target_link_libraries( TestDisplaySettingsDlg
+		PRIVATE
+			CCAppCommon
+			GLTestHarness
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestDisplaySettingsDlg COMMAND TestDisplaySettingsDlg )
+
+	# GPU memory panel: the priority list (#112)
+	add_executable( TestGPUMemoryPanel
+		test/TestGPUMemoryPanel.cpp
+	)
+
+	set_target_properties( TestGPUMemoryPanel PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestGPUMemoryPanel
+		PRIVATE
+			CCAppCommon
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestGPUMemoryPanel COMMAND TestGPUMemoryPanel )
+
+	# Scene selection: the selection read from the 'selected' flags, as ccViewer uses it (#221; no GL)
+	add_executable( TestSceneSelection
+		test/TestSceneSelection.cpp
+	)
+
+	set_target_properties( TestSceneSelection PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestSceneSelection
+		PRIVATE
+			CCAppCommon
+			Qt6::Test
+	)
+
+	add_test( NAME TestSceneSelection COMMAND TestSceneSelection )
+
+	add_subdirectory( test )
 endif()

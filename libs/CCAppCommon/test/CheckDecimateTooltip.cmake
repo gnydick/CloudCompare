@@ -1,12 +1,12 @@
 # Fails unless the decimateMeshBox check box in displaySettingsDlg.ui holds the
-# expected text in its toolTip, statusTip and whatsThis properties (ticket #3).
+# expected text in its toolTip, statusTip and whatsThis properties (ticket #3; text of task 15: one setting for both draw paths).
 # Run: cmake -DUI_FILE=<path to displaySettingsDlg.ui> -P CheckDecimateTooltip.cmake
 
 if( NOT DEFINED UI_FILE )
 	message( FATAL_ERROR "UI_FILE is not set" )
 endif()
 
-set( EXPECTED_TEXT "Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache." )
+set( EXPECTED_TEXT "Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor." )
 
 file( READ "${UI_FILE}" UI_CONTENT )
 

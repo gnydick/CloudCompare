@@ -104,6 +104,9 @@ int main(int argc, char* argv[])
 
 	w.show();
 
+	// the 3D mouse "main window ready" event: a waiting Direct HID dialog can show now
+	w.on3DMouseMainWindowReady();
+
 	// files to open are passed as argument
 	if (argc > 1)
 	{

@@ -19,6 +19,7 @@
 
 // Local
 #include "../include/ccFrustum.h"
+#include "../include/ccGLDrawStats.h"
 #include "../include/ccPointCloud.h"
 
 // Qt
@@ -650,7 +651,7 @@ class PointCloudLODVisibilityFlagger
 	bool             m_hasClipPlanes;
 };
 
-uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes /*=nullptr*/)
+uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes /*=nullptr*/, ccGLDrawStats* stats /*=nullptr*/)
 {
 	if (m_state != INITIALIZED)
 	{
@@ -659,7 +660,12 @@ uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccClipPlaneSet*
 		return 0;
 	}
 
-	resetVisibility();
+	{
+		ccGLScopedNsTimer timer(stats, &ccGLDrawStats::lodResetNs);
+		resetVisibility();
+	}
+
+	ccGLScopedNsTimer timer(stats, &ccGLDrawStats::lodVisibilityNs);
 
 	PointCloudLODVisibilityFlagger lodVisibility(*this, frustum, static_cast<unsigned char>(m_levels.size()));
 	if (clipPlanes)

@@ -1,0 +1,38 @@
+result=0
+shiftEnabled=0 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0)
+log:
+  1 [OBJ] Loading <dir>/model.obj
+  3 [OBJ] Failed to tesselate face
+  3 [OBJ] Failed to tesselate face
+  3 [OBJ] Failed to tesselate face
+  1 [OBJ] 10 points, 13 faces
+  3 [OBJ] Mesh has no normals! You can manually compute them (select it then call "Edit > Normals > Compute")
+  1 [OBJ] 1 mesh loaded - 0 group(s)
+entities:
+  mesh 'model' enabled=1 visible=1 locked=0
+    triangles=13 normalsShown=0 triNormsShown=0 materialsShown=0 hasTriNormals=0 hasMaterials=0 hasTextures=0
+      t0 6 7 8
+      t1 6 8 9
+      t2 0 1 2
+      t3 0 2 3
+      t4 0 3 4
+      t5 0 1 5
+      t6 0 5 3
+      t7 0 3 4
+      t8 0 4 2
+      t9 0 1 2
+      t10 0 2 3
+      t11 0 3 4
+      t12 0 4 0
+    cloud 'vertices' enabled=0 visible=1 locked=0
+      points=10 shift=(0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0) scale=0x1.0000000000000p+0 hasNormals=0 hasColors=0
+        p0 0x0.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0
+        p1 0x1.0000000000000p+0 0x0.0000000000000p+0 0x0.0000000000000p+0
+        p2 0x1.0000000000000p+1 0x1.0000000000000p-1 0x0.0000000000000p+0
+        p3 0x1.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0
+        p4 0x0.0000000000000p+0 0x1.0000000000000p+0 0x0.0000000000000p+0
+        p5 0x1.0000000000000p-1 0x1.0000000000000p-1 0x0.0000000000000p+0
+        p6 0x1.8000000000000p+1 0x1.8000000000000p+1 0x0.0000000000000p+0
+        p7 0x1.0000000000000p+2 0x1.8000000000000p+1 0x0.0000000000000p+0
+        p8 0x1.0000000000000p+2 0x1.0000000000000p+2 0x0.0000000000000p+0
+        p9 0x1.8000000000000p+1 0x1.0000000000000p+2 0x0.0000000000000p+0

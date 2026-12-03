@@ -22,6 +22,12 @@
 
 // qCC_db
 #include <ccBasicTypes.h>
+#include <ccGLDecimStep.h>
+#include <ccGLMemoryResidency.h>
+
+// System
+#include <algorithm>
+#include <limits>
 
 // Unique instance of ccGui
 static std::unique_ptr<ccGui> s_gui;
@@ -46,6 +52,35 @@ void ccGui::Set(const ParamStruct& params)
 	}
 
 	s_gui->params = params;
+}
+
+// The automatic budget of the process, read once from the first context that gives a GL object
+static quint64 s_knownAutomaticCloudGPUBudget = 0;
+
+quint64 ccGui::KnownAutomaticCloudGPUBudget()
+{
+	return s_knownAutomaticCloudGPUBudget;
+}
+
+void ccGui::ApplyCloudGPUBudget(quint64 settingBytes, QOpenGLFunctions_2_1* gl)
+{
+	if (gl && s_knownAutomaticCloudGPUBudget == 0)
+	{
+		s_knownAutomaticCloudGPUBudget = ccGLAutomaticBudget(gl);
+	}
+
+	const quint64 limit = settingBytes != 0 ? settingBytes : s_knownAutomaticCloudGPUBudget;
+	if (limit != 0)
+	{
+		ccGLMemoryResidency& residency  = ccGLProcessMemoryResidency();
+		const std::uint64_t  generation = residency.budget().generation();
+		residency.budget().setLimit(limit);
+		if (residency.budget().generation() != generation)
+		{
+			// a lower limit: the holders over it are named now, and give back at their next draw (or at the end of the paint)
+			residency.trimToLimit();
+		}
+	}
 }
 
 ccGui::ParamStruct::ParamStruct()
@@ -76,6 +111,8 @@ void ccGui::ParamStruct::reset()
 	decimateCloudOnMove    = true;
 	minLoDCloudSize        = 50000000;
 	useVBOs                = true;
+	cloudGPUBudgetBytes    = 0;
+	gpuFocusSelection      = false;
 	displayCross           = true;
 	displayCrossOnTop      = false;
 	pickingCursorShape     = Qt::CrossCursor;
@@ -135,6 +172,8 @@ void ccGui::ParamStruct::fromPersistentSettings()
 	decimateCloudOnMove     = settings.value("cloudDecimation", true).toBool();
 	minLoDCloudSize         = settings.value("minLoDCloudSize", 50000000).toUInt();
 	useVBOs                 = settings.value("useVBOs", true).toBool();
+	cloudGPUBudgetBytes     = settings.value("cloudGPUBudget", 0ull).toULongLong();
+	gpuFocusSelection       = settings.value("gpuFocusSelection", false).toBool();
 	displayCross            = settings.value("crossDisplayed", true).toBool();
 	displayCrossOnTop       = settings.value("crossOnTop", false).toBool();
 	labelMarkerSize         = static_cast<unsigned>(std::max(0, settings.value("labelMarkerSize", 5).toInt()));
@@ -179,6 +218,8 @@ void ccGui::ParamStruct::toPersistentSettings() const
 	settings.setValue("cloudDecimation", decimateCloudOnMove);
 	settings.setValue("minLoDCloudSize", minLoDCloudSize);
 	settings.setValue("useVBOs", useVBOs);
+	settings.setValue("cloudGPUBudget", cloudGPUBudgetBytes);
+	settings.setValue("gpuFocusSelection", gpuFocusSelection);
 	settings.setValue("crossDisplayed", displayCross);
 	settings.setValue("crossOnTop", displayCrossOnTop);
 	settings.setValue("labelMarkerSize", labelMarkerSize);

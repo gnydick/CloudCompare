@@ -22,11 +22,14 @@
 
 // qCC_db
 #include <ccBBox.h>
+#include <ccGLAsyncPointRead.h>
+#include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
 
 // qCC
 #include "ccGuiParameters.h"
+#include "ccLODFrameRateTest.h"
 
 // Qt
 #include <QElapsedTimer>
@@ -37,6 +40,8 @@
 
 // system
 #include <list>
+#include <memory>
+#include <optional>
 
 class QDragEnterEvent;
 class QDropEvent;
@@ -44,7 +49,6 @@ class QEvent;
 class QLayout;
 class QMouseEvent;
 class QOpenGLDebugMessage;
-class QOpenGLBuffer;
 class QOpenGLContext;
 class QWheelEvent;
 
@@ -56,6 +60,7 @@ class ccPolyline;
 class ccShader;
 
 struct HotZone;
+struct ccViewVolume;
 
 //! OpenGL 3D view interface
 class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
@@ -296,6 +301,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	void setCameraFocalToFitWidth(double width);
 
 	//! Sets the focal distance
+	/** Emits the 'cameraPosChanged' signal on a change, in every camera mode.
+	 **/
 	void setFocalDistance(double focalDistance);
 
 	//! Set perspective state/mode
@@ -796,6 +803,15 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		return m_autoPickPivotAtCenter;
 	}
 
+	//! Sets whether the auto-pick reads the depth without waiting for the GPU (all views; default: true)
+	/** On: a 3D paint starts a request (ccGLAsyncPointRead); a later paint, or a timer, reads its result.
+	    Off: each 3D paint reads the depth synchronously, as before #73.
+	    Start-up switch: environment variable CC_ASYNC_AUTOPICK=0 turns it off (qCC/main.cpp).
+	**/
+	static void SetAsyncAutoPickEnabled(bool state);
+	//! Whether the auto-pick reads the depth without waiting for the GPU
+	static bool IsAsyncAutoPickEnabled();
+
 	//! Lock the rotation axis
 	void lockRotationAxis(bool state, const CCVector3d& axis);
 
@@ -825,6 +841,26 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Tests frame rate
 	void startFrameRateTest();
+
+	//! Tests the frame rate with LOD on (#65): 10 s of turning (every frame a moving frame), then the still view
+	/** The still phase ends when the LOD cycle reports the full picture, or after 60 s (incomplete).
+	    It uses the view of the user as it is. It restores the view matrix at the end. User input cancels it.
+	    It does not start (one console line, no change of the view) when a displayed cloud above the LOD minimum
+	    has no ready LOD structure, when "decimate clouds on move" is off, or when this view draws no LOD.
+	**/
+	void startLODFrameRateTest();
+
+	//! Whether the LOD frame-rate test of this view is in progress
+	bool isLODFrameRateTestInProgress() const
+	{
+		return m_lodFrameRateTest != nullptr;
+	}
+
+	//! Statistics of the last paint (all zero when ccGLDrawStats is off)
+	const ccGLDrawStats& lastDrawStats() const
+	{
+		return m_lastDrawStats;
+	}
 
 	//! Request an update of the display
 	/** The request will be executed if not in auto refresh mode already
@@ -867,6 +903,67 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	{
 		return m_displayScale;
 	}
+
+  public: // painted frame, view volume and cursor
+	//! Camera of the last 3D paint. Only the paint path writes it.
+	/** It is the camera of the depths that hitTestPaintedFrame reads: the depths of the main FBO.
+	    'valid' is false:
+	    - before the first 3D paint, and while the view has no main FBO;
+	    - from a change of that depth buffer to the next 3D paint
+	      (resize, FBO change, depth clear, screen capture to the main FBO, release of the GL state).
+	**/
+	struct PaintedCamera
+	{
+		ccGLCameraParameters camera;
+		bool                 stereo = false;
+		bool                 valid  = false;
+	};
+
+	//! Returns the camera of the last 3D paint
+	const PaintedCamera& paintedCamera() const
+	{
+		return m_paintedCamera;
+	}
+
+	//! View volume of the projection matrix that the paint uses
+	/** \return false for a view of size 0, and for a projection that ccViewVolume::FromProjection refuses; volume is then not written
+	 **/
+	bool getViewVolume(ccViewVolume& volume);
+
+	//! Computes the scale part of the model view matrix (aspect ratio and display scale)
+	/** getViewVolume divides by its x and y scales. Public for the 3D mouse view (it reads the same scales).
+	**/
+	ccGLMatrixd computeModelViewScaleMatrix() const;
+
+	//! World point that the ray hits in the last painted frame
+	/** It uses only the painted camera and the depth buffer of that paint. It does not read the live camera.
+	    The ray must fit the painted camera (ccPaintedFrameHit::RayToPixel).
+	    It reads a window of depths around the pixel of the ray (ccPaintedFrameHit::WindowHalfSize) and takes the nearest one.
+	    The hit is the point of the ray at that depth.
+	    \warning Call it on the GUI thread only (it makes the GL context current).
+	    \param origin ray origin (world)
+	    \param direction ray direction (world)
+	    \param aperture ray diameter, in the units of the view volume
+	    \param selectionBox if not null, the hit must be inside this box
+	    \param hit the hit point (not written when the result is false)
+	    \return false = "no data": a call from another thread, stereo mode (of the view or of the painted frame),
+	            no valid painted camera, a ray that does not fit, no depth in the window,
+	            a hit behind the origin or outside the selection box
+	**/
+	bool hitTestPaintedFrame(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit);
+
+	//! Mouse cursor on the near plane, in world coordinates
+	/** It is getNearPlanePos at the position of the cursor (QCursor::pos, doMapFromGlobal).
+	    \return false when the cursor is outside the view, or the view has size 0; P is then not written
+	 **/
+	bool getCursorPosOnNearPlane(CCVector3d& P);
+
+	//! Position of the widget on the near plane, in world coordinates
+	/** \param localPos position in the widget (Qt coordinates, as doMapFromGlobal gives it)
+	    \param P the point at window depth 0 (not written when the result is false)
+	    \return false when the position is outside the view, or the view has size 0
+	**/
+	bool getNearPlanePos(const QPoint& localPos, CCVector3d& P);
 
   protected: // rendering
 	// Default OpenGL functions set
@@ -1002,6 +1099,26 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Draws the main 3D layer
 	void draw3D(CC_DRAW_CONTEXT& context, RenderingParams& params);
+
+	//! Starts the frame of the GPU memory residency of this paint, at its first 3D pass only (#112)
+	/** A new frame of the residency for this view, the focus setting, then the limit from the setting.
+	    The second eye of a stereo paint is the same frame.
+	**/
+	void beginResidencyFrame(QOpenGLFunctions_2_1* glFunc);
+
+	//! Ends the frame that beginResidencyFrame started, after the last 3D pass of the paint (no effect when none started)
+	/** Each eviction target that no draw served gives back its buffers now (ccGLMemoryResidency::releaseRequested).
+	    Then, while the residency has work left for this view (ccGLMemoryResidency::settlingIn: an eviction takes one
+	    paint, the build of the asker the next one), the view asks for one more 3D paint, with no input. At most
+	    MaxSettlePaints of them in a row; a redraw() starts a new count.
+	**/
+	void endResidencyFrame();
+
+	//! The most paints in a row that endResidencyFrame asks for (a bound for a residency that does not settle)
+	static constexpr int MaxSettlePaints = 8;
+
+	//! The end of redraw(): the 3D layer is out of date (unless only2D), and a paint is requested (no LOD reset, no new count)
+	void requestPaint(bool only2D);
 
 	//! Draws the foreground layer
 	/** 2D foreground objects / text
@@ -1231,13 +1348,39 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Toggles auto-refresh mode
 	void toggleAutoRefresh(bool state, int period_ms = 0);
 
-	//! Returns the (relative) depth value at a given pixel position
+	//! Returns the (relative) depth value at a given pixel position (synchronous read: waits for the GPU)
 	/** \return the (relative) depth or 1.0 if none is defined
 	 **/
-	GLfloat getGLDepth(int x, int y, bool extendToNeighbors = false, bool usePBO = false);
+	GLfloat getGLDepth(int x, int y, bool extendToNeighbors = false);
 
-	//! Returns the approximate 3D position of the clicked pixel
-	bool getClick3DPos(int x, int y, CCVector3d& P3D, bool usePBO);
+	//! Returns the approximate 3D position of the clicked pixel (synchronous read: waits for the GPU)
+	bool getClick3DPos(int x, int y, CCVector3d& P3D);
+
+	//! Whether an auto-pick request waits for its depth (the tests read it)
+	bool autoPickRequestPending() const;
+
+	//! Whether a 3D pass got no request because one was pending (a new pass follows when it ends; the tests read it)
+	bool autoPickPassSkipped() const;
+
+	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
+	void holdAutoPickPollForTest(bool state);
+
+	//! Fills the fields of the camera parameters that are not matrices (viewport, pixel size, projection mode...)
+	/** It reads members only: it starts no computation on the scene.
+	**/
+	void getGLCameraScalars(ccGLCameraParameters& params) const;
+
+
+	//! Returns the nearest (relative) depth in a window of pixels of the 3D layer
+	/** The window is (2 * halfSize + 1) pixels per side around (x, y), clipped to 'bounds'.
+	    The read is synchronous (no PBO).
+	    \param x pixel X (GL coordinates)
+	    \param y pixel Y (GL coordinates)
+	    \param halfSize half size of the window (at most ccPaintedFrameHit::MaxHalfSize)
+	    \param bounds limits of the window (GL coordinates)
+	    \return the nearest depth or 1.0 if none is defined
+	**/
+	GLfloat getNearestGLDepth(int x, int y, int halfSize, const QRect& bounds);
 
 	//! Computes the default increment (for moving the perspective camera, the cutting planes, etc.)
 	double computeDefaultIncrement() const;
@@ -1254,6 +1397,26 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	/** \return whether the frame rate test is in progress or not
 	 **/
 	void updateFrameRateTest();
+
+	//! Turns the view by one step of the frame-rate tests (both tests use it)
+	void turnViewForFrameRateTest();
+
+	//! startLODFrameRateTest with other durations (the tests use short ones)
+	void startLODFrameRateTest(std::int64_t movingMs, std::int64_t stillTimeoutMs);
+
+	//! Why the LOD frame-rate test cannot start now (empty: it can)
+	QString lodFrameRateTestRefusal() const;
+
+	//! Updates the LOD frame-rate test after a paint
+	/** \param lodPassPainted whether the paint drew an LOD pass
+	    \param fullPicture whether the LOD cycle reported the full picture in this paint
+	**/
+	void updateLODFrameRateTest(bool lodPassPainted, bool fullPicture);
+
+	//! Ends the LOD frame-rate test: logs its line, restores the view (nothing when no test runs)
+	/** \param cancelled true when user input ends it
+	 **/
+	void stopLODFrameRateTest(bool cancelled);
 
   protected: // members
 	//! Unique ID
@@ -1479,6 +1642,14 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! LOD refresh signal should be ignored
 	bool m_LODPendingIgnore;
 
+	//! Statistics of the last paint (reset at each paint; filled only when ccGLDrawStats::IsEnabled())
+	ccGLDrawStats m_lastDrawStats;
+
+	//! The LOD frame-rate test in progress (none: no test)
+	std::unique_ptr<ccLODFrameRateTest> m_lodFrameRateTest;
+	//! Result of the last LOD frame-rate test of this view (the tests read it)
+	std::optional<ccLODFrameRateTestResult> m_lastLODFrameRateTestResult;
+
 	//! Internal timer
 	QElapsedTimer m_timer;
 
@@ -1504,6 +1675,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Whether seterovision mode is enabled or not
 	bool m_stereoModeEnabled;
+
+	//! Whether this paint started a frame of the GPU memory residency (beginResidencyFrame) that is not ended yet
+	bool m_residencyFrameOpen = false;
+
+	//! The paints that endResidencyFrame asked for since the last redraw()
+	int m_settlePaints = 0;
 
 	//! Former parent object (for exclusive full-screen display)
 	QWidget* m_formerParent;
@@ -1568,28 +1745,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Last texture pool index
 	size_t m_texturePoolLastIndex;
 
-	//! Fast pixel reading mechanism with PBO
-	struct PBOPicking
-	{
-		//! Whether the picking PBO seems supported or not
-		bool supported = true;
-
-		//! PBO object
-		QOpenGLBuffer* glBuffer = nullptr;
-
-		//! Last read operation timestamp
-		qint64 lastReadTime_ms = 0;
-
-		//! Elapsed timer
-		QElapsedTimer timer;
-
-		bool init();
-		void release();
-	};
-
-	//! Fast pixel reading mechanism with PBO
-	PBOPicking m_pickingPBO;
-
 	//! Whether to near and far clipping planes are enabled or not
 	bool m_clippingPlanesEnabled;
 
@@ -1601,6 +1756,89 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Display scale
 	CCVector2d m_displayScale;
+
+  private: // auto-pick of the pivot at the view centre (#73)
+	//! Binds the buffer that holds the depths of the 3D layer, for the life of the object
+	/** The main FBO if there is one, else the buffer that is bound. The destructor binds the former FBO again.
+	 **/
+	class DepthSourceBinding;
+
+	//! The auto-pick step of a 3D pass, after the scene and before the pivot symbol (draw3D)
+	/** Mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
+	    the mouse does not move the view, and no request is pending.
+	    Stereo, capture, asynchronous read off or not supported: the synchronous read (syncAutoPick).
+	**/
+	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
+	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
+	/** \return false when the asynchronous read is not supported (no PBO or no query)
+	 **/
+	bool startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats);
+
+	//! Caller of pollAutoPickRequest
+	enum class AutoPickPollSite
+	{
+		PaintStart, //!< the start of a paint, before its 3D layer
+		Timer       //!< the poll timer (no paint)
+	};
+
+	//! Tests the pending request without waiting. Ready: applies its point (applyAutoPickPivot).
+	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
+	    When the request ends and a newer 3D pass got none (m_autoPickPassSkipped), the 3D layer is
+	    deprecated, so a new pass starts the request of the camera of that time: the paint that polls
+	    draws it (PaintStart), or a redraw is asked (Timer).
+	**/
+	void pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site);
+
+	//! The poll timer: makes the context current and polls
+	void onAutoPickPollTimer();
+
+	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
+	void applyAutoPickPivot(const CCVector3d& P);
+
+	//! Drops the pending request (resize, FBO change, release of the GL state)
+	void cancelAutoPickRequest();
+
+	//! The centre pixel of the view (GL pixels, origin: upper left, as getClick3DPos takes it)
+	QPoint autoPickPixel() const;
+
+	//! GL row (origin: lower left) of a pixel row of the view (origin: upper left)
+	int toGLRow(int y) const;
+
+	//! The asynchronous read of the auto-pick
+	ccGLAsyncPointRead m_autoPickRead;
+
+	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
+	bool m_autoPickPassSkipped = false;
+
+	//! Test hook (holdAutoPickPollForTest)
+	bool m_autoPickPollHeldForTest = false;
+
+	//! Polls a pending request when no paint comes (single shot)
+	QTimer m_autoPickPollTimer;
+
+  private: // painted camera
+	//! Whether the buffer that OpenGL draws to is the one that hitTestPaintedFrame reads (the main FBO)
+	bool drawsToHitBuffer() const;
+
+	//! Stores the camera of a 3D pass, if the pass draws to the main FBO
+	/** draw3D is its only caller.
+	**/
+	void recordPaintedCamera(const ccGLMatrixd& modelViewMat, const ccGLMatrixd& projectionMat);
+
+	//! The depths of the painted camera are not in the main FBO any more
+	void invalidatePaintedCamera();
+
+	//! Call it with each clear of the depths of the bound buffer: it clears the record if that buffer is the main FBO
+	void onDepthCleared();
+
+	//! Camera of the last 3D paint (see paintedCamera)
+	/** Private: a derived class cannot write it. Only the two functions above write it.
+	**/
+	PaintedCamera m_paintedCamera;
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(ccGLWindowInterface::INTERACTION_FLAGS);

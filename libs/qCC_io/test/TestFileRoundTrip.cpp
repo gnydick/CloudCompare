@@ -3,6 +3,7 @@
 #include <ccMesh.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
+#include <ccSubMesh.h>
 
 // qCC_io
 #include <AsciiFilter.h>
@@ -201,6 +202,89 @@ class TestFileRoundTrip : public QObject
 			double v = originalSF->getValue(i);
 			QVERIFY(std::abs(loadedSF->getValue(i) - v) <= Tolerance(sfDecimals, v));
 		}
+	}
+
+	//! A BIN file gives each sub-mesh its mesh (#213): a sub-mesh under its mesh, and one that the file holds before its mesh
+	void binSubMeshesGetTheirMesh()
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		const QString filename = dir.filePath("submesh.bin");
+
+		const unsigned insideCount = 5;
+		const unsigned apartCount  = 3;
+		unsigned       meshSize    = 0;
+		{
+			ccHObject group("group");
+			ccMesh*   mesh = CreateMesh();
+			meshSize       = mesh->size();
+			QVERIFY(meshSize >= insideCount + apartCount);
+
+			// not under its mesh, and before it in the file: the reader makes it before it knows the mesh
+			ccSubMesh* apart = new ccSubMesh(*mesh);
+			apart->setName("apart");
+			QVERIFY(apart->addTriangleIndex(insideCount, insideCount + apartCount));
+			group.addChild(apart);
+
+			ccSubMesh* inside = new ccSubMesh(*mesh);
+			inside->setName("inside");
+			QVERIFY(inside->addTriangleIndex(0, insideCount));
+			mesh->addChild(inside);
+			group.addChild(mesh);
+
+			FileIOFilter::SaveParameters saveParams;
+			saveParams.alwaysDisplaySaveDialog = false;
+			BinFilter filter;
+			QCOMPARE(filter.saveToFile(&group, filename, saveParams), CC_FERR_NO_ERROR);
+
+			// the sub-mesh that its mesh does not own goes before its mesh
+			group.removeChild(apart);
+		}
+
+		ccHObject                    container;
+		FileIOFilter::LoadParameters loadParams;
+		CCVector3d                   shift(0, 0, 0);
+		bool                         shiftEnabled = false;
+		loadParams.alwaysDisplayLoadDialog        = false;
+		loadParams.shiftHandlingMode              = ccGlobalShiftManager::Mode::NO_DIALOG;
+		loadParams._coordinatesShiftEnabled       = &shiftEnabled;
+		loadParams._coordinatesShift              = &shift;
+		BinFilter filter;
+		QCOMPARE(filter.loadFile(filename, container, loadParams), CC_FERR_NO_ERROR);
+
+		ccHObject::Container meshes;
+		container.filterChildren(meshes, true, CC_TYPES::MESH, true);
+		QCOMPARE(meshes.size(), static_cast<size_t>(1));
+		ccMesh* loadedMesh = static_cast<ccMesh*>(meshes.front());
+		QCOMPARE(loadedMesh->size(), meshSize);
+
+		ccHObject::Container subMeshes;
+		container.filterChildren(subMeshes, true, CC_TYPES::SUB_MESH, true);
+		QCOMPARE(subMeshes.size(), static_cast<size_t>(2));
+		ccSubMesh* loadedApart = nullptr;
+		for (ccHObject* object : subMeshes)
+		{
+			ccSubMesh* subMesh = static_cast<ccSubMesh*>(object);
+			QCOMPARE(subMesh->getAssociatedMesh(), loadedMesh);
+			QCOMPARE(subMesh->getAssociatedCloud(), loadedMesh->getAssociatedCloud());
+			if (subMesh->getName() == "apart")
+			{
+				loadedApart = subMesh;
+				QCOMPARE(subMesh->size(), apartCount);
+				QCOMPARE(subMesh->getTriGlobalIndex(0), insideCount);
+				QVERIFY(subMesh->getParent() != loadedMesh);
+			}
+			else
+			{
+				QCOMPARE(subMesh->getName(), QString("inside"));
+				QCOMPARE(subMesh->size(), insideCount);
+				QCOMPARE(subMesh->getParent(), static_cast<ccHObject*>(loadedMesh));
+			}
+		}
+		QVERIFY(loadedApart);
+
+		// the sub-mesh that its mesh does not own goes before its mesh
+		loadedApart->getParent()->removeChild(loadedApart);
 	}
 
 	void meshRoundTrip_data()

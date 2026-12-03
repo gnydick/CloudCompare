@@ -43,9 +43,13 @@
 #include "ccIOPluginInterface.h"
 #include "ccPluginManager.h"
 
-// 3D mouse handler
+// CCAppCommon
+#include <cc3DMouseCredit.h>
+#include <ccSceneSelection.h>
+
+// 3D mouse manager
 #ifdef CC_3DMOUSE_SUPPORT
-#include "Mouse3DInput.h"
+#include <cc3DMouseManager.h>
 #endif
 
 // Camera parameters dialog
@@ -54,8 +58,7 @@ static ccCameraParamEditDlg* s_cpeDlg = nullptr;
 ccViewer::ccViewer(QWidget* parent, Qt::WindowFlags flags)
     : QMainWindow(parent, flags)
     , m_glWindow(nullptr)
-    , m_selectedObject(nullptr)
-    , m_3dMouseInput(nullptr)
+    , m_3DMouseManager(nullptr)
 {
 	ui.setupUi(this);
 
@@ -95,9 +98,21 @@ ccViewer::ccViewer(QWidget* parent, Qt::WindowFlags flags)
 	reflectPivotVisibilityState();
 
 #ifdef CC_3DMOUSE_SUPPORT
-	enable3DMouse(true);
-#else
-	ui.actionEnable3DMouse->setEnabled(false);
+	{
+		cc3DMouseAppConfig config;
+		config.app        = this;
+		config.hidName    = QStringLiteral("ccViewer");
+		config.navlibName = QStringLiteral("ccViewer3DAccel");
+		config.viewFinder = [this](int viewID) -> ccGLWindowInterface*
+		{
+			// ccViewer has one 3D view
+			return (m_glWindow && m_glWindow->getUniqueID() == viewID) ? m_glWindow : nullptr;
+		};
+
+		m_3DMouseManager = new cc3DMouseManager(config, this);
+		//"Options > 3D mouse" menu
+		ui.menuOptions->insertMenu(ui.menuLights->menuAction(), m_3DMouseManager->menu());
+	}
 #endif
 
 	// Signals & slots connection
@@ -126,8 +141,6 @@ ccViewer::ccViewer(QWidget* parent, Qt::WindowFlags flags)
 	connect(ui.actionSetPivotAlwaysOn, &QAction::triggered, this, &ccViewer::setPivotAlwaysOn);
 	connect(ui.actionSetPivotRotationOnly, &QAction::triggered, this, &ccViewer::setPivotRotationOnly);
 	connect(ui.actionSetPivotOff, &QAction::triggered, this, &ccViewer::setPivotOff);
-	//"Options > 3D mouse" menu
-	connect(ui.actionEnable3DMouse, &QAction::toggled, this, &ccViewer::enable3DMouse);
 	//"Display > Lights & Materials" menu
 	connect(ui.actionToggleSunLight, &QAction::toggled, this, &ccViewer::toggleSunLight);
 	connect(ui.actionToggleCustomLight, &QAction::toggled, this, &ccViewer::toggleCustomLight);
@@ -177,7 +190,11 @@ ccViewer::ccViewer(QWidget* parent, Qt::WindowFlags flags)
 
 ccViewer::~ccViewer()
 {
-	release3DMouse();
+#ifdef CC_3DMOUSE_SUPPORT
+	// first: the open back end closes while the 3D view and the scene still exist
+	delete m_3DMouseManager;
+	m_3DMouseManager = nullptr;
+#endif
 
 	if (s_cpeDlg)
 	{
@@ -302,37 +319,22 @@ void ccViewer::doActionDeleteSelectedEntity()
 	if (!currentRoot)
 		return;
 
-	ccHObject::Container toCheck;
-	toCheck.push_back(currentRoot);
-
-	while (!toCheck.empty())
+	if (currentRoot->isSelected())
 	{
-		ccHObject* obj = toCheck.back();
-		toCheck.pop_back();
-
-		if (obj->isSelected())
-		{
-			if (obj->getParent())
-			{
-				obj->getParent()->addDependency(obj, ccHObject::DP_DELETE_OTHER); // we force deletion!
-				obj->getParent()->removeChild(obj);
-			}
-			else
-			{
-				delete obj;
-				obj = nullptr;
-			}
-		}
-		else
-		{
-			for (unsigned i = 0; i < obj->getChildrenNumber(); ++i)
-			{
-				toCheck.push_back(obj->getChild(i));
-			}
-		}
+		// the whole scene: the 3D view lets go of the root before its deletion
+		removeFromDB(currentRoot, true);
+		return;
 	}
 
+	ccSceneSelection::DeleteSelectedBelow(currentRoot);
+
+	updateSelectedMenu();
 	m_glWindow->redraw();
+}
+
+ccHObject* ccViewer::selectedObject() const
+{
+	return ccSceneSelection::First(m_glWindow ? m_glWindow->getSceneDB() : nullptr);
 }
 
 void ccViewer::selectEntity(ccHObject* toSelect)
@@ -341,14 +343,20 @@ void ccViewer::selectEntity(ccHObject* toSelect)
 	if (!currentRoot)
 		return;
 
-	currentRoot->setSelected_recursive(false);
+	ccSceneSelection::SelectOnly(currentRoot, toSelect);
+	updateSelectedMenu();
+
+	m_glWindow->redraw();
+}
+
+void ccViewer::updateSelectedMenu()
+{
 	ui.menuSelectSF->clear();
 	ui.menuSelected->setEnabled(false);
 
+	ccHObject* toSelect = selectedObject();
 	if (toSelect)
 	{
-		toSelect->setSelected(true);
-
 		ui.actionShowColors->blockSignals(true);
 		ui.actionShowNormals->blockSignals(true);
 		ui.actionShowMaterials->blockSignals(true);
@@ -403,11 +411,7 @@ void ccViewer::selectEntity(ccHObject* toSelect)
 		ui.actionShowMaterials->blockSignals(false);
 		ui.actionShowScalarField->blockSignals(false);
 		ui.actionShowColorRamp->blockSignals(false);
-
-		m_selectedObject = toSelect;
 	}
-
-	m_glWindow->redraw();
 }
 
 bool ccViewer::checkForLoadedEntities()
@@ -463,8 +467,8 @@ ccHObject* ccViewer::addToDB(QStringList filenames)
 	ccHObject* currentRoot = m_glWindow->getSceneDB();
 	if (currentRoot)
 	{
-		m_selectedObject = nullptr;
 		m_glWindow->setSceneDB(nullptr);
+		updateSelectedMenu();
 		m_glWindow->redraw();
 		delete currentRoot;
 		currentRoot = nullptr;
@@ -605,6 +609,7 @@ void ccViewer::removeFromDB(ccHObject* obj, bool autoDelete /*=true*/)
 		}
 	}
 
+	updateSelectedMenu();
 	m_glWindow->redraw();
 }
 
@@ -984,46 +989,47 @@ void ccViewer::setIsoView2()
 
 void ccViewer::toggleColorsShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showColors(state);
+	selected->showColors(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleNormalsShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showNormals(state);
+	selected->showNormals(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleMaterialsShown(bool state)
 {
-	if (m_selectedObject && m_selectedObject->isKindOf(CC_TYPES::MESH))
+	ccHObject* selected = selectedObject();
+	if (selected && selected->isKindOf(CC_TYPES::MESH))
 	{
-		static_cast<ccGenericMesh*>(m_selectedObject)->showMaterials(state);
+		static_cast<ccGenericMesh*>(selected)->showMaterials(state);
 		m_glWindow->redraw();
 	}
 }
 
 void ccViewer::toggleScalarShown(bool state)
 {
-	if (!m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!selected)
 		return;
 
-	m_selectedObject->showSF(state);
+	selected->showSF(state);
 	m_glWindow->redraw();
 }
 
 void ccViewer::toggleColorbarShown(bool state)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud)
 		return;
 	cloud->showSFColorsScale(state);
@@ -1032,10 +1038,7 @@ void ccViewer::toggleColorbarShown(bool state)
 
 void ccViewer::changeCurrentScalarField(bool state)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud)
 		return;
 
@@ -1073,10 +1076,11 @@ void ccViewer::setGlobalZoom()
 
 void ccViewer::zoomOnSelectedEntity()
 {
-	if (!m_glWindow || !m_selectedObject)
+	ccHObject* selected = selectedObject();
+	if (!m_glWindow || !selected)
 		return;
 
-	ccBBox box = m_selectedObject->getDisplayBB_recursive(false, m_glWindow);
+	ccBBox box = selected->getDisplayBB_recursive(false, m_glWindow);
 	m_glWindow->updateConstellationCenterAndZoom(&box);
 	m_glWindow->redraw();
 }
@@ -1089,282 +1093,36 @@ void ccViewer::doActionAbout()
 
 	Ui::AboutDialog ui;
 	ui.setupUi(&aboutDialog);
-	ui.textEdit->setHtml(ui.textEdit->toHtml().arg(ccApp->versionLongStr(true)));
+
+	QString versionInfo = ccApp->versionLongStr(true);
+
+	// the SDK attribution of a build with the 3Dconnexion Navlib (empty text otherwise)
+	const QString sdkCredit = cc3DMouseSdkCredit();
+	if (!sdkCredit.isEmpty())
+	{
+		versionInfo += QStringLiteral("<br>") + sdkCredit;
+	}
+
+	ui.textEdit->setHtml(ui.textEdit->toHtml().arg(versionInfo));
 
 	aboutDialog.exec();
 }
 
-/*** 3D MOUSE SUPPORT ***/
-
-void ccViewer::release3DMouse()
+void ccViewer::on3DMouseMainWindowReady()
 {
 #ifdef CC_3DMOUSE_SUPPORT
-	if (m_3dMouseInput)
+	if (m_3DMouseManager)
 	{
-		m_3dMouseInput->disconnect(); // disconnect from the driver
-		disconnect(m_3dMouseInput);   // disconnect from Qt ;)
-
-		delete m_3dMouseInput;
-		m_3dMouseInput = 0;
+		m_3DMouseManager->mainWindowReady();
 	}
 #endif
-}
-
-void ccViewer::enable3DMouse(bool state)
-{
-#ifdef CC_3DMOUSE_SUPPORT
-	if (m_3dMouseInput)
-		release3DMouse();
-
-	if (state)
-	{
-		m_3dMouseInput = new Mouse3DInput(this);
-		if (m_3dMouseInput->connect(this, "ccViewer"))
-		{
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigMove3d, this, &ccViewer::on3DMouseMove);
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigReleased, this, &ccViewer::on3DMouseReleased);
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigOn3DMouseKeyDown, this, &ccViewer::on3DMouseKeyDown);
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigOn3DMouseKeyUp, this, &ccViewer::on3DMouseKeyUp);
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigOn3DMouseCMDKeyDown, this, &ccViewer::on3DMouseCMDKeyDown);
-			QObject::connect(m_3dMouseInput, &Mouse3DInput::sigOn3DMouseCMDKeyUp, this, &ccViewer::on3DMouseCMDKeyUp);
-		}
-		else
-		{
-			delete m_3dMouseInput;
-			m_3dMouseInput = 0;
-
-			ccLog::Warning("[3D Mouse] No device found");
-			state = false;
-		}
-	}
-	else
-	{
-		ccLog::Warning("[3D Mouse] Device has been disabled");
-	}
-#else
-	state = false;
-#endif
-
-	ui.actionEnable3DMouse->blockSignals(true);
-	ui.actionEnable3DMouse->setChecked(state);
-	ui.actionEnable3DMouse->blockSignals(false);
-}
-
-void ccViewer::on3DMouseKeyUp(int)
-{
-	// nothing right now
-}
-
-// ANY CHANGE/BUG FIX SHOULD BE REFLECTED TO THE EQUIVALENT METHODS IN QCC "MainWindow.cpp" FILE!
-void ccViewer::on3DMouseKeyDown(int key)
-{
-#ifdef CC_3DMOUSE_SUPPORT
-
-	switch (key)
-	{
-	case Mouse3DInput::V3DK_MENU:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_FIT:
-	{
-		if (m_selectedObject)
-			zoomOnSelectedEntity();
-		else
-			setGlobalZoom();
-	}
-	break;
-	case Mouse3DInput::V3DK_TOP:
-		setTopView();
-		break;
-	case Mouse3DInput::V3DK_LEFT:
-		setLeftView();
-		break;
-	case Mouse3DInput::V3DK_RIGHT:
-		setRightView();
-		break;
-	case Mouse3DInput::V3DK_FRONT:
-		setFrontView();
-		break;
-	case Mouse3DInput::V3DK_BOTTOM:
-		setBottomView();
-		break;
-	case Mouse3DInput::V3DK_BACK:
-		setBackView();
-		break;
-	case Mouse3DInput::V3DK_ROTATE:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_PANZOOM:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_ISO1:
-		setIsoView1();
-		break;
-	case Mouse3DInput::V3DK_ISO2:
-		setIsoView2();
-		break;
-	case Mouse3DInput::V3DK_PLUS:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_MINUS:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_DOMINANT:
-		// should be handled by the driver now!
-		break;
-	case Mouse3DInput::V3DK_CW:
-	case Mouse3DInput::V3DK_CCW:
-	{
-		if (m_glWindow)
-		{
-			CCVector3d  axis(0, 0, -1);
-			CCVector3d  trans(0, 0, 0);
-			ccGLMatrixd mat;
-			double      angle = M_PI / 2;
-			if (key == Mouse3DInput::V3DK_CCW)
-				angle = -angle;
-			mat.initFromParameters(angle, axis, trans);
-			m_glWindow->rotateBaseViewMat(mat);
-			m_glWindow->redraw();
-		}
-	}
-	break;
-	case Mouse3DInput::V3DK_ESC:
-	case Mouse3DInput::V3DK_ALT:
-	case Mouse3DInput::V3DK_SHIFT:
-	case Mouse3DInput::V3DK_CTRL:
-	default:
-		ccLog::Warning("[3D mouse] This button is not handled (yet)");
-		// TODO
-		break;
-	}
-
-#endif
-}
-void ccViewer::on3DMouseCMDKeyUp(int cmd)
-{
-	// nothing right now
-}
-
-void ccViewer::on3DMouseCMDKeyDown(int cmd)
-{
-#ifdef CC_3DMOUSE_SUPPORT
-	switch (cmd)
-	{
-		// ccLog::Print(QString("on3DMouseCMDKeyDown Cmd = %1").arg(cmd));
-	case Mouse3DInput::V3DCMD_VIEW_FIT:
-	{
-		if (m_selectedObject)
-			zoomOnSelectedEntity();
-		else
-			setGlobalZoom();
-	}
-	break;
-	case Mouse3DInput::V3DCMD_VIEW_TOP:
-		setTopView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_LEFT:
-		setLeftView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_RIGHT:
-		setRightView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_FRONT:
-		setFrontView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_BOTTOM:
-		setBottomView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_BACK:
-		setBackView();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_ISO1:
-		setIsoView1();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_ISO2:
-		setIsoView2();
-		break;
-	case Mouse3DInput::V3DCMD_VIEW_ROLLCW:
-	case Mouse3DInput::V3DCMD_VIEW_ROLLCCW:
-	{
-		if (m_glWindow)
-		{
-			CCVector3d  axis(0, 0, -1);
-			CCVector3d  trans(0, 0, 0);
-			ccGLMatrixd mat;
-			double      angle = M_PI / 2;
-			if (cmd == Mouse3DInput::V3DCMD_VIEW_ROLLCCW)
-				angle = -angle;
-			mat.initFromParameters(angle, axis, trans);
-			m_glWindow->rotateBaseViewMat(mat);
-			m_glWindow->redraw();
-		}
-	}
-	break;
-	case Mouse3DInput::V3DCMD_VIEW_SPINCW:
-	case Mouse3DInput::V3DCMD_VIEW_SPINCCW:
-	{
-		if (m_glWindow)
-		{
-			CCVector3d  axis(0, 1, 0);
-			CCVector3d  trans(0, 0, 0);
-			ccGLMatrixd mat;
-			double      angle = M_PI / 2;
-			if (cmd == Mouse3DInput::V3DCMD_VIEW_SPINCCW)
-				angle = -angle;
-			mat.initFromParameters(angle, axis, trans);
-			m_glWindow->rotateBaseViewMat(mat);
-			m_glWindow->redraw();
-		}
-	}
-	case Mouse3DInput::V3DCMD_VIEW_TILTCW:
-	case Mouse3DInput::V3DCMD_VIEW_TILTCCW:
-	{
-		if (m_glWindow)
-		{
-			CCVector3d  axis(1, 0, 0);
-			CCVector3d  trans(0, 0, 0);
-			ccGLMatrixd mat;
-			double      angle = M_PI / 2;
-			if (cmd == Mouse3DInput::V3DCMD_VIEW_TILTCCW)
-				angle = -angle;
-			mat.initFromParameters(angle, axis, trans);
-			m_glWindow->rotateBaseViewMat(mat);
-			m_glWindow->redraw();
-		}
-	}
-	break;
-	default:
-		ccLog::Warning("[3D mouse] This button is not handled (yet)");
-		// TODO
-		break;
-	}
-#endif
-}
-
-void ccViewer::on3DMouseMove(std::vector<float>& vec)
-{
-#ifdef CC_3DMOUSE_SUPPORT
-	if (m_glWindow)
-		Mouse3DInput::Apply(vec, m_glWindow);
-#endif
-}
-
-void ccViewer::on3DMouseReleased()
-{
-	// active window?
-	if (m_glWindow && m_glWindow->getPivotVisibility() == ccGLWindowInterface::PIVOT_SHOW_ON_MOVE)
-	{
-		// we have to hide the pivot symbol!
-		m_glWindow->showPivotSymbol(false);
-		m_glWindow->redraw();
-	}
 }
 
 const ccHObject::Container& ccViewer::getSelectedEntities() const
 {
-	static ccHObject::Container Empty;
-	return Empty;
+	// built again at each call: the 'selected' flags of the scene are the one record of the selection
+	m_selectedEntities = ccSceneSelection::Selected(m_glWindow ? m_glWindow->getSceneDB() : nullptr);
+	return m_selectedEntities;
 }
 
 void ccViewer::dispToConsole(QString message, ConsoleMessageLevel level)
@@ -1476,10 +1234,7 @@ static QAction* FindAction(const QList<QAction*>& actions, const QString& name)
 
 void ccViewer::selectNextSF(int deltaPos)
 {
-	if (!m_selectedObject)
-		return;
-
-	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(m_selectedObject);
+	ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(selectedObject());
 	if (!cloud || !cloud->hasScalarFields())
 		return;
 

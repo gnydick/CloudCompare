@@ -58,6 +58,7 @@ class CCAPPCOMMON_LIB_API ccDisplaySettingsDlg : public QDialog
 	void changeLabelMarkerColor();
 	void changeMaxMeshSize(double);
 	void changeMaxCloudSize(double);
+	void changeCloudGPUBudget(double);
 	void changeVBOUsage();
 	void changeColorScaleRampWidth(int);
 	void changePickingCursor(int);
@@ -81,6 +82,11 @@ class CCAPPCOMMON_LIB_API ccDisplaySettingsDlg : public QDialog
   protected:
 	//! Refreshes dialog to reflect new parameters values
 	void refresh();
+
+	//! Names the automatic GPU memory budget in the special text of its spin box, when a GL context has given it
+	void refreshAutomaticBudgetText();
+
+	void showEvent(QShowEvent* event) override;
 
 	// Colors
 	QColor m_lightDiffuseColor;

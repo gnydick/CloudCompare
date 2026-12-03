@@ -716,13 +716,13 @@
          <item row="4" column="0">
           <widget class="QCheckBox" name="decimateMeshBox">
            <property name="toolTip">
-            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
            </property>
            <property name="statusTip">
-            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
            </property>
            <property name="whatsThis">
-            <string>Automatically decimate big meshes when moved. Applies only to meshes that cannot use the GPU cache.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
            </property>
            <property name="text">
             <string>When moved, decimate meshes over</string>
@@ -761,13 +761,51 @@
           </widget>
          </item>
          <item row="5" column="0">
+          <widget class="QLabel" name="cloudGPUBudgetLabel">
+           <property name="text">
+            <string>GPU memory budget</string>
+           </property>
+          </widget>
+         </item>
+         <item row="5" column="1">
+          <widget class="QDoubleSpinBox" name="cloudGPUBudgetDoubleSpinBox">
+           <property name="toolTip">
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+           </property>
+           <property name="statusTip">
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+           </property>
+           <property name="whatsThis">
+            <string>Video memory that the GPU buffers of point clouds and meshes may use. Objects that do not fit are drawn without these buffers. Automatic = half of the video memory of the graphics card.</string>
+           </property>
+           <property name="specialValueText">
+            <string>Automatic</string>
+           </property>
+           <property name="suffix">
+            <string notr="true"> GiB</string>
+           </property>
+           <property name="decimals">
+            <number>1</number>
+           </property>
+           <property name="minimum">
+            <double>0.000000000000000</double>
+           </property>
+           <property name="maximum">
+            <double>1024.000000000000000</double>
+           </property>
+           <property name="singleStep">
+            <double>0.500000000000000</double>
+           </property>
+          </widget>
+         </item>
+         <item row="6" column="0">
           <widget class="QLabel" name="label_22">
            <property name="text">
             <string>Auto-compute octree for picking</string>
            </property>
           </widget>
          </item>
-         <item row="5" column="1">
+         <item row="6" column="1">
           <widget class="QComboBox" name="autoComputeOctreeComboBox">
            <property name="toolTip">
             <string>Octree computation can be long but the picking is then much faster</string>
@@ -792,24 +830,24 @@
            </item>
           </widget>
          </item>
-         <item row="6" column="0">
+         <item row="7" column="0">
           <widget class="QLabel" name="label_19">
            <property name="text">
             <string>Application style</string>
            </property>
           </widget>
          </item>
-         <item row="6" column="1">
+         <item row="7" column="1">
           <widget class="QComboBox" name="appStyleComboBox"/>
          </item>
-         <item row="7" column="0">
+         <item row="8" column="0">
           <widget class="QLabel" name="label_21">
            <property name="text">
             <string>Picking cursor</string>
            </property>
           </widget>
          </item>
-         <item row="7" column="1">
+         <item row="8" column="1">
           <widget class="QComboBox" name="pickingCursorComboBox">
            <item>
             <property name="text">
@@ -823,14 +861,14 @@
            </item>
           </widget>
          </item>
-         <item row="8" column="0">
+         <item row="9" column="0">
           <widget class="QLabel" name="label_23">
            <property name="text">
             <string>Log/console verbosity level</string>
            </property>
           </widget>
          </item>
-         <item row="8" column="1">
+         <item row="9" column="1">
           <widget class="QComboBox" name="logVerbosityComboBox">
            <property name="currentIndex">
             <number>1</number>
@@ -980,10 +1018,23 @@
        <item>
         <widget class="QCheckBox" name="useVBOCheckBox">
          <property name="text">
-          <string>Try to load clouds on GPU for faster display</string>
+          <string>Cache geometry in GPU memory for faster display&#10;(turn off if the graphics card runs out of memory or shows drawing errors)</string>
          </property>
          <property name="checked">
           <bool>true</bool>
+         </property>
+        </widget>
+       </item>
+       <item>
+        <widget class="QCheckBox" name="gpuFocusSelectionCheckBox">
+         <property name="toolTip">
+          <string>The selected objects come first in the GPU memory budget while they stay selected</string>
+         </property>
+         <property name="statusTip">
+          <string>The selected objects come first in the GPU memory budget while they stay selected</string>
+         </property>
+         <property name="text">
+          <string>Focus GPU memory on the selection</string>
          </property>
         </widget>
        </item>

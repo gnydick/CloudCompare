@@ -90,6 +90,21 @@ target_link_libraries( TestMeshStamps
 
 add_test( NAME TestMeshStamps COMMAND TestMeshStamps )
 
+# A sub-mesh always has a parent mesh (#213; no GL)
+add_executable( TestSubMeshParent
+    TestSubMeshParent.cpp
+)
+
+set_target_properties( TestSubMeshParent PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestSubMeshParent
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestSubMeshParent COMMAND TestSubMeshParent )
+
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp
@@ -106,6 +121,21 @@ target_link_libraries( TestMeshBufferFill
 
 add_test( NAME TestMeshBufferFill COMMAND TestMeshBufferFill )
 
+# Camera pose conversion of the viewport parameters (no GL context)
+add_executable( TestCameraPose
+    TestCameraPose.cpp
+)
+
+set_target_properties( TestCameraPose PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCameraPose
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCameraPose COMMAND TestCameraPose )
+
 # Offscreen GL harness, shared by the tests that draw
 add_library( GLTestHarness STATIC
     GLTestHarness.cpp
@@ -117,6 +147,15 @@ target_link_libraries( GLTestHarness
         QCC_DB_LIB
         Qt6::Test
 )
+
+# The shader folder of this source tree: GLTestHarness::create gives it to qCC_db (ccPointCloud::SetShaderPath), so the
+# tests draw with the shader programs of the application (the normal lines: DrawNormals). Read from the source tree
+# of this build, so each worktree reads its own shaders.
+get_filename_component( CC_TEST_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../qCC/shaders" ABSOLUTE )
+if( NOT EXISTS "${CC_TEST_SHADER_DIR}/DrawNormals/DrawNormals.vs" )
+    message( FATAL_ERROR "GLTestHarness: no DrawNormals shader in '${CC_TEST_SHADER_DIR}'" )
+endif()
+target_compile_definitions( GLTestHarness PRIVATE CC_TEST_SHADER_DIR="${CC_TEST_SHADER_DIR}" )
 
 # Draw paths of a mesh (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 add_executable( TestMeshDrawPaths
@@ -187,6 +226,25 @@ target_link_libraries( TestMeshCachedDraw
 )
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
+
+# Normals drawn as lines: on the vertices of a cached mesh, and from the GPU buffers of a cloud (#63; needs an OpenGL 2.1 compatibility context)
+add_executable( TestNormalLines
+    TestNormalLines.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestNormalLines PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestNormalLines
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestNormalLines COMMAND TestNormalLines )
 
 # Cached draw of a sub-mesh from the buffers of its parent (needs an OpenGL 2.1 compatibility context)
 add_executable( TestSubMeshCachedDraw
@@ -276,6 +334,25 @@ target_link_libraries( TestMeshCacheDefault
 
 add_test( NAME TestMeshCacheDefault COMMAND TestMeshCacheDefault )
 
+# The per-frame VBOs of the mesh shader path cannot be created (#206): a process of its own, because the mark of the failure
+# stays for the process (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshStreamBufferFailure
+    TestMeshStreamBufferFailure.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshStreamBufferFailure PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshStreamBufferFailure
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshStreamBufferFailure COMMAND TestMeshStreamBufferFailure )
+
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
     BenchMeshDraw.cpp
@@ -287,3 +364,655 @@ target_link_libraries( BenchMeshDraw
         GLTestHarness
         QCC_DB_LIB
 )
+
+# Smoke runs of BenchMeshDraw: tiny sizes, 3 frames; each one checks the result lines (not a measurement).
+# The bench runs only through these tests. A run without GL prints "(skip)" and is skipped.
+# 'regex' must match the whole output; '.*' also crosses lines.
+function( cc_bench_mesh_smoke name regex )
+    add_test( NAME BenchMeshDrawSmoke_${name} COMMAND BenchMeshDraw ${ARGN} )
+    set_tests_properties( BenchMeshDrawSmoke_${name} PROPERTIES
+        PASS_REGULAR_EXPRESSION "${regex}"
+        SKIP_REGULAR_EXPRESSION "no OpenGL 2.1 compatibility context \\(skip\\)"
+        TIMEOUT 120
+    )
+endfunction()
+
+# the four series of a run print in this order: static cached, static perframe, dynamic cached, dynamic perframe
+set( CC_SMOKE_MS "culling=0 ms=[0-9.]+" )
+cc_bench_mesh_smoke( grid
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0.*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0.*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048"
+    2048 3 scene=grid )
+# 30 % hidden: the cache draws the kept triangles (#7); 614 of the 2048 triangles keep three visible vertices.
+# With the cache off, the mesh takes the glBegin path
+cc_bench_mesh_smoke( hidden30
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*static perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 "
+    2048 3 scene=hidden30 )
+# a table change before each frame: the cached path makes the kept list again (vertex 0 hidden in the last frame)
+cc_bench_mesh_smoke( tablechange
+    "dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=614 .*table cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=61[0-3] "
+    2048 3 scene=hidden30 tablechange=1 )
+# several materials draw from the cache, one call per run (#9); with the cache off they take the glBegin path
+cc_bench_mesh_smoke( materials16
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=16 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=16 trianglesSent=2048 "
+    2048 3 Texture scene=materials16 )
+cc_bench_mesh_smoke( materialsAlt
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=2048 .*dynamic perframe path=Fallback ${CC_SMOKE_MS} meshDrawCalls=2048 trianglesSent=2048 "
+    2048 3 Texture scene=materialsAlt )
+cc_bench_mesh_smoke( planes
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 meshBlocksDrawn=100 meshBlocksTotal=100 meshRuns=100 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=100 trianglesSent=200 "
+    2 3 scene=planes count=100 )
+cc_bench_mesh_smoke( count4
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=4 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=4 trianglesSent=8192 "
+    2048 3 count=4 )
+# the timed frame draws the mesh and the normal lines of its 257 x 5 = 1285 vertices (and the points of those vertices);
+# the lines draw from the GPU buffers of the vertices cloud (#63)
+cc_bench_mesh_smoke( normals
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285 layout=Indexed normalLinesFromCache=1285[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=[1-9][0-9]* normalLinesSent=1285 layout=Indexed normalLinesFromCache=1285[^0-9]"
+    2048 3 normals=1 )
+# the same with the cloud caches off (cloudcache=0): the normal lines draw from RAM, none from the GPU buffers of the clouds (#63)
+cc_bench_mesh_smoke( normalsRam
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*normalLinesSent=1285 layout=Indexed normalLinesFromCache=0[^0-9].*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} .*normalLinesSent=1285 layout=Indexed normalLinesFromCache=0[^0-9]"
+    2048 3 normals=1 cloudcache=0 )
+# per-triangle normals shown, lit: the cache draws the Expanded layout (3 vertices per triangle)
+cc_bench_mesh_smoke( trinormals
+    "mode=TriNormals .*scene=trinormals .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 meshRuns=1 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded.*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=0 meshBlocksTotal=0 meshRuns=0 cloudDrawCalls=0 normalLinesSent=0 layout=Expanded"
+    2048 3 scene=trinormals )
+# moving: the camera flags are set; at 2048 triangles no mesh is above the L.O.D. threshold (2,500,000)
+cc_bench_mesh_smoke( moving
+    "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 )
+# moving with the setting "When moved, decimate meshes over" at 1000 (task 15): both paths read it. The per-frame series
+# decimate (step ceil(3 x 2048 / 1000) = 7: ceil(2048 / 7) = 293 triangles); the cached series send at most
+# 1000 x ccGLCachedMeshMovingFactor triangles (TestMeshMovingDraw checks that count)
+cc_bench_mesh_smoke( movingOver
+    "moving=1 over=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=[0-9]+ trianglesSent=293 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ "
+    2048 3 moving=1 over=1000 )
+# a cloud of 300,000 points over the setting (100,000): the slow path is an LOD pass, the cached path a stride draw
+cc_bench_mesh_smoke( cloud
+    "scene=cloud points=300000 .*moving perframe path=Old ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=[1-9][0-9]*.*moving cached path=Cached ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 )
+# decimate=0: the setting "Decimate ... on move" off. A moving frame over the setting draws every triangle on both paths
+cc_bench_mesh_smoke( movingNoDecimate
+    "moving=1 over=1000 decimate=0 lod=1 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 over=1000 decimate=0 )
+# lod=0: the L.O.D. of the window off (no CC_LOD_ACTIVATED). The per-frame path then draws every triangle, as upstream does
+cc_bench_mesh_smoke( movingNoLod
+    "moving=1 over=1000 decimate=1 lod=0 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 moving=1 over=1000 lod=0 )
+# a cloud over the setting with decimate=0 or lod=0: no LOD structure, no LOD pass, every point on both paths
+cc_bench_mesh_smoke( cloudNoDecimate
+    "scene=cloud points=300000 .*decimate=0 lod=1.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 decimate=0 )
+cc_bench_mesh_smoke( cloudNoLod
+    "scene=cloud points=300000 .*decimate=1 lod=0.*moving perframe path=Old ms=[0-9.]+ pointsSent=300000 lodPasses=0.*moving cached path=Cached ms=[0-9.]+ pointsSent=300000 lodPasses=0"
+    300000 3 scene=cloud moving=1 over=100000 lod=0 )
+cc_bench_mesh_smoke( zoom
+    "zoom=4.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 zoom=4 )
+cc_bench_mesh_smoke( culling0
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 "
+    2048 3 culling=0 full )
+# culling=1 prints the share of skipped blocks first (#19). 65,536 triangles: 128 rows of 256 quads; blocks of 16,384 are
+# 4 bands of 32 rows. Zoomed 16 times toward the centre, the view holds about 8 rows around the border of bands 2 and 3.
+cc_bench_mesh_smoke( culling1Share
+    "culling=1.*share blockTriangles=65536 zoom=16 blocksTotal=1 blocksSkipped=0 skippedShare=0.0000.*share blockTriangles=16384 zoom=16 blocksTotal=4 blocksSkipped=2 skippedShare=0.5000"
+    65536 3 culling=1 zoom=16 )
+# culling=1 draws the culled frames: 262,144 triangles are 4 blocks of 128 rows; zoomed 16 times, the view holds the rows
+# around row 256, in blocks 1 and 2 (one range: one call). The per-frame series never cull. The dynamic series moves a
+# vertex before each frame: the box table is never settled, so every block is drawn and no box is scanned (#19 M-4).
+cc_bench_mesh_smoke( culling1Draw
+    "static cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 meshRuns=1 .*static perframe path=PerFrameShader culling=1 ms=[0-9.]+ meshDrawCalls=[0-9]+ trianglesSent=262144 meshBlocksDrawn=0 meshBlocksTotal=0 .*dynamic cached path=Cached culling=1 ms=[0-9.]+ meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 "
+    262144 3 culling=1 zoom=16 )
+# culling=0 at the same view: every block is drawn
+cc_bench_mesh_smoke( culling0Zoom
+    "static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=262144 meshBlocksDrawn=4 meshBlocksTotal=4 meshRuns=1 "
+    262144 3 culling=0 zoom=16 )
+# a still frame never reads the setting (R3): over= without moving=1 is refused, so no run is labelled with it
+cc_bench_mesh_smoke( overNeedsMoving "over= needs moving=1" 2048 3 over=10000000 )
+cc_bench_mesh_smoke( decimateNeedsMoving "decimate= and lod= need moving=1" 2048 3 decimate=0 )
+cc_bench_mesh_smoke( lodNeedsMoving "decimate= and lod= need moving=1" 2048 3 lod=1 )
+
+# scenario= (#201): a real user action at 1920 x 1080 with the application defaults (GPU caches on, block culling on),
+# two series per call (cached, perframe), the object centred. The calls are those of compare-with-upstream.sh, at tiny sizes.
+# Grid of 2048 triangles: 4 rows of 256 quads, vertices x 0..256, y 0..4, z (7 i mod 5) 0..4: box centre (128, 2, 2),
+# one block of ccMeshBlockTriangles (65,536). The whole object is on screen: every triangle is sent, one block of one.
+set( CC_SMOKE_MS1 "culling=1 ms=[0-9.]+" )
+set( CC_SMOKE_CENTRE_2048 "objectCentre=\\(128\\.000,2\\.000,2\\.000\\) viewCentre=\\(128\\.000,2\\.000,2\\.000\\)" )
+cc_bench_mesh_smoke( scenarioViewGrid
+    "view ${CC_SMOKE_CENTRE_2048}.*view cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 .*view perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=view decimate=0 )
+# the object centre and the view centre (read back from the GL matrices) are both the box centre of the fixture
+cc_bench_mesh_smoke( scenarioCentre "${CC_SMOKE_CENTRE_2048}" 2048 3 full scene=grid scenario=view decimate=0 )
+# orbit: the projection holds the bounding sphere, so the whole grid stays on screen in every frame
+cc_bench_mesh_smoke( scenarioOrbitGrid
+    "moving=1 .*orbit ${CC_SMOKE_CENTRE_2048}.*orbit cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 meshBlocksDrawn=1 meshBlocksTotal=1 .*orbit perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=orbit decimate=0 moving=1 )
+# zoom: 262,144 triangles are 512 rows of 256 quads (y 0..512, centre (128, 256, 2)), 4 blocks of 128 rows. The fit view
+# holds the half size plus 5 % (the height decides: 256 x 1.05 = 268.8 > 128 x 1.05 / (1920 / 1080) = 75.6);
+# zoomed 4 times, the view holds y 256 -+ 268.8 / 4 = 188.8 .. 323.2: blocks 1 and 2 (rows 128..383), one range.
+# The per-frame series never cull; they send ccChunk::SIZE (65,536) triangles per call: 262,144 / 65,536 = 4 calls
+cc_bench_mesh_smoke( scenarioZoomGrid
+    "zoom=4 .*zoom objectCentre=\\(128\\.000,256\\.000,2\\.000\\) viewCentre=\\(128\\.000,256\\.000,2\\.000\\).*zoom cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=131072 meshBlocksDrawn=2 meshBlocksTotal=4 .*zoom perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=4 trianglesSent=262144 "
+    262144 3 full scene=grid scenario=zoom decimate=0 )
+# colors: the colors come from the scalar fields (mode SF); a switch of field does not change the work: every triangle
+cc_bench_mesh_smoke( scenarioColorsGrid
+    "mode=SF .*colors cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 .*colors perframe path=PerFrameShader ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 "
+    2048 3 full scene=grid scenario=colors decimate=0 )
+# cut: the centre is x = 128. The last frame (frame 2, as frame 0) hides x < 128: the quads of columns 128..255 keep their
+# 3 vertices, 128 quads x 4 rows x 2 = 1024 triangles (the other frame keeps columns 0..127: also 1024). Half of 2048.
+# With a visibility table the cache off takes the glBegin path (as hidden30)
+cc_bench_mesh_smoke( scenarioCutGrid
+    "cut cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 .*cut perframe path=Fallback ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=1024 "
+    2048 3 full scene=grid scenario=cut decimate=0 )
+# Cloud of 4096 points: one block of ccChunk::SIZE (65,536), spread over the whole 10 x 10 square, so no view of the
+# centre skips it. Every scenario sends every point on both paths, with no LOD pass (decimation off)
+foreach( scenario view zoom colors )
+    cc_bench_mesh_smoke( scenario_${scenario}_Cloud
+        "scene=cloud points=4096 .*${scenario} cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*${scenario} perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+        4096 3 full scene=cloud scenario=${scenario} decimate=0 )
+endforeach()
+cc_bench_mesh_smoke( scenarioOrbitCloud
+    "scene=cloud points=4096 .*moving=1 .*orbit cached path=Cached ms=[0-9.]+ pointsSent=4096 lodPasses=0.*orbit perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    4096 3 full scene=cloud scenario=orbit decimate=0 moving=1 )
+# cut on a cloud (#202): the cached series draws from the cloud cache and sends the visible points only (the element buffer
+# of the visible points); the perframe series (cache off) sends every point with its visibility, and the shader drops the
+# hidden ones. The last frame (f = 2) hides x < centre: CloudFixtures::MakeCloud(4096) has 2051 points with x >= centre,
+# so 2051 sent. Derived from the generator of the fixture: x = float(10 * u), u the third value that each point draws
+# (MSVC evaluates the arguments of CCVector3(next(), next(), next()) right to left: the order is unspecified, so another
+# compiler can give other points); centre = (min x + max x) / 2 = 5.001166 (the objectCentre line); no point at the centre
+cc_bench_mesh_smoke( scenarioCutCloud
+    "scene=cloud points=4096 .*cut cached path=Cached ms=[0-9.]+ pointsSent=2051 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    4096 3 full scene=cloud scenario=cut decimate=0 )
+# the scenario sets the view, the culling and the caches: an option that would change them is refused; orbit is the only
+# moving scenario; the scenarios have a grid and a cloud only
+cc_bench_mesh_smoke( scenarioRefusesZoom "scenario= sets zoom=" 2048 3 scenario=view zoom=2 )
+cc_bench_mesh_smoke( scenarioRefusesCulling "scenario= sets culling=" 2048 3 scenario=view culling=0 )
+cc_bench_mesh_smoke( scenarioOrbitNeedsMoving "scenario=orbit needs moving=1" 2048 3 scenario=orbit decimate=0 )
+cc_bench_mesh_smoke( scenarioStillRefusesMoving "scenario=cut needs a still camera" 2048 3 scenario=cut decimate=0 moving=1 )
+cc_bench_mesh_smoke( scenarioScene "scenario= needs scene=grid or scene=cloud" 2048 3 scene=hidden30 scenario=view )
+cc_bench_mesh_smoke( scenarioRefusesMode "scenario= sets the display mode" 2048 3 RGB scenario=view )
+# with scenario=, decimate= and lod= need no moving=1 (a still camera with the settings of the window)
+cc_bench_mesh_smoke( scenarioStillLod "view cached path=Cached ${CC_SMOKE_MS1} meshDrawCalls=1 trianglesSent=2048 " 2048 3 scenario=view decimate=0 lod=1 )
+
+# Cloud draw statistics record (the draw counters need an OpenGL 2.1 compatibility context)
+add_executable( TestCloudDrawStats
+    TestCloudDrawStats.cpp
+)
+
+set_target_properties( TestCloudDrawStats PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudDrawStats
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
+
+# Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshDrawStats
+    TestMeshDrawStats.cpp
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshDrawStats PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshDrawStats
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshDrawStats COMMAND TestMeshDrawStats )
+
+# Asynchronous depth read (needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLAsyncDepthRead
+    TestGLAsyncDepthRead.cpp
+)
+
+set_target_properties( TestGLAsyncDepthRead PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLAsyncDepthRead
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLAsyncDepthRead COMMAND TestGLAsyncDepthRead )
+# timing asserts (poll time): never in parallel with another test
+set_tests_properties( TestGLAsyncDepthRead PROPERTIES RUN_SERIAL TRUE )
+
+# Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudGLCache
+    TestCloudGLCache.cpp
+)
+
+set_target_properties( TestCloudGLCache PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudGLCache
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
+
+# Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudCachedDraw
+    TestCloudCachedDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
+
+# Level 0 of the LOD cycle of a cached cloud: stride draw while the camera moves, LOD pass when still (#65; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudLODCachedDraw
+    TestCloudLODCachedDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudLODCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudLODCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudLODCachedDraw COMMAND TestCloudLODCachedDraw )
+
+# Cloud residency through the GPU memory budget: bounded frames for a cloud that does not fit (#71; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudBudget
+    TestCloudBudget.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestCloudBudget PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudBudget
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudBudget COMMAND TestCloudBudget )
+
+# Whole-cloud position buffer above 4 GiB (runs only with CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudLargeBuffer
+    TestCloudLargeBuffer.cpp
+    CachedDrawTestHelpers.h
+)
+
+set_target_properties( TestCloudLargeBuffer PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudLargeBuffer
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudLargeBuffer COMMAND TestCloudLargeBuffer )
+
+# Cloud above the count of one GL draw call: split draws from the GPU cache, with a small injected limit (#212; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudSplitDraw
+    TestCloudSplitDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+)
+
+set_target_properties( TestCloudSplitDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudSplitDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudSplitDraw COMMAND TestCloudSplitDraw )
+
+# Median and 90th percentile of durations (LOD frame-rate test, #65)
+add_executable( TestDurationSummary
+    TestDurationSummary.cpp
+)
+
+set_target_properties( TestDurationSummary PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestDurationSummary
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestDurationSummary COMMAND TestDurationSummary )
+
+# Block bounding boxes, clip-space frustum test and range merge (#69)
+add_executable( TestBlockBoxes
+    TestBlockBoxes.cpp
+)
+
+set_target_properties( TestBlockBoxes PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestBlockBoxes
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestBlockBoxes COMMAND TestBlockBoxes )
+
+# Box table of the cloud GPU cache and the count of the blocks outside the view (#69; needs an OpenGL 2.1 compatibility context)
+add_executable( TestCloudCulling
+    TestCloudCulling.cpp
+    CachedDrawTestHelpers.h
+)
+
+set_target_properties( TestCloudCulling PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestCloudCulling
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudCulling COMMAND TestCloudCulling )
+
+# GPU memory budget and its automatic limit (the automatic limit needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLMemoryBudget
+    TestGLMemoryBudget.cpp
+)
+
+set_target_properties( TestGLMemoryBudget PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLMemoryBudget
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLMemoryBudget COMMAND TestGLMemoryBudget )
+
+# Exact stride of the moving draw (no GL)
+add_executable( TestDecimStep
+    TestDecimStep.cpp
+)
+
+set_target_properties( TestDecimStep PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestDecimStep
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestDecimStep COMMAND TestDecimStep )
+
+# Progress of a byte count on a fixed range, for files over 2 GB (#184; no GL)
+add_executable( TestByteProgress
+    TestByteProgress.cpp
+)
+
+set_target_properties( TestByteProgress PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestByteProgress
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestByteProgress COMMAND TestByteProgress )
+
+# UTF-8 text in place (lines, tokens, numbers, file encodings) against the Qt calls it replaces (#188; no GL)
+add_executable( TestUtf8Text
+    TestUtf8Text.cpp
+)
+
+set_target_properties( TestUtf8Text PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestUtf8Text
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8Text COMMAND TestUtf8Text )
+
+# The same tests with the Qt-only number path forced: the branch a library without floating-point
+# std::from_chars (Apple libc++, older macOS targets) compiles must build and give the same values (#188)
+add_executable( TestUtf8TextQtOnly
+    TestUtf8Text.cpp
+)
+
+set_target_properties( TestUtf8TextQtOnly PROPERTIES AUTOMOC ON )
+
+target_compile_definitions( TestUtf8TextQtOnly PRIVATE CC_UTF8_TEXT_FLOAT_FROM_CHARS=0 CC_TEST_QT_ONLY=1 )
+
+target_link_libraries( TestUtf8TextQtOnly
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8TextQtOnly COMMAND TestUtf8TextQtOnly )
+
+# A device read as QTextStream reads it, in blocks of whole lines, also when it fails or ends early (#188; no GL)
+add_executable( TestUtf8Stream
+    TestUtf8Stream.cpp
+    FailingDevice.h
+)
+
+set_target_properties( TestUtf8Stream PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestUtf8Stream
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestUtf8Stream COMMAND TestUtf8Stream )
+
+# shrinkToFit of a mesh releases the unused capacity of its triangle tables (#194; no GL)
+add_executable( TestMeshShrink
+    TestMeshShrink.cpp
+)
+
+set_target_properties( TestMeshShrink PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshShrink
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshShrink COMMAND TestMeshShrink )
+
+# Geometric growth of the triangle tables of a mesh (#190; no GL)
+add_executable( TestMeshGrowth
+    TestMeshGrowth.cpp
+)
+
+set_target_properties( TestMeshGrowth PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshGrowth
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshGrowth COMMAND TestMeshGrowth )
+
+# MTL texture paths: absolute, relative, from another machine (#186; no GL)
+add_executable( TestMaterialSetParse
+    TestMaterialSetParse.cpp
+)
+
+set_target_properties( TestMaterialSetParse PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMaterialSetParse
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMaterialSetParse COMMAND TestMaterialSetParse )
+set_tests_properties( TestMaterialSetParse PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" )
+
+# Holder list of the GPU memory budget: eviction by priority level, then least recently drawn (#112; no GL)
+add_executable( TestGLMemoryResidency
+    TestGLMemoryResidency.cpp
+)
+
+set_target_properties( TestGLMemoryResidency PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLMemoryResidency
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLMemoryResidency COMMAND TestGLMemoryResidency )
+
+# Place of an object in the GPU priority list: metadata 'gpuRank', saved in a BIN file (#112; no GL)
+add_executable( TestGLObjectPriority
+    TestGLObjectPriority.cpp
+)
+
+set_target_properties( TestGLObjectPriority PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLObjectPriority
+    PRIVATE
+        QCC_DB_LIB
+        QCC_IO_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLObjectPriority COMMAND TestGLObjectPriority )
+
+# The process residency outlives the static meshes of qCC_db, destroyed at exit (#112)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+add_executable( TestGLResidencyExit
+    TestGLResidencyExit.cpp
+)
+
+set_target_properties( TestGLResidencyExit PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyExit
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyExit COMMAND TestGLResidencyExit )
+
+# Clouds made and deleted on a worker thread while the GUI thread reads the holder list (#112; no GL)
+add_executable( TestGLResidencyThreads
+    TestGLResidencyThreads.cpp
+)
+
+set_target_properties( TestGLResidencyThreads PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyThreads
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyThreads COMMAND TestGLResidencyThreads )
+
+# Per-frame cost of the residency with 1000 objects: the draw-time calls of a cloud, timed (#112; no GL)
+add_executable( TestGLResidencyCost
+    TestGLResidencyCost.cpp
+)
+
+set_target_properties( TestGLResidencyCost PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLResidencyCost
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLResidencyCost COMMAND TestGLResidencyCost )
+# a timing: never in parallel with another test
+set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )
+
+# Textured and multi-material pictures, shader against glBegin, light off (#9; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshMaterialDraw
+    TestMeshMaterialDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+    MeshFixtures.h
+    StubDisplay.h
+)
+
+set_target_properties( TestMeshMaterialDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshMaterialDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshMaterialDraw COMMAND TestMeshMaterialDraw )
+
+# Frustum culling of the blocks of a cached mesh draw: culled pictures equal unculled ones (#19; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshCulling
+    TestMeshCulling.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshCulling PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshCulling
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshCulling COMMAND TestMeshCulling )
+
+# The Moving sequence of a cached mesh draw: every N-th triangle while the camera moves (#118; needs an OpenGL 2.1 compatibility context)
+add_executable( TestMeshMovingDraw
+    TestMeshMovingDraw.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestMeshMovingDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshMovingDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestMeshMovingDraw COMMAND TestMeshMovingDraw )

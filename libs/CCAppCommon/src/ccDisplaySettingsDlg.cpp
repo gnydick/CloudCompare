@@ -38,9 +38,13 @@
 
 // System
 #include <cassert>
+#include <cmath>
 
 // Default 'min cloud size' for LoD  when VBOs are activated
 constexpr double s_defaultMaxVBOCloudSizeM = 50.0;
+
+// Bytes in one GiB (the unit of the GPU memory budget spin box)
+constexpr double s_bytesPerGiB = 1073741824.0;
 
 ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
     : QDialog(parent, Qt::Tool)
@@ -82,6 +86,8 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 	        { m_parameters.drawRoundedPoints = state; });
 	connect(m_ui->singleClickPickingCheckBox, &QCheckBox::toggled, this, [&](bool state)
 	        { m_parameters.singleClickPicking = state; });
+	connect(m_ui->gpuFocusSelectionCheckBox, &QCheckBox::toggled, this, [&](bool state)
+	        { m_parameters.gpuFocusSelection = state; });
 	connect(m_ui->autoDisplayNormalsCheckBox, &QCheckBox::toggled, this, [&](bool state)
 	        { m_options.normalsDisplayedByDefault = state; });
 	connect(m_ui->useNativeDialogsCheckBox, &QCheckBox::toggled, this, [&](bool state)
@@ -104,6 +110,7 @@ ccDisplaySettingsDlg::ccDisplaySettingsDlg(QWidget* parent)
 	connect(m_ui->zoomSpeedDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeZoomSpeed);
 	connect(m_ui->maxCloudSizeDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMaxCloudSize);
 	connect(m_ui->maxMeshSizeDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeMaxMeshSize);
+	connect(m_ui->cloudGPUBudgetDoubleSpinBox, qOverload<double>(&QDoubleSpinBox::valueChanged), this, &ccDisplaySettingsDlg::changeCloudGPUBudget);
 
 	connect(m_ui->autoComputeOctreeComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changeAutoComputeOctreeOption);
 	connect(m_ui->pickingCursorComboBox, qOverload<int>(&QComboBox::currentIndexChanged), this, &ccDisplaySettingsDlg::changePickingCursor);
@@ -223,6 +230,13 @@ void ccDisplaySettingsDlg::refresh()
 		m_ui->drawRoundedPointsCheckBox->setChecked(m_parameters.drawRoundedPoints);
 		m_ui->maxCloudSizeDoubleSpinBox->setValue(m_parameters.minLoDCloudSize / 1000000.0);
 		m_ui->useVBOCheckBox->setChecked(m_parameters.useVBOs);
+		m_ui->gpuFocusSelectionCheckBox->setChecked(m_parameters.gpuFocusSelection);
+		refreshAutomaticBudgetText();
+		{
+			// the box shows one decimal: showing the value must not round the stored bytes
+			const QSignalBlocker blocker(m_ui->cloudGPUBudgetDoubleSpinBox);
+			m_ui->cloudGPUBudgetDoubleSpinBox->setValue(static_cast<double>(m_parameters.cloudGPUBudgetBytes) / s_bytesPerGiB);
+		}
 		m_ui->showCrossCheckBox->setChecked(m_parameters.displayCross);
 		m_ui->crossOnTopCheckBox->setChecked(m_parameters.displayCrossOnTop);
 		m_ui->singleClickPickingCheckBox->setChecked(m_parameters.singleClickPicking);
@@ -431,6 +445,26 @@ void ccDisplaySettingsDlg::changeMaxMeshSize(double val)
 void ccDisplaySettingsDlg::changeMaxCloudSize(double val)
 {
 	m_parameters.minLoDCloudSize = static_cast<unsigned>(val * 1000000);
+}
+
+void ccDisplaySettingsDlg::changeCloudGPUBudget(double valGiB)
+{
+	m_parameters.cloudGPUBudgetBytes = static_cast<quint64>(std::llround(valGiB * s_bytesPerGiB));
+}
+
+void ccDisplaySettingsDlg::refreshAutomaticBudgetText()
+{
+	// the automatic value is known once a 3D view has painted (it needs a GL context)
+	const quint64 automatic = ccGui::KnownAutomaticCloudGPUBudget();
+	m_ui->cloudGPUBudgetDoubleSpinBox->setSpecialValueText(automatic != 0
+	                                                           ? tr("Automatic (%1 GiB)").arg(static_cast<double>(automatic) / s_bytesPerGiB, 0, 'f', 1)
+	                                                           : tr("Automatic"));
+}
+
+void ccDisplaySettingsDlg::showEvent(QShowEvent* event)
+{
+	QDialog::showEvent(event);
+	refreshAutomaticBudgetText();
 }
 
 void ccDisplaySettingsDlg::changeVBOUsage()

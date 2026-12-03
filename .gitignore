@@ -152,3 +152,5 @@ CMakeUserPresets.json
 # vcpkg manifest mode, when run outside a preset build folder
 vcpkg_installed/
 .claude/machinery/observations.json
+# compare-with-upstream results (owner, 2026-12-01: not kept in git)
+docs/perf/results/

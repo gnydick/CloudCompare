@@ -187,6 +187,9 @@ class MainWindow : public QMainWindow
 	//! Updates the 'Properties' view
 	void updatePropertiesView() override;
 
+	//! The main window is visible and the splash screen is closed (the 3D mouse "main window ready" event)
+	void on3DMouseMainWindowReady();
+
   private:
 	//! Creates a new 3D GL sub-window
 	ccGLWindowInterface* new3DView()
@@ -264,6 +267,8 @@ class MainWindow : public QMainWindow
 	void showDisplaySettings();
 	void showSelectedEntitiesHistogram();
 	void testFrameRate();
+	//! Frame-rate test with LOD on: 10 s of turning, then the still view until the full picture (#65)
+	void testLODFrameRate();
 	//! Releases the GPU caches of all meshes in the DB tree, then redraws all views (the next draw builds the buffers again)
 	void doActionRefreshGPUCache();
 	void toggleFullScreen(bool state);

@@ -19,6 +19,7 @@
 
 // Local
 #include "ccColorBasedEntityPicking.h"
+#include "ccGLDecimStep.h"
 #include "ccMaterial.h"
 
 // Qt
@@ -26,6 +27,7 @@
 
 class ccGenericGLDisplay;
 class ccScalarField;
+struct ccGLDrawStats;
 class ccColorRampShader;
 class ccShader;
 
@@ -120,6 +122,9 @@ struct ccGLDrawContext
 	bool moreLODPointsAvailable;
 	//! Whether higher levels are available or not
 	bool higherLODLevelsAvailable;
+	//! Whether the camera moves in this paint (mouse drag or 3D mouse)
+	/** While it moves, level 0 of a cached cloud is a stride-decimated draw of its GPU cache, not an LOD pass (#65). **/
+	bool cameraMoving;
 
 	//! Whether to decimate big meshes when rotating the camera
 	bool decimateMeshOnMove;
@@ -161,6 +166,9 @@ struct ccGLDrawContext
 	//! Entity picking mechanism
 	ccColorBasedEntityPicking entityPicking;
 
+	//! Per-paint statistics record (null = statistics off; the record belongs to the window)
+	ccGLDrawStats* drawStats;
+
 	// Default constructor
 	ccGLDrawContext()
 	    : drawingFlags(0)
@@ -183,6 +191,7 @@ struct ccGLDrawContext
 	    , currentLODLevel(0)
 	    , moreLODPointsAvailable(false)
 	    , higherLODLevelsAvailable(false)
+	    , cameraMoving(false)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)
 	    , sfColorScaleToDisplay(nullptr)
@@ -197,6 +206,7 @@ struct ccGLDrawContext
 	    , destBlend(GL_ONE_MINUS_SRC_ALPHA)
 	    , stereoPassIndex(0)
 	    , drawRoundedPoints(false)
+	    , drawStats(nullptr)
 	{
 	}
 

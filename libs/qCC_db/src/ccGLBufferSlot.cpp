@@ -23,10 +23,26 @@
 #include <QOpenGLFunctions_2_1>
 
 // System
+#include <algorithm>
+#include <atomic>
 #include <cassert>
+#include <limits>
 
-bool ccGLBufferTestHooks::failNextAllocation = false;
-bool ccGLBufferTestHooks::failNextUnmap      = false;
+bool     ccGLBufferTestHooks::failNextBoxTable   = false;
+bool     ccGLBufferTestHooks::failNextAllocation = false;
+bool     ccGLBufferTestHooks::failNextUnmap      = false;
+bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
+unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
+std::function<void()> ccGLBufferTestHooks::onAllocate;
+
+ccGLBindingReset::~ccGLBindingReset()
+{
+	if (m_gl)
+	{
+		m_gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
+		m_gl->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+	}
+}
 
 namespace
 {
@@ -47,8 +63,57 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	//! GL buffer objects that slots hold (ccGLBufferSlot::LiveBufferCount): written by CountedBuffer only
+	std::atomic<std::uint64_t> s_liveBuffers{0};
+} // namespace
+
+std::uint64_t ccGLBufferSlot::LiveBufferCount()
+{
+	return s_liveBuffers.load(std::memory_order_relaxed);
+}
+
+ccGLBufferSlot::CountedBuffer::~CountedBuffer()
+{
+	// the QOpenGLBuffer member frees the GL buffer (see ~ccGLBufferSlot)
+	if (m_counted)
+	{
+		s_liveBuffers.fetch_sub(1, std::memory_order_relaxed);
+	}
+}
+
+bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
+{
+	destroy();
+	m_buffer = QOpenGLBuffer(type);
+	if (!m_buffer.create())
+	{
+		return false;
+	}
+	m_counted = true;
+	s_liveBuffers.fetch_add(1, std::memory_order_relaxed);
+	return true;
+}
+
+void ccGLBufferSlot::CountedBuffer::destroy()
+{
+	m_buffer.destroy();
+	if (m_counted)
+	{
+		m_counted = false;
+		s_liveBuffers.fetch_sub(1, std::memory_order_relaxed);
+	}
+}
+
 ccGLBufferSlot::ccGLBufferSlot()
-    : m_shareGroup(nullptr)
+    : ccGLBufferSlot(EntryLimit::OneDrawCall)
+{
+}
+
+ccGLBufferSlot::ccGLBufferSlot(EntryLimit limit)
+    : m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
+    , m_shareGroup(nullptr)
     , m_stamps{}
     , m_empty(false)
     , m_entryCount(0)
@@ -113,7 +178,13 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 	const QOpenGLContextGroup* group = CurrentShareGroup();
 	assert(gl && group);
 
-	bool refused = (!gl || !group || entryCount > MaxEntryCount);
+	if (ccGLBufferTestHooks::onAllocate)
+	{
+		ccGLBufferTestHooks::onAllocate();
+	}
+
+	// a byte count above the range of GLsizeiptr is refused for every slot
+	bool refused = (!gl || !group || entryCount > m_maxEntryCount || byteCount > static_cast<std::size_t>((std::numeric_limits<GLsizeiptr>::max)()));
 	if (ccGLBufferTestHooks::failNextAllocation)
 	{
 		ccGLBufferTestHooks::failNextAllocation = false;
@@ -129,8 +200,7 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 	if (!m_buffer.isCreated() || m_shareGroup != group || m_buffer.type() != type)
 	{
 		release();
-		m_buffer = QOpenGLBuffer(type);
-		if (!m_buffer.create())
+		if (!m_buffer.create(type))
 		{
 			release();
 			return Result::AllocationFailed;
@@ -178,13 +248,22 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 		return result;
 	}
 
+	// in slices: one very large glBufferSubData call can stall or fail in a driver
 	const GLenum target = static_cast<GLenum>(type);
+	unsigned     slices = 0;
 	if (byteCount != 0 && src)
 	{
-		gl->glBufferSubData(target, 0, static_cast<GLsizeiptr>(byteCount), src);
+		const char* bytes = static_cast<const char*>(src);
+		for (std::size_t offset = 0; offset < byteCount; offset += UploadSliceBytes)
+		{
+			const std::size_t size = (std::min)(UploadSliceBytes, byteCount - offset);
+			gl->glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size), bytes + offset);
+			++slices;
+		}
 	}
 	gl->glBindBuffer(target, 0);
 
+	ccGLBufferTestHooks::uploadSliceCount = slices;
 	finish(byteCount, entryCount, stamps);
 	return Result::Ok;
 }

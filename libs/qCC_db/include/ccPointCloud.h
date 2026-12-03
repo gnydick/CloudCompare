@@ -20,6 +20,7 @@
 // Local
 #include "ccChangeStamp.h"
 #include "ccColorScale.h"
+#include "ccGLMemoryBudget.h"
 #include "ccNormalVectors.h"
 #include "ccScalarField.h"
 #include "ccWaveform.h"
@@ -30,6 +31,9 @@
 // Qt
 #include <QOpenGLBuffer>
 
+// System
+#include <memory>
+
 #ifdef _MSC_VER
 // To get rid of the warnings about dominant inheritance
 #pragma warning(disable : 4250)
@@ -38,8 +42,10 @@
 class ccPolyline;
 class ccMesh;
 class QOpenGLBuffer;
+class QOpenGLContextGroup;
 class ccProgressDialog;
 class ccPointCloudLOD;
+class ccPointCloudGLCache;
 
 /***************************************************
                 ccPointCloud
@@ -474,9 +480,6 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	{
 		return m_normalLineParameters.colorIdx;
 	}
-
-	//! Do the drawing of normals
-	void drawNormalsAsLines(CC_DRAW_CONTEXT& context);
 
 	//! Update the decompressed normals which are used by drawNormalsAsLines
 	void decompressNormals();
@@ -961,6 +964,49 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Returns the VBOs size (if any)
 	size_t vboSize() const;
 
+	//! Number of releaseVBOs calls that freed built VBOs (for the tests and diagnostics)
+	unsigned vboReleaseCount() const
+	{
+		return m_vboReleaseCount;
+	}
+
+	//! Whole-cloud GPU buffers of this cloud (created on the first call; the cloud owns it)
+	ccPointCloudGLCache& glCache();
+
+	//! Releases the buffers of the whole-cloud GPU cache, and clears its failed mark (no GL call; no current context needed)
+	/** Makes no cache object when none exists.
+	 **/
+	void releaseGLCache();
+
+	//! Sets whether clouds draw from their whole-cloud GPU caches (default: true)
+	/** drawMeOnly reads it at each draw (the path choice).
+	 **/
+	static void SetGLCacheEnabled(bool state);
+
+	//! Returns whether clouds draw from their whole-cloud GPU caches
+	static bool IsGLCacheEnabled();
+
+	//! Sets whether the cached full and decimated draws skip the blocks of ccChunk::SIZE points that are outside the view (default: true)
+	/** Read at each cached draw. Off: every block is drawn (as before #69). The LOD passes never skip blocks.
+	 **/
+	static void SetBlockCullingEnabled(bool state);
+
+	//! Returns whether the cached draws skip the blocks outside the view
+	static bool IsBlockCullingEnabled();
+
+	//! Draw path of a cloud
+	enum class DrawPath
+	{
+		Cached, //!< the whole-cloud GPU cache (ccPointCloudGLCache)
+		Old     //!< the per-block draw (VBOs of the cloud, buffers filled on each frame, or immediate mode)
+	};
+
+	//! Returns the path of the last 3D draw of drawMeOnly (Old before the first one)
+	DrawPath lastDrawPath() const
+	{
+		return m_lastDrawPath;
+	}
+
 	//! Removes the duplicate points and return the corresponding cloud (if any, or the same cloud if there's no duplicate point)
 	ccPointCloud* removeDuplicatePoints(double minDistanceBetweenPoints, ccProgressDialog* pDlg = nullptr);
 
@@ -981,6 +1027,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
   protected:
 	// inherited from ccHObject
 	void  drawMeOnly(CC_DRAW_CONTEXT& context) override;
+
+	//! Draws the normals as lines (the end of drawMeOnly)
+	/** \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
+	                       (the lines read them, #63), or null: the lines draw from RAM (m_points, m_decompressedNormals)
+	**/
+	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers);
 	void  applyGLTransformation(const ccGLMatrix& trans) override;
 	bool  toFile_MeOnly(QFile& out, short dataVersion) const override;
 	bool  fromFile_MeOnly(QFile& in, LoadingContext& context) override;
@@ -1052,6 +1104,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		    , hasNormals(false)
 		    , totalMemSizeBytes(0)
 		    , updateFlags(0)
+		    , shareGroup(nullptr)
 		    , state(NEW)
 		{
 		}
@@ -1063,6 +1116,8 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		bool                  hasNormals;
 		size_t                totalMemSizeBytes;
 		int                   updateFlags;
+		//! The GL share group of the context that built the VBOs (compared only, never read through; #112)
+		const QOpenGLContextGroup* shareGroup;
 
 		//! Current state
 		STATES state;
@@ -1071,7 +1126,28 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Set of VBOs attached to this cloud
 	vboSet m_vboManager;
 
-	//! Touches the points, colors and normals stamps
+	//! The bytes of the VBOs (m_vboManager) in the GPU memory budget (#112): always vboSize() outside updateVBOs
+	/** A holder of the process residency for this cloud (ownerId = getUniqueID()), beside the one of m_glCache.
+	    The cache and the VBOs never both hold buffers. A refused cloud holds no VBO and draws from RAM.
+	**/
+	ccGLMemoryReservation m_vboReservation;
+
+	//! Whole-cloud GPU buffers (null until the first call of glCache)
+	std::unique_ptr<ccPointCloudGLCache> m_glCache;
+
+	//! Path of the last 3D draw (see lastDrawPath)
+	DrawPath m_lastDrawPath = DrawPath::Old;
+
+	//! The level 0 of the current LOD cycle drew from the cache (#112, #207): the later levels draw nothing
+	/** Written only in drawMeOnly: cleared at each level-0 frame (first stereo pass, not entity picking), set by the
+	    path choice of a level 0 of an LOD cycle (still: every point; moving: the stride draw).
+	**/
+	bool m_lodLevel0FromCache = false;
+
+	//! See vboReleaseCount
+	unsigned m_vboReleaseCount = 0;
+
+	//! Touches the points, colors, normals and visibility stamps
 	void touchAllStamps();
 
 	//! Change stamps (see pointsStamp, colorsStamp, normalsStamp)

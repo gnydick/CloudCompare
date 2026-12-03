@@ -18,6 +18,7 @@
 #include "../include/ccGLSLHelper.h"
 
 // Local
+#include "../include/ccGLProgramUniforms.h"
 #include "../include/ccMaterialDB.h"
 #include "../include/ccNormalCompressor.h"
 #include "../include/ccNormalVectors.h"
@@ -569,52 +570,46 @@ QSharedPointer<QOpenGLTexture> ccGLSL::GetNormalLUTTexture(QOpenGLFunctions_2_1*
 	return lutTex;
 }
 
-void ccGLSL::SetTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-                                QOpenGLShaderProgram* prog,
-                                GLint                 textureUnit /*=0*/)
+void ccGLSL::SetTextureUniforms(ccGLProgramUniforms::Bound& prog, GLint textureUnit /*=0*/)
 {
-	if (!glFunc || !prog || textureUnit < 0)
+	if (textureUnit < 0)
 	{
 		assert(false);
 		return;
 	}
 
-	glFunc->glUniform1i(prog->uniformLocation("uTexture"), textureUnit);
+	prog.setInt("uTexture", textureUnit);
 }
 
-void ccGLSL::SetLUTTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-                                   QOpenGLShaderProgram* prog,
-                                   QOpenGLTexture*       lutTex,
-                                   GLint                 textureUnit /*=1*/)
+void ccGLSL::SetLUTTextureUniforms(ccGLProgramUniforms::Bound& prog, QOpenGLTexture* lutTex, GLint textureUnit /*=1*/)
 {
-	if (!glFunc || !prog || !lutTex || textureUnit < 0)
+	if (!lutTex || textureUnit < 0)
 	{
 		assert(false);
 		return;
 	}
 	// set sampler uniform to unit 0
-	glFunc->glUniform1i(prog->uniformLocation("uNormalLUT"), textureUnit);
+	prog.setInt("uNormalLUT", textureUnit);
 	// set LUT dimensions
-	glFunc->glUniform1i(prog->uniformLocation("uLUTWidth"), lutTex->width());
-	glFunc->glUniform1i(prog->uniformLocation("uLUTHeight"), lutTex->height());
+	prog.setInt("uLUTWidth", lutTex->width());
+	prog.setInt("uLUTHeight", lutTex->height());
 }
 
-void ccGLSL::SetSFTextureUniforms(QOpenGLFunctions_2_1* glFunc,
-                                  QOpenGLShaderProgram* prog,
-                                  QOpenGLTexture*       sfTex,
-                                  ccScalarField*        sf,
-                                  GLint                 textureUnit /*=2*/)
+void ccGLSL::SetSFTextureUniforms(ccGLProgramUniforms::Bound& prog,
+                                  QOpenGLTexture*             sfTex,
+                                  ccScalarField*              sf,
+                                  GLint                       textureUnit /*=2*/)
 {
-	if (!glFunc || !prog || !sfTex || !sf || textureUnit < 0)
+	if (!sfTex || !sf || textureUnit < 0)
 	{
 		assert(false);
 		return;
 	}
 	// set sampler uniform to unit 1
-	glFunc->glUniform1i(prog->uniformLocation("uColorScaleTex"), textureUnit);
+	prog.setInt("uColorScaleTex", textureUnit);
 	// set texture dimensions
-	glFunc->glUniform1i(prog->uniformLocation("uTexWidth"), sfTex->width());
-	glFunc->glUniform1i(prog->uniformLocation("uTexHeight"), sfTex->height());
+	prog.setInt("uTexWidth", sfTex->width());
+	prog.setInt("uTexHeight", sfTex->height());
 
 	double offset = sf->getOffset();
 
@@ -625,42 +620,28 @@ void ccGLSL::SetSFTextureUniforms(QOpenGLFunctions_2_1* glFunc,
 	float satRange            = static_cast<float>(sf->saturationRange().range());
 	float outOfRangeGreyScale = ccColor::lightGreyRGB.r / 255.0f;
 
-	glFunc->glUniform1f(prog->uniformLocation("uMinVal"), minVal);
-	glFunc->glUniform1f(prog->uniformLocation("uMaxVal"), maxVal);
-	glFunc->glUniform1f(prog->uniformLocation("uMinSat"), minSat);
-	glFunc->glUniform1f(prog->uniformLocation("uMaxSat"), maxSat);
-	glFunc->glUniform1f(prog->uniformLocation("uSatRange"), satRange);
-	glFunc->glUniform1f(prog->uniformLocation("uOutOfRangeGreyScale"), outOfRangeGreyScale);
+	prog.setFloat("uMinVal", minVal);
+	prog.setFloat("uMaxVal", maxVal);
+	prog.setFloat("uMinSat", minSat);
+	prog.setFloat("uMaxSat", maxSat);
+	prog.setFloat("uSatRange", satRange);
+	prog.setFloat("uOutOfRangeGreyScale", outOfRangeGreyScale);
 }
 
-void ccGLSL::SetLightUniforms(QOpenGLFunctions_2_1* glFunc,
-                              QOpenGLShaderProgram* prog)
+void ccGLSL::SetLightUniforms(ccGLProgramUniforms::Bound& prog)
 {
-	if (!glFunc || !prog)
-	{
-		assert(false);
-		return;
-	}
-
-	glFunc->glUniform1i(prog->uniformLocation("uLight0Enabled"), glFunc->glIsEnabled(GL_LIGHT0) ? 1 : 0);
-	glFunc->glUniform1i(prog->uniformLocation("uLight1Enabled"), glFunc->glIsEnabled(GL_LIGHT1) ? 1 : 0);
+	QOpenGLFunctions_2_1* glFunc = prog.gl();
+	prog.setInt("uLight0Enabled", glFunc->glIsEnabled(GL_LIGHT0) ? 1 : 0);
+	prog.setInt("uLight1Enabled", glFunc->glIsEnabled(GL_LIGHT1) ? 1 : 0);
 	GLboolean twoSide;
 	glFunc->glGetBooleanv(GL_LIGHT_MODEL_TWO_SIDE, &twoSide);
-	glFunc->glUniform1i(prog->uniformLocation("uLightModelTwoSide"), twoSide ? 1 : 0);
+	prog.setInt("uLightModelTwoSide", twoSide ? 1 : 0);
 }
 
-void ccGLSL::SetPickingUniforms(QOpenGLFunctions_2_1* glFunc,
-                                QOpenGLShaderProgram* prog,
-                                const unsigned char   pickingColor[3])
+void ccGLSL::SetPickingUniforms(ccGLProgramUniforms::Bound& prog, const unsigned char pickingColor[3])
 {
-	if (!glFunc || !prog)
-	{
-		assert(false);
-		return;
-	}
-
-	glFunc->glUniform3f(prog->uniformLocation("uPickingColor"),
-	                    static_cast<float>(pickingColor[0]) / 255,
-	                    static_cast<float>(pickingColor[1]) / 255,
-	                    static_cast<float>(pickingColor[2]) / 255);
+	prog.setVec3("uPickingColor",
+	             static_cast<float>(pickingColor[0]) / 255,
+	             static_cast<float>(pickingColor[1]) / 255,
+	             static_cast<float>(pickingColor[2]) / 255);
 }

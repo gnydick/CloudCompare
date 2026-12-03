@@ -21,6 +21,7 @@
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
 #include <ccMaterialSet.h>
+#include <ccPointCloud.h>
 
 // Qt
 #include <QDir>
@@ -118,6 +119,8 @@ GLTestHarness::~GLTestHarness()
 		// the static GL resources of qCC_db belong to this context (or to its share group)
 		ccGenericMesh::ReleaseOpenGLRessources();
 		ccMaterial::ReleaseTextures();
+		// the DrawNormals program (and its failure flag): the next harness builds it in its own context
+		ccPointCloud::ReleaseShaders();
 		m_fbo.reset();
 		m_context->doneCurrent();
 	}
@@ -201,7 +204,15 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	m_gl                     = gl;
 	m_drawContext.qGLContext = m_context.get();
 
+	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
+	ccPointCloud::SetShaderPath(ShaderDir());
+
 	return true;
+}
+
+QString GLTestHarness::ShaderDir()
+{
+	return QString::fromUtf8(CC_TEST_SHADER_DIR);
 }
 
 void GLTestHarness::makeCurrent()
@@ -296,6 +307,20 @@ double GLTestHarness::DrawnFraction(const QImage& image)
 
 QImage GLTestHarness::render(ccHObject& entity)
 {
+	return renderImpl(entity, nullptr, nullptr);
+}
+
+QImage GLTestHarness::renderWithView(ccHObject& entity, const ccGLMatrixd& projection, const ccGLMatrixd& modelView)
+{
+	return renderImpl(entity, &projection, &modelView);
+}
+
+QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView)
+{
+	// a render that does not draw reports no view (never the view of an older render)
+	// (a render with given matrices reports none: the view rule is the test's to assert on its fit view)
+	m_lastView = OrthoViewVolume{};
+
 	if (!m_gl)
 	{
 		return {};
@@ -338,19 +363,26 @@ QImage GLTestHarness::render(ccHObject& entity)
 	}
 
 	ccBBox box = entity.getBB_recursive(false, true);
-	if (box.isValid())
+	if (box.isValid() && projection && modelView)
+	{
+		m_gl->glMatrixMode(GL_PROJECTION);
+		m_gl->glLoadMatrixd(projection->data());
+		m_gl->glMatrixMode(GL_MODELVIEW);
+		m_gl->glLoadMatrixd(modelView->data());
+
+		entity.draw(m_drawContext);
+	}
+	else if (box.isValid())
 	{
 		// orthographic view on the box, with a margin of 5% on each side
-		const CCVector3 minCorner = box.minCorner();
-		const CCVector3 maxCorner = box.maxCorner();
-		const double    marginX   = std::max(0.05 * (static_cast<double>(maxCorner.x) - minCorner.x), 1.0e-3);
-		const double    marginY   = std::max(0.05 * (static_cast<double>(maxCorner.y) - minCorner.y), 1.0e-3);
-		const double    marginZ   = std::max(0.05 * (static_cast<double>(maxCorner.z) - minCorner.z), 1.0e-3);
+		const OrthoViewVolume view = OrthoFitVolume(box);
 		m_gl->glMatrixMode(GL_PROJECTION);
-		m_gl->glOrtho(minCorner.x - marginX, maxCorner.x + marginX,
-		              minCorner.y - marginY, maxCorner.y + marginY,
-		              -(maxCorner.z + marginZ), -(minCorner.z - marginZ));
+		m_gl->glOrtho(view.minCorner.x, view.maxCorner.x,
+		              view.minCorner.y, view.maxCorner.y,
+		              -view.maxCorner.z, -view.minCorner.z);
 		m_gl->glMatrixMode(GL_MODELVIEW);
+
+		m_lastView = view;
 
 		entity.draw(m_drawContext);
 	}

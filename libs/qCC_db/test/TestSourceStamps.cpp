@@ -32,6 +32,7 @@
 
 // System
 #include <cstdint>
+#include <utility>
 
 namespace
 {
@@ -118,11 +119,26 @@ namespace
 		SetAbsolute,
 		SetRelative,
 	};
+
+	//! One access to the visibility table of a cloud
+	enum class VisibilityAction
+	{
+		ResetVisibilityArray,
+		InvertVisibilityArray,
+		UnallocateVisibilityArray,
+		NonConstGetter,
+		SwapPoints,
+		Clear,
+		FromFile,
+		ConstGetter,
+		IsInstantiated,
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(CloudAction)
 Q_DECLARE_METATYPE(SFAction)
 Q_DECLARE_METATYPE(ScaleAction)
+Q_DECLARE_METATYPE(VisibilityAction)
 
 class TestSourceStamps : public QObject
 {
@@ -260,6 +276,91 @@ class TestSourceStamps : public QObject
 
 		// no dangling display in the cloud destructor
 		cloud.setDisplay(nullptr);
+	}
+
+	void visibilityWritersTouchStamp_data()
+	{
+		QTest::addColumn<VisibilityAction>("action");
+		QTest::addColumn<bool>("changes");
+
+		// writers
+		QTest::newRow("resetVisibilityArray") << VisibilityAction::ResetVisibilityArray << true;
+		QTest::newRow("invertVisibilityArray") << VisibilityAction::InvertVisibilityArray << true;
+		QTest::newRow("unallocateVisibilityArray") << VisibilityAction::UnallocateVisibilityArray << true;
+		QTest::newRow("non-const getTheVisibilityArray") << VisibilityAction::NonConstGetter << true;
+		QTest::newRow("swapPoints (touchAllStamps)") << VisibilityAction::SwapPoints << true;
+		QTest::newRow("clear") << VisibilityAction::Clear << true;
+		QTest::newRow("fromFile (round trip)") << VisibilityAction::FromFile << true;
+		// readers
+		QTest::newRow("const getTheVisibilityArray") << VisibilityAction::ConstGetter << false;
+		QTest::newRow("isVisibilityTableInstantiated") << VisibilityAction::IsInstantiated << false;
+	}
+
+	void visibilityWritersTouchStamp()
+	{
+		QFETCH(VisibilityAction, action);
+		QFETCH(bool, changes);
+
+		TestCloud cloud("cloud");
+		QVERIFY(FillCloud(cloud));
+		QVERIFY(cloud.resetVisibilityArray());
+		cloud.getTheVisibilityArray()[1] = CCCoreLib::POINT_HIDDEN;
+		TestCloud target("target");
+
+		// the round trip writes 'cloud' and reads it into 'target'
+		QTemporaryFile file;
+		if (action == VisibilityAction::FromFile)
+		{
+			QVERIFY(file.open());
+			QVERIFY(cloud.toFile(file, StampTestHelpers::FileVersion()));
+			QVERIFY(file.seek(0));
+			QCOMPARE(ccObject::ReadClassIDFromFile(file, StampTestHelpers::FileVersion()), cloud.getClassID());
+		}
+		TestCloud& subject = (action == VisibilityAction::FromFile ? target : cloud);
+
+		const std::uint64_t before = subject.visibilityStamp().current();
+
+		switch (action)
+		{
+		case VisibilityAction::ResetVisibilityArray:
+			QVERIFY(cloud.resetVisibilityArray());
+			QCOMPARE(std::as_const(cloud).getTheVisibilityArray()[1], CCCoreLib::POINT_VISIBLE);
+			break;
+		case VisibilityAction::InvertVisibilityArray:
+			cloud.invertVisibilityArray();
+			QCOMPARE(std::as_const(cloud).getTheVisibilityArray()[1], CCCoreLib::POINT_VISIBLE);
+			break;
+		case VisibilityAction::UnallocateVisibilityArray:
+			cloud.unallocateVisibilityArray();
+			QVERIFY(!cloud.isVisibilityTableInstantiated());
+			break;
+		case VisibilityAction::NonConstGetter:
+			cloud.getTheVisibilityArray()[2] = CCCoreLib::POINT_HIDDEN;
+			break;
+		case VisibilityAction::SwapPoints:
+			cloud.swapPoints(0, 1);
+			break;
+		case VisibilityAction::Clear:
+			cloud.clear();
+			QVERIFY(!cloud.isVisibilityTableInstantiated());
+			break;
+		case VisibilityAction::FromFile:
+		{
+			ccSerializableObject::LoadingContext context(StampTestHelpers::FileVersion(), StampTestHelpers::FileFlags());
+			QVERIFY(target.fromFile(file, context));
+			QCOMPARE(std::as_const(target).getTheVisibilityArray().size(), static_cast<size_t>(4));
+			QCOMPARE(std::as_const(target).getTheVisibilityArray()[1], CCCoreLib::POINT_HIDDEN);
+			break;
+		}
+		case VisibilityAction::ConstGetter:
+			QCOMPARE(std::as_const(cloud).getTheVisibilityArray()[1], CCCoreLib::POINT_HIDDEN);
+			break;
+		case VisibilityAction::IsInstantiated:
+			QVERIFY(cloud.isVisibilityTableInstantiated());
+			break;
+		}
+
+		QCOMPARE(subject.visibilityStamp().current() != before, changes);
 	}
 
 	void scalarField_data()

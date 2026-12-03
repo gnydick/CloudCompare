@@ -32,6 +32,9 @@
 // System
 #include <cassert>
 #include <cstdint>
+#include <memory>
+
+class ccSubMeshLoadParent;
 
 //! Serializable object interface
 class ccSerializableObject
@@ -124,6 +127,11 @@ class ccSerializableObject
 		short       dataVersion;   //!< File version
 		int         flags;         //!< Deserialization flags (see ccSerializableObject::DeserializationFlags)
 		LoadedIDMap oldToNewIDMap; //!< Map to link old IDs with new IDs
+
+		//! Parent of the sub-meshes of the file while it is read (null until ccHObject::NewForLoading makes the first sub-mesh)
+		/** The copies of a context share it. Its end removes the sub-meshes that the reader gave no mesh (#213).
+		 **/
+		std::shared_ptr<ccSubMeshLoadParent> subMeshLoadParent;
 	};
 
 	//! Loads data from binary stream

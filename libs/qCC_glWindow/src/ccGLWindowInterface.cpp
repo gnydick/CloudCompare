@@ -18,12 +18,15 @@
 // qCC
 #include "ccGLWindow.h"
 #include "ccGLWindowStereo.h"
+#include "ccPaintedFrameHit.h"
 #include "ccRenderingTools.h"
+#include "ccViewVolume.h"
 
 // qCC_db
 #include <cc2DLabel.h>
 #include <ccClipBox.h>
 #include <ccColorRampShader.h>
+#include <ccGLMemoryResidency.h>
 #include <ccHObjectCaster.h>
 #include <ccMesh.h>
 #include <ccPointCloud.h>
@@ -41,16 +44,17 @@
 #include <QMimeData>
 #include <QNativeGestureEvent>
 #include <QOffscreenSurface>
-#include <QOpenGLBuffer>
 #include <QOpenGLDebugLogger>
 #include <QPainter>
 #include <QPushButton>
 #include <QSettings>
+#include <QThread>
 #include <QTouchEvent>
 #include <QWheelEvent>
 
 // STL
 #include <array>
+#include <atomic>
 
 #if defined(Q_OS_MAC) || defined(Q_OS_LINUX)
 #include <QDir>
@@ -419,10 +423,29 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
 
 	m_deferredPickingTimer.setSingleShot(true);
 	m_deferredPickingTimer.setInterval(100);
+
+	// auto-pick: polls a pending request when no paint comes (each paint polls first and restarts it)
+	m_autoPickPollTimer.setSingleShot(true);
+	m_autoPickPollTimer.setInterval(16);
+	QObject::connect(&m_autoPickPollTimer, &QTimer::timeout, [this]()
+	                 { onAutoPickPollTimer(); });
 }
+
+// frame-rate tests (defined with them, below)
+static void ReleaseFrameRateTimer();
+static bool IsUserInput(QEvent::Type type);
 
 ccGLWindowInterface::~ccGLWindowInterface()
 {
+	// the view closes (G2, B-3 #29): the buffer kinds that only this view used are unused from now on
+	ccGLProcessMemoryResidency().viewClosed(reinterpret_cast<std::uintptr_t>(this));
+
+	if (m_lodFrameRateTest)
+	{
+		// the timer of the frame-rate tests is shared: free it for the other views
+		ReleaseFrameRateTimer();
+	}
+
 	doMakeCurrent();
 
 	// we must unlink entities currently linked to this window
@@ -455,6 +478,7 @@ ccGLWindowInterface::~ccGLWindowInterface()
 
 	delete m_fbo;
 	m_fbo = nullptr;
+	invalidatePaintedCamera();
 
 	delete m_fbo2;
 	m_fbo2 = nullptr;
@@ -462,7 +486,8 @@ ccGLWindowInterface::~ccGLWindowInterface()
 	delete m_pickingFbo;
 	m_pickingFbo = nullptr;
 
-	m_pickingPBO.release();
+	// no GL call here (functions() is not available any more): uninitializeGL released the GL objects
+	cancelAutoPickRequest();
 
 	delete m_hotZone;
 	m_hotZone = nullptr;
@@ -854,6 +879,9 @@ bool ccGLWindowInterface::initialize()
 
 void ccGLWindowInterface::uninitializeGL()
 {
+	// no depth buffer can be read after this call
+	invalidatePaintedCamera();
+
 	if (!m_initialized)
 	{
 		return;
@@ -880,13 +908,22 @@ void ccGLWindowInterface::uninitializeGL()
 		m_pivotGLList = GL_INVALID_LIST_ID;
 	}
 
+	cancelAutoPickRequest();
+	m_autoPickRead.releaseGL(glFunc);
+
 	m_initialized = false;
 }
 
 void ccGLWindowInterface::onResizeGL(int w, int h)
 {
+	// a pending auto-pick request reads a frame of the former size
+	cancelAutoPickRequest();
+
 	// update OpenGL viewport
 	setGLViewport(0, 0, w, h);
+
+	// the depth buffer of the last 3D paint has another size (or is not the same buffer any more)
+	invalidatePaintedCamera();
 
 	invalidateVisualization();
 	deprecate3DLayer();
@@ -938,6 +975,9 @@ void ccGLWindowInterface::refresh(bool only2D /*=false*/)
 
 void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/)
 {
+	// a change from outside the residency (a priority change, a selection, a camera move): a new count of settle paints
+	m_settlePaints = 0;
+
 	if (m_currentLODState.inProgress && resetLOD)
 	{
 		// reset current LOD cycle
@@ -946,6 +986,11 @@ void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/
 		stopLODCycle();
 	}
 
+	requestPaint(only2D);
+}
+
+void ccGLWindowInterface::requestPaint(bool only2D)
+{
 	if (!only2D)
 	{
 		// force the 3D layer to be redrawn
@@ -1404,10 +1449,8 @@ void ccGLWindowInterface::setFocalDistance(double focalDistance)
 	{
 		m_viewportParams.setFocalDistance(focalDistance);
 
-		if (m_viewportParams.objectCenteredView)
-		{
-			Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
-		}
+		// in every mode: in viewer-centered mode the position is the same, but the zoom of the camera is not
+		Q_EMIT m_signalEmitter->cameraPosChanged(m_viewportParams.getCameraCenter());
 
 		invalidateViewport();
 		invalidateVisualization();
@@ -1746,14 +1789,21 @@ void ccGLWindowInterface::updateProjectionMatrix()
 	m_validProjectionMatrix = true;
 }
 
-ccGLMatrixd ccGLWindowInterface::computeModelViewMatrix() const
+ccGLMatrixd ccGLWindowInterface::computeModelViewScaleMatrix() const
 {
-	ccGLMatrixd viewMatd = m_viewportParams.computeViewMatrix();
-
 	ccGLMatrixd scaleMatd = m_viewportParams.computeScaleMatrix(m_glViewport);
 
 	scaleMatd.data()[0] *= m_displayScale.x;
 	scaleMatd.data()[5] *= m_displayScale.y;
+
+	return scaleMatd;
+}
+
+ccGLMatrixd ccGLWindowInterface::computeModelViewMatrix() const
+{
+	ccGLMatrixd viewMatd = m_viewportParams.computeViewMatrix();
+
+	ccGLMatrixd scaleMatd = computeModelViewScaleMatrix();
 
 	return scaleMatd * viewMatd;
 }
@@ -1785,6 +1835,11 @@ void ccGLWindowInterface::getGLCameraParameters(ccGLCameraParameters& params)
 	// get/compute the projection matrix
 	params.projectionMat = getProjectionMatrix();
 
+	getGLCameraScalars(params);
+}
+
+void ccGLWindowInterface::getGLCameraScalars(ccGLCameraParameters& params) const
+{
 	// viewport
 	params.viewport[0] = m_glViewport.x();
 	params.viewport[1] = m_glViewport.y();
@@ -1876,6 +1931,8 @@ void ccGLWindowInterface::getContext(CC_DRAW_CONTEXT& CONTEXT)
 	CONTEXT.higherLODLevelsAvailable = false;
 	CONTEXT.moreLODPointsAvailable   = false;
 	CONTEXT.currentLODLevel          = 0;
+	// a mouse drag or the 3D mouse moves the camera: level 0 of a cached cloud is then a stride draw (#65)
+	CONTEXT.cameraMoving = m_mouseMoved;
 
 	// scalar field color-bar
 	CONTEXT.sfColorScaleToDisplay = nullptr;
@@ -2287,6 +2344,7 @@ void ccGLWindowInterface::startOpenGLPicking(const PickingParameters& params)
 	// we have to clear the display to be sure there's no color
 	glFunc->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 	glFunc->glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
+	onDepthCleared();
 
 	// get context
 	CC_DRAW_CONTEXT CONTEXT;
@@ -3043,8 +3101,10 @@ void ccGLWindowInterface::drawCustomLight()
 	GLfloat d = static_cast<GLfloat>(CC_DISPLAYED_CUSTOM_LIGHT_LENGTH * computeActualPixelSize());
 
 	// force line width
-	glFunc->glPushAttrib(GL_LINE_BIT);
+	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the star is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 
 	glFunc->glBegin(GL_LINES);
 	glFunc->glVertex3f(m_customLightPos[0] - d, m_customLightPos[1], m_customLightPos[2]);
@@ -3055,7 +3115,7 @@ void ccGLWindowInterface::drawCustomLight()
 	glFunc->glVertex3f(m_customLightPos[0], m_customLightPos[1], m_customLightPos[2] + d);
 	glFunc->glEnd();
 
-	glFunc->glPopAttrib(); // GL_LINE_BIT
+	glFunc->glPopAttrib(); // GL_LINE_BIT | GL_DEPTH_BUFFER_BIT
 }
 
 void ccGLWindowInterface::setPivotVisibility(PivotVisibility vis)
@@ -3575,6 +3635,8 @@ QString ccGLWindowInterface::GetShaderPath()
 
 void ccGLWindowInterface::removeFBO()
 {
+	// a pending auto-pick request reads the former main FBO
+	cancelAutoPickRequest();
 	removeFBOSafe(m_fbo);
 	removeFBOSafe(m_fbo2);
 }
@@ -4088,6 +4150,12 @@ void ccGLWindowInterface::removeFBOSafe(ccFrameBufferObject*& fbo)
 	// if QT tries to redraw window during object destruction
 	if (fbo)
 	{
+		if (&fbo == &m_fbo)
+		{
+			// the depths of the last 3D paint go away with the main FBO
+			invalidatePaintedCamera();
+		}
+
 		ccFrameBufferObject* _fbo = fbo;
 		fbo                       = nullptr;
 		delete _fbo;
@@ -4105,6 +4173,12 @@ bool ccGLWindowInterface::initFBOSafe(ccFrameBufferObject*& fbo, int w, int h)
 	{
 		// nothing to do
 		return true;
+	}
+
+	if (&fbo == &m_fbo)
+	{
+		// the main FBO gets a new depth buffer
+		invalidatePaintedCamera();
 	}
 
 	// we "disconnect" the current FBO to avoid wrong display/errors
@@ -4132,48 +4206,37 @@ bool ccGLWindowInterface::initFBOSafe(ccFrameBufferObject*& fbo, int w, int h)
 
 static const GLfloat INVALID_DEPTH = 1.0f;
 
-static const size_t c_depthPickingBufferSize = 9 * sizeof(GLfloat);
-
-bool ccGLWindowInterface::PBOPicking::init()
+//! See the declaration (ccGLWindowInterface.h)
+class ccGLWindowInterface::DepthSourceBinding
 {
-	if (supported && !glBuffer)
+  public:
+	explicit DepthSourceBinding(ccGLWindowInterface& window)
+	    : m_window(window)
+	    , m_formerFBO(window.m_activeFbo)
 	{
-		glBuffer = new QOpenGLBuffer(QOpenGLBuffer::PixelPackBuffer);
-		if (!glBuffer->create())
+		if (window.m_fbo && window.m_activeFbo != window.m_fbo)
 		{
-			ccLog::Warning("Failed to create picking PBO");
-			release();
-			supported = false;
-			return false;
+			window.bindFBO(window.m_fbo);
 		}
-
-		glBuffer->setUsagePattern(QOpenGLBuffer::DynamicRead);
-
-		// we need to allocate it the first time
-		glBuffer->bind();
-		glBuffer->allocate(c_depthPickingBufferSize);
-		GLfloat depthPickingBuffer[9];
-		for (int i = 0; i < 9; ++i)
-			depthPickingBuffer[i] = INVALID_DEPTH;
-		glBuffer->write(0, depthPickingBuffer, sizeof(GLfloat) * 9);
-		glBuffer->release();
-
-		timer.start();
 	}
 
-	return true;
-}
-
-void ccGLWindowInterface::PBOPicking::release()
-{
-	if (glBuffer)
+	~DepthSourceBinding()
 	{
-		delete glBuffer;
-		glBuffer = nullptr;
+		if (m_window.m_activeFbo != m_formerFBO)
+		{
+			m_window.bindFBO(m_formerFBO);
+		}
 	}
-}
 
-GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=false*/, bool usePBO /*=false*/)
+	DepthSourceBinding(const DepthSourceBinding&)            = delete;
+	DepthSourceBinding& operator=(const DepthSourceBinding&) = delete;
+
+  private:
+	ccGLWindowInterface& m_window;
+	ccFrameBufferObject* m_formerFBO;
+};
+
+GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=false*/)
 {
 	doMakeCurrent();
 
@@ -4202,82 +4265,9 @@ GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=
 	}
 	int kernelSize = kernel[0] * kernel[1];
 
-	if (usePBO && m_pickingPBO.supported && !m_pickingPBO.glBuffer)
 	{
-		if (m_pickingPBO.init())
-		{
-			ccLog::Print("[ccGLWindow] Succesfully initialized PBO for faster depth picking");
-			logGLError("m_pickingPBO.init");
-		}
-	}
-
-	ccFrameBufferObject* formerFBO = m_activeFbo;
-	if (m_fbo && m_activeFbo != m_fbo)
-	{
-		bindFBO(m_fbo);
-	}
-
-	bool bufferRestored = false;
-	if (usePBO && m_pickingPBO.glBuffer)
-	{
-		m_pickingPBO.glBuffer->bind();
-
-		qint64 readTime_ms = m_pickingPBO.timer.elapsed();
-		qint64 diff_ms     = readTime_ms - m_pickingPBO.lastReadTime_ms;
-
-		if (diff_ms < 100)
-		{
-			// we can read the previous frame buffer (faster) as there shouldn't be too much differences between the two frames
-			if (m_pickingPBO.glBuffer->read(0, depthPickingBuffer, kernelSize * sizeof(GLfloat)))
-			{
-				bufferRestored = true;
-			}
-			else
-			{
-				ccLog::Warning("Failed to read the picking PBO contents. We won't use it anymore");
-				m_pickingPBO.glBuffer->release();
-				m_pickingPBO.release();
-				m_pickingPBO.supported = false;
-			}
-		}
-
-		m_pickingPBO.lastReadTime_ms = readTime_ms;
-	}
-
-	glFunc->glReadPixels(x, y, kernel[0], kernel[1], GL_DEPTH_COMPONENT, GL_FLOAT, usePBO && m_pickingPBO.glBuffer ? nullptr : depthPickingBuffer);
-
-	if (usePBO && m_pickingPBO.glBuffer)
-	{
-		if (!bufferRestored)
-		{
-			// wait for the buffer to be ready (slower)
-			void* _mappedBuffer = m_pickingPBO.glBuffer->map(QOpenGLBuffer::QOpenGLBuffer::ReadOnly);
-			if (_mappedBuffer)
-			{
-				memcpy(depthPickingBuffer, _mappedBuffer, kernelSize * sizeof(GLfloat));
-				m_pickingPBO.glBuffer->unmap();
-			}
-			else
-			{
-				ccLog::Warning("Failed to map the picking PBO contents. We won't use it anymore");
-				m_pickingPBO.glBuffer->release();
-				m_pickingPBO.release();
-				m_pickingPBO.supported = false;
-
-				// reset the picking buffer to release things gracefully
-				depthPickingBuffer[0] = INVALID_DEPTH;
-				kernelSize            = 1;
-				extendToNeighbors     = false;
-			}
-		}
-		if (m_pickingPBO.glBuffer) // may be null if an error occurred when calling glBuffer->map
-		{
-			m_pickingPBO.glBuffer->release();
-		}
-	}
-	if (m_activeFbo != formerFBO)
-	{
-		bindFBO(formerFBO);
+		DepthSourceBinding depthSource(*this);
+		glFunc->glReadPixels(x, y, kernel[0], kernel[1], GL_DEPTH_COMPONENT, GL_FLOAT, depthPickingBuffer);
 	}
 
 	logGLError("getGLDepth");
@@ -4298,10 +4288,15 @@ GLfloat ccGLWindowInterface::getGLDepth(int x, int y, bool extendToNeighbors /*=
 	return minZ;
 }
 
-bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D, bool usePBO)
+int ccGLWindowInterface::toGLRow(int y) const
 {
-	y               = glHeight() - 1 - y;
-	GLfloat glDepth = getGLDepth(x, y, false, usePBO);
+	return glHeight() - 1 - y;
+}
+
+bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D)
+{
+	y               = toGLRow(y);
+	GLfloat glDepth = getGLDepth(x, y, false);
 	if (glDepth == INVALID_DEPTH)
 	{
 		return false;
@@ -4312,6 +4307,436 @@ bool ccGLWindowInterface::getClick3DPos(int x, int y, CCVector3d& P3D, bool useP
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
 	return camera.unproject(P2D, P3D);
+}
+
+// auto-pick of the pivot at the view centre (#73)
+
+static std::atomic<bool> s_asyncAutoPickEnabled{true};
+
+void ccGLWindowInterface::SetAsyncAutoPickEnabled(bool state)
+{
+	s_asyncAutoPickEnabled.store(state);
+}
+
+bool ccGLWindowInterface::IsAsyncAutoPickEnabled()
+{
+	return s_asyncAutoPickEnabled.load();
+}
+
+bool ccGLWindowInterface::autoPickRequestPending() const
+{
+	return m_autoPickRead.pending();
+}
+
+QPoint ccGLWindowInterface::autoPickPixel() const
+{
+	return {glWidth() / 2, glHeight() / 2};
+}
+
+void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
+	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
+	m_autoPickPassSkipped = false;
+
+	if (!m_autoPickPivotAtCenter)
+	{
+		return;
+	}
+
+	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
+	{
+		syncAutoPick(CONTEXT, renderingParams);
+		return;
+	}
+
+	// mono: the result of a frame is used only when the mouse does not move the view and the frame ends
+	// its LOD cycle (doPaintGL drops the candidate of the synchronous read in the other cases)
+	if (m_mouseMoved || renderingParams.nextLODState.inProgress)
+	{
+		return;
+	}
+	if (m_autoPickRead.pending())
+	{
+		// a pending request is not replaced. When it ends, a new 3D pass starts the request of
+		// the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
+		m_autoPickPassSkipped = true;
+		return;
+	}
+
+	ccGLCameraParameters camera;
+	getGLCameraParameters(camera);
+	if (!startAutoPickRequest(camera, CONTEXT.drawStats))
+	{
+		// no PBO or no query
+		syncAutoPick(CONTEXT, renderingParams);
+	}
+}
+
+void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
+	if (m_stereoModeEnabled && renderingParams.pass != MONO_OR_LEFT_RENDERING_PASS)
+	{
+		return;
+	}
+	if (CONTEXT.drawStats)
+	{
+		++CONTEXT.drawStats->pickReadsSynchronous;
+	}
+	const QPoint pixel = autoPickPixel();
+	CCVector3d   P;
+	if (getClick3DPos(pixel.x(), pixel.y(), P))
+	{
+		renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
+		renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
+	}
+}
+
+bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+{
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		return false;
+	}
+
+	const QPoint pixel = autoPickPixel();
+	bool         started;
+	{
+		DepthSourceBinding depthSource(*this);
+		started = m_autoPickRead.start(glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
+	}
+	if (started)
+	{
+		m_autoPickPollTimer.start();
+	}
+	return started;
+}
+
+void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site)
+{
+	if (!m_autoPickRead.pending())
+	{
+		return;
+	}
+	if (m_autoPickPollHeldForTest)
+	{
+		m_autoPickPollTimer.start();
+		return;
+	}
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		return;
+	}
+
+	QElapsedTimer pollTimer;
+	pollTimer.start();
+	CCVector3d                           P;
+	const ccGLAsyncPointRead::PollResult result = m_autoPickRead.poll(glFunc, P, stats);
+	if (stats)
+	{
+		// at least 1 ns: 0 means "no poll" in the record
+		stats->pickPollNs = std::max<qint64>(1, pollTimer.nsecsElapsed());
+	}
+
+	switch (result)
+	{
+	case ccGLAsyncPointRead::PollResult::NotPending:
+		return;
+	case ccGLAsyncPointRead::PollResult::NotReady:
+		// polls again if no paint comes
+		m_autoPickPollTimer.start();
+		return;
+	case ccGLAsyncPointRead::PollResult::NoPoint:
+		break;
+	case ccGLAsyncPointRead::PollResult::Point:
+		applyAutoPickPivot(P);
+		break;
+	}
+
+	// the request ended. A newer 3D pass got none (it was pending): a new 3D pass starts the request of its camera
+	if (m_autoPickPassSkipped)
+	{
+		m_autoPickPassSkipped = false;
+		deprecate3DLayer();
+		switch (site)
+		{
+		case AutoPickPollSite::PaintStart:
+			// the 3D layer of this paint is drawn again; its pass starts the request
+			break;
+		case AutoPickPollSite::Timer:
+			redraw();
+			break;
+		}
+	}
+}
+
+void ccGLWindowInterface::onAutoPickPollTimer()
+{
+	if (!m_initialized)
+	{
+		return;
+	}
+	doMakeCurrent();
+	pollAutoPickRequest(nullptr, AutoPickPollSite::Timer);
+}
+
+void ccGLWindowInterface::holdAutoPickPollForTest(bool state)
+{
+	m_autoPickPollHeldForTest = state;
+}
+
+bool ccGLWindowInterface::autoPickPassSkipped() const
+{
+	return m_autoPickPassSkipped;
+}
+
+void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
+{
+	if (m_autoPickPivotAtCenter && !m_mouseMoved)
+	{
+		setPivotPoint(P, true, false);
+	}
+}
+
+void ccGLWindowInterface::cancelAutoPickRequest()
+{
+	m_autoPickRead.cancel();
+	m_autoPickPassSkipped = false;
+	m_autoPickPollTimer.stop();
+}
+
+GLfloat ccGLWindowInterface::getNearestGLDepth(int x, int y, int halfSize, const QRect& bounds)
+{
+	// largest window: the buffer is on the stack
+	constexpr int                         MaxSide = 2 * ccPaintedFrameHit::MaxHalfSize + 1;
+	std::array<GLfloat, MaxSide * MaxSide> depths;
+
+	halfSize           = std::clamp(halfSize, 0, ccPaintedFrameHit::MaxHalfSize);
+	const QRect window = QRect(x - halfSize, y - halfSize, 2 * halfSize + 1, 2 * halfSize + 1).intersected(bounds);
+	if (window.isEmpty())
+	{
+		return INVALID_DEPTH;
+	}
+
+	doMakeCurrent();
+
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		assert(false);
+		return INVALID_DEPTH;
+	}
+
+	{
+		DepthSourceBinding depthSource(*this);
+
+		// a pixel outside the buffer has no defined value: it must not look like a depth
+		depths.fill(INVALID_DEPTH);
+		glFunc->glReadPixels(window.x(), window.y(), window.width(), window.height(), GL_DEPTH_COMPONENT, GL_FLOAT, depths.data());
+	}
+
+	logGLError("getNearestGLDepth");
+
+	GLfloat      nearest = INVALID_DEPTH;
+	const size_t count   = static_cast<size_t>(window.width()) * static_cast<size_t>(window.height());
+	for (size_t i = 0; i < count; ++i)
+	{
+		// a value that is not a number fails both tests
+		if (depths[i] >= 0.0f && depths[i] < nearest)
+		{
+			nearest = depths[i];
+		}
+	}
+
+	return nearest;
+}
+
+void ccGLWindowInterface::recordPaintedCamera(const ccGLMatrixd& modelViewMat, const ccGLMatrixd& projectionMat)
+{
+	// hitTestPaintedFrame reads the main FBO only. With no main FBO there is no record:
+	// the default buffer loses its depths in the same paint (the trihedron clears them).
+	// A pass that draws to another buffer (screen capture to its own FBO) changes no depth of the main FBO: its record stays.
+	if (!drawsToHitBuffer())
+	{
+		return;
+	}
+
+	// cost per 3D pass: a fixed number of values (two 4x4 matrices and some scalars); no GL call, nothing per entity
+	// the matrices are the ones that this pass gave to OpenGL (in stereo mode, the projection is the one of one eye)
+	m_paintedCamera.camera.modelViewMat  = modelViewMat;
+	m_paintedCamera.camera.projectionMat = projectionMat;
+	getGLCameraScalars(m_paintedCamera.camera);
+	m_paintedCamera.stereo = m_stereoModeEnabled;
+	m_paintedCamera.valid  = true;
+}
+
+bool ccGLWindowInterface::drawsToHitBuffer() const
+{
+	return m_fbo && m_activeFbo == m_fbo;
+}
+
+void ccGLWindowInterface::invalidatePaintedCamera()
+{
+	m_paintedCamera = PaintedCamera();
+}
+
+void ccGLWindowInterface::onDepthCleared()
+{
+	if (drawsToHitBuffer())
+	{
+		invalidatePaintedCamera();
+	}
+}
+
+bool ccGLWindowInterface::getViewVolume(ccViewVolume& volume)
+{
+	// a view of size 0 has no projection (and no aspect ratio)
+	if (glWidth() <= 0 || glHeight() <= 0)
+	{
+		return false;
+	}
+
+	const ccGLMatrixd scaleMatd = computeModelViewScaleMatrix();
+
+	return ccViewVolume::FromProjection(getProjectionMatrix(), m_viewportParams.perspectiveView, scaleMatd.data()[0], scaleMatd.data()[5], volume);
+}
+
+bool ccGLWindowInterface::hitTestPaintedFrame(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit)
+{
+	// GL work and the members of the view stay on the thread of the view: this test comes first
+	if (QThread::currentThread() != asQObject()->thread())
+	{
+		return false;
+	}
+
+	// stereo: the view now, and the painted frame (the two can differ before the next paint)
+	if (m_stereoModeEnabled || !m_paintedCamera.valid || m_paintedCamera.stereo)
+	{
+		return false;
+	}
+
+	// the depths of the record are in the main FBO
+	if (!m_fbo)
+	{
+		return false;
+	}
+
+	QOpenGLContext* context = getOpenGLContext();
+	if (!context || !context->isValid())
+	{
+		return false;
+	}
+
+	const ccGLCameraParameters& camera = m_paintedCamera.camera;
+
+	// RayToPixel gives a pixel relative to the viewport origin: it gets a camera with the origin (0, 0),
+	// and the origin of the painted viewport is added for the read and the unprojection (which are absolute)
+	const QRect viewport(camera.viewport[0], camera.viewport[1], camera.viewport[2], camera.viewport[3]);
+	CCVector2i  pixel;
+	{
+		ccGLCameraParameters atOrigin = camera;
+		atOrigin.viewport[0]          = 0;
+		atOrigin.viewport[1]          = 0;
+		if (!ccPaintedFrameHit::RayToPixel(atOrigin, origin, direction, pixel))
+		{
+			return false;
+		}
+		pixel.x += viewport.x();
+		pixel.y += viewport.y();
+	}
+
+	// view volume of the painted camera (not of the live one)
+	// the scale of the painted model-view matrix (scale * rigid view matrix) is the norm of its rows
+	const double* mv     = camera.modelViewMat.data();
+	const double  scaleX = CCVector3d(mv[0], mv[4], mv[8]).norm();
+	const double  scaleY = CCVector3d(mv[1], mv[5], mv[9]).norm();
+	ccViewVolume  volume;
+	if (!ccViewVolume::FromProjection(camera.projectionMat, camera.perspective, scaleX, scaleY, volume))
+	{
+		return false;
+	}
+
+	const int halfSize = ccPaintedFrameHit::WindowHalfSize(aperture, volume.right - volume.left, viewport.width());
+
+	const GLfloat depth = getNearestGLDepth(pixel.x, pixel.y, halfSize, viewport);
+	if (!(depth < INVALID_DEPTH))
+	{
+		return false;
+	}
+
+	// The points of the painted frame at that depth are on one plane in world coordinates
+	// (a plane of constant eye depth, in both projection modes). Three of them give the plane.
+	const double z  = static_cast<double>(depth);
+	const double cx = pixel.x + 0.5;
+	const double cy = pixel.y + 0.5;
+	CCVector3d   P0;
+	CCVector3d   P1;
+	CCVector3d   P2;
+	if (!camera.unproject(CCVector3d(cx, cy, z), P0)
+	    || !camera.unproject(CCVector3d(cx + 1.0, cy, z), P1)
+	    || !camera.unproject(CCVector3d(cx, cy + 1.0, z), P2))
+	{
+		return false;
+	}
+	CCVector3d   normal     = (P1 - P0).cross(P2 - P0);
+	const double normalNorm = normal.norm();
+	if (!std::isfinite(normalNorm) || !(normalNorm > 0.0))
+	{
+		return false;
+	}
+	normal /= normalNorm;
+
+	// the hit is the point of the ray on that plane
+	const double slope = direction.dot(normal);
+	if (!std::isfinite(slope) || slope == 0.0)
+	{
+		return false;
+	}
+	const CCVector3d candidate = origin + direction * ((P0 - origin).dot(normal) / slope);
+
+	if (!ccPaintedFrameHit::AcceptHit(origin, direction, candidate, selectionBox))
+	{
+		return false;
+	}
+
+	hit = candidate;
+	return true;
+}
+
+bool ccGLWindowInterface::getCursorPosOnNearPlane(CCVector3d& P)
+{
+	return getNearPlanePos(doMapFromGlobal(QCursor::pos()), P);
+}
+
+bool ccGLWindowInterface::getNearPlanePos(const QPoint& localPos, CCVector3d& P)
+{
+	if (glWidth() <= 0 || glHeight() <= 0)
+	{
+		return false;
+	}
+
+	const CCVector2i pixel = ccPaintedFrameHit::CursorToGLPixel(localPos, getDevicePixelRatio(), glHeight());
+	if (pixel.x < 0 || pixel.y < 0 || pixel.x >= glWidth() || pixel.y >= glHeight())
+	{
+		return false;
+	}
+
+	ccGLCameraParameters camera;
+	getGLCameraParameters(camera);
+
+	// window depth 0 = the near plane
+	CCVector3d nearPoint;
+	if (!camera.unproject(CCVector3d(pixel.x, pixel.y, 0.0), nearPoint)
+	    || !std::isfinite(nearPoint.x)
+	    || !std::isfinite(nearPoint.y)
+	    || !std::isfinite(nearPoint.z))
+	{
+		return false;
+	}
+
+	P = nearPoint;
+	return true;
 }
 
 void ccGLWindowInterface::lockRotationAxis(bool state, const CCVector3d& axis)
@@ -4346,6 +4771,8 @@ void ccGLWindowInterface::drawCross()
 	// force line width
 	glFunc->glPushAttrib(GL_LINE_BIT | GL_DEPTH_BUFFER_BIT);
 	glFunc->glLineWidth(1.0f);
+	// the cross is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glDepthMask(GL_FALSE);
 	if (getDisplayParameters().displayCrossOnTop)
 	{
 		// display the cross on top of the entities
@@ -4386,6 +4813,9 @@ void ccGLWindowInterface::drawTrihedron()
 
 	float trihedronCenterX = halfW - trihedronLength - 10.0f * m_captureMode.zoomFactor;
 	float trihedronCenterY = halfH - trihedronLength - 5.0f * m_captureMode.zoomFactor;
+
+	// the GL list of the trihedron clears the depths of the bound buffer
+	onDepthCleared();
 
 	glFunc->glMatrixMode(GL_MODELVIEW);
 	glFunc->glPushMatrix();
@@ -4570,6 +5000,11 @@ void ccGLWindowInterface::set3DMouseActive(bool state)
 	// This mirrors the behaviour of a regular mouse drag, allowing smoother
 	// interactions with large meshes. When the 3D mouse is released,
 	// m_mouseMoved should be set to false so the LOD refinement cycle can start.
+	if (state)
+	{
+		// user input
+		stopLODFrameRateTest(true);
+	}
 	m_mouseMoved = state;
 }
 
@@ -4628,6 +5063,12 @@ void ccGLWindowInterface::doDropEvent(QDropEvent* event)
 
 bool ccGLWindowInterface::processEvents(QEvent* evt)
 {
+	// every event of the view comes here first (ccGLWindow::event, ccGLWindowStereo::event)
+	if (m_lodFrameRateTest && IsUserInput(evt->type()))
+	{
+		stopLODFrameRateTest(true);
+	}
+
 	switch (evt->type())
 	{
 
@@ -4746,9 +5187,18 @@ static QElapsedTimer  s_frameRateElapsedTimer;
 static qint64         s_frameRateElapsedTime_ms = 0; // i.e. not initialized
 static unsigned       s_frameRateCurrentFrame   = 0;
 
+//! Frees the timer of the frame-rate tests (it is active exactly while one of them runs)
+static void ReleaseFrameRateTimer()
+{
+	s_frameRateTimer.stop();
+	s_frameRateTimer.disconnect();
+	s_frameRateTimer.setSingleShot(false);
+}
+
 void ccGLWindowInterface::startFrameRateTest()
 {
-	if (s_frameRateTestInProgress)
+	// the LOD frame-rate test uses the same timer
+	if (s_frameRateTestInProgress || s_frameRateTimer.isActive())
 	{
 		ccLog::Error("Framerate test already in progress!");
 		return;
@@ -4780,8 +5230,7 @@ void ccGLWindowInterface::stopFrameRateTest()
 {
 	if (s_frameRateTestInProgress)
 	{
-		s_frameRateTimer.stop();
-		s_frameRateTimer.disconnect();
+		ReleaseFrameRateTimer();
 	}
 	s_frameRateTestInProgress = false;
 
@@ -4821,18 +5270,195 @@ void ccGLWindowInterface::updateFrameRateTest()
 		}
 		else
 		{
-			// rotate base view matrix
-			ccGLMatrixd rotMat;
-			rotMat.initFromParameters(2 * M_PI / FRAMERATE_TEST_MIN_FRAMES, CCVector3d(0, 1, 0), CCVector3d(0, 0, 0));
-			m_viewportParams.viewMat = rotMat * m_viewportParams.viewMat;
-			invalidateVisualization();
-			invalidateViewport();
+			turnViewForFrameRateTest();
 		}
 	}
 	else
 	{
 		assert(false);
 	}
+}
+
+void ccGLWindowInterface::turnViewForFrameRateTest()
+{
+	// rotate base view matrix
+	ccGLMatrixd rotMat;
+	rotMat.initFromParameters(2 * M_PI / FRAMERATE_TEST_MIN_FRAMES, CCVector3d(0, 1, 0), CCVector3d(0, 0, 0));
+	m_viewportParams.viewMat = rotMat * m_viewportParams.viewMat;
+	invalidateVisualization();
+	invalidateViewport();
+}
+
+// LOD frame-rate test (#65): it uses the timer and the view turn of the frame-rate test
+static const std::int64_t LOD_FRAMERATE_TEST_MOVING_MSEC        = 10000;
+static const std::int64_t LOD_FRAMERATE_TEST_STILL_TIMEOUT_MSEC = 60000;
+
+//! Whether an event is user input (it cancels the LOD frame-rate test)
+static bool IsUserInput(QEvent::Type type)
+{
+	switch (type)
+	{
+	case QEvent::MouseButtonPress:
+	case QEvent::MouseButtonDblClick:
+	case QEvent::Wheel:
+	case QEvent::KeyPress:
+	case QEvent::TouchBegin:
+	case QEvent::NativeGesture:
+	case QEvent::TabletPress:
+		return true;
+	default:
+		return false;
+	}
+}
+
+void ccGLWindowInterface::startLODFrameRateTest()
+{
+	startLODFrameRateTest(LOD_FRAMERATE_TEST_MOVING_MSEC, LOD_FRAMERATE_TEST_STILL_TIMEOUT_MSEC);
+}
+
+QString ccGLWindowInterface::lodFrameRateTestRefusal() const
+{
+	// the timer is active exactly while a frame-rate test (of any view) runs
+	if (m_lodFrameRateTest || s_frameRateTestInProgress || s_frameRateTimer.isActive())
+	{
+		return "a frame-rate test is in progress";
+	}
+
+	const ccGui::ParamStruct& params = getDisplayParameters();
+	if (!params.decimateCloudOnMove)
+	{
+		return "\"decimate clouds on move\" is off (Display settings)";
+	}
+	// the conditions of the LOD block of draw3D
+	if (!isLODEnabled() || !m_fbo || m_stereoModeEnabled)
+	{
+		return "this view draws no LOD (it needs a frame buffer object, and no stereo mode)";
+	}
+
+	for (const ccHObject* root : {m_globalDBRoot, m_winDBRoot})
+	{
+		if (!root)
+		{
+			continue;
+		}
+		ccHObject::Container clouds;
+		root->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, false);
+		for (ccHObject* object : clouds)
+		{
+			const ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(object);
+			if (cloud && cloud->isDisplayedIn(this) && cloud->size() > params.minLoDCloudSize && !cloud->hasUsableLOD())
+			{
+				return QString("cloud '%1' has no ready LOD structure (wait for the console line \"[LoD] Acceleration structure ready\")").arg(cloud->getName());
+			}
+		}
+	}
+
+	return {};
+}
+
+void ccGLWindowInterface::startLODFrameRateTest(std::int64_t movingMs, std::int64_t stillTimeoutMs)
+{
+	const QString refusal = lodFrameRateTestRefusal();
+	if (!refusal.isEmpty())
+	{
+		ccLog::Warning("LOD test: not started: " + refusal);
+		return;
+	}
+
+	m_lodFrameRateTest.reset(new ccLODFrameRateTest(movingMs, stillTimeoutMs, m_viewportParams.viewMat, m_mouseMoved));
+
+	// every frame of the moving phase is a moving frame: the state that a drag of the mouse sets
+	m_mouseMoved = true;
+
+	// each frame: a redraw, which restarts the LOD cycle at level 0 (as each move of a drag does)
+	QObject::connect(&s_frameRateTimer, &QTimer::timeout, asQObject(), [this]()
+	                 { redraw(); },
+	                 Qt::QueuedConnection);
+
+	displayNewMessage("[LOD frame-rate test in progress]",
+	                  ccGLWindow::UPPER_CENTER_MESSAGE,
+	                  true,
+	                  3600);
+
+	s_frameRateTimer.start(0);
+}
+
+void ccGLWindowInterface::updateLODFrameRateTest(bool lodPassPainted, bool fullPicture)
+{
+	if (!m_lodFrameRateTest)
+	{
+		return;
+	}
+
+	switch (m_lodFrameRateTest->phase())
+	{
+	case ccLODFrameRateTest::Phase::Moving:
+		if (!m_lodFrameRateTest->addMovingFrame())
+		{
+			turnViewForFrameRateTest();
+			break;
+		}
+		{
+			// the view stops, as when the mouse button is released
+			ReleaseFrameRateTimer();
+			m_mouseMoved = false;
+			m_lodFrameRateTest->startStill();
+
+			// time limit of the still phase
+			QObject::connect(&s_frameRateTimer, &QTimer::timeout, asQObject(), [this]()
+			                 { stopLODFrameRateTest(false); });
+			s_frameRateTimer.setSingleShot(true);
+			s_frameRateTimer.start(static_cast<int>(m_lodFrameRateTest->stillTimeoutMs()));
+
+			// a new LOD cycle from level 0 (the redraw restarts it), as the release of the mouse button does
+			QTimer::singleShot(0, asQObject(), [this]()
+			                   { redraw(); });
+		}
+		break;
+
+	case ccLODFrameRateTest::Phase::Still:
+		if (lodPassPainted)
+		{
+			m_lodFrameRateTest->addStillPass(fullPicture);
+			if (m_lodFrameRateTest->phase() == ccLODFrameRateTest::Phase::Finished)
+			{
+				// not inside the paint (the end redraws)
+				QTimer::singleShot(0, asQObject(), [this]()
+				                   { stopLODFrameRateTest(false); });
+			}
+		}
+		break;
+
+	case ccLODFrameRateTest::Phase::Finished:
+		break;
+	}
+}
+
+void ccGLWindowInterface::stopLODFrameRateTest(bool cancelled)
+{
+	if (!m_lodFrameRateTest)
+	{
+		return;
+	}
+
+	ReleaseFrameRateTimer();
+
+	const ccLODFrameRateTestResult result = cancelled ? m_lodFrameRateTest->cancelledResult() : m_lodFrameRateTest->result();
+
+	// we restore the original view mat and the 'mouse moved' state
+	m_viewportParams.viewMat = m_lodFrameRateTest->viewMatToRestore();
+	m_mouseMoved             = m_lodFrameRateTest->mouseMovedToRestore();
+	m_lodFrameRateTest.reset();
+	m_lastLODFrameRateTestResult = result;
+	invalidateVisualization();
+	invalidateViewport();
+
+	displayNewMessage(QString(), ccGLWindow::UPPER_CENTER_MESSAGE); // clear message in the upper center area
+	const QString line = result.toLogLine();
+	displayNewMessage(line, ccGLWindow::LOWER_LEFT_MESSAGE, true);
+	ccLog::Print(line);
+
+	redraw();
 }
 
 void ccGLWindowInterface::doPaintGL()
@@ -4859,9 +5485,18 @@ void ccGLWindowInterface::doPaintGL()
 		cancelScheduledRedraw();
 	}
 
+	// statistics: a fresh record per paint, counted into only when the switch is on
+	m_lastDrawStats                = ccGLDrawStats();
+	ccGLDrawStats* const drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
+
+	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
+	// A ready point becomes the pivot before the camera of this frame is read.
+	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
+
 	// context initialization
 	CC_DRAW_CONTEXT CONTEXT;
 	getContext(CONTEXT);
+	CONTEXT.drawStats = drawStats;
 
 	// rendering parameters
 	RenderingParams renderingParams;
@@ -4927,13 +5562,20 @@ void ccGLWindowInterface::doPaintGL()
 #endif
 	}
 
+	// the end of the paint (#112), after both eyes
+	endResidencyFrame();
+
 	swapGLBuffers();
+
+	if (CONTEXT.drawStats)
+	{
+		ccLog::Print(CONTEXT.drawStats->toLogLine());
+	}
 
 	m_shouldBeRefreshed = false;
 
-	if (m_autoPickPivotAtCenter
-	    && !m_mouseMoved
-	    && (renderingParams.hasAutoPivotCandidates[0] || (m_stereoModeEnabled && renderingParams.hasAutoPivotCandidates[1]))
+	// candidates of the synchronous read (syncAutoPick); applyAutoPickPivot tests the other conditions
+	if ((renderingParams.hasAutoPivotCandidates[0] || (m_stereoModeEnabled && renderingParams.hasAutoPivotCandidates[1]))
 	    && !renderingParams.nextLODState.inProgress)
 	{
 		CCVector3d pivot;
@@ -4947,11 +5589,14 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		setPivotPoint(pivot, true, false);
+		applyAutoPickPivot(pivot);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
 #endif
+
+	// the 3D pass of this paint ran with LOD on (draw3D sets the state 'in progress')
+	const bool lodPassPainted = m_currentLODState.inProgress;
 
 	if (renderingParams.nextLODState.inProgress)
 	{
@@ -4992,6 +5637,9 @@ void ccGLWindowInterface::doPaintGL()
 			// just in case
 			m_LODPendingRefresh = false;
 		}
+
+		// after the LOD schedule, which reads the 'mouse moved' state of this paint
+		updateLODFrameRateTest(lodPassPainted, !renderingParams.nextLODState.inProgress);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
@@ -5006,6 +5654,52 @@ void ccGLWindowInterface::doPaintGL()
 #endif
 }
 
+void ccGLWindowInterface::beginResidencyFrame(QOpenGLFunctions_2_1* glFunc)
+{
+	if (m_residencyFrameOpen)
+	{
+		// the second eye of a stereo paint: the same frame (no rebuild in the frame of an eviction)
+		return;
+	}
+	m_residencyFrameOpen = true;
+
+	// a new frame of the residency for this view (the eviction requests still open are dropped), the focus setting,
+	// then the limit from the setting ("automatic" needs this context).
+	// A change of the setting applies at this frame; a lower limit names its eviction targets here
+	const ccGui::ParamStruct& params    = ccGui::Parameters();
+	ccGLMemoryResidency&      residency = ccGLProcessMemoryResidency();
+	residency.beginFrame(reinterpret_cast<std::uintptr_t>(this));
+	residency.setFocusSelection(params.gpuFocusSelection);
+	ccGui::ApplyCloudGPUBudget(params.cloudGPUBudgetBytes, glFunc);
+}
+
+void ccGLWindowInterface::endResidencyFrame()
+{
+	if (!m_residencyFrameOpen)
+	{
+		return;
+	}
+	m_residencyFrameOpen = false;
+
+	// the holders of this view that did not draw in this paint are hidden from now on (B-2, #120): a later shown asker
+	// can name them as targets. Then each eviction target that no draw served gives back its buffers now (a hidden one,
+	// or one drawn before its asker). The context of this window is current; an owner whose buffers need another context
+	// keeps its request for its next draw (no context switch here)
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	// true when an object with bytes became hidden while an asker of this view was refused: its next ask can name it
+	const bool hiddenCanGiveWay = residency.endFrame();
+	residency.releaseRequested();
+
+	// a priority change (or a hide) reaches its final residency with no input: the asker builds at a later paint of this view
+	if ((hiddenCanGiveWay || residency.settlingIn(reinterpret_cast<std::uintptr_t>(this))) && m_settlePaints < MaxSettlePaints)
+	{
+		++m_settlePaints;
+		// after this paint (a request inside the paint would be lost when the paint ends); not redraw(): it resets the count
+		QTimer::singleShot(0, asQObject(), [this]()
+		                   { requestPaint(false); });
+	}
+}
+
 void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
 	ccQOpenGLFunctions* glFunc = functions();
@@ -5014,6 +5708,9 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		assert(false);
 		return;
 	}
+
+	// the GPU memory budget of every object (#112): one frame per paint, not per stereo eye
+	beginResidencyFrame(glFunc);
 
 	glFunc->glPointSize(m_viewportParams.defaultPointSize);
 	glFunc->glLineWidth(m_viewportParams.defaultLineWidth);
@@ -5147,14 +5844,7 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 		glSetCustomLightParameters(glFunc);
 		glEnableCustomLight(glFunc);
-
-		if (!m_captureMode.enabled
-		    && m_currentLODState.level == 0
-		    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
-		{
-			// we display it as a litle 3D star
-			drawCustomLight();
-		}
+		// (the star of the light is drawn after the entities: see below)
 	}
 
 	// we draw 3D entities
@@ -5170,31 +5860,11 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	glFunc->glPopAttrib(); // GL_ENABLE_BIT
 
-	// do this before drawing the pivot!
-	if (m_autoPickPivotAtCenter
-	    && (!m_stereoModeEnabled || renderingParams.pass == MONO_OR_LEFT_RENDERING_PASS))
-	{
-		CCVector3d P;
-		if (getClick3DPos(glWidth() / 2, glHeight() / 2, P, !m_stereoModeEnabled)) // can't use PBO in stereo mode
-		{
-			renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
-			renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
-		}
-	}
-
-	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
-	{
-		// draw pivot
-		drawPivot();
-	}
-
-	// for connected items
-	if (m_currentLODState.level == 0)
-	{
-		Q_EMIT m_signalEmitter->drawing3D();
-	}
+	// the depth buffer now holds the 3D scene of this camera (#53)
+	recordPaintedCamera(modelViewMat, projectionMat);
 
 	// update LOD information
+	// (before the auto-pick, which needs it; it reads only the LOD state and the flags that the scene draw set)
 	if (renderingParams.pass == MONO_OR_LEFT_RENDERING_PASS) // only the first pass is meaningful
 	                                                         //(the second one is just a duplicate of the first)
 	{
@@ -5222,6 +5892,32 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 				// no more geometry to display
 			}
 		}
+	}
+
+	// do this before drawing the pivot!
+	autoPickAfterScene(CONTEXT, renderingParams);
+
+	// The star of the custom light writes no depth, so it comes after the entities
+	// (an entity drawn after it would cover it, also when the star is in front).
+	if (m_customLightEnabled
+	    && !m_captureMode.enabled
+	    && m_currentLODState.level == 0
+	    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
+	{
+		// we display it as a litle 3D star
+		drawCustomLight();
+	}
+
+	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
+	{
+		// draw pivot
+		drawPivot();
+	}
+
+	// for connected items
+	if (m_currentLODState.level == 0)
+	{
+		Q_EMIT m_signalEmitter->drawing3D();
 	}
 
 	// reset context
@@ -5671,6 +6367,10 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 		if (clearMask != GL_NONE)
 		{
 			glFunc->glClear(clearMask);
+			if (clearMask & GL_DEPTH_BUFFER_BIT)
+			{
+				onDepthCleared();
+			}
 		}
 	}
 
@@ -6111,6 +6811,9 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 		fullRenderingPass(CONTEXT, renderingParams);
 	}
 
+	// the end of this render (#112), after both eyes
+	endResidencyFrame();
+
 	// disable the FBO
 	logGLError("ccGLWindow::renderToFile/FBO stop");
 	bindFBO(nullptr);
@@ -6203,6 +6906,11 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 	if (m_fbo != fbo)
 	{
 		delete fbo;
+	}
+	else
+	{
+		// the capture drew to the main FBO: its depths are not the ones of a paint of the view any more
+		invalidatePaintedCamera();
 	}
 	fbo = nullptr;
 
@@ -6395,6 +7103,9 @@ bool ccGLWindowInterface::initFBO(int w, int h)
 {
 	doMakeCurrent();
 
+	// a pending auto-pick request reads the former main FBO
+	cancelAutoPickRequest();
+
 	if (!initFBOSafe(m_fbo, w, h))
 	{
 		ccLog::Warning("[FBO] Initialization failed!");
@@ -6493,7 +7204,7 @@ void ccGLWindowInterface::processMouseDoubleClickEvent(QMouseEvent* event)
 	const int y = static_cast<int>(event->position().y() * devicePixelRatio);
 
 	CCVector3d P;
-	if (getClick3DPos(x, y, P, false))
+	if (getClick3DPos(x, y, P))
 	{
 		setPivotPoint(P, true, true);
 	}
@@ -6561,7 +7272,7 @@ void ccGLWindowInterface::processMouseMoveEvent(QMouseEvent* event)
 		{
 			CCVector3d P;
 			QString    message = QString("2D (%1 ; %2)").arg(x).arg(y);
-			if (getClick3DPos(x, y, P, false))
+			if (getClick3DPos(x, y, P))
 			{
 				message += QString(" --> 3D (%1 ; %2 ; %3)").arg(P.x).arg(P.y).arg(P.z);
 			}
@@ -7236,7 +7947,11 @@ void ccGLWindowInterface::drawPivot()
 	const double scale = symbolRadius * computeActualPixelSize();
 	glFunc->glScaled(scale, scale, scale);
 
+	// the pivot symbol is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
+	glFunc->glPushAttrib(GL_DEPTH_BUFFER_BIT);
+	glFunc->glDepthMask(GL_FALSE);
 	glFunc->glCallList(m_pivotGLList);
+	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT
 
 	glFunc->glPopMatrix();
 }

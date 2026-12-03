@@ -20,6 +20,7 @@
 // Local
 #include "ccAdvancedTypes.h"
 #include "ccGenericGLDisplay.h"
+#include "ccGLDecimStep.h"
 #include "ccMaterialSet.h"
 #include "ccShiftedObject.h"
 
@@ -40,17 +41,19 @@ namespace CCCoreLib
 
 class ccColorScale;
 class ccGenericPointCloud;
-class ccMeshCacheFailureState;
+class ccGLCacheFailureState;
 class ccMeshIndexCache;
 class ccMeshVertexCache;
 class ccPointCloud;
 class ccScalarField;
 class QOpenGLFunctions_2_1;
+struct ccGLDrawStats;
 
 namespace ccMeshBufferFill
 {
 	// defined in ccMeshBufferFill.h
 	enum class Layout;
+	class RunCuts;
 } // namespace ccMeshBufferFill
 
 //! Generic mesh interface
@@ -362,7 +365,9 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	virtual bool hasUniqueMaterial();
 
 	//! Resets the unique material flag (so that it will be recomputed next time it is requested)
-	void resetHasUniqueMaterial();
+	/** Also the change notice of the per-triangle material indexes: ccMesh touches its materialIndexStamp here.
+	 **/
+	virtual void resetHasUniqueMaterial();
 
 	//! Releases OpenGL ressources (textures, VBOs, etc.)
 	static void ReleaseOpenGLRessources();
@@ -391,17 +396,53 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	//! Returns whether meshes draw from their per-mesh GPU caches
 	static bool IsGLCacheEnabled();
 
+	//! Sets whether the cached draws skip the blocks of ccMeshBlockTriangles triangles that are outside the view (default: true)
+	/** Read at each cached draw (#19). Off: every block is drawn. The draw of the visible blocks equals the draw of every block
+	    in every pixel (R4): the same triangles of the view, in the same order, with the same state.
+	**/
+	static void SetBlockCullingEnabled(bool state);
+
+	//! Returns whether the cached draws skip the blocks outside the view
+	static bool IsBlockCullingEnabled();
+
 	//! Vertex cache to draw from. Default: nullptr (the mesh uses the per-frame shader path).
 	virtual ccMeshVertexCache* vertexCacheForDraw();
 
 	//! Index cache of this mesh (created on the first call)
 	ccMeshIndexCache& indexCache();
 
-	//! Layout of the vertex buffers that this mesh draws from
-	/** Expanded when (hasTriNormals() && triNormsShown()) || (hasTextures() && materialsShown()).
-	    It does not depend on entity picking, on the light or on the L.O.D.
+	//! The per-triangle data that a mesh shows (#213)
+	/** The one source of the buffer layout and of the per-triangle display flags (DisplayFlags::showTriNormals and
+	    DisplayFlags::showTextures): each of them is computed from these two values, so they cannot disagree.
 	**/
+	struct PerTriangleShown
+	{
+		//! Per-triangle normals: hasTriNormals() && triNormsShown()
+		bool triNormals = false;
+		//! Textures: hasTextures() && materialsShown()
+		bool textures = false;
+
+		//! Layout of the vertex buffers: Expanded when a per-triangle data is shown
+		/** It does not depend on entity picking, on the light or on the L.O.D.
+		 **/
+		QCC_DB_LIB_API ccMeshBufferFill::Layout layout() const;
+	};
+
+	//! The per-triangle data that this mesh shows now (the one reader of the mesh for PerTriangleShown)
+	PerTriangleShown perTriangleShown() const;
+
+	//! Layout of the vertex buffers that this mesh draws from now: perTriangleShown().layout()
+	/** A draw reads the layout of its flags (DisplayFlags::cacheLayout), not this one.
+	 **/
 	ccMeshBufferFill::Layout cacheLayout() const;
+
+	//! A per-vertex table that a draw drops when it has less entries than the vertices (one bit each)
+	enum class ShortTable : unsigned
+	{
+		ScalarField = 1u,
+		Colors      = 2u,
+		Normals     = 4u
+	};
 
 	//! Display flags of one draw of a mesh (for internal use)
 	/** The result of ccGenericMesh::evaluateDisplayFlags.
@@ -416,22 +457,27 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		unsigned decimStep = 1;
 		//! Wireframe (never with LOD)
 		bool showWired = false;
-		//! Whether the vertices have a visibility table
-		bool visibilityFiltering = false;
+		//! Whether the draw must hide the triangles with a hidden vertex (the vertices have a visibility table)
+		/** The table has one entry per vertex, or more. A shorter table (points added after it) hides nothing.
+		 **/
+		bool filterHiddenVertices = false;
 		//! Whether materials are applied
 		bool applyMaterials = false;
 		//! Whether materials are applied and all triangles share one material
 		bool uniqueMaterial = false;
-		//! Whether textures are shown (never with LOD)
-		bool showTextures = false;
-		//! Whether the shown normals are the per-triangle ones
-		bool showTriNormals = false;
+		//! The per-triangle data that the mesh shows (the input of showTextures, showTriNormals and cacheLayout)
+		PerTriangleShown perTriangle{};
 		//! Whether the light is on
 		bool lightIsEnabled = false;
 		//! Whether the temporary color replaces the colors (glParams.showColors is then false)
 		bool showOverridenColor = false;
 		//! Color-based entity picking
 		bool entityPickingMode = false;
+		//! The limit of the Moving sequence of a cached draw (#118): a limit only in a moving frame
+		/** ccGLMovingLimit::CachedMesh(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and decimateMeshOnMove is on,
+		    out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
+		**/
+		ccGLMovingLimit movingLimit = ccGLMovingLimit::None();
 		//! Whether the displayed SF may hide some values
 		bool sfMayHaveHiddenValues = false;
 		//! Displayed scalar field (null if no SF is found for glParams.showSF)
@@ -446,17 +492,75 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		/** Also in entity picking: there, glParams.showSF stays on for a SF with hidden values.
 		 **/
 		bool filterHiddenSF = false;
-		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the hidden SF reason)
-		bool cacheRefused = false;
-		//! Whether the draw must use the immediate mode (glBegin)
-		/** Always cacheRefused || filterHiddenSF.
+		//! Whether the per-mesh GPU cache cannot draw this mesh (fallBackDisplay without the filter and material reasons)
+		/** The filters (filterHiddenSF, filterHiddenVertices) do not refuse the cache: its kept kinds hide the same triangles.
+		    Several materials do not refuse it either: its run table changes the material at each run (#9).
 		 **/
-		bool fallBackDisplay = false;
+		bool cacheRefused = false;
+		//! Whether "Use VBOs" is off (CC_DRAW_CONTEXT::useVBOs false: the user setting, or the automatic switch-off; #206)
+		/** The mesh leaves its GPU cache (cacheClosed) and draws on the per-frame shader path: this reason is not a
+		    reason of fallBackDisplay. The immediate mode comes only when the per-frame path fails (cacheRefused).
+		 **/
+		bool useVBOsOff = false;
+		//! The per-vertex tables that the evaluation dropped (ShortTable bits): each has less entries than the vertices
+		/** A dropped table is not shown: the mesh draws as if it were hidden (#209, #216; as ccPointCloud::getDrawingParameters).
+		    Every draw path reads only the tables that glParams shows, so no path reads a dropped table.
+		 **/
+		unsigned droppedShortTables = 0;
+
+		//! Whether textures are shown (never with LOD, never in entity picking)
+		/** Computed from the flags: true only with the Expanded layout (cacheLayout). **/
+		bool showTextures() const
+		{
+			return perTriangle.textures && !lodEnabled && !entityPickingMode;
+		}
+
+		//! Whether the shown normals are the per-triangle ones (never in entity picking)
+		/** Computed from the flags: true only with the Expanded layout (cacheLayout). **/
+		bool showTriNormals() const
+		{
+			return perTriangle.triNormals && !entityPickingMode;
+		}
+
+		//! Layout of the vertex buffers of this draw
+		/** Computed from the flags: it cannot disagree with showTextures and showTriNormals (#213). **/
+		ccMeshBufferFill::Layout cacheLayout() const
+		{
+			return perTriangle.layout();
+		}
+
+		//! Whether the evaluation dropped this table
+		bool dropped(ShortTable table) const
+		{
+			return (droppedShortTables & static_cast<unsigned>(table)) != 0;
+		}
+
+		//! Whether materials or textures are shown and the triangles do not share one material
+		/** The per-frame shader path applies one material: a draw from RAM then uses the immediate mode. **/
+		bool severalMaterials() const
+		{
+			return (applyMaterials || showTextures()) && !uniqueMaterial;
+		}
+
+		//! Whether the mesh cannot draw from its per-mesh GPU cache: the cache is refused, or "Use VBOs" is off
+		/** Computed from the flags: it cannot disagree with them. A closed cache holds no buffer (prepareCachedDraw). **/
+		bool cacheClosed() const
+		{
+			return cacheRefused || useVBOsOff;
+		}
+
+		//! Whether a draw from RAM must use the immediate mode (glBegin): the cache is refused, a filter is on, or several materials
+		/** Computed from the flags: it cannot disagree with them. **/
+		bool fallBackDisplay() const
+		{
+			return cacheRefused || filterHiddenSF || filterHiddenVertices || severalMaterials();
+		}
 	};
 
 	//! Evaluates the display flags of one draw (for internal use)
 	/** No GL call. No registerEntity call. No write to a static.
 	    The method is not const: hasUniqueMaterial() keeps its result in a member of the mesh.
+	    It drops a color, normal or SF table with less entries than the vertices (DisplayFlags::droppedShortTables).
 	    \param context draw context
 	    \param vertices the vertices of this mesh
 	    \param lodEnabled whether the draw is decimated (see ccGenericMesh::lodWanted)
@@ -532,25 +636,42 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	**/
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
-	//! Draws from the GPU caches (the program is bound). Leaves both buffer bindings at 0.
-	static void DrawFromCaches(QOpenGLFunctions_2_1* glFunc, const CachedDraw& draw);
+	//! Draws the visible blocks of the sequence of a cached draw from the GPU caches: one draw call per run, in sequence order
+	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run with a visible triangle first makes the state calls
+	    of its material: the material (the default one for an index outside the set), the texture and the program.
+	    No run table: one run of the whole sequence, with no material state. No visible block: no draw call, no bind.
+	    A run with one visible range: glDrawArrays or glDrawElements; with more: glMultiDrawArrays or glMultiDrawElements.
+	    Leaves both buffer bindings at 0.
+	    The draw statistics go to context.drawStats (null: nothing is counted).
+	**/
+	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw);
 
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal
 	{
-		LayoutMismatch,
 		ShortExpandedBuffer,
-		ShortIndexedBuffer
+		ShortIndexedBuffer,
+		RunTableMismatch
 	};
 
 	//! Logs a warning for a refused cached draw, once per mesh and per reason
 	void warnCachedDrawRefused(CachedDrawRefusal refusal);
 
+	//! Logs a warning for each table that a draw dropped (DisplayFlags::droppedShortTables), once per mesh and per table
+	void warnShortTablesDropped(unsigned droppedShortTables);
+
+	//! The tables that warnShortTablesDropped already named (ShortTable bits)
+	unsigned m_warnedShortTables = 0;
+
 	//! Index buffers of this mesh (null until the first call of indexCache)
 	std::unique_ptr<ccMeshIndexCache> m_indexCache;
 
+	//! The draw calls of the visible blocks of the last cached draw (null until the first one), kept for the next frames:
+	//! a frame reuses its storage (#19, no allocation per frame)
+	std::unique_ptr<ccMeshBufferFill::RunCuts> m_drawCuts;
+
 	//! Memory of the warnings of warnCachedDrawRefused (null until the first warning)
-	std::unique_ptr<ccMeshCacheFailureState> m_cachedDrawWarnings;
+	std::unique_ptr<ccGLCacheFailureState> m_cachedDrawWarnings;
 
 	//! Whether the mesh has a unique material (i.e. all triangles share the same material)
 	std::optional<bool> m_hasUniqueMaterial;

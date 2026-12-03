@@ -18,11 +18,16 @@
 #include "../include/ccPointCloud.h"
 
 // Local
+#include "../include/ccBlockBoxes.h"
 #include "../include/ccChunk.h"
 #include "../include/ccColorRampShader.h"
 #include "../include/ccFastMarchingForNormsDirection.h"
 #include "../include/ccFrustum.h"
 #include "../include/ccGBLSensor.h"
+#include "../include/ccGLDecimStep.h"
+#include "../include/ccGLDrawSplit.h"
+#include "../include/ccGLDrawStats.h"
+#include "../include/ccGLObjectPriority.h"
 #include "../include/ccGLSLHelper.h"
 #include "../include/ccGenericGLDisplay.h"
 #include "../include/ccGenericMesh.h"
@@ -31,10 +36,12 @@
 #include "../include/ccKdTree.h"
 #include "../include/ccMaterial.h"
 #include "../include/ccMesh.h"
+#include "../include/ccMeshBufferFill.h"
 #include "../include/ccMinimumSpanningTreeForNormsDirection.h"
 #include "../include/ccNormalCompressor.h"
 #include "../include/ccNormalVectors.h"
 #include "../include/ccOctree.h"
+#include "../include/ccPointCloudGLCache.h"
 #include "../include/ccPointCloudLOD.h"
 #include "../include/ccPolyline.h"
 #include "../include/ccProgressDialog.h"
@@ -47,6 +54,7 @@
 // Qt
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QOpenGLContext>
 #include <QOpenGLShaderProgram>
 #include <QSettings>
 
@@ -54,7 +62,12 @@
 #include <algorithm>
 #include <cassert>
 #include <memory>
+#include <new>
+#include <optional>
 #include <queue>
+
+// every switch over a domain enum below names each value (ccCloudBufferKind, NormalLinesBranch: a new value is a compile error)
+#include "../include/ccSwitchCoversEnum.h"
 
 static const char s_deviationSFName[] = "Deviation";
 
@@ -76,6 +89,20 @@ static struct DrawNormalsShaderParameters
 
 // Default path to the shader files
 static QString s_shaderPath;
+
+//! Bytes that VBO::init allocates for the VBOs of a cloud: the sum over its ccChunk chunks (#112)
+/** Per point: the position, the RGBA color (withColors) and the normal index as a float (withNormals). **/
+static std::uint64_t PlannedVBOBytes(unsigned pointCount, bool withColors, bool withNormals)
+{
+	const std::uint64_t perPoint = sizeof(PointCoordinateType) * 3 + (withColors ? sizeof(ColorCompType) * 4 : 0) + (withNormals ? sizeof(float) : 0);
+	std::uint64_t       bytes    = 0;
+	const size_t        chunks   = ccChunk::Count(pointCount);
+	for (size_t chunkIndex = 0; chunkIndex < chunks; ++chunkIndex)
+	{
+		bytes += perPoint * ccChunk::Size(chunkIndex, chunks, pointCount);
+	}
+	return bytes;
+}
 
 //! Composite VBO structure
 class ccPointCloud::VBO
@@ -297,6 +324,7 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
     , m_currentDisplayedScalarField(nullptr)
     , m_currentDisplayedScalarFieldIndex(-1)
     , m_visibilityCheckEnabled(false)
+    , m_vboReservation(ccGLProcessMemoryResidency(), getUniqueID())
     , m_lod(nullptr)
     , m_fwfData(nullptr)
     , m_useLODRendering(true)
@@ -304,6 +332,19 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
 {
 	setName(name); // sadly we cannot use the ccGenericPointCloud constructor argument
 	showSF(false);
+
+	// a target drawn earlier in the frame, or hidden, gives back its VBOs at the end of the paint (#112).
+	// Their release needs a current context of the share group that built them: the paint of another window
+	// (another group, or no current context) makes no context switch; the request stays open for the next draw of the cloud
+	m_vboReservation.setOnEvict(
+	    [this]()
+	    {
+		    const QOpenGLContext* current = QOpenGLContext::currentContext();
+		    if (current && (m_vboManager.state == vboSet::NEW || current->shareGroup() == m_vboManager.shareGroup))
+		    {
+			    releaseVBOs();
+		    }
+	    });
 }
 
 ccPointCloud* ccPointCloud::From(CCCoreLib::GenericCloud* cloud, const ccGenericPointCloud* sourceCloud /*=nullptr*/)
@@ -663,6 +704,7 @@ ccPointCloud* ccPointCloud::partialClone(const CCCoreLib::ReferenceCloud* select
 
 ccPointCloud::~ccPointCloud()
 {
+	// the whole-cloud GPU cache (m_glCache) frees its buffers when the member goes, with no GL call
 	clear();
 
 	if (m_lod)
@@ -704,10 +746,17 @@ void ccPointCloud::touchAllStamps()
 	m_pointsStamp.touch();
 	m_colorsStamp.touch();
 	m_normalsStamp.touch();
+	visibilityStamp().touch();
 }
 
 void ccPointCloud::setDisplay(ccGenericGLDisplay* win)
 {
+	if (win != m_currentDisplay)
+	{
+		// the whole-cloud GPU cache too (no GL call: the buffers go when their context is current again)
+		releaseGLCache();
+	}
+
 	if (m_currentDisplay && win != m_currentDisplay)
 	{
 		// be sure to release the VBOs before switching to another (or no) display!
@@ -2895,6 +2944,315 @@ static PointCoordinateType s_normalBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 
 static ColorCompType       s_rgbBuffer4ub[MAX_POINT_COUNT_PER_LOD_RENDER_PASS * 4];
 static float               s_visibilityBuffer[MAX_POINT_COUNT_PER_LOD_RENDER_PASS];
 
+// Every stream upload of the old draw path goes through StreamUpload, and every cloud draw call through CountCloudDraw
+// (DrawCloudPoints of the old path, and the 'sent' of each ccGLDrawSplit call of the cached path): they are the only
+// places that count into the draw statistics ('stats' null: nothing is counted).
+static void StreamUpload(ccGLDrawStats* stats, QOpenGLBuffer& buffer, const void* data, int bytes)
+{
+	buffer.write(0, data, bytes);
+	if (stats)
+	{
+		stats->bytesStreamUploads += static_cast<std::uint64_t>(bytes);
+	}
+}
+
+static void CountCloudDraw(ccGLDrawStats* stats, std::uint64_t points)
+{
+	if (stats)
+	{
+		stats->cloudDrawCalls += 1;
+		stats->pointsSent += points;
+	}
+}
+
+template <class QOpenGLFunctions>
+static void DrawCloudPoints(QOpenGLFunctions* glFunc, ccGLDrawStats* stats, GLsizei count)
+{
+	glFunc->glDrawArrays(GL_POINTS, 0, count);
+	CountCloudDraw(stats, static_cast<std::uint64_t>(count));
+}
+
+//! The draw ranges of the drawn blocks of a selection, in block order (the ranges of one multi-draw)
+/** \return false, with no range, when a multi-draw cannot name the points of the cloud from entry 0 (more than
+    ccGLDrawLimit::Current() points, #212), or on std::bad_alloc: the caller then draws every block
+**/
+static bool BuildCloudDrawRanges(const ccBlockBoxes::Selection& selection, size_t total, ccGLDrawSplit::ArrayRanges& out)
+{
+	out.clear();
+	if (total > ccGLDrawLimit::Current())
+	{
+		return false;
+	}
+	try
+	{
+		std::vector<ccBlockBoxes::Range> ranges;
+		selection.ranges(ccChunk::SIZE, total, ranges);
+		for (const ccBlockBoxes::Range& range : ranges)
+		{
+			if (range.first < 0 || range.count < 0 || !out.add(static_cast<size_t>(range.first), static_cast<size_t>(range.count)))
+			{
+				out.clear();
+				return false;
+			}
+		}
+		return true;
+	}
+	catch (const std::bad_alloc&)
+	{
+		out.clear();
+		return false;
+	}
+}
+
+//! The cache buffers of a cached draw (a mask of ccCloudBufferBit values)
+/** One source for the program and the buffers: the attribute flags of ccGLSL::BuildDisplayProgram.
+    Position always; the colors only when no SF is shown (the program then has no color flag).
+    The visibility flag (#202) gives the visible kind of the step (ccCloudVisibleKindOf): the draw sends the visible points
+    only, through the element buffer of that kind, with a program that has no visibility flag (CachedProgramAttributes).
+    The picking flag gives no buffer.
+    \param step the decimation step of the draw (the same value goes to ccPointCloudGLCache::prepare)
+**/
+static unsigned CachedKindsOf(int programAttributes, unsigned step)
+{
+	unsigned kinds = ccCloudBufferBit(ccCloudBufferKind::Position);
+	if (programAttributes & ccGLSL::ATTR_VIS_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudVisibleKindOf(step));
+	}
+	if (programAttributes & ccGLSL::ATTR_NOR_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::NormalIndex);
+	}
+	if (programAttributes & ccGLSL::ATTR_SF_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::SF);
+	}
+	if (programAttributes & ccGLSL::ATTR_COL_FLAG)
+	{
+		kinds |= ccCloudBufferBit(ccCloudBufferKind::Color);
+	}
+	return kinds;
+}
+
+//! The attribute flags of the display program of a cached draw: those of the old path without the visibility flag (#202)
+/** The cached draw sends the visible points only (the element buffer of CachedKindsOf): its program reads no visibility array. **/
+static int CachedProgramAttributes(int programAttributes)
+{
+	return programAttributes & ~ccGLSL::ATTR_VIS_FLAG;
+}
+
+//! The attribute array of the display program that reads the buffer of a kind, and the layout of one entry
+struct CachedAttribute
+{
+	GLuint     index;      //!< ccGLSL::ATTR_*_ARRAY
+	GLint      components; //!< values per entry
+	GLenum     type;       //!< type of a value
+	GLboolean  normalized; //!< whether GL maps the values to [0, 1]
+	GLsizei    entryBytes; //!< bytes per entry (the layout of ccPointCloudGLCache)
+};
+
+static CachedAttribute CachedAttributeOf(ccCloudBufferKind kind)
+{
+	// the entry sizes come from the same types that the cache uploads (see its static_asserts)
+	switch (kind)
+	{
+	case ccCloudBufferKind::Position:
+		return {ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, static_cast<GLsizei>(sizeof(CCVector3))};
+	case ccCloudBufferKind::Color:
+		return {ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, static_cast<GLsizei>(sizeof(ccColor::Rgba))};
+	case ccCloudBufferKind::SF:
+		return {ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
+	case ccCloudBufferKind::NormalIndex:
+		return {ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, static_cast<GLsizei>(sizeof(float))};
+	case ccCloudBufferKind::NormalVector:
+		// read by the DrawNormals program (DrawNormalLinesFromGLCache), never by a display program: CachedKindsOf never names it
+	case ccCloudBufferKind::VisibleIndex:
+	case ccCloudBufferKind::VisibleStepIndex:
+		// element buffers (the points that the draw sends), not attribute arrays: DrawFromGLCache binds them apart
+	case ccCloudBufferKind::Count:
+		break;
+	}
+	assert(false);
+	return {ccGLSL::ATTR_POS_ARRAY, 0, GL_FLOAT, GL_FALSE, 0};
+}
+
+//! The blocks that a cached draw sends (#69): those whose box the view test of the draw keeps
+/** One source for the draw and for its counts. A block is a range of ccChunk::SIZE points, as in the box table of the cache.
+    Every block is sent when culling is off (ccPointCloud::SetBlockCullingEnabled), when the table does not match the point count
+    (no table: its build failed, or the cloud is too large), and when no view test exists (ccBlockBoxes::ViewTest: no viewport,
+    or a largest point size that is not known).
+    The view test reads the matrices that GL holds now (they include the GL transformation of the entity, and the picking view
+    in picking mode), the viewport, and the point state of the draw.
+**/
+static ccBlockBoxes::Selection SelectBlocks(QOpenGLFunctions_2_1* glFunc, const std::vector<ccBlockBoxes::Box>& boxes, size_t blockCount)
+{
+	if (!ccPointCloud::IsBlockCullingEnabled())
+	{
+		return ccBlockBoxes::Selection::All(blockCount);
+	}
+	const std::optional<ccBlockBoxes::ViewTest> test = ccBlockBoxes::ViewTest::FromGL(glFunc);
+	if (!test)
+	{
+		return ccBlockBoxes::Selection::All(blockCount);
+	}
+	return ccBlockBoxes::Selection::InView(boxes, blockCount, *test);
+}
+
+//! Draws a cloud from its whole-cloud GPU cache (the cached path). The program is bound by the caller.
+/** Only the blocks of SelectBlocks are sent, in cloud order.
+    Every draw call goes through ccGLDrawSplit (#212): a count above the limit of one GL draw call (ccGLDrawLimit) goes
+    out in several calls, in cloud order. Below, "one" call is one call when the count fits the limit.
+    decimStep <= 1 (full draw): one pointer per attribute (stride 0); one glDrawArrays of every point when every block is sent
+    (the pointers start at the first point of each call), else one glMultiDrawArrays of the merged ranges of the sent blocks.
+    decimStep > 1 (decimated draw): per sent block of ccChunk::SIZE points, the pointers start at the block
+    with a stride of decimStep entries, and one glDrawArrays of floor(blockSize / decimStep) points:
+    the points of the old path, in its order.
+    No block sent: no draw call.
+    With a visible kind in 'kinds' (#202): the pointers start at entry 0 (stride 0) for any step, and one glMultiDrawElements
+    sends, for each sent block, its range of the element buffer of that kind (ccPointCloudGLCache::visibleBlockStarts):
+    the visible points of the block that the draw of step 'decimStep' sends. No visible point sent: no draw call.
+    On return: the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings are 0 and the arrays of 'kinds' are disabled.
+    With 'stats': blocksTotal and blocksDrawn count the blocks of the draw and those sent.
+    \param kinds the buffers of the draw (CachedKindsOf with 'decimStep'; each one 'Ready' in the cache)
+**/
+static void DrawFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned kinds, unsigned pointCount, unsigned decimStep, ccGLDrawStats* stats)
+{
+	const ccGLBindingReset bindingReset(glFunc);
+	if (pointCount == 0)
+	{
+		return;
+	}
+
+	const unsigned step       = std::max(decimStep, 1u);
+	const size_t   blockCount = (static_cast<size_t>(pointCount) + ccChunk::SIZE - 1) / ccChunk::SIZE;
+	ccBlockBoxes::Selection selection = SelectBlocks(glFunc, cache.blockBoxes(), blockCount);
+
+	// the visible kind of the draw, if any (the step decides which one: CachedKindsOf)
+	const ccCloudBufferKind visibleKind    = ccCloudVisibleKindOf(step);
+	const bool              drawsVisible   = (kinds & ccCloudBufferBit(visibleKind)) != 0;
+	const unsigned          visibleKinds   = ccCloudBufferBit(ccCloudBufferKind::VisibleIndex) | ccCloudBufferBit(ccCloudBufferKind::VisibleStepIndex);
+	const unsigned          attributeKinds = kinds & ~visibleKinds;
+	assert((kinds & visibleKinds) == 0 || drawsVisible);
+
+	// full draw of part of the blocks: the ranges of one multi-draw (no memory for them, or more points than a multi-draw
+	// can name: every block). A draw of the visible points makes its own ranges (of its element buffer)
+	ccGLDrawSplit::ArrayRanges ranges;
+	if (step == 1 && !drawsVisible && !selection.drawsAll() && !BuildCloudDrawRanges(selection, pointCount, ranges))
+	{
+		selection = ccBlockBoxes::Selection::All(blockCount);
+	}
+
+	if (stats)
+	{
+		stats->blocksTotal += blockCount;
+		stats->blocksDrawn += selection.drawnCount();
+	}
+	if (selection.drawnCount() == 0)
+	{
+		return;
+	}
+
+	// the attribute pointers of every kind, from the entry 'start'
+	auto bindAt = [&](size_t start)
+	{
+		for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
+		{
+			const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
+			if (!(attributeKinds & ccCloudBufferBit(kind)))
+			{
+				continue;
+			}
+			// 'prepare' returned Ready for these kinds: each buffer exists (a failed bind warns once and draws nothing)
+			if (!cache.bindForDraw(kind))
+			{
+				return false;
+			}
+			const CachedAttribute a = CachedAttributeOf(kind);
+			glFunc->glEnableVertexAttribArray(a.index);
+			glFunc->glVertexAttribPointer(a.index,
+			                              a.components,
+			                              a.type,
+			                              a.normalized,
+			                              (step > 1 && !drawsVisible) ? static_cast<GLsizei>(step) * a.entryBytes : 0,
+			                              reinterpret_cast<const void*>(start * static_cast<size_t>(a.entryBytes)));
+		}
+		return true;
+	};
+
+	// the statistics of each GL draw call
+	auto countDraw = [stats](std::uint64_t points)
+	{
+		CountCloudDraw(stats, points);
+	};
+
+	if (drawsVisible)
+	{
+		// the ranges of the element buffer of the sent blocks, merged when they touch (one glMultiDrawElements)
+		const std::vector<size_t>& starts = cache.visibleBlockStarts(visibleKind);
+		assert(starts.size() == blockCount + 1);
+		ccGLDrawSplit::ElementRanges elements(GL_UNSIGNED_INT, sizeof(GLuint));
+		try
+		{
+			for (size_t b = 0; b < blockCount && b + 1 < starts.size(); ++b)
+			{
+				if (selection.isDrawn(b))
+				{
+					elements.add(starts[b], starts[b + 1] - starts[b]);
+				}
+			}
+		}
+		catch (const std::bad_alloc&)
+		{
+			// no memory for the ranges: nothing is drawn in this frame (the next one tries again)
+			elements.clear();
+		}
+		if (!elements.empty() && bindAt(0) && cache.bindForDraw(visibleKind))
+		{
+			elements.draw(glFunc, GL_POINTS, countDraw);
+		}
+	}
+	else if (step == 1)
+	{
+		if (selection.drawsAll())
+		{
+			ccGLDrawSplit::DrawArrays(glFunc, GL_POINTS, pointCount, bindAt, countDraw);
+		}
+		else if (bindAt(0))
+		{
+			ranges.draw(glFunc, GL_POINTS, countDraw);
+		}
+	}
+	else
+	{
+		for (size_t b = 0; b < blockCount; ++b)
+		{
+			if (!selection.isDrawn(b))
+			{
+				continue;
+			}
+			const size_t start = b * ccChunk::SIZE;
+			const size_t size  = std::min(static_cast<size_t>(ccChunk::SIZE), static_cast<size_t>(pointCount) - start);
+			// the points start + k * step of the block, k below floor(size / step): the call of the points from k = offset
+			// starts its pointers at the point start + offset * step
+			const bool drawn = ccGLDrawSplit::DrawArrays(
+			    glFunc, GL_POINTS, size / step, [&](size_t offset) { return bindAt(start + offset * step); }, countDraw);
+			if (!drawn)
+			{
+				break;
+			}
+		}
+	}
+
+	for (unsigned k = 0; k < static_cast<unsigned>(ccCloudBufferKind::Count); ++k)
+	{
+		const ccCloudBufferKind kind = static_cast<ccCloudBufferKind>(k);
+		if (attributeKinds & ccCloudBufferBit(kind))
+		{
+			glFunc->glDisableVertexAttribArray(CachedAttributeOf(kind).index);
+		}
+	}
+}
+
 void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t chunkIndex, unsigned decimStep, bool useVBOs, bool useProg /*=false*/)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
@@ -2933,7 +3291,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 		if (s_vboVertex.isCreated())
 		{
 			s_vboVertex.bind();
-			s_vboVertex.write(0, ccChunk::Start(m_points, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_points) * 3 * sizeof(PointCoordinateType)));
+			StreamUpload(context.drawStats, s_vboVertex, ccChunk::Start(m_points, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_points) * 3 * sizeof(PointCoordinateType)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_POS_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, decimStep * 3 * sizeof(PointCoordinateType), nullptr);
 			s_vboVertex.release();
@@ -2953,6 +3311,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 template <class QOpenGLFunctions>
 static void glChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableType& m_pointsVisibility,
                                      QOpenGLFunctions*                               glFunc,
+                                     ccGLDrawStats*                                  stats,
                                      size_t                                          chunkIndex,
                                      unsigned                                        decimStep)
 {
@@ -2976,7 +3335,7 @@ static void glChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableT
 	}
 
 	s_vboVisib.bind();
-	s_vboVisib.write(0, s_visibilityBuffer, static_cast<int>(count * sizeof(float)));
+	StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>(count * sizeof(float)));
 	glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_VIS_ARRAY);
 	glFunc->glVertexAttribPointer(ccGLSL::ATTR_VIS_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 	s_vboVisib.release();
@@ -3033,7 +3392,7 @@ void ccPointCloud::glChunkNormalPointer(const CC_DRAW_CONTEXT& context, size_t c
 				}
 
 				s_vboNormals.bind();
-				s_vboNormals.write(0, s_normalBuffer, static_cast<int>(count * sizeof(float)));
+				StreamUpload(context.drawStats, s_vboNormals, s_normalBuffer, static_cast<int>(count * sizeof(float)));
 				glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_NOR_ARRAY);
 				glFunc->glVertexAttribPointer(ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 				s_vboNormals.release();
@@ -3112,7 +3471,7 @@ void ccPointCloud::glChunkColorPointer(const CC_DRAW_CONTEXT& context, size_t ch
 		if (s_vboColor.isCreated())
 		{
 			s_vboColor.bind();
-			s_vboColor.write(0, ccChunk::Start(*m_rgbaColors, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_rgbaColors->size()) * 4 * sizeof(unsigned char)));
+			StreamUpload(context.drawStats, s_vboColor, ccChunk::Start(*m_rgbaColors, chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_rgbaColors->size()) * 4 * sizeof(unsigned char)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_COL_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, decimStep * 4 * sizeof(ColorCompType), nullptr);
 			s_vboColor.release();
@@ -3170,7 +3529,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 		if (s_vboSF.isCreated())
 		{
 			s_vboSF.bind();
-			s_vboSF.write(0, ccChunk::Start(m_currentDisplayedScalarField->data(), chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_currentDisplayedScalarField->size()) * sizeof(float)));
+			StreamUpload(context.drawStats, s_vboSF, ccChunk::Start(m_currentDisplayedScalarField->data(), chunkIndex), static_cast<int>(ccChunk::Size(chunkIndex, m_currentDisplayedScalarField->size()) * sizeof(float)));
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_SF_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, decimStep * sizeof(float), nullptr);
 			s_vboSF.release();
@@ -3205,6 +3564,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 template <class QOpenGLFunctions>
 static void glLODChunkVertexPointer(ccPointCloud*      cloud,
                                     QOpenGLFunctions*  glFunc,
+                                    ccGLDrawStats*     stats,
                                     const LODIndexSet& indexMap,
                                     unsigned           startIndex,
                                     unsigned           stopIndex,
@@ -3213,14 +3573,17 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 	assert(startIndex < indexMap.size() && stopIndex <= indexMap.size());
 	assert(cloud && glFunc);
 
-	PointCoordinateType* _points = s_pointBuffer;
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned         pointIndex = indexMap[j];
-		const CCVector3* P          = cloud->getPoint(pointIndex);
-		*(_points)++                = P->x;
-		*(_points)++                = P->y;
-		*(_points)++                = P->z;
+		ccGLScopedNsTimer    copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		PointCoordinateType* _points = s_pointBuffer;
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned         pointIndex = indexMap[j];
+			const CCVector3* P          = cloud->getPoint(pointIndex);
+			*(_points)++                = P->x;
+			*(_points)++                = P->y;
+			*(_points)++                = P->z;
+		}
 	}
 
 	if (useProg)
@@ -3228,7 +3591,10 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 		if (s_vboVertex.isCreated())
 		{
 			s_vboVertex.bind();
-			s_vboVertex.write(0, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboVertex, s_pointBuffer, static_cast<int>((stopIndex - startIndex) * 3 * sizeof(PointCoordinateType)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_POS_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_POS_ARRAY, 3, GL_COORD_TYPE, GL_FALSE, 0, nullptr);
 			s_vboVertex.release();
@@ -3248,6 +3614,7 @@ static void glLODChunkVertexPointer(ccPointCloud*      cloud,
 template <class QOpenGLFunctions>
 static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTableType& m_pointsVisibility,
                                         QOpenGLFunctions*                               glFunc,
+                                        ccGLDrawStats*                                  stats,
                                         const LODIndexSet&                              indexMap,
                                         unsigned                                        startIndex,
                                         unsigned                                        stopIndex)
@@ -3262,15 +3629,21 @@ static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTab
 	}
 
 	// with the program, we don't decode normals in a dedicated static array, we just re-order the indexes
-	float* _visibilityBuffer = reinterpret_cast<float*>(s_visibilityBuffer);
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned pointIndex  = indexMap[j];
-		*_visibilityBuffer++ = static_cast<float>(m_pointsVisibility[pointIndex]);
+		ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		float*            _visibilityBuffer = reinterpret_cast<float*>(s_visibilityBuffer);
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned pointIndex  = indexMap[j];
+			*_visibilityBuffer++ = static_cast<float>(m_pointsVisibility[pointIndex]);
+		}
 	}
 
 	s_vboVisib.bind();
-	s_vboVisib.write(0, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+	{
+		ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+		StreamUpload(stats, s_vboVisib, s_visibilityBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+	}
 	glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_VIS_ARRAY);
 	glFunc->glVertexAttribPointer(ccGLSL::ATTR_VIS_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 	s_vboVisib.release();
@@ -3279,6 +3652,7 @@ static void glLODChunkVisibilityPointer(const ccGenericPointCloud::VisibilityTab
 template <class QOpenGLFunctions>
 static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
                                     QOpenGLFunctions*            glFunc,
+                                    ccGLDrawStats*               stats,
                                     const LODIndexSet&           indexMap,
                                     unsigned                     startIndex,
                                     unsigned                     stopIndex,
@@ -3292,15 +3666,21 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 		if (s_vboNormals.isCreated())
 		{
 			// with the program, we don't decode normals in a dedicated static array, we just re-order the indexes
-			float* _normalIndexes = reinterpret_cast<float*>(s_normalBuffer);
-			for (unsigned j = startIndex; j < stopIndex; j++)
 			{
-				unsigned pointIndex = indexMap[j];
-				*_normalIndexes++   = static_cast<float>(normals[pointIndex]);
+				ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+				float*            _normalIndexes = reinterpret_cast<float*>(s_normalBuffer);
+				for (unsigned j = startIndex; j < stopIndex; j++)
+				{
+					unsigned pointIndex = indexMap[j];
+					*_normalIndexes++   = static_cast<float>(normals[pointIndex]);
+				}
 			}
 
 			s_vboNormals.bind();
-			s_vboNormals.write(0, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboNormals, s_normalBuffer, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_NOR_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_NOR_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboNormals.release();
@@ -3317,14 +3697,17 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 		assert(compressedNormals);
 
 		// we must decode normals in a dedicated static array
-		PointCoordinateType* _normals = s_normalBuffer;
-		for (unsigned j = startIndex; j < stopIndex; j++)
 		{
-			unsigned         pointIndex = indexMap[j];
-			const CCVector3& N          = compressedNormals->getNormal(normals[pointIndex]);
-			*(_normals)++               = N.x;
-			*(_normals)++               = N.y;
-			*(_normals)++               = N.z;
+			ccGLScopedNsTimer    copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+			PointCoordinateType* _normals = s_normalBuffer;
+			for (unsigned j = startIndex; j < stopIndex; j++)
+			{
+				unsigned         pointIndex = indexMap[j];
+				const CCVector3& N          = compressedNormals->getNormal(normals[pointIndex]);
+				*(_normals)++               = N.x;
+				*(_normals)++               = N.y;
+				*(_normals)++               = N.z;
+			}
 		}
 		// standard OpenGL copy
 		glFunc->glNormalPointer(GL_COORD_TYPE, 0, s_normalBuffer);
@@ -3334,6 +3717,7 @@ static void glLODChunkNormalPointer(const NormsIndexesTableType& normals,
 template <class QOpenGLFunctions>
 static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
                                    QOpenGLFunctions*          glFunc,
+                                   ccGLDrawStats*             stats,
                                    const LODIndexSet&         indexMap,
                                    unsigned                   startIndex,
                                    unsigned                   stopIndex,
@@ -3344,15 +3728,18 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 	assert(sizeof(ColorCompType) == 1);
 
 	// we must re-order colors in a dedicated static array
-	ColorCompType* _rgba = s_rgbBuffer4ub;
-	for (unsigned j = startIndex; j < stopIndex; j++)
 	{
-		unsigned             pointIndex = indexMap[j];
-		const ccColor::Rgba& col        = colors[pointIndex];
-		*(_rgba)++                      = col.r;
-		*(_rgba)++                      = col.g;
-		*(_rgba)++                      = col.b;
-		*(_rgba)++                      = col.a;
+		ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+		ColorCompType*    _rgba = s_rgbBuffer4ub;
+		for (unsigned j = startIndex; j < stopIndex; j++)
+		{
+			unsigned             pointIndex = indexMap[j];
+			const ccColor::Rgba& col        = colors[pointIndex];
+			*(_rgba)++                      = col.r;
+			*(_rgba)++                      = col.g;
+			*(_rgba)++                      = col.b;
+			*(_rgba)++                      = col.a;
+		}
 	}
 
 	if (useProg)
@@ -3361,7 +3748,10 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 		{
 			// we must re-order colors in a dedicated static array
 			s_vboColor.bind();
-			s_vboColor.write(0, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboColor, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * 4 * sizeof(unsigned char)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_COL_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_COL_ARRAY, 4, GL_UNSIGNED_BYTE, GL_TRUE, 0, nullptr);
 			s_vboColor.release();
@@ -3381,6 +3771,7 @@ static void glLODChunkColorPointer(const RGBAColorsTableType& colors,
 template <class QOpenGLFunctions>
 static void glLODChunkSFPointer(const ccScalarField& sf,
                                 QOpenGLFunctions*    glFunc,
+                                ccGLDrawStats*       stats,
                                 const LODIndexSet&   indexMap,
                                 unsigned             startIndex,
                                 unsigned             stopIndex,
@@ -3394,15 +3785,21 @@ static void glLODChunkSFPointer(const ccScalarField& sf,
 		if (s_vboSF.isCreated())
 		{
 			// with the program, we don't convert SF values to color, we just re-order them
-			float* _sfValues = reinterpret_cast<float*>(s_rgbBuffer4ub);
-			for (unsigned j = startIndex; j < stopIndex; j++)
 			{
-				unsigned pointIndex = indexMap[j];
-				*_sfValues++        = sf.data()[pointIndex];
+				ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+				float*            _sfValues = reinterpret_cast<float*>(s_rgbBuffer4ub);
+				for (unsigned j = startIndex; j < stopIndex; j++)
+				{
+					unsigned pointIndex = indexMap[j];
+					*_sfValues++        = sf.data()[pointIndex];
+				}
 			}
 
 			s_vboSF.bind();
-			s_vboSF.write(0, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			{
+				ccGLScopedNsTimer uploadTimer(stats, &ccGLDrawStats::lodUploadNs);
+				StreamUpload(stats, s_vboSF, s_rgbBuffer4ub, static_cast<int>((stopIndex - startIndex) * sizeof(float)));
+			}
 			glFunc->glEnableVertexAttribArray(ccGLSL::ATTR_SF_ARRAY);
 			glFunc->glVertexAttribPointer(ccGLSL::ATTR_SF_ARRAY, 1, GL_FLOAT, GL_FALSE, 0, nullptr);
 			s_vboSF.release();
@@ -3417,17 +3814,20 @@ static void glLODChunkSFPointer(const ccScalarField& sf,
 		assert(sizeof(ColorCompType) == 1);
 
 		// we must re-order and convert SF values to RGB colors in a dedicated static array
-		ColorCompType* _sfColors = s_rgbBuffer4ub;
-		for (unsigned j = startIndex; j < stopIndex; j++)
 		{
-			unsigned pointIndex = indexMap[j];
-			// convert the scalar value to a RGB color
-			const ccColor::Rgb* col = sf.getColor(sf.getValue(pointIndex));
-			assert(col);
-			*_sfColors++ = col->r;
-			*_sfColors++ = col->g;
-			*_sfColors++ = col->b;
-			*_sfColors++ = ccColor::MAX;
+			ccGLScopedNsTimer copyTimer(stats, &ccGLDrawStats::lodCopyNs);
+			ColorCompType*    _sfColors = s_rgbBuffer4ub;
+			for (unsigned j = startIndex; j < stopIndex; j++)
+			{
+				unsigned pointIndex = indexMap[j];
+				// convert the scalar value to a RGB color
+				const ccColor::Rgb* col = sf.getColor(sf.getValue(pointIndex));
+				assert(col);
+				*_sfColors++ = col->r;
+				*_sfColors++ = col->g;
+				*_sfColors++ = col->b;
+				*_sfColors++ = ccColor::MAX;
+			}
 		}
 		// standard OpenGL copy
 		glFunc->glColorPointer(4, GL_UNSIGNED_BYTE, 0, s_rgbBuffer4ub);
@@ -3473,6 +3873,80 @@ struct DisplayDesc : LODLevelDesc
 	//! Map of indexes (to invert the natural order)
 	LODIndexSet* indexMap;
 };
+
+//! A decimation step clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE
+/** The result is at least 1.
+**/
+static unsigned ClampedDecimStep(QOpenGLFunctions_2_1* glFunc, unsigned step)
+{
+	static GLint MaxStride = 0;
+	if (MaxStride <= 0)
+	{
+#ifdef GL_MAX_VERTEX_ATTRIB_STRIDE
+		glFunc->glGetIntegerv(GL_MAX_VERTEX_ATTRIB_STRIDE, &MaxStride);
+#endif
+		if (MaxStride <= 0)
+		{
+			MaxStride = 2048; // the minimum of GL 4.4 (and the value with no query)
+		}
+	}
+	// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
+	return std::max(1u, std::min<unsigned>(step, static_cast<unsigned>(MaxStride) / (3 * sizeof(PointCoordinateType))));
+}
+
+//! The step of a decimated draw that sends at most 'maxPoints' of 'count' points, clamped as ClampedDecimStep
+/** 'maxPoints' 0 is taken as 1 (the fewest points). The result is at least 1.
+**/
+static unsigned DecimStepFor(QOpenGLFunctions_2_1* glFunc, unsigned count, unsigned maxPoints)
+{
+	return ClampedDecimStep(glFunc, ccGLDecimStepExact(count, maxPoints));
+}
+
+//! A level-0 frame of an LOD cycle (#65, #112): its LOD pass waits for the path choice
+/** When the cloud draws from the cache, the path choice draws the frame from it: a stride draw while the camera moves,
+    the whole cloud when it is still (then the cycle ends for the cloud). Else the frame is today's LOD pass
+    (the visibility in 'frustum', then the index map).
+**/
+struct DeferredLevel0
+{
+	unsigned char maxLevel;     //!< max level of the LOD structure
+	Frustum       frustum;      //!< camera frustum of the frame
+	bool          cameraMoving; //!< the camera moves in this frame (context.cameraMoving)
+};
+
+//! Index map of the decimated pass of a cloud that is not resident on the GPU (#71): every d-th point of 'count'
+/** d = ccGLDecimStepExact(count, ccGLNotResidentCloudPointCount): at most ccGLNotResidentCloudPointCount indexes.
+    The CPU copies the indexed points into the stream buffers, one LOD-size pass at a time, as an LOD pass does.
+    One map for the process (GUI thread), kept for the next frame of the same point count.
+    \return nullptr when the map cannot be allocated (the frame then draws nothing)
+**/
+static LODIndexSet* NotResidentIndexMap(unsigned count)
+{
+	static LODIndexSet s_map;
+	static unsigned    s_count = 0;
+
+	const unsigned    step    = ccGLDecimStepExact(count, ccGLNotResidentCloudPointCount);
+	const std::size_t indexes = (static_cast<std::size_t>(count) + step - 1) / step;
+	if (s_count != count || s_map.size() != indexes)
+	{
+		try
+		{
+			s_map.resize(indexes);
+		}
+		catch (const std::bad_alloc&)
+		{
+			s_map.clear();
+			s_count = 0;
+			return nullptr;
+		}
+		for (std::size_t i = 0; i < indexes; ++i)
+		{
+			s_map[i] = static_cast<unsigned>(i * step);
+		}
+		s_count = count;
+	}
+	return &s_map;
+}
 
 void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
@@ -3544,6 +4018,71 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	// L.O.D. display
 	DisplayDesc toDisplay(0, size());
+
+	// the camera frustum of this draw, from the matrices that GL holds (level 0 of an LOD pass flags the visible cells with it)
+	auto currentFrustum = [&]()
+	{
+		// get the current viewport and OpenGL matrices
+		ccGLCameraParameters camera;
+		context.display->getGLCameraParameters(camera);
+		// replace the viewport and matrices by the real ones
+		glFunc->glGetIntegerv(GL_VIEWPORT, camera.viewport);
+		glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
+		glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
+		return Frustum(camera.modelViewMat, camera.projectionMat);
+	};
+
+	// whether an LOD pass ran in this draw (it may give no point: then the index map is null)
+	bool lodPassDone = false;
+
+	// today's LOD pass (a ready LOD structure): with 'level0Frustum' (level 0), the visibility of the cells first;
+	// then the index map of the current level, and whether the cycle goes on
+	auto lodPass = [&](unsigned char maxLevel, const Frustum* level0Frustum)
+	{
+		lodPassDone = true;
+		if (level0Frustum)
+		{
+			// first time: we flag the cells visibility and count the number of visible points
+			m_lod->flagVisibility(*level0Frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+		}
+
+		unsigned remainingPointsAtThisLevel = 0;
+		toDisplay.startIndex                = 0;
+		toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
+		{
+			ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
+			toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+		}
+		if (toDisplay.count == 0)
+		{
+			// nothing to draw at this level
+			toDisplay.indexMap = nullptr;
+		}
+		else
+		{
+			assert(toDisplay.count == toDisplay.indexMap->size());
+			toDisplay.endIndex = toDisplay.startIndex + toDisplay.count;
+		}
+
+		// could we draw more points at the next level?
+		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
+		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
+	};
+	// a level-0 frame of an LOD cloud with no index map (the LOD structure is not ready, or the LOD pass found no point):
+	// fewer points meanwhile
+	auto level0WithoutIndexMap = [&]()
+	{
+		if (context.minLODPointCount && toDisplay.count > context.minLODPointCount)
+		{
+			toDisplay.decimStep = DecimStepFor(glFunc, toDisplay.count, context.minLODPointCount);
+		}
+	};
+	std::optional<DeferredLevel0> deferredLevel0;
+	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
+	{
+		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn from the cache yet
+		m_lodLevel0FromCache = false;
+	}
 	if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
@@ -3587,43 +4126,25 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					{
 						if (context.currentLODLevel == 0)
 						{
-							// get the current viewport and OpenGL matrices
-							ccGLCameraParameters camera;
-							context.display->getGLCameraParameters(camera);
-							// replace the viewport and matrices by the real ones
-							glFunc->glGetIntegerv(GL_VIEWPORT, camera.viewport);
-							glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
-							glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
-							// camera frustum
-							Frustum frustum(camera.modelViewMat, camera.projectionMat);
-
-							// first time: we flag the cells visibility and count the number of visible points
-							m_lod->flagVisibility(frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes);
+							// the path choice decides: a draw of the cache (a stride draw while the camera moves,
+							// the whole cloud when it is still), or today's LOD pass
+							deferredLevel0 = DeferredLevel0{maxLevel, currentFrustum(), context.cameraMoving};
 						}
-
-						unsigned remainingPointsAtThisLevel = 0;
-						toDisplay.startIndex                = 0;
-						toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
-						toDisplay.indexMap                  = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
-						if (toDisplay.count == 0)
+						else if (m_lodLevel0FromCache)
 						{
-							// nothing to draw at this level
-							toDisplay.indexMap = nullptr;
+							// level 0 of this cycle drew from the cache (every point, or the stride draw while the camera
+							// moves, #207): no LOD pass of the old path at a later level
+							return;
 						}
 						else
 						{
-							assert(toDisplay.count == toDisplay.indexMap->size());
-							toDisplay.endIndex = toDisplay.startIndex + toDisplay.count;
+							lodPass(maxLevel, nullptr);
 						}
-
-						// could we draw more points at the next level?
-						context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
-						context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 					}
 				}
 			}
 
-			if (!toDisplay.indexMap)
+			if (!toDisplay.indexMap && !deferredLevel0)
 			{
 				// if we don't have a LoD map, we can only display points at level 0!
 				if (context.currentLODLevel != 0)
@@ -3633,21 +4154,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 				// we wait for the LOD to be ready
 				// meanwhile we will display less points
-				if (context.minLODPointCount && toDisplay.count > context.minLODPointCount)
-				{
-					static GLint MaxStride = 0;
-					if (MaxStride == 0)
-					{
-#ifdef GL_MAX_VERTEX_ATTRIB_STRIDE
-						glFunc->glGetIntegerv(GL_MAX_VERTEX_ATTRIB_STRIDE, &MaxStride);
-#else
-						MaxStride = 2048;
-#endif
-					}
-					// maxStride == decimStep * 3 * sizeof(PointCoordinateType)
-					toDisplay.decimStep = static_cast<int>(ceil(static_cast<float>(toDisplay.count) / context.minLODPointCount));
-					toDisplay.decimStep = std::min<unsigned>(toDisplay.decimStep, MaxStride / (3 * sizeof(PointCoordinateType)));
-				}
+				level0WithoutIndexMap();
 			}
 		}
 	}
@@ -3710,6 +4217,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		glFunc->glPointSize(static_cast<GLfloat>(m_pointSize));
 	}
 
+	// the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready (the normal lines read them),
+	// else null: the lines draw from RAM
+	ccPointCloudGLCache* lineBuffers = nullptr;
+
 	// main display procedure
 	{
 		size_t chunkCount = ccChunk::Count(m_points);
@@ -3727,10 +4238,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		// by default, we'll try to use a composite GLSL program (if possible)
 		QSharedPointer<QOpenGLShaderProgram> prog;
+		int                                  attributes = ccGLSL::ATTR_POS_FLAG; // ccGLSL::ATTR_POS_FLAG == 0
 		if ((false == s_normalLUTTextureFailed)
 		    && (false == s_globalVBOCreationFailed))
 		{
-			int attributes = ccGLSL::ATTR_POS_FLAG; // ccGLSL::ATTR_POS_FLAG == 0
 			if (glParams.showNorms)
 			{
 				attributes |= ccGLSL::ATTR_NOR_FLAG;
@@ -3821,7 +4332,204 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		bool displayDone = false;
 		bool useProgram  = (nullptr != prog);
 
-		if (!useProgram) // no program available
+		// the program of a cached draw (#202): with a visibility table, the program of the old path without its visibility
+		// array (the cache sends the visible points only); else the same program
+		QSharedPointer<QOpenGLShaderProgram> cachedProg = prog;
+		if (prog && CachedProgramAttributes(attributes) != attributes)
+		{
+			cachedProg = ccGLSL::BuildDisplayProgram(glFunc, CachedProgramAttributes(attributes), glParams.showSF ? m_currentDisplayedScalarField.get() : nullptr);
+		}
+		// the decimation step of a cached draw, before the path choice: the visible kind of the cache depends on it (#202).
+		// Level 0 of an LOD cycle (deferredLevel0): a stride draw while the camera moves (#65), else every point (#112);
+		// else the step that the draw has already set.
+		const unsigned cachedStep = !deferredLevel0 ? toDisplay.decimStep
+		                            : deferredLevel0->cameraMoving
+		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()))
+		                                : 1u;
+
+		// path choice (#67): after the program build, before the first buffer bind of the draw.
+		// No exit from the cached path exists after it. An LOD pass (index map) stays on the old path.
+		const unsigned programKinds = CachedKindsOf(attributes, cachedStep);
+		// the normal lines (#63, owner: "Draw from GPU"): the DrawNormals program reads the positions and the normal vectors
+		// of the cache. Asked only when the lines are shown and the program exists ("Only when needed"): without it, the
+		// CPU loop builds the lines in RAM. Asked with the kinds of the points, so the cloud holds both or none (all or none).
+		const unsigned lineKinds   = (m_normalsDrawnAsLines && InitProgramDrawNormals(context.qGLContext))
+		                                 ? (ccCloudBufferBit(ccCloudBufferKind::Position) | ccCloudBufferBit(ccCloudBufferKind::NormalVector))
+		                                 : 0u;
+		const unsigned cachedKinds = programKinds | lineKinds;
+		const bool     candidate   = IsGLCacheEnabled()
+		                       && context.useVBOs
+		                       && useProgram
+		                       && cachedProg
+		                       && !toDisplay.indexMap;
+		// The cache and the VBOs of the cloud never hold buffers at the same time:
+		// the checks of 'prepare' first (no build), then the VBOs go, then the build.
+		// A refused cloud (failed mark, short source) keeps its VBOs and calls no 'prepare'.
+		bool cachedDraw = false;
+		// the budget refused the cloud in this draw, or the cloud gave back its buffers on a request of the residency,
+		// or it asked for an eviction: not resident for this frame, even when the release of its buffers
+		// already made the room that clears the mark for the next frame
+		bool budgetRefused = false;
+		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (an LOD pass):
+		// the draw first (the rank of the cloud), then an eviction request is served here
+		// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
+		// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
+		m_vboReservation.setOwnerId(getUniqueID());
+		if (m_glCache)
+		{
+			m_glCache->setOwnerId(getUniqueID());
+		}
+		const std::int64_t gpuRank = ccGLRankOf(*this, ccGLProcessMemoryResidency());
+		if (m_glCache || candidate)
+		{
+			ccPointCloudGLCache& cache = glCache();
+			cache.markDrawn(gpuRank, isSelected());
+			budgetRefused = cache.evictIfRequested();
+		}
+		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds, cachedStep))
+		{
+			releaseVBOs();
+			const ccCloudCachePrepare prepared = m_glCache->prepare(glFunc, cachedKinds, context.drawStats, cachedStep);
+			cachedDraw                         = (prepared == ccCloudCachePrepare::Ready);
+			budgetRefused                      = (prepared == ccCloudCachePrepare::BudgetRefused || prepared == ccCloudCachePrepare::Evicting);
+		}
+		if (deferredLevel0)
+		{
+			// the one site of the mark: a level 0 drawn from the cache, moving or still, ends the LOD passes of the cloud
+			// for this cycle (#207)
+			m_lodLevel0FromCache = cachedDraw;
+			if (cachedDraw && deferredLevel0->cameraMoving)
+			{
+				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
+				// the cycle stays at level 0 until the camera stops. One setting for both paths (task 15): the limit is
+				// "When moved, decimate clouds over" times the cached-path factor (cachedStep)
+				toDisplay.decimStep              = cachedStep;
+				context.moreLODPointsAvailable   = true;
+				context.higherLODLevelsAvailable = false;
+			}
+			else if (cachedDraw)
+			{
+				// level 0 with the camera still (#112, owner 2026-11-29): every point of the cache, no octree work.
+				// The cycle ends for the cloud: its later levels draw nothing. The LOD flags stay as the other clouds
+				// of the frame set them (the window resets them once per paint): a false here would end their cycle
+				toDisplay.decimStep = cachedStep;
+			}
+			else
+			{
+				// not on the cached path: today's LOD pass
+				lodPass(deferredLevel0->maxLevel, &deferredLevel0->frustum);
+				if (!deferredLevel0->cameraMoving && !toDisplay.indexMap)
+				{
+					// as today's still level 0 with no index map
+					level0WithoutIndexMap();
+				}
+			}
+		}
+		if (cachedDraw && lineKinds != 0)
+		{
+			lineBuffers = m_glCache.get();
+		}
+		if (cachedDraw)
+		{
+			// the cached draw uses the program of its kinds (no visibility array: #202)
+			prog = cachedProg;
+		}
+		if (!cachedDraw && m_glCache && !toDisplay.indexMap)
+		{
+			// leaving the cached path: the buffers go, the failed mark and the warning memory stay.
+			// An LOD pass (index map) keeps them (#65): it builds no VBO, so the cache and the VBOs still never both hold
+			// buffers, and the next moving frame draws from them with no build.
+			m_glCache->releaseBuffers();
+		}
+
+		// the old VBOs in the budget (#112), on every frame: the draw first (the rank of the cloud), then an eviction
+		// request is served here. A cloud that the budget refuses (its cache in this draw, or its VBOs) holds no VBO
+		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
+		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
+		m_vboReservation.markDrawn(gpuRank, isSelected());
+		bool vboRefused = budgetRefused;
+		if (m_vboReservation.evictRequested())
+		{
+			// all or none, and no rebuild in the frame of an eviction
+			releaseVBOs(); // drops the request
+			vboRefused = true;
+		}
+		else if (!cachedDraw
+		         && !vboRefused
+		         && context.useVBOs
+		         && !toDisplay.indexMap
+		         && !isColorOverridden()
+		         && m_vboManager.state != vboSet::FAILED)
+		{
+			const std::uint64_t plannedVBOBytes = PlannedVBOBytes(size(), glParams.showSF || glParams.showColors, glParams.showNorms);
+			if (!m_vboReservation.fitsNow(plannedVBOBytes))
+			{
+				// Evicting or Refused: nothing is taken (the bytes stay vboSize()); the VBOs held go (all or none).
+				// Not FAILED (it stays for GL allocation failures): the cloud tries again at its next draw
+				[[maybe_unused]] const ccGLReserveResult result = m_vboReservation.reserveFor(plannedVBOBytes);
+				assert(result != ccGLReserveResult::Taken);
+				releaseVBOs();
+				vboRefused = true;
+			}
+		}
+
+		// a cloud above the LOD minimum that is not resident (#71): a refused reserve or a GL allocation failure of its cache
+		// (the failed mark), a refused VBO reserve (#112), or VBOs that failed. It never streams all its points in one frame,
+		// except for entity picking.
+		const bool notResident = !cachedDraw
+		                         && size() > context.minLODPointCount
+		                         && (vboRefused || (candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
+		bool       notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
+		if (notResident)
+		{
+			// no whole-cloud GPU memory outside the budget: no VBOs of the cloud (a FAILED state holds none, and stays)
+			if (m_vboManager.state == vboSet::INITIALIZED)
+			{
+				releaseVBOs();
+			}
+			if (!entityPickingMode && !lodPassDone)
+			{
+				const bool lodReady = m_useLODRendering
+				                      && hasUsableLOD()
+				                      && !m_lod->isBroken()
+				                      && !m_lod->isUnderConstruction()
+				                      && m_lod->maxLevel() != 0;
+				if (lodReady && context.stereoPassIndex == 0)
+				{
+					// every frame is an LOD pass, also with the camera still, with "decimate cloud on move" off
+					// and in the frame-rate test
+					if (context.currentLODLevel == 0)
+					{
+						const Frustum frustum = currentFrustum();
+						lodPass(m_lod->maxLevel(), &frustum);
+					}
+					else
+					{
+						lodPass(m_lod->maxLevel(), nullptr);
+					}
+				}
+				else
+				{
+					// no LOD structure ready: one pass of every d-th point, copied and uploaded alone
+					toDisplay.startIndex  = 0;
+					toDisplay.indexMap    = NotResidentIndexMap(size());
+					toDisplay.count       = toDisplay.indexMap ? static_cast<unsigned>(toDisplay.indexMap->size()) : 0;
+					toDisplay.endIndex    = toDisplay.count;
+					notResidentDecimation = (toDisplay.indexMap != nullptr);
+				}
+			}
+			// an index map draws each of its points once
+			toDisplay.decimStep = 1;
+		}
+		// a not-resident cloud with no index map (an LOD pass with no visible point, or no memory for the map) draws nothing,
+		// except for entity picking (one full pass through the stream buffers)
+		if (notResident && !entityPickingMode && !toDisplay.indexMap)
+		{
+			displayDone = true;
+		}
+		m_lastDrawPath = cachedDraw ? DrawPath::Cached : DrawPath::Old;
+
+		if (!useProgram && !displayDone) // no program available
 		{
 			if (glParams.showNorms)
 			{
@@ -4062,22 +4770,30 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (!displayDone)
 		{
 			bool useVBOs = false;
-			if (context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
+			if (!cachedDraw && !notResident && !vboRefused && context.useVBOs && !toDisplay.indexMap) // VBOs are not compatible with LoD
 			{
 				useVBOs = updateVBOs(context,
 				                     glParams,
 				                     /*noSF=*/useProgram,        // we don't need color VBOs if we use the GLSL program
 				                     /*noNormals=*/!useProgram); // we don't need normal (indexes) VBOs if we don't use the GLSL program
 			}
+			if (!cachedDraw && !useVBOs && !notResident && !vboRefused && m_vboManager.state != vboSet::FAILED
+			    && !(m_glCache && m_glCache->hasFailedMark()))
+			{
+				// a draw from RAM that the budget or the GL did not cause (a colour override, an LOD pass, no shader...):
+				// the panel reason "No fast path" (#112)
+				m_vboReservation.markNoFastPath();
+			}
 
 			if (useProgram)
 			{
 				assert(prog);
-				prog->bind();
+				// a failed bind writes no uniform (the table records only the values that the program holds)
+				std::optional<ccGLProgramUniforms::Bound> bound = ccGLProgramUniforms::Bind(glFunc, *prog);
 
-				if (glParams.showNorms)
+				if (bound && glParams.showNorms)
 				{
-					ccGLSL::SetLightUniforms(glFunc, prog.data());
+					ccGLSL::SetLightUniforms(*bound);
 				}
 
 				if (lutTex)
@@ -4086,7 +4802,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					glFunc->glActiveTexture(GL_TEXTURE1);
 					glFunc->glBindTexture(GL_TEXTURE_2D, lutTex->textureId());
 
-					ccGLSL::SetLUTTextureUniforms(glFunc, prog.data(), lutTex.data(), 1);
+					if (bound)
+					{
+						ccGLSL::SetLUTTextureUniforms(*bound, lutTex.data(), 1);
+					}
 				}
 
 				if (sfTex)
@@ -4095,12 +4814,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					glFunc->glActiveTexture(GL_TEXTURE2);
 					glFunc->glBindTexture(GL_TEXTURE_2D, sfTex->textureId());
 
-					ccGLSL::SetSFTextureUniforms(glFunc, prog.data(), sfTex.data(), m_currentDisplayedScalarField.get(), 2);
+					if (bound)
+					{
+						ccGLSL::SetSFTextureUniforms(*bound, sfTex.data(), m_currentDisplayedScalarField.get(), 2);
+					}
 				}
 
-				if (entityPickingMode)
+				if (bound && entityPickingMode)
 				{
-					ccGLSL::SetPickingUniforms(glFunc, prog.data(), pickingColor.rgb);
+					ccGLSL::SetPickingUniforms(*bound, pickingColor.rgb);
 				}
 			}
 			else
@@ -4117,8 +4839,20 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				}
 			}
 
-			if (toDisplay.indexMap) // LoD display
+			if (cachedDraw) // whole-cloud GPU cache: all the points, or one every N points if toDisplay.decimStep > 1
 			{
+				// the step that 'prepare' made the visible kind for (programKinds)
+				assert(toDisplay.decimStep == cachedStep);
+				DrawFromGLCache(glFunc, *m_glCache, programKinds, size(), cachedStep, context.drawStats);
+			}
+			else if (toDisplay.indexMap) // LoD display (or the decimated pass of a not-resident cloud, through the same copies)
+			{
+				if (context.drawStats && !notResidentDecimation)
+				{
+					++context.drawStats->lodPasses;
+					context.drawStats->lodLevel = context.currentLODLevel;
+				}
+
 				unsigned s = toDisplay.startIndex;
 				while (s < toDisplay.endIndex)
 				{
@@ -4128,35 +4862,38 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					const auto& indexMap = (*toDisplay.indexMap);
 
 					// points
-					glLODChunkVertexPointer<QOpenGLFunctions_2_1>(this, glFunc, indexMap, s, e, useProgram);
+					glLODChunkVertexPointer<QOpenGLFunctions_2_1>(this, glFunc, context.drawStats, indexMap, s, e, useProgram);
 
 					// normals
 					if (glParams.showNorms)
 					{
 						assert(m_normals);
-						glLODChunkNormalPointer<QOpenGLFunctions_2_1>(*m_normals, glFunc, indexMap, s, e, useProgram);
+						glLODChunkNormalPointer<QOpenGLFunctions_2_1>(*m_normals, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 
 					// visibility table
 					if (visTableEnabled && useProgram)
 					{
-						glLODChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, indexMap, s, e);
+						glLODChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, context.drawStats, indexMap, s, e);
 					}
 
 					// SFs
 					if (glParams.showSF)
 					{
 						assert(m_currentDisplayedScalarField);
-						glLODChunkSFPointer<QOpenGLFunctions_2_1>(*m_currentDisplayedScalarField, glFunc, indexMap, s, e, useProgram);
+						glLODChunkSFPointer<QOpenGLFunctions_2_1>(*m_currentDisplayedScalarField, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 					// colors
 					else if (glParams.showColors)
 					{
 						assert(m_rgbaColors);
-						glLODChunkColorPointer<QOpenGLFunctions_2_1>(*m_rgbaColors, glFunc, indexMap, s, e, useProgram);
+						glLODChunkColorPointer<QOpenGLFunctions_2_1>(*m_rgbaColors, glFunc, context.drawStats, indexMap, s, e, useProgram);
 					}
 
-					glFunc->glDrawArrays(GL_POINTS, 0, count);
+					{
+						ccGLScopedNsTimer drawTimer(context.drawStats, &ccGLDrawStats::lodDrawNs);
+						DrawCloudPoints(glFunc, context.drawStats, count);
+					}
 
 					if (useProgram)
 					{
@@ -4195,7 +4932,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					// visibility table
 					if (visTableEnabled && useProgram)
 					{
-						glChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, k, toDisplay.decimStep);
+						glChunkVisibilityPointer<QOpenGLFunctions_2_1>(m_pointsVisibility, glFunc, context.drawStats, k, toDisplay.decimStep);
 					}
 
 					// normals
@@ -4219,7 +4956,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 						chunkSize = chunkSize / static_cast<size_t>(toDisplay.decimStep); // equivalent to floor if value >= 0
 					}
 
-					glFunc->glDrawArrays(GL_POINTS, 0, static_cast<GLsizei>(chunkSize));
+					DrawCloudPoints(glFunc, context.drawStats, static_cast<GLsizei>(chunkSize));
 
 					if (useProgram)
 					{
@@ -4283,7 +5020,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	if (m_normalsDrawnAsLines)
 	{
-		drawNormalsAsLines(context);
+		drawNormalsAsLines(context, lineBuffers);
 	}
 }
 
@@ -6124,6 +6861,34 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		}
 	}
 
+	// the GPU memory budget (#112): the bytes of the build are reserved before it
+	const std::uint64_t plannedBytes = PlannedVBOBytes(size(), glParams.showSF || glParams.showColors, glParams.showNorms);
+	if (m_vboReservation.reserveFor(plannedBytes) != ccGLReserveResult::Taken)
+	{
+		// no VBO is built and the VBOs held go (all or none); the draw uses client arrays from RAM.
+		// Not FAILED (it stays for GL allocation failures): the cloud tries again at its next draw
+		releaseVBOs();
+		return false;
+	}
+	// the group of the VBOs: the end-of-paint release needs a context of it (#112)
+	{
+		const QOpenGLContext* current = QOpenGLContext::currentContext();
+		m_vboManager.shareGroup       = current ? current->shareGroup() : nullptr;
+	}
+	// every exit below leaves the reservation at vboSize()
+	auto settleReservation = [this]()
+	{
+		// a shrink only: a growth here would skip the rank rule of reserveFor
+		if (m_vboManager.totalMemSizeBytes > m_vboReservation.bytes())
+		{
+			// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
+			assert(false);
+			return;
+		}
+		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.totalMemSizeBytes);
+		assert(shrunk); // a shrink always succeeds
+	};
+
 	// init VBOs
 	unsigned pointsInVBOs          = 0;
 	size_t   totalSizeBytesBefore  = m_vboManager.totalMemSizeBytes;
@@ -6267,6 +7032,8 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 					ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
 					m_vboManager.state = vboSet::FAILED;
 					m_vboManager.vbos.resize(0);
+					settleReservation();
+					m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
 					return false;
 				}
 				break;
@@ -6294,6 +7061,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	m_vboManager.state       = vboSet::INITIALIZED;
 	m_vboManager.updateFlags = 0;
 
+	settleReservation();
 	return true;
 }
 
@@ -6302,10 +7070,58 @@ size_t ccPointCloud::vboSize() const
 	return m_vboManager.totalMemSizeBytes;
 }
 
+// Whether clouds draw from their whole-cloud GPU caches
+static bool s_cloudGLCacheEnabled = true;
+
+void ccPointCloud::SetGLCacheEnabled(bool state)
+{
+	s_cloudGLCacheEnabled = state;
+}
+
+bool ccPointCloud::IsGLCacheEnabled()
+{
+	return s_cloudGLCacheEnabled;
+}
+
+// Whether the cached draws skip the blocks outside the view
+static bool s_cloudBlockCullingEnabled = true;
+
+void ccPointCloud::SetBlockCullingEnabled(bool state)
+{
+	s_cloudBlockCullingEnabled = state;
+}
+
+bool ccPointCloud::IsBlockCullingEnabled()
+{
+	return s_cloudBlockCullingEnabled;
+}
+
+ccPointCloudGLCache& ccPointCloud::glCache()
+{
+	if (!m_glCache)
+	{
+		m_glCache = std::make_unique<ccPointCloudGLCache>(*this);
+	}
+	return *m_glCache;
+}
+
+void ccPointCloud::releaseGLCache()
+{
+	if (m_glCache)
+	{
+		m_glCache->release();
+	}
+}
+
 void ccPointCloud::releaseVBOs()
 {
+	// no VBO, no byte of the budget (#112); drops an eviction request
+	m_vboReservation.clear();
+
 	if (m_vboManager.state == vboSet::NEW)
 		return;
+
+	++m_vboReleaseCount;
 
 	if (m_currentDisplay)
 	{
@@ -6331,6 +7147,7 @@ void ccPointCloud::releaseVBOs()
 	m_vboManager.colorIsSF         = false;
 	m_vboManager.sourceSF          = nullptr;
 	m_vboManager.totalMemSizeBytes = 0;
+	m_vboManager.shareGroup        = nullptr;
 	m_vboManager.state             = vboSet::NEW;
 }
 
@@ -6339,6 +7156,7 @@ void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)
 	if (win == m_currentDisplay)
 	{
 		releaseVBOs();
+		releaseGLCache();
 	}
 
 	// call parent's method
@@ -6843,8 +7661,39 @@ void ccPointCloud::setNormalLineColor(int colorIdx)
 	}
 }
 
+//! The branch of ccPointCloud::drawNormalsAsLines that draws the lines
+enum class NormalLinesBranch
+{
+	Cache,      //!< the DrawNormals program, from the Position and NormalVector buffers of the cloud GPU cache (#63)
+	RamProgram, //!< the DrawNormals program, from the RAM arrays (m_points, m_decompressedNormals)
+	CpuLoop     //!< no DrawNormals program: the lines are built in RAM (DrawNormalsAsLinesWithoutShader)
+};
+
+//! Counts the normal lines of one draw call ('stats' null: nothing is counted); the only writer of the normalLines counters
+static void CountNormalLines(ccGLDrawStats* stats, std::uint64_t lines, NormalLinesBranch branch)
+{
+	if (!stats)
+	{
+		return;
+	}
+	stats->normalLinesSent += lines;
+	switch (branch)
+	{
+	case NormalLinesBranch::Cache:
+		stats->normalLinesFromCache += lines;
+		return;
+	case NormalLinesBranch::RamProgram:
+		return;
+	case NormalLinesBranch::CpuLoop:
+		stats->normalLinesCpuLoop += lines;
+		return;
+	}
+	assert(false);
+}
+
 //! Draws the normals as lines without the geometry shader (OpenGL 2.1 is enough, as on macOS)
 static void DrawNormalsAsLinesWithoutShader(QOpenGLFunctions_2_1*         glFunc,
+                                            ccGLDrawStats*                stats,
                                             const std::vector<CCVector3>& points,
                                             const std::vector<CCVector3>& normals,
                                             PointCoordinateType           length,
@@ -6876,12 +7725,49 @@ static void DrawNormalsAsLinesWithoutShader(QOpenGLFunctions_2_1*         glFunc
 		}
 
 		glFunc->glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(2 * (stopIndex - startIndex)));
+		CountNormalLines(stats, stopIndex - startIndex, NormalLinesBranch::CpuLoop);
 	}
 
 	glFunc->glDisableClientState(GL_VERTEX_ARRAY);
 }
 
-void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
+//! Draws the normal lines from the Position and NormalVector buffers of the cache, with the bound DrawNormals program
+/** One line per point, every point (no culling, no stride), through ccGLDrawSplit (#212): one glDrawArrays, or several
+    when the cloud has more points than one GL draw call takes. On return: the GL_ARRAY_BUFFER binding is 0 and the
+    two attribute arrays are disabled. A failed bind (a broken cache: bindForDraw warns once) draws nothing.
+**/
+static void DrawNormalLinesFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointCloudGLCache& cache, unsigned pointCount, ccGLDrawStats* stats)
+{
+	const ccGLBindingReset bindingReset(glFunc);
+	const GLuint           vertexLocation = static_cast<GLuint>(s_drawNormalsShaderParameters.vertexLocation);
+	const GLuint           normalLocation = static_cast<GLuint>(s_drawNormalsShaderParameters.normalLocation);
+
+	// the layout of the cache: 3 x PointCoordinateType per entry for both kinds (see ccPointCloudGLCache).
+	// The pointers of both arrays, from the point 'start'
+	auto bindAt = [&](size_t start)
+	{
+		const void* offset = reinterpret_cast<const void*>(start * sizeof(CCVector3));
+		if (!cache.bindForDraw(ccCloudBufferKind::Position))
+		{
+			return false;
+		}
+		glFunc->glEnableVertexAttribArray(vertexLocation);
+		glFunc->glVertexAttribPointer(vertexLocation, 3, GL_COORD_TYPE, GL_FALSE, 0, offset);
+		if (!cache.bindForDraw(ccCloudBufferKind::NormalVector))
+		{
+			return false;
+		}
+		glFunc->glEnableVertexAttribArray(normalLocation);
+		glFunc->glVertexAttribPointer(normalLocation, 3, GL_COORD_TYPE, GL_FALSE, 0, offset);
+		return true;
+	};
+	// the geometry shader makes one line of each point
+	ccGLDrawSplit::DrawArrays(glFunc, GL_POINTS, pointCount, bindAt, [stats](std::uint64_t lines) { CountNormalLines(stats, lines, NormalLinesBranch::Cache); });
+	glFunc->glDisableVertexAttribArray(vertexLocation);
+	glFunc->glDisableVertexAttribArray(normalLocation);
+}
+
+void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
 	assert(glFunc != nullptr);
@@ -6889,7 +7775,7 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
 	if (!InitProgramDrawNormals(context.qGLContext))
 	{
 		// the reason has already been logged once, we draw the lines without the shader
-		DrawNormalsAsLinesWithoutShader(glFunc, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
+		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
 		return;
 	}
 
@@ -6909,19 +7795,28 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context)
 	                                      m_normalLineParameters.color.b,
 	                                      m_normalLineParameters.color.a);
 
-	// set the vertex locations array
-	s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
-	// set the normals array
-	s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
-	// enable the vertex locations array
-	s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
-	// enable the normals array
-	s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+	if (lineBuffers)
+	{
+		// the cloud is on its cached path in this draw, and its 'prepare' made both kinds Ready (#63)
+		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, size(), context.drawStats);
+	}
+	else
+	{
+		// set the vertex locations array
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
+		// set the normals array
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
+		// enable the vertex locations array
+		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
+		// enable the normals array
+		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
 
-	glFunc->glDrawArrays(GL_POINTS, 0, size());
+		glFunc->glDrawArrays(GL_POINTS, 0, size());
+		CountNormalLines(context.drawStats, size(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
 
-	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
-	s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
+		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
+	}
 
 	s_programDrawNormals->release();
 }
@@ -6943,10 +7838,18 @@ void ccPointCloud::decompressNormals()
 			m_decompressedNormals.clear();
 			return;
 		}
-		for (unsigned idx = 0; idx < size(); idx++)
+		if (!m_normals || m_normals->size() < size())
 		{
-			m_decompressedNormals[idx] = getPointNormal(idx);
+			// a table that does not cover the points is outside the precondition of the fill below: the per-point read of
+			// before #63 (getPointNormal: an assert in debug builds, std::out_of_range at the first missing entry in release)
+			for (unsigned idx = 0; idx < size(); idx++)
+			{
+				m_decompressedNormals[idx] = getPointNormal(idx);
+			}
+			return;
 		}
+		// the fill of the NormalVector buffer of the GPU cache: the RAM lines and the GPU lines read the same values
+		ccMeshBufferFill::FillVertexNormalVectors(*this, m_decompressedNormals.empty() ? nullptr : m_decompressedNormals.front().u, ccParallel::Mode::Parallel);
 	}
 }
 

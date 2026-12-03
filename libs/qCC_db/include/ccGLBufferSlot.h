@@ -48,8 +48,18 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	//! Change stamp values of the sources of the buffer (unused entries are 0)
 	using Stamps = std::array<std::uint64_t, 4>;
 
-	//! Largest entry count of a buffer: one draw call takes a signed 32-bit count
+	//! Largest entry count of a buffer of this class: one draw call takes a signed 32-bit count
+	/** A ccGLSplitDrawBufferSlot has no such limit. **/
 	static constexpr std::size_t MaxEntryCount = 2147483647;
+
+	//! Largest byte count of one glBufferSubData call of upload() (64 MiB)
+	static constexpr std::size_t UploadSliceBytes = std::size_t(64) << 20;
+
+	//! Usage hint of the buffers of every whole-object cache (mesh vertex, mesh index, cloud)
+	/** Each build writes the whole buffer, then many frames draw it: the driver may keep it in VRAM.
+	    With GL_DYNAMIC_DRAW a 5.5 GB mesh cache stayed in system memory: a lit frame took 24x longer (#130).
+	**/
+	static constexpr GLenum CacheUsage = GL_STATIC_DRAW;
 
 	ccGLBufferSlot();
 	~ccGLBufferSlot();
@@ -75,12 +85,13 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	enum class Result
 	{
 		Ok,
-		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more than MaxEntryCount entries
+		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
 	//! Sizes the buffer with glBufferData, then copies src with glBufferSubData. Leaves the binding at 0.
-	/** On a failure the buffer is released.
+	/** The copy goes in slices of UploadSliceBytes, in order (one glBufferSubData call per slice).
+	    On a failure the buffer is released.
 	    \param gl the GL functions of the current context
 	    \param type vertex buffer or index buffer
 	    \param usage GL usage hint (GL_STATIC_DRAW, GL_DYNAMIC_DRAW...)
@@ -138,13 +149,65 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		return m_rebuildCount;
 	}
 
+	//! Number of GL buffer objects that slots hold: created by a slot, not yet destroyed by it (#59)
+	/** Every slot of the process counts (mesh, cloud and spare slots). A buffer counts from its creation until
+	    release(), the next creation of its slot, or the end of its slot. A buffer that Qt freed with its share group
+	    counts until then too. GL thread only, like the slots; the counter itself is atomic.
+	**/
+	static std::uint64_t LiveBufferCount();
+
+  protected:
+	//! How many entries a buffer of the slot can hold
+	enum class EntryLimit
+	{
+		OneDrawCall, //!< at most MaxEntryCount: one draw call can take every entry
+		None         //!< any count (the byte count is a GLsizeiptr): see ccGLSplitDrawBufferSlot
+	};
+	explicit ccGLBufferSlot(EntryLimit limit);
+
   private:
 	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
 	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
 	//! Stores the description of a finished build
 	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);
 
-	QOpenGLBuffer m_buffer;
+	//! The GL buffer of a slot: the one place that creates and destroys it, so LiveBufferCount follows each creation and end
+	class QCC_DB_LIB_API CountedBuffer
+	{
+	  public:
+		CountedBuffer() = default;
+		~CountedBuffer();
+
+		CountedBuffer(const CountedBuffer&)            = delete;
+		CountedBuffer& operator=(const CountedBuffer&) = delete;
+
+		//! Destroys the held buffer, then creates a buffer of 'type' (needs a current context). False: no buffer.
+		bool create(QOpenGLBuffer::Type type);
+		//! Destroys the held buffer (QOpenGLBuffer::destroy)
+		void destroy();
+
+		bool isCreated() const
+		{
+			return m_buffer.isCreated();
+		}
+		QOpenGLBuffer::Type type() const
+		{
+			return m_buffer.type();
+		}
+		bool bind()
+		{
+			return m_buffer.bind();
+		}
+
+	  private:
+		QOpenGLBuffer m_buffer;
+		//! Whether m_buffer is in LiveBufferCount (set by a successful create, cleared by destroy)
+		bool m_counted = false;
+	};
+
+	CountedBuffer m_buffer;
+	//! Largest entry count of a build (MaxEntryCount, or no limit)
+	const std::size_t m_maxEntryCount;
 	//! Share group of the context that created the buffer (compared, never dereferenced)
 	const QOpenGLContextGroup* m_shareGroup;
 	Stamps                     m_stamps;
@@ -155,11 +218,54 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	unsigned                   m_rebuildCount;
 };
 
-//! Failure injection for the tests of ccGLBufferSlot (GL thread only)
+//! A slot whose buffer can hold more entries than one GL draw call takes
+/** GL sizes a buffer in bytes (GLsizeiptr: 64-bit on a 64-bit build), so one buffer holds them; only a draw call is limited.
+    Unchecked here: the owner draws such a buffer through ccGLDrawSplit, which keeps each draw call within the limit.
+    The slots of the cloud cache are of this class (#212). The mesh caches use ccGLBufferSlot: their draws make one call.
+**/
+class QCC_DB_LIB_API ccGLSplitDrawBufferSlot : public ccGLBufferSlot
+{
+  public:
+	ccGLSplitDrawBufferSlot()
+	    : ccGLBufferSlot(EntryLimit::None)
+	{
+	}
+};
+
+//! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)
 struct QCC_DB_LIB_API ccGLBufferTestHooks
 {
+	//! The next build of a box table (of a cloud cache, or ccMeshIndexCache::blockBoxes) fails as with std::bad_alloc, then the flag resets
+	static bool failNextBoxTable;
 	//! The next upload() or rebuild() returns AllocationFailed, then the flag resets
 	static bool failNextAllocation;
 	//! The next rebuild() returns UnmapFailed, then the flag resets
 	static bool failNextUnmap;
+	//! The next creation of a per-frame VBO of the mesh shader path (ccGenericMesh::drawMeOnly) fails, then the flag resets
+	/** The mark of that failure stays for the process (as a real failure): a test that sets it needs a process of its own. **/
+	static bool failNextMeshStreamBufferCreation;
+	//! Number of glBufferSubData calls of the last upload() that returned Ok (written by upload(), never read by it)
+	static unsigned uploadSliceCount;
+	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)
+	static std::function<void()> onAllocate;
+};
+
+//! Sets the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings to 0 when it goes out of scope
+/** A cache's 'prepare' holds one for its whole body, so every return path leaves both bindings at 0.
+    With gl == nullptr it makes no GL call.
+**/
+class QCC_DB_LIB_API ccGLBindingReset
+{
+  public:
+	explicit ccGLBindingReset(QOpenGLFunctions_2_1* gl)
+	    : m_gl(gl)
+	{
+	}
+	~ccGLBindingReset();
+
+	ccGLBindingReset(const ccGLBindingReset&)            = delete;
+	ccGLBindingReset& operator=(const ccGLBindingReset&) = delete;
+
+  private:
+	QOpenGLFunctions_2_1* m_gl;
 };

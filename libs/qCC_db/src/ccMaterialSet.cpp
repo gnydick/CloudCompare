@@ -18,6 +18,7 @@
 #include "../include/ccMaterialSet.h"
 
 // Qt
+#include <QDir>
 #include <QFileInfo>
 #include <QImage>
 #include <QSet>
@@ -149,11 +150,35 @@ static QString GetLocalFilename(const QString& path, const QString& filename)
 	return filename;
 }
 
+//! Full path of a file named in an OBJ or MTL file, relative to 'path' (#186)
+/** An absolute name that exists is used as it is (forward or back slashes).
+    An absolute name that does not exist (written on another machine) falls back to the same file name in 'path'.
+    Any other name is relative to 'path' (see GetLocalFilename).
+**/
+static QString ResolveFilename(const QString& path, const QString& filename)
+{
+	const QString localFilename = QDir::fromNativeSeparators(filename);
+	if (!localFilename.isEmpty() && QFileInfo(localFilename).isAbsolute())
+	{
+		if (QFileInfo::exists(localFilename))
+		{
+			return localFilename;
+		}
+		const QString nextToFile = path + '/' + QFileInfo(localFilename).fileName();
+		if (QFileInfo::exists(nextToFile))
+		{
+			return nextToFile;
+		}
+		return localFilename;
+	}
+	return path + '/' + GetLocalFilename(path, filename);
+}
+
 // MTL PARSER INSPIRED BY KIXOR.NET "objloader" (http://www.kixor.net/dev/objloader/)
 bool ccMaterialSet::ParseMTL(const QString& path, const QString& filename, ccMaterialSet& materials, QStringList& errors)
 {
 	// open mtl file
-	QString fullPathFilename = path + '/' + GetLocalFilename(path, filename);
+	QString fullPathFilename = ResolveFilename(path, filename);
 	QFile   file(fullPathFilename);
 	if (!file.open(QFile::ReadOnly))
 	{
@@ -342,7 +367,7 @@ bool ccMaterialSet::ParseMTL(const QString& path, const QString& filename, ccMat
 					textureFilename = textureFilename.left(textureFilename.size() - 1);
 				}
 
-				QString fullTexName = rootPath + '/' + GetLocalFilename(rootPath, textureFilename);
+				QString fullTexName = ResolveFilename(rootPath, textureFilename);
 				if (!currentMaterial->loadAndSetTexture(fullTexName))
 				{
 					errors << QString("Failed to load texture file: %1").arg(fullTexName);

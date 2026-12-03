@@ -152,10 +152,21 @@ namespace
 		FromFile,
 		NotifyMeshDataChanged,
 	};
+
+	enum class MaterialAction
+	{
+		SetTriangleMtlIndex,
+		ResetHasUniqueMaterial,
+		SetTriangleMtlIndexesTable,
+		SwapTriangles,
+		CreateNewMeshFromSelection,
+		AddTriangle,
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(MeshAction)
 Q_DECLARE_METATYPE(SubMeshAction)
+Q_DECLARE_METATYPE(MaterialAction)
 
 class TestMeshStamps : public QObject
 {
@@ -507,11 +518,11 @@ class TestMeshStamps : public QObject
 		QVERIFY(FillMesh(*otherMesh));
 
 		// the sub-meshes go before the meshes they point to
-		auto subMesh = std::make_unique<ccSubMesh>(mesh.get());
+		auto subMesh = std::make_unique<ccSubMesh>(*mesh);
 		QVERIFY(subMesh->reserve(2));
 		QVERIFY(subMesh->addTriangleIndex(0, 2));
 		QCOMPARE(subMesh->size(), 2u);
-		auto target = std::make_unique<ccSubMesh>(nullptr);
+		auto target = std::make_unique<ccSubMesh>(*otherMesh);
 
 		// the round trip writes 'subMesh' and reads it into 'target'
 		QTemporaryFile file;
@@ -559,7 +570,7 @@ class TestMeshStamps : public QObject
 			break;
 		}
 		case SubMeshAction::SetAssociatedMesh:
-			subMesh->setAssociatedMesh(otherMesh.get());
+			subMesh->setAssociatedMesh(*otherMesh);
 			QCOMPARE(subMesh->getAssociatedMesh(), otherMesh.get());
 			break;
 		case SubMeshAction::FromFile:
@@ -577,6 +588,87 @@ class TestMeshStamps : public QObject
 		QVERIFY(subject->subMeshStamp().current() != before);
 	}
 
+	void materialIndexWritersTouchStamp_data()
+	{
+		QTest::addColumn<MaterialAction>("action");
+		QTest::addColumn<bool>("touched");
+
+		QTest::newRow("setTriangleMtlIndex (through resetHasUniqueMaterial)") << MaterialAction::SetTriangleMtlIndex << true;
+		QTest::newRow("resetHasUniqueMaterial (a write through the shared table)") << MaterialAction::ResetHasUniqueMaterial << true;
+		QTest::newRow("setTriangleMtlIndexesTable") << MaterialAction::SetTriangleMtlIndexesTable << true;
+		QTest::newRow("swapTriangles") << MaterialAction::SwapTriangles << true;
+		QTest::newRow("createNewMeshFromSelection (with removal)") << MaterialAction::CreateNewMeshFromSelection << true;
+		// control: a write of the triangles only
+		QTest::newRow("addTriangle") << MaterialAction::AddTriangle << false;
+	}
+
+	//! Each writer of the material indexes touches materialIndexStamp (#9)
+	void materialIndexWritersTouchStamp()
+	{
+		QFETCH(MaterialAction, action);
+		QFETCH(bool, touched);
+
+		std::unique_ptr<ccMesh> mesh = MakeMesh("mesh");
+		QVERIFY(FillMesh(*mesh));
+		QVERIFY(mesh->reservePerTriangleMtlIndexes());
+		mesh->addTriangleMtlIndex(0);
+		mesh->addTriangleMtlIndex(1);
+		QVERIFY(mesh->hasPerTriangleMtlIndexes());
+
+		if (action == MaterialAction::CreateNewMeshFromSelection)
+		{
+			// triangle (0,1,2) is selected, triangle (4,3,2) is not
+			ccGenericPointCloud* vertices = mesh->getAssociatedCloud();
+			QVERIFY(vertices->resetVisibilityArray());
+			vertices->getTheVisibilityArray()[3] = CCCoreLib::POINT_HIDDEN;
+			vertices->getTheVisibilityArray()[4] = CCCoreLib::POINT_HIDDEN;
+		}
+
+		const std::uint64_t before = mesh->materialIndexStamp().current();
+
+		switch (action)
+		{
+		case MaterialAction::SetTriangleMtlIndex:
+			mesh->setTriangleMtlIndex(1, 5);
+			QCOMPARE(mesh->getTriangleMtlIndex(1), 5);
+			break;
+		case MaterialAction::ResetHasUniqueMaterial:
+			// the protocol of a writer that holds the shared table: write, then resetHasUniqueMaterial
+			mesh->getTriangleMtlIndexesTable()->setValue(0, 3);
+			mesh->resetHasUniqueMaterial();
+			break;
+		case MaterialAction::SetTriangleMtlIndexesTable:
+		{
+			auto table = std::make_shared<ccMesh::triangleMaterialIndexesSet>();
+			QVERIFY(table->reserveSafe(2));
+			table->emplace_back(1);
+			table->emplace_back(0);
+			mesh->setTriangleMtlIndexesTable(table);
+			QCOMPARE(mesh->getTriangleMtlIndex(0), 1);
+			break;
+		}
+		case MaterialAction::SwapTriangles:
+			mesh->swapTriangles(0, 1);
+			QCOMPARE(mesh->getTriangleMtlIndex(0), 1);
+			break;
+		case MaterialAction::CreateNewMeshFromSelection:
+		{
+			std::unique_ptr<ccMesh> part(mesh->createNewMeshFromSelection(true));
+			QVERIFY(part);
+			QCOMPARE(mesh->size(), 1u);
+			// the triangle that stays (4,3,2) had material 1; it moved to slot 0
+			QCOMPARE(mesh->getTriangleMtlIndex(0), 1);
+			break;
+		}
+		case MaterialAction::AddTriangle:
+			mesh->addTriangle(0, 2, 3);
+			QCOMPARE(mesh->size(), 3u);
+			break;
+		}
+
+		QCOMPARE(mesh->materialIndexStamp().current() != before, touched);
+	}
+
 	void twoNewMeshesDiffer()
 	{
 		ccMesh a(nullptr);
@@ -584,9 +676,10 @@ class TestMeshStamps : public QObject
 		QVERIFY(a.trianglesStamp().current() != b.trianglesStamp().current());
 		QVERIFY(a.triNormalsStamp().current() != b.triNormalsStamp().current());
 		QVERIFY(a.texCoordsStamp().current() != b.texCoordsStamp().current());
+		QVERIFY(a.materialIndexStamp().current() != b.materialIndexStamp().current());
 
-		ccSubMesh subA(nullptr);
-		ccSubMesh subB(nullptr);
+		ccSubMesh subA(a);
+		ccSubMesh subB(b);
 		QVERIFY(subA.subMeshStamp().current() != subB.subMeshStamp().current());
 	}
 };

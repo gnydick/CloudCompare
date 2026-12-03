@@ -6,7 +6,9 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/cc2DViewportObject.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccAdvancedTypes.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccBBox.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccBlockBoxes.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccBox.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccCameraPose.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccCircle.cpp
@@ -22,6 +24,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccDisc.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccDish.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccDrawableObject.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccDurationSummary.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccExternalFactory.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccExtru.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccFacet.cpp
@@ -30,7 +33,16 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPointCloud.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGenericPrimitive.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawSplit.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLObjectPriority.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLObjectResidency.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLProgramUniforms.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccGLSLHelper.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGriddedTools.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccHObject.cpp
@@ -41,6 +53,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccKdTree.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccLog.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterial.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.cpp
@@ -57,6 +70,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlane.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloud.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudGLCache.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudInterpolator.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPointCloudLOD.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPolyline.cpp
@@ -69,6 +83,8 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccSphere.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccSubMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccTorus.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccUtf8File.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccUtf8Text.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccViewportParameters.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccWaveform.cpp
 )

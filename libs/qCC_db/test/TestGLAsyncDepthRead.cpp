@@ -1,0 +1,510 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Asynchronous depth read: ccGLAsyncDepthRead (needs an OpenGL 2.1 compatibility context)
+
+#include "GLTestHarness.h"
+
+// qCC_db
+#include <ccGLAsyncDepthRead.h>
+#include <ccGLDrawStats.h>
+
+// Qt
+#include <QElapsedTimer>
+#include <QOpenGLContext>
+#include <QObject>
+#include <QOpenGLFramebufferObject>
+#include <QTest>
+
+// System
+#include <algorithm>
+#include <deque>
+#include <memory>
+
+namespace
+{
+	//! Size of the test framebuffer (pixels). Large, so the heavy draws keep the GPU busy.
+	constexpr int FboSize = 1024;
+	//! The pixel that every test reads (the centre of the framebuffer)
+	constexpr int ReadX = FboSize / 2;
+	constexpr int ReadY = FboSize / 2;
+	//! Half size of the quad, in normalized device coordinates
+	constexpr float QuadHalf = 0.5f;
+	//! Depth of the quad, in normalized device coordinates
+	constexpr float QuadNdcZ = 0.5f;
+	//! Window depth of the quad: (z_ndc + 1) / 2 with the default depth range
+	constexpr float QuadDepth = (QuadNdcZ + 1.0f) / 2.0f;
+	//! Full-screen quads of one scene draw, and of one overlay draw
+	constexpr int SceneQuads   = 400;
+	constexpr int OverlayQuads = 1;
+	//! Longest time a test waits for a pending read (ms)
+	constexpr qint64 PollTimeoutMs = 5000;
+
+	//! Window coordinate (pixels) of a normalized device coordinate, with the full-size viewport
+	float ToWindow(float ndc)
+	{
+		return (ndc + 1.0f) * 0.5f * FboSize;
+	}
+
+	//! A framebuffer with a depth attachment, bound, cleared, with identity matrices
+	std::unique_ptr<QOpenGLFramebufferObject> MakeFbo(QOpenGLFunctions_2_1* gl)
+	{
+		QOpenGLFramebufferObjectFormat format;
+		format.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
+		format.setInternalTextureFormat(GL_RGBA8);
+		format.setSamples(0);
+		auto fbo = std::make_unique<QOpenGLFramebufferObject>(FboSize, FboSize, format);
+		if (!fbo->isValid() || !fbo->bind())
+		{
+			return nullptr;
+		}
+
+		gl->glViewport(0, 0, FboSize, FboSize);
+		gl->glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+		gl->glClearDepth(1.0);
+		gl->glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+		gl->glMatrixMode(GL_PROJECTION);
+		gl->glLoadIdentity();
+		gl->glMatrixMode(GL_MODELVIEW);
+		gl->glLoadIdentity();
+		gl->glDisable(GL_CULL_FACE);
+		return fbo;
+	}
+
+	//! Draws the quad at QuadNdcZ, centred on the read pixel, with depth writes on
+	void DrawQuad(QOpenGLFunctions_2_1* gl)
+	{
+		gl->glEnable(GL_DEPTH_TEST);
+		gl->glDepthMask(GL_TRUE);
+		gl->glColor3f(1.0f, 1.0f, 1.0f);
+		gl->glBegin(GL_QUADS);
+		gl->glVertex3f(-QuadHalf, -QuadHalf, QuadNdcZ);
+		gl->glVertex3f(QuadHalf, -QuadHalf, QuadNdcZ);
+		gl->glVertex3f(QuadHalf, QuadHalf, QuadNdcZ);
+		gl->glVertex3f(-QuadHalf, QuadHalf, QuadNdcZ);
+		gl->glEnd();
+	}
+
+	//! Full-screen color-only quads: GPU work that leaves the depth buffer as it is
+	void DrawHeavy(QOpenGLFunctions_2_1* gl, int quadCount)
+	{
+		gl->glDisable(GL_DEPTH_TEST);
+		gl->glDepthMask(GL_FALSE);
+		gl->glEnable(GL_BLEND);
+		gl->glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		gl->glBegin(GL_QUADS);
+		for (int i = 0; i < quadCount; ++i)
+		{
+			gl->glColor4f(0.5f, 0.25f, 0.125f, 0.01f);
+			gl->glVertex3f(-1.0f, -1.0f, 0.0f);
+			gl->glVertex3f(1.0f, -1.0f, 0.0f);
+			gl->glVertex3f(1.0f, 1.0f, 0.0f);
+			gl->glVertex3f(-1.0f, 1.0f, 0.0f);
+		}
+		gl->glEnd();
+		gl->glDisable(GL_BLEND);
+		gl->glDepthMask(GL_TRUE);
+	}
+
+	//! Synchronous read of one depth value (no pack buffer bound)
+	GLfloat SyncDepth(QOpenGLFunctions_2_1* gl)
+	{
+		GLfloat depth = -1.0f;
+		gl->glReadPixels(ReadX, ReadY, 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+		return depth;
+	}
+
+	//! Models the frame limit of swapBuffers: at most 'QueuedFrames' frames queued ahead of the GPU
+	/** A fence ends each frame. Before frame k, the CPU waits for the fence of frame k - QueuedFrames
+	    (a driver's pre-rendered frame limit). The functions come from the context's resolver (GL 3.2 / ARB_sync).
+	**/
+	class FrameThrottle
+	{
+	  public:
+		static constexpr std::size_t QueuedFrames = 2;
+
+		//! False when the context has no sync objects
+		bool init()
+		{
+			QOpenGLContext* context = QOpenGLContext::currentContext();
+			if (!context)
+			{
+				return false;
+			}
+			m_fenceSync      = reinterpret_cast<PFNGLFENCESYNCPROC>(context->getProcAddress("glFenceSync"));
+			m_clientWaitSync = reinterpret_cast<PFNGLCLIENTWAITSYNCPROC>(context->getProcAddress("glClientWaitSync"));
+			m_deleteSync     = reinterpret_cast<PFNGLDELETESYNCPROC>(context->getProcAddress("glDeleteSync"));
+			return m_fenceSync && m_clientWaitSync && m_deleteSync;
+		}
+
+		~FrameThrottle()
+		{
+			// the context of the test is still current here (the harness outlives the throttle)
+			for (GLsync fence : m_fences)
+			{
+				m_deleteSync(fence);
+			}
+		}
+
+		//! Before a frame: waits until at most QueuedFrames - 1 earlier frames are still on the GPU
+		/** \return false if the wait fails or takes more than one second
+		 **/
+		bool beginFrame()
+		{
+			if (m_fences.size() < QueuedFrames)
+			{
+				return true;
+			}
+			GLsync       oldest = m_fences.front();
+			const GLenum result = m_clientWaitSync(oldest, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000ull);
+			m_deleteSync(oldest);
+			m_fences.pop_front();
+			return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
+		}
+
+		//! After a frame: the fence of this frame
+		void endFrame()
+		{
+			m_fences.push_back(m_fenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0));
+		}
+
+	  private:
+		PFNGLFENCESYNCPROC      m_fenceSync      = nullptr;
+		PFNGLCLIENTWAITSYNCPROC m_clientWaitSync = nullptr;
+		PFNGLDELETESYNCPROC     m_deleteSync     = nullptr;
+		std::deque<GLsync>      m_fences;
+	};
+
+	GLint Binding(QOpenGLFunctions_2_1* gl, GLenum name)
+	{
+		GLint value = -1;
+		gl->glGetIntegerv(name, &value);
+		return value;
+	}
+} // namespace
+
+class TestGLAsyncDepthRead : public QObject
+{
+	Q_OBJECT
+
+  private Q_SLOTS:
+	//! View rule for this raw-GL test: the quad is centred on the read pixel and fully inside the viewport
+	void viewHoldsTheQuad()
+	{
+		const float left   = ToWindow(-QuadHalf);
+		const float right  = ToWindow(QuadHalf);
+		const float bottom = ToWindow(-QuadHalf);
+		const float top    = ToWindow(QuadHalf);
+		QCOMPARE((left + right) / 2.0f, static_cast<float>(ReadX));
+		QCOMPARE((bottom + top) / 2.0f, static_cast<float>(ReadY));
+		QVERIFY(left >= 0.0f && right <= FboSize);
+		QVERIFY(bottom >= 0.0f && top <= FboSize);
+		QVERIFY(QuadNdcZ > -1.0f && QuadNdcZ < 1.0f);
+	}
+
+	void resultEqualsSyncRead()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		const GLint fboBefore = Binding(gl, GL_FRAMEBUFFER_BINDING);
+		QVERIFY(read.start(gl, ReadX, ReadY, &stats));
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Pending);
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(1));
+		// the class binds no FBO, and leaves the pack buffer binding at 0
+		QCOMPARE(Binding(gl, GL_FRAMEBUFFER_BINDING), fboBefore);
+		QCOMPARE(Binding(gl, GL_PIXEL_PACK_BUFFER_BINDING), 0);
+
+		GLfloat       depth = -1.0f;
+		QElapsedTimer timer;
+		timer.start();
+		while (!read.poll(gl, depth, &stats))
+		{
+			QVERIFY2(timer.elapsed() < PollTimeoutMs, "the read never became ready");
+		}
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		QCOMPARE(Binding(gl, GL_PIXEL_PACK_BUFFER_BINDING), 0);
+		QCOMPARE(Binding(gl, GL_FRAMEBUFFER_BINDING), fboBefore);
+
+		QCOMPARE(depth, SyncDepth(gl));
+		// positive control: the quad is there, so the value is not the clear depth
+		QVERIFY(qAbs(depth - QuadDepth) < 1.0e-6f);
+		QCOMPARE(stats.pickReadsNotReady, std::uint32_t(0));
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+
+		read.releaseGL(gl);
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+	}
+
+	//! The app's frame order: scene, start (marker after the scene), overlay; the next frame polls before its scene
+	//! At most FrameThrottle::QueuedFrames frames are queued, as with swapBuffers
+	void pollNeverWaitsInFrameOrder()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		constexpr int      Reads = 20;
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		qint64             maxPollNs     = 0;
+		int                notReadyPolls = 0;
+		int                totalPolls    = 0;
+		int                frames        = 0;
+		int                reads         = 0;
+		FrameThrottle      throttle;
+		if (!throttle.init())
+		{
+			qWarning("No sync objects (glFenceSync): the frame throttle cannot model swapBuffers");
+			CC_GL_SKIP();
+		}
+		QElapsedTimer total;
+		total.start();
+		while (reads < Reads)
+		{
+			// the swapBuffers limit: not timed, outside the poll
+			QVERIFY2(throttle.beginFrame(), "the frame throttle wait failed");
+			// the frame begins: test the pending request before any draw of this frame
+			if (read.state() == ccGLAsyncDepthRead::State::Pending)
+			{
+				GLfloat       depth = -1.0f;
+				QElapsedTimer pollTimer;
+				pollTimer.start();
+				const bool ready = read.poll(gl, depth, &stats);
+				maxPollNs        = std::max(maxPollNs, pollTimer.nsecsElapsed());
+				++totalPolls;
+				if (ready)
+				{
+					++reads;
+					QVERIFY(qAbs(depth - QuadDepth) < 1.0e-6f);
+				}
+				else
+				{
+					++notReadyPolls;
+				}
+			}
+			DrawHeavy(gl, SceneQuads); // the scene
+			if (read.state() == ccGLAsyncDepthRead::State::Idle && reads < Reads)
+			{
+				QVERIFY(read.start(gl, ReadX, ReadY, &stats));
+			}
+			DrawHeavy(gl, OverlayQuads); // the overlay, after the marker
+			throttle.endFrame();
+			++frames;
+			QVERIFY2(total.elapsed() < PollTimeoutMs, "the reads never became ready");
+		}
+
+		qInfo("pollNeverWaitsInFrameOrder: max poll time = %.3f ms over %d polls (%d not ready), %d reads, %d frames",
+		      maxPollNs / 1.0e6, totalPolls, notReadyPolls, reads, frames);
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(Reads));
+		QCOMPARE(stats.pickReadsNotReady, std::uint32_t(0));
+		// positive control: the polls saw pending reads, so the timing covers the case where the GPU is behind
+		QVERIFY2(notReadyPolls > 0, "the GPU was never behind: the test did not exercise a pending read");
+		QVERIFY2(maxPollNs < 1000000, qPrintable(QString("a poll took %1 ms").arg(maxPollNs / 1.0e6)));
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+
+	//! Measurement only (no assert on time): a poll queued after more scene draws waits for them
+	void pollAfterLaterDrawsCost()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		constexpr int      Cycles = 20;
+		ccGLAsyncDepthRead read;
+		qint64             maxPollNs     = 0;
+		int                notReadyPolls = 0;
+		int                totalPolls    = 0;
+		for (int cycle = 0; cycle < Cycles; ++cycle)
+		{
+			DrawHeavy(gl, SceneQuads);
+			QVERIFY(read.start(gl, ReadX, ReadY, nullptr));
+
+			GLfloat       depth = -1.0f;
+			QElapsedTimer wait;
+			wait.start();
+			while (true)
+			{
+				DrawHeavy(gl, SceneQuads); // queued after the marker, before the poll
+				QElapsedTimer pollTimer;
+				pollTimer.start();
+				const bool ready = read.poll(gl, depth, nullptr);
+				maxPollNs        = std::max(maxPollNs, pollTimer.nsecsElapsed());
+				++totalPolls;
+				if (ready)
+				{
+					break;
+				}
+				++notReadyPolls;
+				QVERIFY2(wait.elapsed() < PollTimeoutMs, "the read never became ready");
+			}
+			QVERIFY(qAbs(depth - QuadDepth) < 1.0e-6f);
+		}
+
+		qInfo("pollAfterLaterDrawsCost: max poll time = %.3f ms over %d polls (%d not ready), %d cycles",
+		      maxPollNs / 1.0e6, totalPolls, notReadyPolls, Cycles);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+
+	void cancelDropsPending()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		ccGLAsyncDepthRead read;
+		QVERIFY(read.start(gl, ReadX, ReadY, nullptr));
+		read.cancel();
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		GLfloat depth = -1.0f;
+		QVERIFY(!read.poll(gl, depth, nullptr));
+		QCOMPARE(depth, -1.0f);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+
+		// the objects are reused by the next request
+		QVERIFY(read.start(gl, ReadX, ReadY, nullptr));
+		QElapsedTimer timer;
+		timer.start();
+		while (!read.poll(gl, depth, nullptr))
+		{
+			QVERIFY2(timer.elapsed() < PollTimeoutMs, "the read never became ready");
+		}
+		QVERIFY(qAbs(depth - QuadDepth) < 1.0e-6f);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+
+	//! start() while a request is pending replaces it: the poll gives the value of the second start
+	void startTwiceThenPoll()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+		DrawQuad(gl);
+
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		// first request: a pixel off the quad (the clear depth 1.0)
+		QVERIFY(read.start(gl, 1, 1, &stats));
+		// second request: the read pixel on the quad
+		QVERIFY(read.start(gl, ReadX, ReadY, &stats));
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Pending);
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(2));
+
+		GLfloat       depth = -1.0f;
+		QElapsedTimer timer;
+		timer.start();
+		while (!read.poll(gl, depth, &stats))
+		{
+			QVERIFY2(timer.elapsed() < PollTimeoutMs, "the read never became ready");
+		}
+		QVERIFY2(qAbs(depth - QuadDepth) < 1.0e-6f, qPrintable(QString("depth = %1").arg(depth)));
+		// one result only: the first request is gone
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		QVERIFY(!read.poll(gl, depth, &stats));
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+
+	void emptyPixelGivesOne()
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+
+		ccGLAsyncDepthRead read;
+		QVERIFY(read.start(gl, ReadX, ReadY, nullptr));
+		GLfloat       depth = -1.0f;
+		QElapsedTimer timer;
+		timer.start();
+		while (!read.poll(gl, depth, nullptr))
+		{
+			QVERIFY2(timer.elapsed() < PollTimeoutMs, "the read never became ready");
+		}
+		QCOMPARE(depth, 1.0f);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+
+	void noFunctionsGivesNoRequest()
+	{
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		QVERIFY(!read.start(nullptr, ReadX, ReadY, &stats));
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(0));
+		GLfloat depth = -1.0f;
+		QVERIFY(!read.poll(nullptr, depth, &stats));
+	}
+
+	void activeQueryGivesNoRequest()
+	{
+		// a GL_SAMPLES_PASSED query of the caller is active: the class must not end it
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+		QOpenGLFunctions_2_1* gl  = h.gl();
+		auto                  fbo = MakeFbo(gl);
+		QVERIFY(fbo);
+
+		GLuint callerQuery = 0;
+		gl->glGenQueries(1, &callerQuery);
+		gl->glBeginQuery(GL_SAMPLES_PASSED, callerQuery);
+		ccGLAsyncDepthRead read;
+		QVERIFY(!read.start(gl, ReadX, ReadY, nullptr));
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+		GLint current = 0;
+		gl->glGetQueryiv(GL_SAMPLES_PASSED, GL_CURRENT_QUERY, &current);
+		QCOMPARE(current, static_cast<GLint>(callerQuery));
+		gl->glEndQuery(GL_SAMPLES_PASSED);
+		gl->glDeleteQueries(1, &callerQuery);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+		read.releaseGL(gl);
+	}
+};
+
+QTEST_MAIN(TestGLAsyncDepthRead)
+#include "TestGLAsyncDepthRead.moc"

@@ -659,7 +659,7 @@ bool ccOctree::pointPicking(const CCVector2d&           clickPos,
 	CCCoreLib::Ray<PointCoordinateType> rayLocal(rayAxis, rayOrigin - m_dimMin);
 
 	// visibility table (if any)
-	const ccGenericPointCloud::VisibilityTableType* visTable = m_theAssociatedCloudAsGPC->isVisibilityTableInstantiated() ? &m_theAssociatedCloudAsGPC->getTheVisibilityArray() : nullptr;
+	const ccGenericPointCloud::VisibilityTableType* visTable = m_theAssociatedCloudAsGPC->isVisibilityTableInstantiated() ? &std::as_const(*m_theAssociatedCloudAsGPC).getTheVisibilityArray() : nullptr; // const: a read must not touch the stamp
 
 	// scalar field with hidden values (if any)
 	ccScalarField::Shared activeSF;

@@ -22,16 +22,22 @@
 #include "ccChangeStamp.h"
 #include "ccGenericMesh.h"
 
+// System
+#include <memory>
+
 class ccMesh;
 
 //! A sub-mesh
-/** Equivalent to a CCCoreLib::ReferenceCloud for a mesh
+/** Equivalent to a CCCoreLib::ReferenceCloud for a mesh.
+    A sub-mesh always has an associated mesh (#213): the constructor and setAssociatedMesh take a mesh, not a pointer.
  **/
 class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 {
   public:
 	//! Default constructor
-	explicit ccSubMesh(ccMesh* parentMesh);
+	/** \param parentMesh the associated mesh
+	 **/
+	explicit ccSubMesh(ccMesh& parentMesh);
 	//! Destructor
 	~ccSubMesh() override = default;
 
@@ -73,7 +79,7 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	NormsIndexesTableType::Shared  getTriNormsTable() const override;
 	//! Touches the sub-mesh stamp
 	void notifyMeshDataChanged() override;
-	//! Returns the vertex cache of the associated mesh (nullptr with no associated mesh)
+	//! Returns the vertex cache of the associated mesh
 	/** A sub-mesh holds index buffers only: it draws from the vertex buffers of its parent.
 	 **/
 	ccMeshVertexCache* vertexCacheForDraw() override;
@@ -171,13 +177,13 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	 **/
 	bool resize(size_t n);
 
-	//! Returns the associated mesh
+	//! Returns the associated mesh (never null)
 	inline ccMesh* getAssociatedMesh()
 	{
 		return m_associatedMesh;
 	}
 
-	//! Returns the associated mesh (const version)
+	//! Returns the associated mesh (const version, never null)
 	inline const ccMesh* getAssociatedMesh() const
 	{
 		return m_associatedMesh;
@@ -187,7 +193,7 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	/** \param mesh parent mesh
 	    \param unlinkPreviousOne whether to remove any dependency with the previous parent mesh (if any)
 	**/
-	void setAssociatedMesh(ccMesh* mesh, bool unlinkPreviousOne = true);
+	void setAssociatedMesh(ccMesh& mesh, bool unlinkPreviousOne = true);
 
 	//! Indexes map for createNewSubMeshFromSelection
 	using IndexMap = std::vector<unsigned int>;
@@ -218,9 +224,6 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	short minimumFileVersion_MeOnly() const override;
 	void  onUpdateOf(ccHObject* obj) override;
 
-	//! Associated mesh
-	ccMesh* m_associatedMesh;
-
 	//! Container of 3D triangles indexes
 	using ReferencesContainer = std::vector<unsigned int>;
 
@@ -234,6 +237,45 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	ccBBox m_bBox;
 
   private:
+	//! Associated mesh (never null: written by the constructor and by setAssociatedMesh only)
+	ccMesh* m_associatedMesh;
+
 	//! Change stamp of the triangle references (see subMeshStamp)
 	mutable ccChangeStamp m_subMeshStamp;
+};
+
+//! The parent of the sub-meshes of a file while the file is read (#213)
+/** A file gives the mesh of a sub-mesh as an ID: the mesh is known only when every object of the file is read.
+    Until then, a sub-mesh of the file is linked to the stand-in mesh of this object (an empty mesh that no tree holds).
+    The reader links each sub-mesh to its mesh (ccSubMesh::setAssociatedMesh), then calls discardUnlinked: no sub-mesh
+    keeps the stand-in after the load. The destructor calls discardUnlinked too.
+    One object per load: ccSerializableObject::LoadingContext holds it, ccHObject::NewForLoading is its one user.
+**/
+class QCC_DB_LIB_API ccSubMeshLoadParent
+{
+  public:
+	ccSubMeshLoadParent();
+	//! Deletes the sub-meshes that are still linked to the stand-in mesh (see discardUnlinked), then the stand-in mesh
+	~ccSubMeshLoadParent();
+
+	ccSubMeshLoadParent(const ccSubMeshLoadParent&)            = delete;
+	ccSubMeshLoadParent& operator=(const ccSubMeshLoadParent&) = delete;
+
+	//! Makes a sub-mesh linked to the stand-in mesh (the caller owns it)
+	ccSubMesh* newSubMesh();
+
+	//! Whether this sub-mesh is still linked to the stand-in mesh (the reader did not give it its mesh)
+	bool holds(const ccSubMesh& subMesh) const;
+
+	//! Deletes every sub-mesh that is still linked to the stand-in mesh, with its children
+	/** Each one is first removed from its parent in the tree.
+	    \param root the root of the loaded tree (or null): set to null when it is one of the deleted objects
+	    \return the number of deleted sub-meshes
+	**/
+	unsigned discardUnlinked(ccHObject*& root);
+
+  private:
+	class StandIn;
+	//! The stand-in mesh
+	std::unique_ptr<StandIn> m_standIn;
 };

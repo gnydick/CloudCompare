@@ -18,16 +18,23 @@
 // ##########################################################################
 
 // Local
+#include "ccGLMemoryResidency.h"
 #include "ccLog.h"
+#include "qCC_db.h"
 
 // Qt
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QImage>
+#include <QMap>
 #include <QOpenGLTexture>
+#include <QSharedPointer>
+
+// System
+#include <cstdint>
 
 //! Smart texture database
-class ccMaterialDB : public QObject
+class QCC_DB_LIB_API ccMaterialDB : public QObject
 {
 	Q_OBJECT
 
@@ -66,7 +73,7 @@ class ccMaterialDB : public QObject
 			{
 				// update the texture
 				m_textures[filename].image = image;
-				openGLTextures.remove(filename);
+				m_glTextures.remove(filename); // its bytes go back; the next bind counts the new texture
 			}
 			else
 			{
@@ -144,36 +151,92 @@ class ccMaterialDB : public QObject
 	{
 		m_textures.remove(filename);
 		m_watcher.removePath(filename);
-		openGLTextures.remove(filename);
+		m_glTextures.remove(filename);
 	}
 
 	//! Add an OpenGL texture associated with the given filename to the database.
+	/** A texture of a material (its file name is in the database: hasTexture) counts in the GPU memory budget
+	    (textureBytes). Another texture (the normal LUT) does not.
+	**/
 	void addOpenGLTexture(const QString& filename, QSharedPointer<QOpenGLTexture> texture)
 	{
-		openGLTextures[filename] = texture;
+		m_glTextures.set(filename, std::move(texture), m_textures.contains(filename));
 	}
 
 	//! Remove the OpenGL texture associated with the given filename from the database.
 	void removeOpenGLTexture(const QString& filename)
 	{
-		openGLTextures.remove(filename);
+		m_glTextures.remove(filename);
 	}
 
 	//!	Returns the OpenGL texture associated with the given filename (if any).
 	QSharedPointer<QOpenGLTexture> getOpenGLTexture(const QString& filename) const
 	{
-		return openGLTextures.contains(filename) ? openGLTextures[filename] : nullptr;
+		return m_glTextures.get(filename);
 	}
 
 	//!	Releases all OpenGL textures associated with the database.
 	void releaseAllOpenGLTextures()
 	{
-		openGLTextures.clear();
+		m_glTextures.clear();
 	}
 
-  protected:
-	QMap<QString, QSharedPointer<QOpenGLTexture>> openGLTextures; //!< OpenGL textures associated with the database
+	//! Bytes of the OpenGL textures of the materials in the GPU memory budget (B-4, #122)
+	/** Width x height x 4 per file name, counted once. They are never an eviction target (owner ruling
+	    "Count, never evict"): one pinned reservation of the process residency holds them.
+	**/
+	std::uint64_t textureBytes() const
+	{
+		return m_glTextures.bytes();
+	}
 
+  private:
+	//! The OpenGL textures of the database, and their bytes in the GPU memory budget (B-4, #122)
+	/** The only writer of the texture map. Each change counts the material textures again (the sum of the entries) and
+	    sets the one pinned reservation to it. So the bytes in the budget are always the bytes of the textures held:
+	    one entry per file name, so a texture counts once.
+	**/
+	class QCC_DB_LIB_API GLTextures
+	{
+	  public:
+		GLTextures();
+
+		GLTextures(const GLTextures&)            = delete;
+		GLTextures& operator=(const GLTextures&) = delete;
+
+		//! The texture of 'name' (null when none)
+		QSharedPointer<QOpenGLTexture> get(const QString& name) const;
+		//! Sets the texture of 'name'; 'counted': a material texture (width x height x 4 bytes in the budget)
+		void set(const QString& name, QSharedPointer<QOpenGLTexture> texture, bool counted);
+		//! Removes the texture of 'name' (its bytes go back)
+		void remove(const QString& name);
+		//! Removes every texture (every byte goes back)
+		void clear();
+
+		//! Bytes of the counted textures in the budget
+		std::uint64_t bytes() const
+		{
+			return m_reservation.bytes();
+		}
+
+	  private:
+		struct Entry
+		{
+			QSharedPointer<QOpenGLTexture> texture;
+			std::uint64_t                  bytes = 0; //!< in the budget: 0 for a texture that does not count
+		};
+
+		//! Sets the pinned reservation to the sum of the entries; one log line when the textures alone go above the limit
+		void recount();
+
+		QMap<QString, Entry>  m_entries;
+		ccGLMemoryReservation m_reservation;        //!< pinned: counted, never an eviction target
+		bool                  m_aboveLimit = false; //!< the last recount left the textures alone above the limit (logged once)
+	};
+
+	GLTextures m_glTextures; //!< OpenGL textures associated with the database
+
+  protected:
 	//! Texture information
 	struct TextureInfo
 	{

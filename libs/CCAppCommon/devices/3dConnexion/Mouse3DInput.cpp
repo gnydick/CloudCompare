@@ -22,6 +22,9 @@
 #include "Mouse3DInput.h"
 
 // Local
+#include "cc3DMouseDriverProbe.h"
+#include "cc3DMouseLog.h"
+#include "cc3DMouseViewHelpers.h"
 #ifdef CC_3DMOUSE_HID
 #include "Mouse3DInput_hid.h"
 #include "Mouse3DInput_macDriver.h"
@@ -29,9 +32,6 @@
 
 // CCCoreLib
 #include <CCPlatform.h>
-
-// qCC_db
-#include <ccLog.h>
 
 // qCC_glWindow
 #include <ccGLWindowInterface.h>
@@ -99,6 +99,9 @@ Mouse3DInput::Mouse3DInput(QObject* parent)
     , m_siHandle(SI_NO_HANDLE)
 #endif
 {
+	// Required for the queued input of the HID worker and of the macOS driver client (it crosses threads)
+	qRegisterMetaType<std::vector<float>>("std::vector<float>");
+
 	// Register current instance
 	assert(s_mouseInputInstance == nullptr);
 	s_mouseInputInstance = this;
@@ -116,7 +119,7 @@ Mouse3DInput::~Mouse3DInput()
 	}
 }
 
-bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
+bool Mouse3DInput::connect(QWidget* mainWidget, const QString& appName, const cc3DMouse::Selection& selection)
 {
 	if (!mainWidget)
 	{
@@ -124,18 +127,87 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 		return false;
 	}
 
-#ifdef CC_3DMOUSE_HID
-	Q_UNUSED(mainWidget)
-#ifndef CC_MAC_OS
-	Q_UNUSED(appName)
-#endif
+	// One back end at a time: the open one closes first
+	disconnectDriver();
 
-	// Required for Qt::QueuedConnection across thread boundaries.
-	qRegisterMetaType<std::vector<float>>("std::vector<float>");
-
+	switch (selection.kind())
+	{
+	case cc3DMouse::BackEndKind::None:
+	case cc3DMouse::BackEndKind::Navlib: // the Navlib session is a back end of its own, not of this wrapper
+		return false;
+	case cc3DMouse::BackEndKind::HID:
+		return openHID(selection.permit());
+	case cc3DMouse::BackEndKind::MacDriverClient:
+		return openMacDriverClient(appName);
+	case cc3DMouse::BackEndKind::MacDriverClientThenHID:
+		// The client is deleted when its registration fails, before HID opens: one back end stays open
+		if (openMacDriverClient(appName))
+		{
+			return true;
+		}
+		if (!openHID(selection.permit()))
+		{
+			return false;
+		}
 #ifdef CC_MAC_OS
-	// While the 3Dconnexion driver runs it holds the device, so use the driver
-	// when it's there and hidapi otherwise.
+		// Select sets no warning flag here, so the status line does not warn: today's helper line is the one line
+		if (cc3DMouse::HelperLineAfterFallback(cc3DMouse::Platform::MacOS, selection.kind(), openKind(), cc3DMouseDriverProbe().runs))
+		{
+			cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + cc3DMouse::HelperRunsText());
+		}
+#endif
+		return true;
+	case cc3DMouse::BackEndKind::Old3DxWare:
+		return openOld3DxWare(mainWidget, appName);
+	}
+	return false;
+}
+
+cc3DMouse::BackEndKind Mouse3DInput::openKind() const
+{
+#ifdef CC_3DMOUSE_HID
+	if (m_hidWorker)
+	{
+		return cc3DMouse::BackEndKind::HID;
+	}
+	if (m_macDriverClient)
+	{
+		return cc3DMouse::BackEndKind::MacDriverClient;
+	}
+#else
+	if (m_siHandle != SI_NO_HANDLE)
+	{
+		return cc3DMouse::BackEndKind::Old3DxWare;
+	}
+#endif
+	return cc3DMouse::BackEndKind::None;
+}
+
+bool Mouse3DInput::openHID(const cc3DMouse::HIDPermit* permit)
+{
+#ifdef CC_3DMOUSE_HID
+	// drive the device directly via hidapi (HIDWorker thread). The worker's constructor wires its input to this object.
+	m_hidWorker = new HIDWorker(this);
+	if (!m_hidWorker->openDevice(permit))
+	{
+		// the message is already written by HIDWorker
+		delete m_hidWorker;
+		m_hidWorker = nullptr;
+		return false;
+	}
+
+	m_hidWorker->start();
+	return true;
+#else
+	Q_UNUSED(permit)
+	return false;
+#endif
+}
+
+bool Mouse3DInput::openMacDriverClient(const QString& appName)
+{
+#if defined(CC_3DMOUSE_HID) && defined(CC_MAC_OS)
+	// While the 3Dconnexion driver runs it holds the device: its client gets the input
 	m_macDriverClient = new MacDriverClient(this);
 	if (m_macDriverClient->registerWithDriver(appName))
 	{
@@ -149,34 +221,26 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 	}
 	delete m_macDriverClient;
 	m_macDriverClient = nullptr;
+	return false;
+#else
+	Q_UNUSED(appName)
+	return false;
 #endif
+}
 
-	// drive the device directly via hidapi (HIDWorker thread)
-	m_hidWorker = new HIDWorker(this);
-	if (!m_hidWorker->openDevice())
-	{
-		// error message already displayed by HIDWorker
-		delete m_hidWorker;
-		m_hidWorker = nullptr;
-		return false;
-	}
-
-	QObject::connect(m_hidWorker, &HIDWorker::sigMove3d, this, [this](std::vector<float> v)
-	                 { Q_EMIT sigMove3d(v); },
-	                 Qt::QueuedConnection);
-	QObject::connect(m_hidWorker, &HIDWorker::sigReleased, this, &Mouse3DInput::sigReleased, Qt::QueuedConnection);
-	QObject::connect(m_hidWorker, &HIDWorker::sigOn3DMouseKeyDown, this, &Mouse3DInput::sigOn3DMouseKeyDown, Qt::QueuedConnection);
-	QObject::connect(m_hidWorker, &HIDWorker::sigOn3DMouseKeyUp, this, &Mouse3DInput::sigOn3DMouseKeyUp, Qt::QueuedConnection);
-
-	m_hidWorker->start();
-	return true;
+bool Mouse3DInput::openOld3DxWare(QWidget* mainWidget, const QString& appName)
+{
+#ifdef CC_3DMOUSE_HID
+	Q_UNUSED(mainWidget)
+	Q_UNUSED(appName)
+	return false;
 #else
 	// Attempt to connect with the 3DxWare driver
 	assert(m_siHandle == SI_NO_HANDLE);
 
 	if (SiInitialize() == SPW_DLL_LOAD_ERROR)
 	{
-		ccLog::Warning(tr("[3D Mouse] Could not initialize 3DxWare driver"));
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + tr("Could not initialize 3DxWare driver"));
 		return false;
 	}
 
@@ -191,7 +255,7 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 	{
 		// Get and display initialization error
 		SiTerminate();
-		ccLog::Warning(tr("[3D Mouse] Could not open a 3DxWare device"));
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + tr("Could not open a 3DxWare device"));
 		return false;
 	}
 
@@ -209,7 +273,7 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 
 		SiDeviceName name;
 		SiGetDeviceName(m_siHandle, &name);
-		ccLog::Print(tr("[3D Mouse] Device: %1 (%2 buttons) - firmware v%3.%4").arg(name.name).arg(info.numButtons).arg(info.majorVersion).arg(info.minorVersion));
+		cc3DMouseLog::Print(cc3DMouseLog::Prefix() + tr("Device: %1 (%2 buttons) - firmware v%3.%4").arg(name.name).arg(info.numButtons).arg(info.majorVersion).arg(info.minorVersion));
 
 		if (info.numButtons == 0
 		    && info.majorVersion == 0
@@ -217,7 +281,7 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 		{
 			// notification only device = fake device
 			// can make CC interactions and mouse capture super slow!!!
-			ccLog::Print(tr("[3D Mouse] Notification-only device will be ignored"));
+			cc3DMouseLog::Print(cc3DMouseLog::Prefix() + tr("Notification-only device will be ignored"));
 			SiClose(m_siHandle);
 			SiTerminate();
 			m_siHandle = SI_NO_HANDLE;
@@ -226,7 +290,7 @@ bool Mouse3DInput::connect(QWidget* mainWidget, QString appName)
 	}
 	else
 	{
-		ccLog::Warning(tr("[3D Mouse] Failed to retrieve device info"));
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + tr("Failed to retrieve device info"));
 	}
 
 	// To avoid drift
@@ -570,8 +634,7 @@ void Mouse3DInput::Apply(const std::vector<float>& motionData, ccGLWindowInterfa
 		// during interaction (just like dragging the regular mouse), and LOD
 		// is activated so that large clouds are rendered at a reduced level
 		// until the movement stops.
-		win->setLODEnabled(true);
-		win->set3DMouseActive(true);
+		cc3DMouseBeginMotion(win);
 		win->redraw(false, true);
 	}
 	else

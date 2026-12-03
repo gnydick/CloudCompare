@@ -24,21 +24,20 @@
 
 // Local
 #include "Mouse3DInput.h"
+#include "cc3DMouseDriverProbe.h"
+#include "cc3DMouseLog.h"
 
 // CCCoreLib
 #include <CCPlatform.h>
 
-// qCC_db
-#include <ccLog.h>
-
 // Qt
 #include <QElapsedTimer>
-#include <QProcess>
 
 // System
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 
 // 3DConnexion vendor IDs.
 // Newer devices (since ~2016) use 0x256f. Older devices (SpaceNavigator,
@@ -92,21 +91,9 @@ static void LogHidReport(const char* label, const unsigned char* buf, int n)
 	{
 		hex += QString::asprintf("%02x ", buf[i]);
 	}
-	ccLog::Print(QString("[3D Mouse] %1 (%2 bytes): %3").arg(label).arg(n).arg(hex.trimmed()));
+	cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QString("%1 (%2 bytes): %3").arg(label).arg(n).arg(hex.trimmed()));
 }
 #endif // CC_HID_DEBUG
-
-#ifndef CC_WINDOWS
-//! Returns true if the 3Dconnexion driver daemon (3DConnexionHelper application) is
-//! currently running. On macOS it holds an exclusive lock on 3DConnexion HID
-//! devices and silently consumes reports, so our hid_read returns 0 forever.
-static bool Is3dConnexionHelperRunning()
-{
-	// pgrep -x matches the exact process name. Exit code 0 == found.
-	int exitCode = QProcess::execute(QStringLiteral("pgrep"), {QStringLiteral("-x"), QStringLiteral("3DConnexionHelper")});
-	return exitCode == 0;
-}
-#endif
 
 //! Maps a button bitmask bit to a Mouse3DInput::VirtualKey value.
 //! Layout documented by the spacenavd / 3DConnexion HID community.
@@ -189,10 +176,11 @@ static bool IsKnownSpaceMouse(unsigned short vid, unsigned short pid)
 			if (pid == p)
 				return true;
 
-		ccLog::Warning(QString("Unknown 3DConnexion device detected (PID %1). "
-		                       "Please report this to the CloudCompare developers so it "
-		                       "can be added to the whitelist.")
-		                   .arg(pid));
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix()
+		                      + QString("Unknown 3DConnexion device detected (PID %1). "
+		                                "Please report this to the CloudCompare developers so it "
+		                                "can be added to the whitelist.")
+		                            .arg(pid));
 
 		// We can still try to open it
 		return true;
@@ -216,6 +204,13 @@ HIDWorker::HIDWorker(Mouse3DInput* parent)
     , m_parent(parent)
     , m_lastAxes{}
 {
+	// The queued hop ends at the parent: the delete of the parent (with its back end) drops queued input
+	QObject::connect(this, &HIDWorker::sigMove3d, parent, [parent](std::vector<float> v)
+	                 { Q_EMIT parent->sigMove3d(v); },
+	                 Qt::QueuedConnection);
+	QObject::connect(this, &HIDWorker::sigReleased, parent, &Mouse3DInput::sigReleased, Qt::QueuedConnection);
+	QObject::connect(this, &HIDWorker::sigOn3DMouseKeyDown, parent, &Mouse3DInput::sigOn3DMouseKeyDown, Qt::QueuedConnection);
+	QObject::connect(this, &HIDWorker::sigOn3DMouseKeyUp, parent, &Mouse3DInput::sigOn3DMouseKeyUp, Qt::QueuedConnection);
 }
 
 HIDWorker::~HIDWorker()
@@ -228,8 +223,24 @@ HIDWorker::~HIDWorker()
 	closeDevice();
 }
 
-bool HIDWorker::openDevice()
+bool HIDWorker::openDevice(const cc3DMouse::HIDPermit* permit)
 {
+#ifdef CC_WINDOWS
+	// The HID open rule: with the 3Dconnexion driver running, only a permit of the selection opens the device.
+	// The rule asks the probe only without a permit.
+	const std::function<bool()> driverRuns = []()
+	{ return cc3DMouseDriverProbe().runs; };
+	if (!cc3DMouse::HIDOpenAllowedByProbe(cc3DMouse::Platform::Windows, driverRuns, permit))
+	{
+		cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QStringLiteral("HID open refused: the 3Dconnexion driver runs"));
+		return false;
+	}
+#else
+	// macOS and Linux: no refusal. The macOS helper test is the probe of the supervisor:
+	// its result is the warning flag of the selection, which the status line gives (one line).
+	Q_UNUSED(permit)
+#endif
+
 	hid_device_info* devices = hid_enumerate(c_3dconnexionVID, 0x0);
 	if (!devices)
 	{
@@ -239,7 +250,7 @@ bool HIDWorker::openDevice()
 	}
 	if (!devices)
 	{
-		ccLog::Warning("[3D Mouse] No 3DConnexion HID device found");
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QStringLiteral("No 3DConnexion HID device found"));
 		return false;
 	}
 
@@ -257,7 +268,7 @@ bool HIDWorker::openDevice()
 			if (m_handle)
 			{
 				QString name = (currentDevice->product_string ? QString::fromWCharArray(currentDevice->product_string) : QStringLiteral("Unknown 3DConnexion device"));
-				ccLog::Print(QString("[3D Mouse] Device: %1 (HID)").arg(name));
+				cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QString("Device: %1 (HID)").arg(name));
 				break;
 			}
 		}
@@ -278,7 +289,7 @@ bool HIDWorker::openDevice()
 				if (m_handle)
 				{
 					QString name = (currentDevice->product_string ? QString::fromWCharArray(currentDevice->product_string) : QStringLiteral("Unknown 3DConnexion device"));
-					ccLog::Print(QString("[3D Mouse] Device: %1 (HID, fallback)").arg(name));
+					cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QString("Device: %1 (HID, fallback)").arg(name));
 					break;
 				}
 			}
@@ -290,22 +301,9 @@ bool HIDWorker::openDevice()
 
 	if (!m_handle)
 	{
-		ccLog::Warning("[3D Mouse] Could not open any 3DConnexion HID device");
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QStringLiteral("Could not open any 3DConnexion HID device"));
 		return false;
 	}
-
-#ifndef CC_WINDOWS
-	// Warn if the 3Dconnexion driver daemon is running: it holds an exclusive
-	// lock on the device and silently consumes reports, so our hid_read would
-	// return 0 forever. The user must quit 3DConnexionHelper.app (System
-	// Settings -> General -> Login Items / Background) for the HID path to work.
-	if (Is3dConnexionHelperRunning())
-	{
-		ccLog::Warning("[3D Mouse] 3DConnexionHelper application is running and may "
-		               "intercept the device. If so, quit it (System Settings -> "
-		               "General -> Login Items / Background) to use the HID path.");
-	}
-#endif
 
 	// Blocking reads with a timeout - avoids the spurious -1 returns that
 	// non-blocking hid_read produces when no data is available.
@@ -363,7 +361,7 @@ void HIDWorker::run()
 			++consecutiveErrors;
 			if (consecutiveErrors >= MaxConsecutiveErrors)
 			{
-				ccLog::Warning("[3D Mouse] Too many HID read errors, giving up");
+				cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QStringLiteral("Too many HID read errors, giving up"));
 				break;
 			}
 			QThread::msleep(c_HIDPollPeriod_ms);
@@ -394,14 +392,16 @@ void HIDWorker::run()
 				if (elapsedSinceStart_ms >= NoReportsWarn_ms)
 				{
 					warnedNoReports = true;
-					ccLog::Warning("[3D Mouse] No HID reports received yet. "
-					               "If you have moved the cap and nothing happens, "
-					               "you may want to try stopping the 3DConnexion driver "
+					// a plain literal: a preprocessor line cannot go inside the arguments of a macro
+					static const char* const noReportsText = "No HID reports received yet. "
+					                                         "If you have moved the cap and nothing happens, "
+					                                         "you may want to try stopping the 3DConnexion driver "
 #ifndef CC_WINDOWS
-					               "(3DConnexionHelper application)"
+					                                         "(3DConnexionHelper application)"
 #endif
-					               "as it can intercept the device and prevent the HID "
-					               "path from seeing reports.");
+					                                         "as it can intercept the device and prevent the HID "
+					                                         "path from seeing reports.";
+					cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QString::fromLatin1(noReportsText));
 				}
 			}
 			continue; // hid_read_timeout already waited kReadTimeoutMs
@@ -456,7 +456,7 @@ void HIDWorker::run()
 					{
 						hex += QString("%1 ").arg(buf[i], 2, 16, QLatin1Char('0'));
 					}
-					ccLog::Print(QString("[3D Mouse] Unknown report (%1 bytes): %2").arg(n).arg(hex));
+					cc3DMouseLog::Print(cc3DMouseLog::Prefix() + QString("Unknown report (%1 bytes): %2").arg(n).arg(hex));
 				}
 			}
 		}
@@ -514,14 +514,14 @@ void HIDWorker::processMotion(const unsigned char* buf, int n)
 		}
 		else
 		{
-			ccLog::Warning(QString("[3D Mouse] Unknown 7-byte motion report ID: %1").arg(buf[0]));
+			cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QString("Unknown 7-byte motion report ID: %1").arg(buf[0]));
 			return;
 		}
 		p = buf + 1;
 	}
 	else
 	{
-		ccLog::Warning(QString("[3D Mouse] Unexpected motion report size: %1").arg(n));
+		cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QString("Unexpected motion report size: %1").arg(n));
 		return;
 	}
 
@@ -600,7 +600,7 @@ void HIDWorker::processButtons(const unsigned char* buf, int n, unsigned int& pr
 		unsigned int mask = 1u << bit;
 		if (pressed & mask)
 		{
-			ccLog::Warning(QString("[3D mouse] Unmapped button pressed (bit %1)").arg(static_cast<int>(bit)));
+			cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QString("Unmapped button pressed (bit %1)").arg(static_cast<int>(bit)));
 		}
 	}
 

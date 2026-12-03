@@ -10,7 +10,10 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccBackgroundTask.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBasicTypes.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccBlockBoxes.h
 		${CMAKE_CURRENT_LIST_DIR}/ccBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccByteProgress.h
+		${CMAKE_CURRENT_LIST_DIR}/ccCameraPose.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCircle.h
@@ -29,9 +32,11 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccDisc.h
 		${CMAKE_CURRENT_LIST_DIR}/ccDish.h
 		${CMAKE_CURRENT_LIST_DIR}/ccDrawableObject.h
+		${CMAKE_CURRENT_LIST_DIR}/ccDurationSummary.h
 		${CMAKE_CURRENT_LIST_DIR}/ccExternalFactory.h
 		${CMAKE_CURRENT_LIST_DIR}/ccExtru.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFacet.h
+		${CMAKE_CURRENT_LIST_DIR}/ccFiniteValues.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFastMarchingForNormsDirection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFileUtils.h
 		${CMAKE_CURRENT_LIST_DIR}/ccFlags.h
@@ -41,8 +46,18 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericMesh.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericPointCloud.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGenericPrimitive.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheFailureState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawContext.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectPriority.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectResidency.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLProgramUniforms.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawSplit.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrix.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMatrixTpl.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLSLHelper.h
@@ -55,6 +70,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccIndexedTransformationBuffer.h
 		${CMAKE_CURRENT_LIST_DIR}/ccInteractor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccKdTree.h
+		${CMAKE_CURRENT_LIST_DIR}/ccKeyedTable.h
 		${CMAKE_CURRENT_LIST_DIR}/ccLog.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMaterial.h
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.h
@@ -75,6 +91,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlane.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPointCloud.h
+		${CMAKE_CURRENT_LIST_DIR}/ccPointCloudGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPointCloudInterpolator.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPointCloudLOD.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPolyline.h
@@ -87,7 +104,10 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccShiftedObject.h
 		${CMAKE_CURRENT_LIST_DIR}/ccSphere.h
 		${CMAKE_CURRENT_LIST_DIR}/ccSubMesh.h
+		${CMAKE_CURRENT_LIST_DIR}/ccSwitchCoversEnum.h
 		${CMAKE_CURRENT_LIST_DIR}/ccTorus.h
+		${CMAKE_CURRENT_LIST_DIR}/ccUtf8File.h
+		${CMAKE_CURRENT_LIST_DIR}/ccUtf8Text.h
 		${CMAKE_CURRENT_LIST_DIR}/ccViewportParameters.h
 		${CMAKE_CURRENT_LIST_DIR}/qCC_db.h
 )

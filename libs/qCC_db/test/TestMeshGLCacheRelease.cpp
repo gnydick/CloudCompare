@@ -22,6 +22,7 @@
 #include <ccMeshGLCache.h>
 #include <ccMeshGLCacheRelease.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudGLCache.h>
 #include <ccSubMesh.h>
 
 // Local
@@ -109,6 +110,7 @@ class TestMeshGLCacheRelease : public QObject
 	void cleanup();
 
 	void releasesEveryMeshOfTheTree();
+	void releaseWalkCountsMeshesAndReleasesClouds();
 	void treeWithNoMeshIsUnchanged();
 	void nullRootDoesNothing();
 };
@@ -217,6 +219,48 @@ void TestMeshGLCacheRelease::releasesEveryMeshOfTheTree()
 	QCOMPARE(h.arrayBufferBinding(), 0);
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
 	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+}
+
+void TestMeshGLCacheRelease::releaseWalkCountsMeshesAndReleasesClouds()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	// root -> mesh 1; root -> group -> mesh 2; root -> group -> cloud
+	MeshFixtures::Grid grid1;
+	QVERIFY(MeshFixtures::MakeGrid(10, grid1));
+	MeshFixtures::Grid grid2;
+	QVERIFY(MeshFixtures::MakeGrid(10, grid2));
+	ccHObject     root("root");
+	ccHObject*    group = new ccHObject("group");
+	ccPointCloud* cloud = new ccPointCloud(QString()); // no name: no PNG file
+	QVERIFY(cloud->reserve(1000));
+	for (unsigned i = 0; i < 1000; ++i)
+	{
+		cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(i % 37), static_cast<PointCoordinateType>(i / 37), 0));
+	}
+	QVERIFY(root.addChild(grid1.mesh.release()));
+	QVERIFY(root.addChild(group));
+	QVERIFY(group->addChild(grid2.mesh.release()));
+	QVERIFY(group->addChild(cloud));
+
+	// the cloud draws from its cache (the switch of the cloud caches is on by default)
+	QVERIFY(ccPointCloud::IsGLCacheEnabled());
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QCOMPARE(cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 1u);
+	QCOMPARE(cloud->glCache().entryCount(ccCloudBufferKind::Position), std::size_t(1000));
+
+	// the walk counts the meshes only, and releases the cloud cache with no current context
+	h.doneCurrent();
+	QCOMPARE(ccReleaseMeshGLCaches(&root), 2u);
+	QCOMPARE(cloud->glCache().entryCount(ccCloudBufferKind::Position), std::size_t(0));
+
+	// the next draw builds the positions again
+	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
+	QCOMPARE(cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QCOMPARE(cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 2u);
 }
 
 void TestMeshGLCacheRelease::treeWithNoMeshIsUnchanged()

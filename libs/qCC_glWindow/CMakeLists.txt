@@ -15,4 +15,8 @@ target_link_libraries( ${PROJECT_NAME}
         CC_FBO_LIB
 )
 
+if ( BUILD_TESTING )
+	add_subdirectory( test )
+endif()
+
 InstallSharedLibrary( TARGET ${PROJECT_NAME} )

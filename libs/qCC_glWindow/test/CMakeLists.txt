@@ -1,0 +1,210 @@
+find_package(Qt6 REQUIRED COMPONENTS Test)
+
+# Auto-pick of the pivot through the asynchronous depth read of a 3D view (#73)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and buffer swaps.
+add_executable( TestWindowAutoPick
+    TestWindowAutoPick.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowAutoPick PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowAutoPick
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowAutoPick
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
+# timing asserts (poll time) and a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
+
+# Measures and console line of the LOD frame-rate test (#65); no GL
+add_executable( TestLODFrameRateResult
+    TestLODFrameRateResult.cpp
+)
+
+set_target_properties( TestLODFrameRateResult PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLODFrameRateResult
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
+
+# LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and buffer swaps.
+add_executable( TestWindowLODFrameRate
+    TestWindowLODFrameRate.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowLODFrameRate PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowLODFrameRate
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowLODFrameRate
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
+# frame times and a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
+
+# From the GPU memory budget setting of clouds to the limit of the process budget (#71)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+add_executable( TestCloudBudgetSetting
+    TestCloudBudgetSetting.cpp
+)
+
+set_target_properties( TestCloudBudgetSetting PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestCloudBudgetSetting
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestCloudBudgetSetting
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudBudgetSetting COMMAND TestCloudBudgetSetting )
+
+# Level 0 of a cached cloud while the camera moves, and the frame after it stops (#65)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and mouse events.
+add_executable( TestWindowCloudLOD
+    TestWindowCloudLOD.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowCloudLOD PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowCloudLOD
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowCloudLOD
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
+# a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )
+
+# The frame of the GPU memory residency is one paint of one view: two views in turn, and stereo (#112)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The views are shown on the screen: the test needs real paints.
+add_executable( TestWindowGPUResidency
+    TestWindowGPUResidency.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowGPUResidency PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowGPUResidency
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowGPUResidency
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
+# windows on the screen: never in parallel with another test
+set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
+
+# View volume from the projection matrix, and the fov and focal conversions (no GL context)
+add_executable( TestViewVolume
+    TestViewVolume.cpp
+)
+
+set_target_properties( TestViewVolume PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestViewVolume
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestViewVolume COMMAND TestViewVolume )
+
+# Locked rotation angles from a view matrix: the inverse of ccGLUtils::GenerateViewMat (no GL context)
+add_executable( TestLockedAngles
+    TestLockedAngles.cpp
+)
+
+set_target_properties( TestLockedAngles PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLockedAngles
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLockedAngles COMMAND TestLockedAngles )
+
+# Ray fit, pixel, depth window, hit acceptance and cursor pixel of the painted frame (no GL context)
+add_executable( TestPaintedFrameHit
+    TestPaintedFrameHit.cpp
+)
+
+set_target_properties( TestPaintedFrameHit PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestPaintedFrameHit
+    PRIVATE
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestPaintedFrameHit COMMAND TestPaintedFrameHit )
+
+# Hit test of the last painted frame, view volume and cursor position of a 3D view
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowHit
+    TestWindowHit.cpp
+)
+
+set_target_properties( TestWindowHit PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowHit
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowHit
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowHit COMMAND TestWindowHit )

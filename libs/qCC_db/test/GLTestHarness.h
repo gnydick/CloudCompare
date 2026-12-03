@@ -18,8 +18,12 @@
 
 // qCC_db
 #include <ccGLDrawContext.h>
+#include <ccGLMatrix.h>
 #include <ccHObject.h>
 #include <ccMesh.h>
+
+// Local
+#include "ViewFitHelpers.h"
 
 // Qt
 #include <QImage>
@@ -59,9 +63,13 @@ class GLTestHarness
 	/** \param shareWith optional context to share GL objects with
 	    It prints the GL_VENDOR, GL_RENDERER and GL_VERSION strings (qInfo).
 	    When the environment variable CC_TEST_REQUIRE_GL is "1", a software renderer is refused.
+	    It gives the shader folder (ShaderDir) to qCC_db: ccPointCloud::SetShaderPath.
 	    \return false when no 2.1 compatibility context exists, or when the renderer is refused
 	**/
 	bool create(QOpenGLContext* shareWith = nullptr);
+
+	//! The shader folder of the source tree of this build (qCC/shaders; set by CMake: CC_TEST_SHADER_DIR)
+	static QString ShaderDir();
 
 	//! Makes the context current on the calling thread
 	void makeCurrent();
@@ -84,6 +92,24 @@ class GLTestHarness
 	**/
 	QImage render(ccHObject& entity);
 
+	//! Clears the FBO, loads the two matrices as they are, draws, reads back. For a partial view.
+	/** Same framebuffer, clear color, light and dump file as 'render'.
+	    The view rule is not checked: 'lastView' reports no view after this call, so RenderWithViewRule
+	    refuses the image. A test builds its matrices from the fit view of a 'render' that passed
+	    the rule (ZoomedTowardPivot of 'lastView'), and asserts that view first.
+	    \param projection loaded in GL_PROJECTION
+	    \param modelView loaded in GL_MODELVIEW
+	    \return the image, or a null image when GL fails or the PNG file cannot be written
+	**/
+	QImage renderWithView(ccHObject& entity, const ccGLMatrixd& projection, const ccGLMatrixd& modelView);
+
+	//! The view volume of the last 'render' (valid = false before any, and when the last one did not draw)
+	/** The view rule check (CheckOrthoViewHoldsBox) reads it. **/
+	const OrthoViewVolume& lastView() const
+	{
+		return m_lastView;
+	}
+
 	//! The image that 'render' gives when nothing is drawn
 	static QImage BlankImage();
 
@@ -98,12 +124,32 @@ class GLTestHarness
 	GLint elementArrayBufferBinding();
 
   private:
+	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
+	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
+
 	std::unique_ptr<QOffscreenSurface>        m_surface;
 	std::unique_ptr<QOpenGLContext>           m_context;
 	std::unique_ptr<QOpenGLFramebufferObject> m_fbo;
 	QOpenGLFunctions_2_1*                     m_gl;
 	CC_DRAW_CONTEXT                           m_drawContext;
+	OrthoViewVolume                           m_lastView;
 };
+
+//! Draws an entity (GLTestHarness::render) and checks the view rule on the view of that render
+/** The box of the rule is the box that 'render' fits: the box of the enabled entities of the tree.
+    \return the image, or a null image when GL fails or the rule does not hold (the reason goes to qWarning)
+**/
+inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
+{
+	const QImage  image = h.render(entity);
+	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), entity.getBB_recursive(false, true));
+	if (!why.isEmpty())
+	{
+		qWarning("view rule: %s", qPrintable(why));
+		return {};
+	}
+	return image;
+}
 
 //! Two harnesses, for the tests of GL objects that change context or outlive one
 /** Shared setup of the share-group tests and of the tests that delete with no context.
