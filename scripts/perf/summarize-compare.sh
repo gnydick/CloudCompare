@@ -10,6 +10,10 @@
 #   An old log (no scenario=) has "static ..." and "moving ...": both are read as the scenario view.
 #   The "dynamic" series (one point moved before every frame) is left out: nobody edits that way (owner, 2026-12-01).
 #   FAILED lines, and lines whose ms is not a number (n/a), are left out and counted.
+#   warmupSettled=0 on a line (#204): the bench could not get a steady speed before it timed that result. The result
+#   stays in the median; its table cell gets the mark "(not steady)", and the last line counts such results.
+#   A line without warmupSettled= (a mesh line, a bench without the warm-up) says nothing about it: no mark.
+#   A cloud "Switch colors" line: ms is the time of a picture that switches (msSwitch=); msStill= is not in the tables.
 # Output (Markdown):
 #   Grouped by size (little, large), then object (cloud, mesh); one row per scenario ("Situation"), in plain words:
 #   what the user gets (our cached, upstream per-frame). Speed-up factor = upstream / ours.
@@ -42,13 +46,14 @@ function cell(o, s, n) {
 	next
 }
 /^round=/ {
-	build = ""; object = ""; size = ""; n = ""; series = ""; ms = ""
+	build = ""; object = ""; size = ""; n = ""; series = ""; ms = ""; settled = ""
 	for (i = 1; i <= NF; i++) {
 		if ($i ~ /^build=/) build = value($i)
 		else if ($i ~ /^object=/) object = value($i)
 		else if ($i ~ /^size=/) size = value($i)
 		else if ($i ~ /^n=/) { n = value($i); series = $(i + 1) " " $(i + 2) }
 		else if ($i ~ /^ms=/) ms = value($i)
+		else if ($i ~ /^warmupSettled=/) settled = value($i)
 	}
 	if (object == "obj" || series == "" ) {
 		next
@@ -72,6 +77,10 @@ function cell(o, s, n) {
 		order[++keys] = key
 	}
 	times[key, build] = times[key, build] " " ms
+	if (settled == "0") {
+		unsteady[key, build]++
+		unsteadyTotal++
+	}
 }
 function fmt_ms(x) {
 	return (x == "" ? "-" : sprintf("%.2f", x))
@@ -88,8 +97,14 @@ function commas(number,    text) {
 	}
 	return text
 }
-function row(label, ours, theirs) {
-	printf("| %s | %s | %s | %s |\n", label, fmt_ms(ours), fmt_ms(theirs), times_faster(ours, theirs))
+function mark(key, build) {
+	return ((key, build) in unsteady) ? " (not steady)" : ""
+}
+# one table row: the medians of two series (each one a key and a build)
+function row(label, oursKey, oursBuild, theirsKey, theirsBuild,    ours, theirs) {
+	ours = median(times[oursKey, oursBuild])
+	theirs = median(times[theirsKey, theirsBuild])
+	printf("| %s | %s%s | %s%s | %s |\n", label, fmt_ms(ours), mark(oursKey, oursBuild), fmt_ms(theirs), mark(theirsKey, theirsBuild), times_faster(ours, theirs))
 }
 END {
 	sizeName["little"] = "Small objects"; sizeName["lot"] = "Big objects"
@@ -118,12 +133,15 @@ END {
 	if (internal) {
 		print "- **Old drawing method** (rows for us only): our version sending the object again for every picture, as the original does."
 	}
+	print "- Before it measures, the program draws some pictures without measuring, until the speed is steady."
+	print "  - **(not steady)** next to a number: the speed was still changing. Do not trust that number much."
+	print "  - A graphics card that saves power can cause this. It starts slow and speeds up."
 	print "- Nothing is thinned out to save time: every part on the screen is drawn."
 	print "- The situations:"
 	print "  - **Just look at it**: the whole object is on the screen. Nothing changes."
 	print "  - **Turn around it**: the camera goes once around the object."
 	print "  - **Zoom in close**: you see the middle of the object, four times bigger."
-	print "  - **Switch colors**: before each picture, the colors change to another set of values."
+	print "  - **Switch colors**: the colors change to another set of values. The time is for a picture with a change."
 	print "  - **Cut part away**: before each picture, one half of the object is hidden, then the other half."
 	for (si = 1; si <= 2; si++) {
 		printf("\n## %s\n", sizeName[sizes[si]])
@@ -151,14 +169,15 @@ END {
 					# not in this log (an old log has the view only)
 					continue
 				}
-				row(kindName[kinds[ki]], median(times[c SUBSEP w " cached", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+				row(kindName[kinds[ki]], c SUBSEP w " cached", "branch", c SUBSEP w " perframe", "baseline")
 				if (internal) {
-					row(kindName[kinds[ki]] " (both: old drawing method)", median(times[c SUBSEP w " perframe", "branch"]), median(times[c SUBSEP w " perframe", "baseline"]))
+					row(kindName[kinds[ki]] " (both: old drawing method)", c SUBSEP w " perframe", "branch", c SUBSEP w " perframe", "baseline")
 				}
 			}
 		}
 	}
 	print ""
 	printf("Not counted: %d run(s) that failed, %d result(s) with no time (the original cannot keep the object on the graphics card).\n", failed + 0, skipped + 0)
+	printf("Not steady: %d result(s) were measured while the speed was still changing.\n", unsteadyTotal + 0)
 }
 ' "${1:--}"
