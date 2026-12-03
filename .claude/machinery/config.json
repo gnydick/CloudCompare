@@ -1,7 +1,23 @@
 {
   "worktree": "always",
   "tiers": {
-    "assignment": "propose-per-commit"
+    "assignment": "propose-per-commit",
+    "declaration": "CTest label: LABELS merge (a test over about 1 s) or LABELS heavy; no label = fast",
+    "fast": "node scripts/tests/tier.mjs fast <components>",
+    "merge": "node scripts/tests/tier.mjs merge",
+    "heavy": "node scripts/tests/tier.mjs heavy"
   },
-  "reviewBeforeMain": "agent"
+  "reviewBeforeMain": "agent",
+  "components": {
+    "qCC_db": "libs/qCC_db",
+    "glWindow": "libs/qCC_glWindow",
+    "io": "libs/qCC_io",
+    "appcommon": "libs/CCAppCommon",
+    "coreio": "plugins/core/IO/qCoreIO",
+    "qCC": "qCC",
+    "ccViewer": "ccViewer"
+  },
+  "checks": {
+    "commit": "node scripts/tests/tier.mjs check-fresh"
+  }
 }
