@@ -16,8 +16,5 @@
     "coreio": "plugins/core/IO/qCoreIO",
     "qCC": "qCC",
     "ccViewer": "ccViewer"
-  },
-  "checks": {
-    "commit": "node scripts/tests/tier.mjs check-fresh"
   }
 }

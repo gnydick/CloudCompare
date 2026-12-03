@@ -27,7 +27,8 @@ function realCacheValue(key) {
 // A project folder with tier.mjs, one component (qCC_db), and a build folder as the options say:
 //   cache: 'none' (no CMakeCache.txt), 'ON' or 'OFF' (the value of BUILD_TESTING)
 //   tests: true = the component registers one test that passes
-function project(t, { cache, tests }) {
+//   folder: false = the build has no folder for the component (the component was not configured)
+function project(t, { cache, tests, folder = true }) {
   const root = mkdtempSync(join(tmpdir(), 'tier-test-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'scripts', 'tests'), { recursive: true });
@@ -37,7 +38,7 @@ function project(t, { cache, tests }) {
   if (cache !== 'none') {
     const cmake = realCacheValue('CMAKE_COMMAND');
     const component = join(root, 'build', 'libs', 'qCC_db');
-    mkdirSync(component, { recursive: true });
+    mkdirSync(folder ? component : join(root, 'build'), { recursive: true });
     writeFileSync(join(root, 'build', 'CMakeCache.txt'), [
       `BUILD_TESTING:BOOL=${cache}`,
       `CMAKE_COMMAND:INTERNAL=${cmake}`,
@@ -45,7 +46,7 @@ function project(t, { cache, tests }) {
       '',
     ].join('\n'));
     writeFileSync(join(root, 'build', 'CTestTestfile.cmake'), 'subdirs("libs/qCC_db")\n');
-    writeFileSync(join(component, 'CTestTestfile.cmake'), tests ? `add_test([=[Passes]=] "${cmake}" "-E" "true")\n` : '');
+    if (folder) writeFileSync(join(component, 'CTestTestfile.cmake'), tests ? `add_test([=[Passes]=] "${cmake}" "-E" "true")\n` : '');
   }
   return root;
 }
@@ -84,6 +85,15 @@ test('merge fails when the test build has no test', (t) => {
   assert.notEqual(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout + r.stderr, /No tests were found/);
   assert.match(r.stdout, /test_tier: 1 of 1 test runs failed \(merge\)/);
+});
+
+test('fast refuses when the build folder of a component is missing', (t) => {
+  const root = project(t, { cache: 'ON', tests: false, folder: false });
+  const r = tier(root, 'fast', 'qCC_db');
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.match(r.stderr, /component qCC_db is not in the test build/);
+  assert.ok(r.stderr.includes(join(root, 'build', 'libs', 'qCC_db')), r.stderr);
+  assert.match(r.stderr, fixBuild);
 });
 
 // Positive controls: the refusals above do not fire on a build that has a test

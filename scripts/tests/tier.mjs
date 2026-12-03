@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Test tiers of this project, run by the machinery git hooks (.claude/machinery/config.json).
 //
-//   node scripts/tests/tier.mjs check-fresh          refuse when the test build (build/) is out of date
 //   node scripts/tests/tier.mjs fast <component>...  the tests of those components without the label merge or heavy
 //   node scripts/tests/tier.mjs merge                every test of the test build
 //   node scripts/tests/tier.mjs heavy                the tests labelled heavy
@@ -10,7 +9,8 @@
 // "Just keep all tests to run on commit": no test carries a label, so fast runs every test of a touched component.
 // Component names come from the "components" key of .claude/machinery/config.json (name=path-prefix);
 // the tests of a component are the ones that CMake registers under build/<path-prefix>.
-// The test build is the preset win-release (build/). Nothing here builds: build first, then commit.
+// The test build is the preset win-release (build/). Nothing here builds, and nothing checks that the build
+// is current: build first, then commit (owner, 2026-12-03: "Revert the freshness tests to upstream").
 // Owner decisions, 2026-12-02: push wait at most 5 min; the earlier 30 s commit limit was replaced by
 // "keep all tests to run on commit" (a qCC_db commit runs about 2 minutes of tests).
 
@@ -80,7 +80,6 @@ function components() {
 }
 
 function hasTests(dir) {
-  if (!existsSync(dir)) return false;
   for (const name of readdirSync(dir)) {
     const p = join(dir, name);
     if (name === 'CTestTestfile.cmake' && /^add_test\(/m.test(readFileSync(p, 'utf8'))) return true;
@@ -89,34 +88,30 @@ function hasTests(dir) {
   return false;
 }
 
-// Out of date: ninja would run a step other than the known deploy failure of the two applications (#39)
-function checkFresh() {
-  const ninja = cmakeCacheValue('CMAKE_MAKE_PROGRAM');
-  if (!ninja || !existsSync(ninja)) fail(`tier: ninja not found (CMAKE_MAKE_PROGRAM=${ninja}). Fix: cmake --preset win-release`);
-  const r = spawnSync(ninja, ['-C', build, '-n'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); // a very stale build lists many steps
-  if (r.error || r.status !== 0) fail(`tier: "ninja -n" failed in ${build}: ${r.error?.message ?? r.stderr}`);
-  const steps = r.stdout.split(/\r?\n/).filter((l) => /^\[\d+\/\d+\]/.test(l));
-  // the deploy failure of the two applications (#39), and the version stamp that runs at every build
-  const known = /bin[\\/](CloudCompare|ccViewer)\.exe\b|touch_nocreate .*qCC\/ccApplication\.cpp/;
-  const pending = steps.filter((l) => !known.test(l));
-  say(`build_fresh: ${pending.length} of ${steps.length} pending build steps outside the known deploy step (must be 0)`);
-  if (pending.length) {
-    for (const l of pending.slice(0, 5)) say(`  ${l}`);
-    fail('tier: the test build is out of date. Fix: cmake --build --preset win-release (in the MSVC environment), then commit again');
+// The build folder of each named component. A component with no folder in the test build is refused:
+// its tests cannot run, so the tier would pass with that component not tested (owner, 2026-12-02)
+function componentBuildDirs(names) {
+  const known = components();
+  const dirs = names.map((name) => {
+    const prefix = known.get(name);
+    if (prefix === undefined) fail(`tier: unknown component "${name}" (known: ${[...known.keys()].join(', ')})`);
+    return { name, dir: join(build, prefix) };
+  });
+  const missing = dirs.filter(({ dir }) => !existsSync(dir));
+  if (missing.length) {
+    fail([
+      ...missing.map(({ name, dir }) => `tier: component ${name} is not in the test build (no folder ${dir}): none of its tests can run`),
+      'Fix: cmake --preset win-release (with the option that builds the component ON), then cmake --build --preset win-release',
+    ].join('\n'));
   }
-  return 0;
+  return dirs;
 }
 
 function fastTier(names) {
   if (!names.length) fail('tier: fast needs at least one component name');
-  const known = components();
   let failed = 0;
   let ran = 0;
-  for (const name of names) {
-    const prefix = known.get(name);
-    if (prefix === undefined) fail(`tier: unknown component "${name}" (known: ${[...known.keys()].join(', ')})`);
-    const dir = join(build, prefix);
-    if (!existsSync(dir)) { say(`fast_tier: component ${name} is not in the test build (no folder ${dir}): none of its tests ran`); continue; }
+  for (const { name, dir } of componentBuildDirs(names)) {
     if (!hasTests(dir)) { say(`fast_tier: component ${name} has no tests in ${dir}`); continue; }
     ++ran;
     if (runCTest(['--test-dir', dir, '-LE', 'merge|heavy']) !== 0) ++failed;
@@ -134,7 +129,6 @@ function wholeBuildTier(name, noTests, args) {
 
 // Each mode states whether it runs tests; the ones that do are refused on a build without tests
 const modes = {
-  'check-fresh': { runsTests: false, run: () => checkFresh() },
   fast: { runsTests: true, run: (names) => fastTier(names) },
   merge: { runsTests: true, run: () => wholeBuildTier('merge', 'error', []) },
   // no test carries the label heavy yet: an empty heavy tier is not a failure
@@ -143,6 +137,6 @@ const modes = {
 
 const [modeName, ...rest] = process.argv.slice(2);
 const mode = Object.hasOwn(modes, modeName ?? '') ? modes[modeName] : undefined;
-if (!mode) fail('tier: usage: node scripts/tests/tier.mjs check-fresh | fast <component>... | merge | heavy');
+if (!mode) fail('tier: usage: node scripts/tests/tier.mjs fast <component>... | merge | heavy');
 if (mode.runsTests) requireTestingOn();
 process.exit(mode.run(rest));
