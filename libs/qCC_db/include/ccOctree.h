@@ -19,6 +19,7 @@
 
 // Local
 #include "ccBBox.h"
+#include "ccChangeStamp.h"
 #include "ccGenericGLDisplay.h"
 
 // CCCoreLib
@@ -28,7 +29,12 @@
 // Qt
 #include <QObject>
 
+// System
+#include <memory>
+
+class QOpenGLFunctions_2_1;
 class ccGenericPointCloud;
+class ccOctreeGLCache;
 class ccOctreeFrustumIntersector;
 class ccCameraSensor;
 
@@ -109,7 +115,34 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	void setDisplayMode(DisplayMode mode);
 
 	//! Draws the octree
+	/** From its GPU buffers (ccOctreeGLCache, #176) when the GPU copies of the clouds are on (ccPointCloud::IsGLCacheEnabled
+	    and the "use VBOs" setting of the context) and the cache can draw the display. Else on the old path: glBegin
+	    for WIRE, a display list for the other modes. The picture is the same on both.
+	**/
 	void draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor = nullptr);
+
+	//! The path of a draw
+	enum class DrawPath
+	{
+		None,    //!< nothing was drawn
+		OldPath, //!< glBegin (WIRE) or the display list
+		Cached   //!< the GPU buffers of the display
+	};
+	//! The path of the last call of draw()
+	DrawPath lastDrawPath() const
+	{
+		return m_lastDrawPath;
+	}
+
+	//! Change stamp of the organization of the octree: its cells, their sizes and their places (read by the GPU buffer cache)
+	/** Touched by clear(), build(), multiplyBoundingBox() and translateBoundingBox(). **/
+	inline ccChangeStamp& structureStamp() const
+	{
+		return m_structureStamp;
+	}
+
+	//! Number of GPU buffer builds of the display of this octree, since its creation
+	unsigned glBufferBuildCount() const;
 
 	//! Intersects octree with a camera sensor
 	bool intersectWithFrustum(ccCameraSensor*        sensor,
@@ -122,6 +155,11 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	                  double                      pickWidth_pix = 3.0) const;
 
   public: // HELPERS
+	//! The color of the mean scalar value of a set of points (nullptr: the displayed scalar field shows no color for it)
+	/** The mean reads the output scalar field of the cloud; the displayed scalar field gives the color. **/
+	static const ccColor::Rgb* ComputeMeanSFColor(CCCoreLib::ReferenceCloud* subset,
+	                                              ccGenericPointCloud*       sourceCloud);
+
 	//! Computes the average color of a set of points
 	static ccColor::Rgb ComputeAverageColor(CCCoreLib::ReferenceCloud* subset,
 	                                        ccGenericPointCloud*       sourceCloud);
@@ -189,6 +227,14 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	                                 void**                                  additionalParameters,
 	                                 CCCoreLib::NormalizedProgress*          nProgress = nullptr);
 
+	//! The GPU buffer cache for a draw in this context (nullptr: the old path draws)
+	ccOctreeGLCache* glCacheForDraw(const CC_DRAW_CONTEXT& context);
+
+	//! Draws the cubes of MEAN_CUBES from the cache, with the GL state of the box draw of the old path
+	/** \return false when nothing was drawn (the GL state is restored)
+	 **/
+	bool drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, ccOctreeGLCache& cache, const glDrawParams& glParams);
+
   protected: // MEMBERS
 	//! Associated cloud (as a ccGenericPointCloud)
 	ccGenericPointCloud* m_theAssociatedCloudAsGPC;
@@ -203,6 +249,17 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	GLuint m_glListID;
 	//! Whether the display (list) should be refreshed or not
 	bool m_glListIsDeprecated;
+	//! Number of glBegin/glEnd pairs that the display list holds (counted at its compilation)
+	unsigned m_glListDrawCalls;
+
+	//! GPU buffers of the display (made by the first draw that can use them)
+	std::unique_ptr<ccOctreeGLCache> m_glCache;
+	//! See structureStamp
+	mutable ccChangeStamp m_structureStamp;
+	//! See lastDrawPath
+	DrawPath m_lastDrawPath;
+	//! Whether the last draw that was not an entity picking draw was a cached draw
+	bool m_lastShownDrawCached;
 
 	//! For frustum intersection
 	ccOctreeFrustumIntersector* m_frustumIntersector;

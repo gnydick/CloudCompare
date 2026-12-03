@@ -36,6 +36,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLInstancing.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawSplit.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.cpp
@@ -65,6 +66,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccNormalVectors.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccObject.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctree.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeGLCache.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.cpp

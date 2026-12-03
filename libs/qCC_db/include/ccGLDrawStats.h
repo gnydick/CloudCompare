@@ -49,6 +49,9 @@
 	X(std::uint64_t, normalLinesSent) /* normals drawn as lines by the clouds (one line per point), every branch */ \
 	X(std::uint64_t, normalLinesFromCache) /* of normalLinesSent: drawn by the DrawNormals program from the GPU cache of the cloud (#63) */ \
 	X(std::uint64_t, normalLinesCpuLoop) /* of normalLinesSent: built on the CPU, with no DrawNormals program (the rest: the program, from RAM) */ \
+	X(std::uint64_t, octreeDrawCalls) /* GL draw calls of the octree displays: a glDraw* call; on the old path each glBegin/glEnd pair, also those that a display list replays (#176) */ \
+	X(std::uint64_t, octreeInstancedCalls) /* of octreeDrawCalls: instanced calls (one call draws every cube of MEAN_CUBES) */ \
+	X(std::uint64_t, octreeCellsSent) /* cells that the octree displays draw */ \
 	X(std::uint32_t, buildsPosition) \
 	X(std::uint32_t, buildsColor) \
 	X(std::uint32_t, buildsSF) \

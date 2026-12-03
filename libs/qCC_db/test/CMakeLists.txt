@@ -601,6 +601,24 @@ target_link_libraries( TestCloudDrawStats
 
 add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
 
+# Cached draw of the octree display: each mode from GPU buffers, with the picture of the old path (#176; needs an OpenGL 2.1 compatibility context)
+add_executable( TestOctreeCachedDraw
+    TestOctreeCachedDraw.cpp
+    CachedDrawTestHelpers.h
+    CloudFixtures.h
+)
+
+set_target_properties( TestOctreeCachedDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestOctreeCachedDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestOctreeCachedDraw COMMAND TestOctreeCachedDraw )
+
 # Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshDrawStats
     TestMeshDrawStats.cpp

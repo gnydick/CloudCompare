@@ -1,0 +1,658 @@
+// ##########################################################################
+// #                                                                        #
+// #                               QCC_DB                                   #
+// #                                                                        #
+// #  This program is free software; you can redistribute it and/or modify  #
+// #  it under the terms of the GNU Library General Public License as       #
+// #  published by the Free Software Foundation; version 2 or later of the  #
+// #  License.                                                              #
+// #                                                                        #
+// #  This program is distributed in the hope that it will be useful,       #
+// #  but WITHOUT ANY WARRANTY; without even the implied warranty of        #
+// #  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the          #
+// #  GNU General Public License for more details.                          #
+// #                                                                        #
+// ##########################################################################
+
+// Cached draw of the octree display (#176): each display mode draws from GPU buffers, with the picture of the old path
+// (glBegin for WIRE, a display list for the other modes). The reference of each picture is a new octree drawn on the
+// old path (the GPU copies of the clouds off): a new octree compiles its display list for the state of that draw.
+
+// qCC_db
+#include <ccCameraSensor.h>
+#include <ccGLBufferSlot.h>
+#include <ccGLDrawContext.h>
+#include <ccGLDrawStats.h>
+#include <ccGLInstancing.h>
+#include <ccOctree.h>
+#include <ccOctreeProxy.h>
+#include <ccPointCloud.h>
+#include <ccScalarField.h>
+
+// Local
+#include "CachedDrawTestHelpers.h"
+#include "CloudFixtures.h"
+#include "GLTestHarness.h"
+
+// Qt
+#include <QObject>
+#include <QTest>
+
+// System
+#include <memory>
+#include <vector>
+
+namespace
+{
+	using CachedDrawTestHelpers::DifferingPixels;
+
+	//! Number of points of the cloud of the tests
+	constexpr unsigned PointCount = 20000;
+
+	//! What the cloud of the octree shows (the octree display takes its colors and normals from it)
+	enum class Look
+	{
+		Plain,
+		Colors,
+		SF,
+		Normals,
+		ColorsNormals,
+		SFNormals,
+		Picking
+	};
+
+	const char* LookName(Look look)
+	{
+		switch (look)
+		{
+		case Look::Plain:
+			return "plain";
+		case Look::Colors:
+			return "colors";
+		case Look::SF:
+			return "sf";
+		case Look::Normals:
+			return "normals";
+		case Look::ColorsNormals:
+			return "colors+normals";
+		case Look::SFNormals:
+			return "sf+normals";
+		case Look::Picking:
+			return "picking";
+		}
+		return "?";
+	}
+
+	const char* ModeName(ccOctree::DisplayMode mode)
+	{
+		switch (mode)
+		{
+		case ccOctree::WIRE:
+			return "WIRE";
+		case ccOctree::MEAN_POINTS:
+			return "MEAN_POINTS";
+		case ccOctree::MEAN_CUBES:
+			return "MEAN_CUBES";
+		}
+		return "?";
+	}
+
+	//! Sets the display state of the cloud and the flags of the context for a look
+	void ApplyLook(ccPointCloud& cloud, CC_DRAW_CONTEXT& ctx, Look look)
+	{
+		const bool colors  = (look == Look::Colors || look == Look::ColorsNormals);
+		const bool sf      = (look == Look::SF || look == Look::SFNormals);
+		const bool normals = (look == Look::Normals || look == Look::ColorsNormals || look == Look::SFNormals);
+		cloud.showColors(colors);
+		cloud.showSF(sf);
+		cloud.showNormals(normals);
+		ctx.drawingFlags = CC_DRAW_3D;
+		if (normals)
+		{
+			ctx.drawingFlags |= CC_LIGHT_ENABLED;
+		}
+		if (look == Look::Picking)
+		{
+			ctx.drawingFlags |= CC_ENTITY_PICKING;
+		}
+	}
+
+	//! A new octree of the cloud, built, at a level and in a mode
+	ccOctree::Shared MakeOctree(ccPointCloud& cloud, int level, ccOctree::DisplayMode mode)
+	{
+		ccOctree::Shared octree(new ccOctree(&cloud));
+		if (octree->build() <= 0)
+		{
+			return ccOctree::Shared(nullptr);
+		}
+		octree->setDisplayedLevel(level);
+		octree->setDisplayMode(mode);
+		return octree;
+	}
+
+	//! One draw of an octree
+	struct Shot
+	{
+		QImage             image;
+		ccOctree::DrawPath path = ccOctree::DrawPath::None;
+		ccGLDrawStats      stats;
+	};
+
+	//! Draws the octree alone, with the GPU copies on (the cached path may draw) or off (the old path draws)
+	/** The picking table of the context starts empty at each draw: the picking color is the same on each one. **/
+	Shot Draw(GLTestHarness& h, const ccOctree::Shared& octree, bool gpuCopies)
+	{
+		Shot shot;
+		ccPointCloud::SetGLCacheEnabled(gpuCopies);
+		ccOctreeProxy proxy(octree, QString()); // no name: no PNG file
+		proxy.setVisible(true);
+		h.context().entityPicking.reset();
+		h.context().drawStats = &shot.stats;
+		shot.image            = RenderWithViewRule(h, proxy);
+		h.context().drawStats = nullptr;
+		shot.path             = octree->lastDrawPath();
+		ccPointCloud::SetGLCacheEnabled(true);
+		return shot;
+	}
+
+	//! The picture of the old path for the current state of the cloud: a new octree, drawn with the GPU copies off
+	Shot DrawReference(GLTestHarness& h, ccPointCloud& cloud, int level, ccOctree::DisplayMode mode)
+	{
+		ccOctree::Shared reference = MakeOctree(cloud, level, mode);
+		if (!reference)
+		{
+			return {};
+		}
+		return Draw(h, reference, false);
+	}
+
+	//! The cloud of the tests: colors, normals and one SF (displayed, and the output SF: the mean of a cell reads it)
+	std::unique_ptr<ccPointCloud> MakeTestCloud()
+	{
+		std::unique_ptr<ccPointCloud> cloud = CloudFixtures::MakeCloud(PointCount);
+		if (cloud)
+		{
+			cloud->setCurrentScalarField(0);
+		}
+		return cloud;
+	}
+} // namespace
+
+Q_DECLARE_METATYPE(Look)
+Q_DECLARE_METATYPE(ccOctree::DisplayMode)
+
+class TestOctreeCachedDraw : public QObject
+{
+	Q_OBJECT
+
+  private:
+	//! Rows: every look at two levels
+	static void AddPictureRows()
+	{
+		QTest::addColumn<int>("level");
+		QTest::addColumn<Look>("look");
+		for (int level : {2, 4})
+		{
+			for (Look look : {Look::Plain, Look::Colors, Look::SF, Look::Normals, Look::ColorsNormals, Look::SFNormals})
+			{
+				QTest::newRow(qPrintable(QString("L%1 %2").arg(level).arg(LookName(look)))) << level << look;
+			}
+		}
+	}
+
+	//! The cached picture of a mode equals the picture of the old path, and the cached path drew it
+	static void CachedPictureEqualsOldPath(ccOctree::DisplayMode mode, ccOctree::DrawPath expectedPath = ccOctree::DrawPath::Cached)
+	{
+		QFETCH(int, level);
+		QFETCH(Look, look);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), look);
+
+		const Shot reference = DrawReference(h, *cloud, level, mode);
+		QVERIFY2(!reference.image.isNull(), "the old path gives no image (GL or the view rule)");
+		QCOMPARE(reference.path, ccOctree::DrawPath::OldPath);
+		// the observer is alive: the old path drew something
+		QVERIFY(GLTestHarness::DrawnFraction(reference.image) > 0.0);
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		const Shot cached = Draw(h, octree, true);
+		QVERIFY(!cached.image.isNull());
+		QCOMPARE(cached.path, expectedPath);
+		QCOMPARE(DifferingPixels(cached.image, reference.image), 0);
+		QCOMPARE(h.arrayBufferBinding(), 0);
+
+		// a second draw: the same picture from the same buffers
+		const unsigned builds = octree->glBufferBuildCount();
+		const Shot     again  = Draw(h, octree, true);
+		QCOMPARE(again.path, expectedPath);
+		QCOMPARE(DifferingPixels(again.image, reference.image), 0);
+		QCOMPARE(octree->glBufferBuildCount(), builds);
+		if (expectedPath == ccOctree::DrawPath::Cached)
+		{
+			QVERIFY(builds > 0);
+		}
+	}
+
+	//! Draw calls of one cached draw of a mode, and of one draw of the old path
+	static void DrawCalls(ccOctree::DisplayMode mode, std::uint64_t oldPathCallsPerCell, std::uint64_t oldPathCallsFixed, std::uint64_t instancedCalls)
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		constexpr int level = 4;
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		// the cell count from the octree structure, not from a draw
+		const std::uint64_t cells = octree->getCellNumber(level);
+		QVERIFY(cells > 100);
+
+		const Shot old = DrawReference(h, *cloud, level, mode);
+		QCOMPARE(old.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(old.stats.octreeDrawCalls, oldPathCallsPerCell * cells + oldPathCallsFixed);
+		QCOMPARE(old.stats.octreeInstancedCalls, std::uint64_t(0));
+		QCOMPARE(old.stats.octreeCellsSent, cells);
+
+		for (int frame = 0; frame < 2; ++frame)
+		{
+			const Shot cached = Draw(h, octree, true);
+			QCOMPARE(cached.path, ccOctree::DrawPath::Cached);
+			QCOMPARE(cached.stats.octreeDrawCalls, std::uint64_t(1));
+			QCOMPARE(cached.stats.octreeInstancedCalls, instancedCalls);
+			QCOMPARE(cached.stats.octreeCellsSent, cells);
+			// built in the first frame only
+			QCOMPARE(cached.stats.bytesBufferBuilds > 0, frame == 0);
+		}
+	}
+
+  private Q_SLOTS:
+	void cleanup()
+	{
+		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLInstancing::TestHooks::forceUnsupported = false;
+	}
+
+	// --- WIRE ---
+
+	void wirePicture_data()
+	{
+		AddPictureRows();
+	}
+	void wirePicture()
+	{
+		CachedPictureEqualsOldPath(ccOctree::WIRE);
+	}
+	void wireDrawCalls()
+	{
+		// old path: 3 glBegin/glEnd pairs per cell, in each frame
+		DrawCalls(ccOctree::WIRE, 3, 0, 0);
+	}
+
+	void wireWithFrustumIntersector()
+	{
+		// the three colors of the frustum intersector, as the old path draws them (the old path still draws them: #176)
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+
+		// a camera above the middle of the cloud (a box of 10 x 10 x 1), looking down: a part of the cells is in its frustum
+		ccCameraSensor::IntrinsicParameters parameters;
+		parameters.vFOV_rad    = 0.5f;
+		parameters.arrayWidth  = 100;
+		parameters.arrayHeight = 100;
+		parameters.zNear_mm    = 0.1f;
+		parameters.zFar_mm     = 20.0f;
+		ccCameraSensor sensor(parameters);
+		ccGLMatrix     pose;
+		pose.setTranslation(CCVector3(5, 5, 6));
+		sensor.setRigidTransformation(pose);
+
+		constexpr int level = 4;
+		Shot          shots[2];
+		for (int i = 0; i < 2; ++i)
+		{
+			ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
+			QVERIFY(octree);
+			std::vector<unsigned> inFrustum;
+			QVERIFY(octree->intersectWithFrustum(&sensor, inFrustum));
+			shots[i] = Draw(h, octree, i == 1);
+			QVERIFY(!shots[i].image.isNull());
+		}
+		QCOMPARE(DifferingPixels(shots[1].image, shots[0].image), 0);
+		QCOMPARE(shots[1].path, ccOctree::DrawPath::OldPath);
+
+		// the observer is alive: the picture holds the three colors
+		int green   = 0;
+		int magenta = 0;
+		int blue    = 0;
+		for (int y = 0; y < shots[1].image.height(); ++y)
+		{
+			for (int x = 0; x < shots[1].image.width(); ++x)
+			{
+				const QRgb p = shots[1].image.pixel(x, y);
+				green += (qRed(p) == 0 && qGreen(p) == 255 && qBlue(p) == 0) ? 1 : 0;
+				magenta += (qRed(p) == 255 && qGreen(p) == 0 && qBlue(p) == 255) ? 1 : 0;
+				blue += (qRed(p) == 0 && qGreen(p) == 0 && qBlue(p) == 255) ? 1 : 0;
+			}
+		}
+		QVERIFY2(green > 0 && magenta > 0 && blue > 0, qPrintable(QString("green %1, magenta %2, blue %3").arg(green).arg(magenta).arg(blue)));
+	}
+
+	// --- MEAN_POINTS ---
+
+	void pointsPicture_data()
+	{
+		AddPictureRows();
+	}
+	void pointsPicture()
+	{
+		CachedPictureEqualsOldPath(ccOctree::MEAN_POINTS);
+	}
+	void pointsDrawCalls()
+	{
+		// old path: the display list replays one glBegin/glEnd pair
+		DrawCalls(ccOctree::MEAN_POINTS, 0, 1, 0);
+	}
+
+	// --- MEAN_CUBES ---
+
+	void cubesPicture_data()
+	{
+		AddPictureRows();
+	}
+	void cubesPicture()
+	{
+		CachedPictureEqualsOldPath(ccOctree::MEAN_CUBES);
+	}
+	void cubesDrawCalls()
+	{
+		// old path: the display list replays one glBegin/glEnd pair per cube
+		DrawCalls(ccOctree::MEAN_CUBES, 1, 0, 1);
+	}
+
+	void cubesWithoutInstancingUseOldPath_data()
+	{
+		QTest::addColumn<int>("level");
+		QTest::addColumn<Look>("look");
+		QTest::newRow("L4 colors+normals") << 4 << Look::ColorsNormals;
+	}
+	void cubesWithoutInstancingUseOldPath()
+	{
+		ccGLInstancing::TestHooks::forceUnsupported = true;
+		CachedPictureEqualsOldPath(ccOctree::MEAN_CUBES, ccOctree::DrawPath::OldPath);
+	}
+
+	void cubesWithInstancingAreCached()
+	{
+		// positive control of the test above: the same draw with instancing is cached (the hook decides, not the machine)
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		if (!ccGLInstancing::For(h.context().qGLContext))
+		{
+			QSKIP("This OpenGL context has no instancing: the cubes are drawn on the old path");
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::ColorsNormals);
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, ccOctree::MEAN_CUBES);
+		QVERIFY(octree);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+	}
+
+	void sfWithHiddenValues_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::addColumn<bool>("cachedExpected");
+		// a point with no SF color is grey on both paths
+		QTest::newRow("MEAN_POINTS") << ccOctree::MEAN_POINTS << true;
+		// a cube with no SF color takes the color of the cube before it on the old path: the old path draws
+		QTest::newRow("MEAN_CUBES") << ccOctree::MEAN_CUBES << false;
+	}
+	void sfWithHiddenValues()
+	{
+		QFETCH(ccOctree::DisplayMode, mode);
+		QFETCH(bool, cachedExpected);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::SF);
+		// the values go from 0 to 999: the cells whose mean is below 500 have no color
+		ccScalarField::Shared sf = cloud->getCurrentDisplayedScalarField();
+		QVERIFY(sf);
+		sf->showNaNValuesInGrey(false);
+		sf->setMinDisplayed(500);
+		constexpr int level = 4;
+
+		const Shot reference = DrawReference(h, *cloud, level, mode);
+		QVERIFY(!reference.image.isNull());
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			const Shot shot = Draw(h, octree, true);
+			QCOMPARE(shot.path, cachedExpected ? ccOctree::DrawPath::Cached : ccOctree::DrawPath::OldPath);
+			QCOMPARE(DifferingPixels(shot.image, reference.image), 0);
+			if (!cachedExpected && frame > 0)
+			{
+				// refused once: the later frames build nothing
+				QCOMPARE(shot.stats.bytesBufferBuilds, std::uint64_t(0));
+			}
+		}
+	}
+
+	// --- every mode ---
+
+	void pickingStaysOnOldPath_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::addColumn<int>("level");
+		QTest::addColumn<Look>("look");
+		for (ccOctree::DisplayMode mode : {ccOctree::WIRE, ccOctree::MEAN_POINTS, ccOctree::MEAN_CUBES})
+		{
+			for (int level : {2, 4})
+			{
+				QTest::newRow(qPrintable(QString("%1 L%2").arg(ModeName(mode)).arg(level))) << mode << level << Look::Picking;
+			}
+		}
+	}
+	void pickingStaysOnOldPath()
+	{
+		// the old path does not draw the picking color (WIRE: green; MEAN_CUBES: the default material; #176):
+		// an entity picking draw stays on the old path, so its picture is the one of today
+		QFETCH(ccOctree::DisplayMode, mode);
+		CachedPictureEqualsOldPath(mode, ccOctree::DrawPath::OldPath);
+	}
+
+	void pickingAfterACachedDraw_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::newRow("WIRE") << ccOctree::WIRE;
+		QTest::newRow("MEAN_POINTS") << ccOctree::MEAN_POINTS;
+		QTest::newRow("MEAN_CUBES") << ccOctree::MEAN_CUBES;
+	}
+	void pickingAfterACachedDraw()
+	{
+		// a picking draw between two cached draws: the picking picture of a new octree, the buffers stay, and the
+		// old path draws the shown state again when it takes over after it
+		QFETCH(ccOctree::DisplayMode, mode);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		constexpr int level = 4;
+
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		const Shot shownReference = DrawReference(h, *cloud, level, mode);
+		ccOctree::Shared octree = MakeOctree(*cloud, level, mode);
+		QVERIFY(octree);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		const unsigned builds = octree->glBufferBuildCount();
+
+		ApplyLook(*cloud, h.context(), Look::Picking);
+		const Shot pickingReference = DrawReference(h, *cloud, level, mode);
+		const Shot picking          = Draw(h, octree, true);
+		QCOMPARE(picking.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(DifferingPixels(picking.image, pickingReference.image), 0);
+
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		const Shot shown = Draw(h, octree, true);
+		QCOMPARE(shown.path, ccOctree::DrawPath::Cached);
+		QCOMPARE(DifferingPixels(shown.image, shownReference.image), 0);
+		QCOMPARE(octree->glBufferBuildCount(), builds);
+
+		// the GPU copies go off: the display list that the picking draw compiled is not the shown picture
+		const Shot oldPath = Draw(h, octree, false);
+		QCOMPARE(oldPath.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(DifferingPixels(oldPath.image, shownReference.image), 0);
+	}
+
+	void pictureComparisonCanFail()
+	{
+		// positive control of the picture tests: two different displays give different pictures
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		for (ccOctree::DisplayMode mode : {ccOctree::WIRE, ccOctree::MEAN_POINTS, ccOctree::MEAN_CUBES})
+		{
+			const Shot level2 = DrawReference(h, *cloud, 2, mode);
+			const Shot level4 = DrawReference(h, *cloud, 4, mode);
+			QVERIFY(!level2.image.isNull() && !level4.image.isNull());
+			QVERIFY2(DifferingPixels(level2.image, level4.image) > 0, ModeName(mode));
+		}
+	}
+
+	void changesRebuildTheBuffers_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("mode");
+		QTest::newRow("WIRE") << ccOctree::WIRE;
+		QTest::newRow("MEAN_POINTS") << ccOctree::MEAN_POINTS;
+		QTest::newRow("MEAN_CUBES") << ccOctree::MEAN_CUBES;
+	}
+	void changesRebuildTheBuffers()
+	{
+		QFETCH(ccOctree::DisplayMode, mode);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+
+		ccOctree::Shared octree = MakeOctree(*cloud, 2, mode);
+		QVERIFY(octree);
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		unsigned builds = octree->glBufferBuildCount();
+		QVERIFY(builds > 0);
+
+		// each change: the buffers are built again, and the picture is the one of the old path for the new state
+		const auto check = [&](int level, ccOctree::DisplayMode shownMode, const char* what)
+		{
+			const Shot shot = Draw(h, octree, true);
+			QVERIFY2(shot.path == ccOctree::DrawPath::Cached, what);
+			QVERIFY2(octree->glBufferBuildCount() > builds, what);
+			builds               = octree->glBufferBuildCount();
+			const Shot reference = DrawReference(h, *cloud, level, shownMode);
+			QVERIFY2(!reference.image.isNull(), what);
+			QVERIFY2(DifferingPixels(shot.image, reference.image) == 0, what);
+			// no change: nothing is built
+			const Shot again = Draw(h, octree, true);
+			QVERIFY2(octree->glBufferBuildCount() == builds, what);
+			QVERIFY2(DifferingPixels(again.image, reference.image) == 0, what);
+		};
+
+		// the level
+		octree->setDisplayedLevel(4);
+		check(4, mode, "level change");
+
+		// the display mode (to the next one, and back)
+		const ccOctree::DisplayMode other = (mode == ccOctree::WIRE) ? ccOctree::MEAN_POINTS : ccOctree::WIRE;
+		octree->setDisplayMode(other);
+		check(4, other, "display mode change");
+		octree->setDisplayMode(mode);
+		check(4, mode, "display mode change (back)");
+
+		if (mode != ccOctree::WIRE)
+		{
+			// the cloud: its colors (the color of each cell)
+			QVERIFY(cloud->setColor(ccColor::Rgb(250, 20, 20)));
+			check(4, mode, "color change of the cloud");
+
+			// the cloud: its color source (from the RGB colors to the SF)
+			ApplyLook(*cloud, h.context(), Look::SF);
+			check(4, mode, "color source change of the cloud");
+		}
+
+		// the octree: built again
+		QVERIFY(octree->build() > 0);
+		check(4, mode, "octree build");
+	}
+
+	void buffersAreFreedWithTheOctree()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::ColorsNormals);
+		const std::uint64_t before = ccGLBufferSlot::LiveBufferCount();
+		for (ccOctree::DisplayMode mode : {ccOctree::WIRE, ccOctree::MEAN_POINTS, ccOctree::MEAN_CUBES})
+		{
+			ccOctree::Shared octree = MakeOctree(*cloud, 3, mode);
+			QVERIFY(octree);
+			QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+			// the observer is alive: the draw holds buffers
+			QVERIFY(ccGLBufferSlot::LiveBufferCount() > before);
+			// the old path takes over: no buffer stays
+			QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
+			QCOMPARE(ccGLBufferSlot::LiveBufferCount(), before);
+			QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+			QVERIFY(ccGLBufferSlot::LiveBufferCount() > before);
+			octree.reset();
+			QCOMPARE(ccGLBufferSlot::LiveBufferCount(), before);
+		}
+	}
+};
+
+QTEST_MAIN(TestOctreeCachedDraw)
+#include "TestOctreeCachedDraw.moc"
