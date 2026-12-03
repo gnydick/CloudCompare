@@ -278,6 +278,7 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
     , m_initialized(false)
     , m_trihedronGLList(GL_INVALID_LIST_ID)
     , m_pivotGLList(GL_INVALID_LIST_ID)
+    , m_pivotSphereGLList(GL_INVALID_LIST_ID)
     , m_projectiveViewportCenterOffset(0.0, 0.0)
     , m_lastMousePos(-1.0, -1.0)
     , m_validModelviewMatrix(false)
@@ -902,11 +903,7 @@ void ccGLWindowInterface::uninitializeGL()
 		glFunc->glDeleteLists(m_trihedronGLList, 1);
 		m_trihedronGLList = GL_INVALID_LIST_ID;
 	}
-	if (m_pivotGLList != GL_INVALID_LIST_ID)
-	{
-		glFunc->glDeleteLists(m_pivotGLList, 1);
-		m_pivotGLList = GL_INVALID_LIST_ID;
-	}
+	releasePivotSymbol(glFunc);
 
 	cancelAutoPickRequest();
 	m_autoPickRead.releaseGL(glFunc);
@@ -937,14 +934,7 @@ void ccGLWindowInterface::onResizeGL(int w, int h)
 			initGLFilter(w, h, true);
 
 		// pivot symbol is dependent on the screen size!
-		if (m_pivotGLList != GL_INVALID_LIST_ID)
-		{
-			if (functions())
-			{
-				functions()->glDeleteLists(m_pivotGLList, 1);
-			}
-			m_pivotGLList = GL_INVALID_LIST_ID;
-		}
+		releasePivotSymbol(functions());
 
 		logGLError("ccGLWindowInterface::onResizeGL");
 	}
@@ -7853,6 +7843,63 @@ static void glDrawUnitCircle(QOpenGLContext* context, unsigned char dim, unsigne
 	glFunc->glEnd();
 }
 
+//! The sphere of the pivot symbol: 10 pixels of radius, in the unit of the symbol (the radius of its circles; #210)
+/** The one definition of the sphere: the GPU cache draw and the display list both draw this sphere.
+    \param symbolRadius radius of the circles of the symbol (pixels)
+**/
+static std::unique_ptr<ccSphere> MakePivotSphere(double symbolRadius)
+{
+	std::unique_ptr<ccSphere> sphere(new ccSphere(static_cast<PointCoordinateType>(10.0 / symbolRadius)));
+	sphere->setColor(ccColor::yellow);
+	sphere->showColors(true);
+	sphere->setVisible(true);
+	sphere->setEnabled(true);
+	return sphere;
+}
+
+void ccGLWindowInterface::drawPivotSphere(ccSphere& sphere, bool intoDisplayList)
+{
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		assert(false);
+		return;
+	}
+
+	// force lighting for proper sphere display
+	glFunc->glPushAttrib(GL_LIGHTING_BIT);
+	glEnableSunLight(glFunc);
+	CC_DRAW_CONTEXT CONTEXT;
+	getContext(CONTEXT);
+	CONTEXT.drawingFlags = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED;
+	if (intoDisplayList)
+	{
+		// a display list cannot hold a draw from GPU buffers with a shader: the sphere draws with glBegin
+		CONTEXT.drawingFlags |= CC_NO_SHADER;
+	}
+	CONTEXT.display = nullptr;
+	sphere.draw(CONTEXT);
+	glFunc->glPopAttrib(); // GL_LIGHTING_BIT
+}
+
+void ccGLWindowInterface::releasePivotSymbol(ccQOpenGLFunctions* glFunc)
+{
+	for (GLuint* list : {&m_pivotGLList, &m_pivotSphereGLList})
+	{
+		if (*list != GL_INVALID_LIST_ID)
+		{
+			if (glFunc)
+			{
+				glFunc->glDeleteLists(*list, 1);
+			}
+			*list = GL_INVALID_LIST_ID;
+		}
+	}
+
+	// the GPU buffers of the sphere go with it
+	m_pivotSphere.reset();
+}
+
 void ccGLWindowInterface::drawPivot()
 {
 	if (!m_viewportParams.objectCenteredView
@@ -7879,28 +7926,34 @@ void ccGLWindowInterface::drawPivot()
 	// compute actual symbol radius
 	double symbolRadius = CC_DISPLAYED_PIVOT_RADIUS_PERCENT * std::min(glWidth(), glHeight()) / 2.0;
 
+	// the small sphere draws from the GPU cache of its mesh (#210); its display list is the backup:
+	// "Use VBOs" off (as getContext reads it), or the mesh GPU caches off
+	const bool sphereFromGPUCache = getDisplayParameters().useVBOs && ccGenericMesh::IsGLCacheEnabled();
+	if (sphereFromGPUCache)
+	{
+		if (!m_pivotSphere)
+		{
+			m_pivotSphere = MakePivotSphere(symbolRadius);
+		}
+	}
+	else
+	{
+		// the display list draws: the sphere holds no GPU buffer
+		m_pivotSphere.reset();
+
+		if (m_pivotSphereGLList == GL_INVALID_LIST_ID)
+		{
+			m_pivotSphereGLList = glFunc->glGenLists(1);
+			glFunc->glNewList(m_pivotSphereGLList, GL_COMPILE);
+			drawPivotSphere(*MakePivotSphere(symbolRadius), true);
+			glFunc->glEndList();
+		}
+	}
+
 	if (m_pivotGLList == GL_INVALID_LIST_ID)
 	{
 		m_pivotGLList = glFunc->glGenLists(1);
 		glFunc->glNewList(m_pivotGLList, GL_COMPILE);
-
-		// draw a small sphere
-		{
-			ccSphere sphere(static_cast<PointCoordinateType>(10.0 / symbolRadius));
-			sphere.setColor(ccColor::yellow);
-			sphere.showColors(true);
-			sphere.setVisible(true);
-			sphere.setEnabled(true);
-			// force lighting for proper sphere display
-			glFunc->glPushAttrib(GL_LIGHTING_BIT);
-			glEnableSunLight(glFunc);
-			CC_DRAW_CONTEXT CONTEXT;
-			getContext(CONTEXT);
-			CONTEXT.drawingFlags = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED | CC_NO_SHADER;
-			CONTEXT.display      = nullptr;
-			sphere.draw(CONTEXT);
-			glFunc->glPopAttrib(); // GL_LIGHTING_BIT
-		}
 
 		// draw 3 circles
 		glFunc->glPushAttrib(GL_COLOR_BUFFER_BIT | GL_LINE_BIT);
@@ -7950,6 +8003,15 @@ void ccGLWindowInterface::drawPivot()
 	// the pivot symbol is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
 	glFunc->glPushAttrib(GL_DEPTH_BUFFER_BIT);
 	glFunc->glDepthMask(GL_FALSE);
+	// the sphere first, then the circles (as the one display list did before #210)
+	if (m_pivotSphere)
+	{
+		drawPivotSphere(*m_pivotSphere, false);
+	}
+	else
+	{
+		glFunc->glCallList(m_pivotSphereGLList);
+	}
 	glFunc->glCallList(m_pivotGLList);
 	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT
 

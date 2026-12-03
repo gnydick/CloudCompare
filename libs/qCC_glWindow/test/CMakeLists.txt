@@ -208,3 +208,27 @@ target_link_libraries( TestWindowHit
 )
 
 add_test( NAME TestWindowHit COMMAND TestWindowHit )
+
+# The sphere of the pivot symbol draws from GPU buffers; the display list is its backup (#210)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowPivotSymbol
+    TestWindowPivotSymbol.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowPivotSymbol PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowPivotSymbol
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowPivotSymbol
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )

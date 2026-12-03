@@ -58,6 +58,7 @@ class ccGlFilter;
 class ccInteractor;
 class ccPolyline;
 class ccShader;
+class ccSphere;
 
 struct HotZone;
 struct ccViewVolume;
@@ -1134,6 +1135,21 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Draws pivot point symbol in 3D
 	void drawPivot();
 
+	//! Draws the sphere of the pivot symbol, with the sun light (#210)
+	/** The one draw of the sphere: the GPU cache draw and the display list (the backup) both come here,
+	    so they have the same GL state and the same sphere (see drawPivot).
+	    \param sphere the sphere of the symbol
+	    \param intoDisplayList whether a display list is being compiled: the sphere then draws with glBegin (CC_NO_SHADER);
+	           else the sphere draws from its mesh GPU cache (ccGenericMesh picks the path)
+	**/
+	void drawPivotSphere(ccSphere& sphere, bool intoDisplayList);
+
+	//! Releases the GL objects of the pivot symbol: its display lists and the GPU buffers of its sphere
+	/** The next draw of the symbol builds them again. Call it with the GL context of the view current.
+	    \param glFunc the GL functions (nullptr: the display lists are forgotten, not deleted)
+	**/
+	void releasePivotSymbol(ccQOpenGLFunctions* glFunc);
+
   protected: // other methods
 	// Qt-equivalent shortcuts
 	virtual QSurfaceFormat getSurfaceFormat() const        = 0;
@@ -1428,8 +1444,17 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Trihedron GL list
 	GLuint m_trihedronGLList;
 
-	//! Pivot center GL list
+	//! Pivot symbol GL list: the 3 circles and the 3 axis lines
 	GLuint m_pivotGLList;
+	//! Pivot symbol GL list: the sphere, drawn with glBegin (#210)
+	/** The backup of m_pivotSphere: it draws when "Use VBOs" is off or the mesh GPU caches are off.
+	    It has the fixed-function look; the GPU cache draw has the look of the mesh shader (owner ruling of 2026-12-03).
+	 **/
+	GLuint m_pivotSphereGLList;
+	//! Sphere of the pivot symbol, while it draws from its mesh GPU cache (null while the display list draws; #210)
+	/** Its radius depends on the size of the view: releasePivotSymbol deletes it with the display lists.
+	 **/
+	std::unique_ptr<ccSphere> m_pivotSphere;
 
 	//! Viewport parameters (zoom, etc.)
 	ccViewportParameters m_viewportParams;
