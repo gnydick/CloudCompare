@@ -474,8 +474,8 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		//! Color-based entity picking
 		bool entityPickingMode = false;
 		//! The limit of the Moving sequence of a cached draw (#118): a limit only in a moving frame
-		/** ccGLMovingLimit::CachedMesh(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and decimateMeshOnMove is on,
-		    out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
+		/** ccGLMovingLimit::CachedMesh(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and
+		    DecimationOnMoveAllowed is true, out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
 		**/
 		ccGLMovingLimit movingLimit = ccGLMovingLimit::None();
 		//! Whether the displayed SF may hide some values
@@ -572,6 +572,12 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	    on move and the LOD is activated.
 	**/
 	bool lodWanted(const CC_DRAW_CONTEXT& context) const;
+
+	//! Returns whether the context lets a moving mesh be decimated (for internal use)
+	/** True when "Decimate meshes on move" is on and the LOD is activated (CC_LOD_ACTIVATED).
+	    The one rule of both draw paths: lodWanted (per-frame) and DisplayFlags::movingLimit (cached) read it (#200).
+	**/
+	static bool DecimationOnMoveAllowed(const CC_DRAW_CONTEXT& context);
 
   protected:
 	// inherited from ccHObject

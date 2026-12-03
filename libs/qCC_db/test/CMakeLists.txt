@@ -436,6 +436,7 @@ cc_bench_mesh_smoke( movingNoDecimate
     "moving=1 over=1000 decimate=0 lod=1 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 over=1000 decimate=0 )
 # lod=0: the L.O.D. of the window off (no CC_LOD_ACTIVATED). The per-frame path then draws every triangle, as upstream does
+# (the cached path over its limit: TestMeshMovingDraw::lodOffDrawsFull, #200)
 cc_bench_mesh_smoke( movingNoLod
     "moving=1 over=1000 decimate=1 lod=0 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 over=1000 lod=0 )

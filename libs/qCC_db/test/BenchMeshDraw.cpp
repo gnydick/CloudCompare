@@ -62,8 +62,7 @@
                           (decimateCloudOnMove) with scene=cloud; needs moving=1. Default: 1 when moving=1.
                           0: a moving frame draws every triangle or point on both paths (a cloud builds no LOD structure)
       lod=0|1             the L.O.D. of the window (CC_LOD_ACTIVATED); needs moving=1. Default: 1 when moving=1.
-                          0: the per-frame path does not decimate (it needs the flag); a cloud builds no LOD structure.
-                          The cached mesh path reads only the camera and 'decimate' (a run with lod=0 shows it)
+                          0: neither mesh path decimates (both need the flag, #200); a cloud builds no LOD structure.
       culling=0|1        the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
                           The per-frame series never cull. With 1, before the series, for each block size
                           (ccMeshBlockTriangles, then 16384) one line on stdout:

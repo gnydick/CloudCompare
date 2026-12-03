@@ -257,9 +257,14 @@ static bool s_normalLUTTextureFailed = false;
 // - a global VBO could not be created
 static bool s_globalVBOCreationFailed = false;
 
+bool ccGenericMesh::DecimationOnMoveAllowed(const CC_DRAW_CONTEXT& context)
+{
+	return context.decimateMeshOnMove && MACRO_LODActivated(context);
+}
+
 bool ccGenericMesh::lodWanted(const CC_DRAW_CONTEXT& context) const
 {
-	return (size() > context.minLODTriangleCount && context.decimateMeshOnMove && MACRO_LODActivated(context));
+	return (size() > context.minLODTriangleCount && DecimationOnMoveAllowed(context));
 }
 
 ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CONTEXT& context, ccPointCloud& vertices, bool lodEnabled)
@@ -342,9 +347,10 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 	flags.entityPickingMode = MACRO_EntityPicking(context);
 
 	// the Moving sequence of a cached draw (#118): a moving frame only (R3), never in entity picking (R5), and
-	// "Decimate meshes on move" gates it (as decimateCloudOnMove gates the clouds). One setting for both paths (task 15):
+	// "Decimate meshes on move" and the L.O.D. of the window gate it, as they gate the per-frame path (#200: one rule,
+	// DecimationOnMoveAllowed). One setting for both paths (task 15):
 	// the limit is "When moved, decimate meshes over" times the cached-path factor
-	flags.movingLimit = (context.cameraMoving && context.decimateMeshOnMove && !flags.entityPickingMode)
+	flags.movingLimit = (context.cameraMoving && DecimationOnMoveAllowed(context) && !flags.entityPickingMode)
 	                        ? ccGLMovingLimit::CachedMesh(context.minLODTriangleCount)
 	                        : ccGLMovingLimit::None();
 

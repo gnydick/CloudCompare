@@ -263,6 +263,7 @@ class TestMeshMovingDraw : public QObject
 	void textureAndWireStayWhileMoving();
 	void noRoomForMovingKindsDrawsFull();
 	void decimateMeshOnMoveOffDrawsFull();
+	void lodOffDrawsFull();
 	void uncachedMeshKeepsPointReduction();
 	void pickingWhileMovingUsesFull();
 	void keptChangeWhileMovingRebuildsMoving();
@@ -533,6 +534,47 @@ void TestMeshMovingDraw::decimateMeshOnMoveOffDrawsFull()
 	QCOMPARE(moving.stats.trianglesSent, std::uint64_t(Count));
 	QCOMPARE(DifferingPixels(moving.image, still.image), 0);
 	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
+}
+
+//! The L.O.D. of the window off (no CC_LOD_ACTIVATED flag): a moving frame draws every triangle (#200)
+void TestMeshMovingDraw::lodOffDrawsFull()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(Count, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const Frame still = Draw(h, *grid.mesh);
+	CC_CHECK_CACHED_FRAME(h, still);
+
+	// the mesh is over the cached limit: only the L.O.D. flag differs between the two moving frames
+	QVERIFY(Count > LimitOf(Over));
+	Frame lodOff;
+	{
+		MovingScope scope(ctx, Over);
+		ctx.drawingFlags &= ~CC_LOD_ACTIVATED;
+		QVERIFY(!grid.mesh->lodWanted(ctx));
+		lodOff = Draw(h, *grid.mesh);
+	}
+	CC_CHECK_CACHED_FRAME(h, lodOff);
+	QCOMPARE(lodOff.stats.trianglesSent, std::uint64_t(Count));
+	QCOMPARE(DifferingPixels(lodOff.image, still.image), 0);
+	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
+
+	// positive control: the L.O.D. on, the same frame is decimated
+	Frame lodOn;
+	{
+		MovingScope scope(ctx, Over);
+		lodOn = Draw(h, *grid.mesh);
+	}
+	CC_CHECK_CACHED_FRAME(h, lodOn);
+	QVERIFY(lodOn.stats.trianglesSent < std::uint64_t(Count));
+	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
 }
 
 //! The cache off: a moving mesh above the L.O.D. threshold keeps today's reduction (points at every d-th triangle)
