@@ -31,6 +31,7 @@
 #include <QMainWindow>
 
 class QAction;
+class QActionGroup;
 class QMdiArea;
 class QMdiSubWindow;
 class QToolBar;
@@ -599,6 +600,9 @@ class MainWindow : public QMainWindow
 	//! Updates the pivot visibility pop-menu based for a given window (or an absence of!)
 	void updatePivotVisibilityPopUpMenu(ccGLWindowInterface* win);
 
+	//! Checks the mode of a given window in the mode menu of the auto-pick rotation center button
+	void updateAutoPickPivotModeMenu(ccGLWindowInterface* win);
+
 	//! Checks whether stereo mode can be stopped (if necessary) or not
 	bool checkStereoMode(ccGLWindowInterface* win);
 
@@ -632,6 +636,9 @@ class MainWindow : public QMainWindow
 
 	//! Pivot visibility pop-up menu button
 	QToolButton* m_pivotVisibilityPopupButton;
+
+	//! Actions of the mode menu of the auto-pick rotation center button (data: the mode)
+	QActionGroup* m_autoPickPivotModeActions;
 
 	//! Flag: first time the window is made visible
 	bool m_firstShow;

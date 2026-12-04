@@ -337,6 +337,7 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
     , m_hotZone(nullptr)
     , m_showCursorCoordinates(false)
     , m_autoPickPivotAtCenter(true)
+    , m_autoPickPivotMode(AutoPickPivotMode::OnlyOnObject)
     , m_ignoreMouseReleaseEvent(false)
     , m_rotationAxisLocked(false)
     , m_lockedRotationAxis(0, 0, 1)
@@ -1815,6 +1816,46 @@ void ccGLWindowInterface::setBaseViewMat(ccGLMatrixd& mat)
 
 	// we emit the 'baseViewMatChanged' signal
 	Q_EMIT m_signalEmitter->baseViewMatChanged(m_viewportParams.viewMat);
+}
+
+void ccGLWindowInterface::setAutoPickPivotMode(AutoPickPivotMode mode)
+{
+	if (m_autoPickPivotMode != mode)
+	{
+		m_autoPickPivotMode = mode;
+
+		if (m_autoPickPivotAtCenter)
+		{
+			// as setAutoPickPivotAtCenter: a 3D pass picks with the new mode
+			redraw(false);
+		}
+	}
+}
+
+QString ccGLWindowInterface::AutoPickPivotModeSettingText(AutoPickPivotMode mode)
+{
+	switch (mode)
+	{
+	case AutoPickPivotMode::OnlyOnObject:
+		return QStringLiteral("OnlyOnObject");
+	case AutoPickPivotMode::Always:
+		return QStringLiteral("Always");
+	}
+	assert(false);
+	return {};
+}
+
+ccGLWindowInterface::AutoPickPivotMode ccGLWindowInterface::AutoPickPivotModeFromSettingText(const QString& text)
+{
+	// the texts come from AutoPickPivotModeSettingText only
+	for (AutoPickPivotMode mode : AutoPickPivotModes())
+	{
+		if (text == AutoPickPivotModeSettingText(mode))
+		{
+			return mode;
+		}
+	}
+	return AutoPickPivotMode::OnlyOnObject;
 }
 
 void ccGLWindowInterface::getGLCameraParameters(ccGLCameraParameters& params)
@@ -4374,7 +4415,7 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 	}
 	const QPoint pixel = autoPickPixel();
 	CCVector3d   P;
-	if (getClick3DPos(pixel.x(), pixel.y(), P))
+	if (autoPickTarget(getClick3DPos(pixel.x(), pixel.y(), P), P))
 	{
 		renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
 		renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
@@ -4438,9 +4479,11 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 		m_autoPickPollTimer.start();
 		return;
 	case ccGLAsyncPointRead::PollResult::NoPoint:
-		break;
 	case ccGLAsyncPointRead::PollResult::Point:
-		applyAutoPickPivot(P);
+		if (autoPickTarget(result == ccGLAsyncPointRead::PollResult::Point, P))
+		{
+			applyAutoPickPivot(P);
+		}
 		break;
 	}
 
@@ -4479,6 +4522,42 @@ void ccGLWindowInterface::holdAutoPickPollForTest(bool state)
 bool ccGLWindowInterface::autoPickPassSkipped() const
 {
 	return m_autoPickPassSkipped;
+}
+
+bool ccGLWindowInterface::autoPickTarget(bool picked, CCVector3d& P)
+{
+	if (picked)
+	{
+		return true;
+	}
+
+	switch (m_autoPickPivotMode)
+	{
+	case AutoPickPivotMode::OnlyOnObject:
+		return false;
+	case AutoPickPivotMode::Always:
+	{
+		// background at the centre pixel: the screen position changes, the depth of the pivot stays (#236)
+		ccGLCameraParameters camera;
+		getGLCameraParameters(camera);
+		CCVector3d pivot2D;
+		if (!camera.project(m_viewportParams.getPivotPoint(), pivot2D))
+		{
+			return false;
+		}
+		// not in the depth range (also NaN): the pivot has no depth to keep
+		if (!(pivot2D.z >= 0.0 && pivot2D.z <= 1.0))
+		{
+			return false;
+		}
+		// the pixel of the pick (getClick3DPos, startAutoPickRequest)
+		const QPoint pixel = autoPickPixel();
+		return camera.unproject(CCVector3d(pixel.x(), toGLRow(pixel.y()), pivot2D.z), P);
+	}
+	}
+
+	assert(false);
+	return false;
 }
 
 void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)

@@ -39,6 +39,7 @@
 #include <QTimer>
 
 // system
+#include <array>
 #include <list>
 #include <memory>
 #include <optional>
@@ -803,6 +804,36 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	{
 		return m_autoPickPivotAtCenter;
 	}
+
+	//! When the auto-pick moves the pivot (#236)
+	enum class AutoPickPivotMode
+	{
+		//! Only when an object is at the centre pixel (default)
+		OnlyOnObject,
+		//! Also with background at the centre pixel: the point of the centre ray at the depth of the current pivot
+		/** The pivot stays when it has no depth in the view (behind the camera, or outside the depth range).
+		 **/
+		Always
+	};
+
+	//! All the modes (the one list for a loop over them: the settings text, the menu of the application)
+	static std::array<AutoPickPivotMode, 2> AutoPickPivotModes()
+	{
+		return {AutoPickPivotMode::OnlyOnObject, AutoPickPivotMode::Always};
+	}
+
+	//! Sets when the auto-pick moves the pivot (used while the auto-pick is on: setAutoPickPivotAtCenter)
+	void setAutoPickPivotMode(AutoPickPivotMode mode);
+	//! When the auto-pick moves the pivot
+	inline AutoPickPivotMode autoPickPivotMode() const
+	{
+		return m_autoPickPivotMode;
+	}
+
+	//! The text of a mode in the persistent settings
+	static QString AutoPickPivotModeSettingText(AutoPickPivotMode mode);
+	//! The mode of a text of the persistent settings. Another text (or none): the default mode, OnlyOnObject
+	static AutoPickPivotMode AutoPickPivotModeFromSettingText(const QString& text);
 
 	//! Sets whether the auto-pick reads the depth without waiting for the GPU (all views; default: true)
 	/** On: a 3D paint starts a request (ccGLAsyncPointRead); a later paint, or a timer, reads its result.
@@ -1741,6 +1772,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Whether the pivot point is automatically picked at the center of the screen (when possible)
 	bool m_autoPickPivotAtCenter;
 
+	//! When the auto-pick moves the pivot. Only autoPickTarget uses it.
+	AutoPickPivotMode m_autoPickPivotMode;
+
 	//! Deferred picking
 	QTimer m_deferredPickingTimer;
 
@@ -1795,7 +1829,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	**/
 	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
-	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
+	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass (autoPickTarget)
 	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
@@ -1810,7 +1844,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		Timer       //!< the poll timer (no paint)
 	};
 
-	//! Tests the pending request without waiting. Ready: applies its point (applyAutoPickPivot).
+	//! Tests the pending request without waiting. Ready: applies its point (autoPickTarget, applyAutoPickPivot).
 	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
 	    When the request ends and a newer 3D pass got none (m_autoPickPassSkipped), the 3D layer is
 	    deprecated, so a new pass starts the request of the camera of that time: the paint that polls
@@ -1820,6 +1854,17 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The poll timer: makes the context current and polls
 	void onAutoPickPollTimer();
+
+	//! The point that a finished read of the centre pixel gives to the pivot (#236)
+	/** The one place that uses the mode (m_autoPickPivotMode). Both reads end here: the synchronous one
+	    (syncAutoPick) and the asynchronous one (pollAutoPickRequest).
+	    \param picked whether the read found an object at the centre pixel ('P' is then its point)
+	    \param P the point for the pivot: the picked one, or (mode Always) the point of the centre ray at the
+	             window depth of the current pivot, with the current camera
+	    eturn false when the pivot stays: no object and mode OnlyOnObject, or mode Always and the current
+	            pivot has no window depth in 0..1 (behind the camera, or outside the depth range)
+	**/
+	bool autoPickTarget(bool picked, CCVector3d& P);
 
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
 	void applyAutoPickPivot(const CCVector3d& P);
