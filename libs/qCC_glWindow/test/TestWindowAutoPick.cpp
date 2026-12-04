@@ -228,6 +228,8 @@ namespace
 			// the signal comes in the 3D pass, after the pivot symbol
 			QObject::connect(win->signalEmitter(), &ccGLWindowSignalEmitter::drawing3D, win->signalEmitter(), [this]()
 			                 { m_paintPivots.push_back(pivot()); });
+			QObject::connect(win->signalEmitter(), &ccGLWindowSignalEmitter::pivotPointChanged, win->signalEmitter(), [this](const CCVector3d& P)
+			                 { m_pivotChanges.push_back(P); });
 			m_sceneRoot.addChild(&m_sceneChild, ccHObject::DP_NONE);
 		}
 
@@ -313,6 +315,47 @@ namespace
 		const std::vector<CCVector3d>& paintPivots() const
 		{
 			return m_paintPivots;
+		}
+
+		//! Each pivot that the view got (setPivotPoint), in the order of the calls
+		const std::vector<CCVector3d>& pivotChanges() const
+		{
+			return m_pivotChanges;
+		}
+
+		//! Positive control of a "no paint" test: here, a pick that changes the pivot gets one paint by itself
+		/** It proves that the test sees such a paint. Before the fix of #235 no paint comes, so it fails.
+		    The reads are as the test set them (SetAsyncAutoPickEnabled).
+		    \return an empty text, or what failed
+		 **/
+		QString changedPivotGetsItsPaint()
+		{
+			const QString why = prepareStillView(Scene::CenterHit, true);
+			if (!why.isEmpty())
+			{
+				return why;
+			}
+			const CCVector3d start = pivot();
+			if (!paintNow())
+			{
+				return "no 3D paint";
+			}
+			const std::size_t painted = m_paintPivots.size();
+			if (!QTest::qWaitFor([this]()
+			                     { return atRest(); },
+			                     WaitMs))
+			{
+				return "the view is not at rest";
+			}
+			if ((pivot() - start).norm() <= 1.0e-3)
+			{
+				return "the pick did not change the pivot";
+			}
+			if (m_paintPivots.size() - painted != 1)
+			{
+				return QString("%1 3D passes after a change of the pivot, 1 expected").arg(m_paintPivots.size() - painted);
+			}
+			return {};
 		}
 
 		//! Whether nothing is left that paints with no input: no pending request, no paint asked for
@@ -463,6 +506,7 @@ namespace
 		std::vector<std::unique_ptr<ccPlane>> m_planes;
 		std::unique_ptr<QSignalSpy>           m_spy;
 		std::vector<CCVector3d>               m_paintPivots;
+		std::vector<CCVector3d>               m_pivotChanges;
 		//! The scene DB of showPivotSymbol: one child with nothing to draw
 		ccHObject m_sceneRoot{"scene"};
 		ccHObject m_sceneChild{"child"};
@@ -913,16 +957,12 @@ class TestWindowAutoPick : public QObject
 	{
 		QTest::addColumn<bool>("async");
 		QTest::addColumn<bool>("stereo");
-		QTest::addColumn<bool>("symbolDrawn");
 		QTest::addColumn<int>("expectedPasses");
 		// one paint for one change of the pivot: the paint of the new pivot runs a pick too, and that pick asks for no paint
-		QTest::newRow("asynchronous read") << true << false << true << 1;
-		QTest::newRow("synchronous read") << false << false << true << 1;
+		QTest::newRow("asynchronous read") << true << false << 1;
+		QTest::newRow("synchronous read") << false << false << 1;
 		// stereo reads synchronously; one paint has two 3D passes (two eyes)
-		QTest::newRow("stereo") << true << true << true << 2;
-		// nothing on the screen shows the pivot: no paint
-		QTest::newRow("asynchronous read, symbol not drawn") << true << false << false << 0;
-		QTest::newRow("synchronous read, symbol not drawn") << false << false << false << 0;
+		QTest::newRow("stereo") << true << true << 2;
 	}
 
 	//! The auto-pick changes the pivot and no input comes: the view paints once by itself, with the new pivot (#235)
@@ -930,7 +970,6 @@ class TestWindowAutoPick : public QObject
 	{
 		QFETCH(bool, async);
 		QFETCH(bool, stereo);
-		QFETCH(bool, symbolDrawn);
 		QFETCH(int, expectedPasses);
 		// a depth read of a tilted plane gives the plane within this distance
 		constexpr double PlaneTolerance = 0.05;
@@ -939,21 +978,23 @@ class TestWindowAutoPick : public QObject
 		View& view = *m_view;
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
 		{
-			const QString why = view.prepareStillView(Scene::CenterHit, symbolDrawn, true, stereo);
+			const QString why = view.prepareStillView(Scene::CenterHit, true, true, stereo);
 			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
 
 		// the last paint of a move: its pick moves the pivot from the box centre (z = -5) to the first plane (z = 0)
 		const CCVector3d start = view.pivot();
 		QVERIFY2(std::abs(start.z + 5.0) < 1.0e-6, qPrintable(VectorText(start)));
-		const int requests = view.win->updateRequests();
+		const std::size_t changes = view.pivotChanges().size();
 		QVERIFY(view.paintNow());
 		const std::size_t painted = view.paintPivots().size();
 		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
-		QVERIFY(QTest::qWaitFor([&view, &start]()
-		                        { return !SamePoint(view.pivot(), start, 1.0e-3); },
+		QVERIFY(QTest::qWaitFor([&view, changes]()
+		                        { return view.pivotChanges().size() > changes; },
 		                        WaitMs));
-		const CCVector3d picked = view.pivot();
+		// the first pivot that the view got: the point of that pick (a later pick can give another value)
+		const CCVector3d picked = view.pivotChanges()[changes];
+		QVERIFY2(!SamePoint(picked, start, 1.0e-3), qPrintable(VectorText(picked)));
 		QVERIFY2(std::abs(picked.z) < PlaneTolerance, qPrintable(VectorText(picked)));
 
 		// no input from here. The view comes to rest (the wait is a guard against a hang: a chain of paints never rests)
@@ -962,23 +1003,15 @@ class TestWindowAutoPick : public QObject
 		                         WaitMs),
 		         qPrintable(QString("the view is not at rest after %1 paints").arg(view.paintPivots().size() - painted)));
 		QCOMPARE(static_cast<int>(view.paintPivots().size() - painted), expectedPasses);
-		if (expectedPasses > 0)
+		// that paint drew the 3D layer, and the symbol in it, with the picked point as the pivot
+		for (std::size_t i = painted; i < view.paintPivots().size(); ++i)
 		{
-			// that paint drew the 3D layer, and the symbol in it, with the picked point as the pivot
-			for (std::size_t i = painted; i < view.paintPivots().size(); ++i)
-			{
-				QVERIFY2(SamePoint(view.paintPivots()[i], picked, 0.0),
-				         qPrintable(VectorText(view.paintPivots()[i]) + " / picked " + VectorText(picked)));
-			}
-			// positive control of the count: the paint of the new pivot ran its own pick (the next link of a chain),
-			// and that pick ended (at rest)
-			QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+			QVERIFY2(SamePoint(view.paintPivots()[i], picked, 0.0),
+			         qPrintable(VectorText(view.paintPivots()[i]) + " / picked " + VectorText(picked)));
 		}
-		else
-		{
-			// no paint was asked for either (a paint that is asked for and not yet painted is not "at rest")
-			QCOMPARE(view.win->updateRequests(), requests);
-		}
+		// positive control of the count: the paint of the new pivot ran its own pick (the next link of a chain),
+		// and that pick ended (at rest)
+		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
 		QVERIFY2(std::abs(view.pivot().z) < PlaneTolerance, qPrintable(VectorText(view.pivot())));
 	}
 
@@ -1019,6 +1052,53 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.paintPivots()[painted].z) < 1.0e-3, qPrintable(VectorText(view.paintPivots()[painted])));
 	}
 
+	//! A 3D mouse stops moving the view (as cc3DMouseEndMotion): the stop paints, then the picked pivot paints (#235)
+	void motionEndOf3DMousePaintsThePickedPivot()
+	{
+		QVERIFY2(m_view, "No view");
+		View& view = *m_view;
+		{
+			const QString why = view.prepareStillView(Scene::CenterHit, true);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+		const CCVector3d start = view.pivot();
+
+		// the 3D mouse moves the view (as cc3DMouseBeginMotion, then a frame of motion)
+		view.win->setLODEnabled(true);
+		view.win->set3DMouseActive(true);
+		{
+			const QString why = view.shiftCamera(0.5);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		view.win->redraw(false, true);
+		QVERIFY(QTest::qWaitFor([&view]()
+		                        { return view.atRest(); },
+		                        WaitMs));
+		// positive control: a paint of a moving view runs no pick, and the pivot stays
+		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(0));
+		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
+
+		// the motion ends (as cc3DMouseEndMotion with LOD on). No input after it
+		const std::size_t painted = view.paintPivots().size();
+		const std::size_t changes = view.pivotChanges().size();
+		view.win->set3DMouseActive(false);
+		view.win->redraw();
+		QVERIFY2(QTest::qWaitFor([&view]()
+		                         { return view.atRest(); },
+		                         WaitMs),
+		         qPrintable(QString("the view is not at rest after %1 paints").arg(view.paintPivots().size() - painted)));
+
+		// the pick of the stop moved the pivot from the box centre to the first plane
+		QVERIFY(view.pivotChanges().size() > changes);
+		const CCVector3d picked = view.pivotChanges()[changes];
+		QVERIFY2(!SamePoint(picked, start, 1.0e-3), qPrintable(VectorText(picked)));
+		// two 3D passes: the paint of the stop (the former pivot), then the paint of the picked pivot
+		QCOMPARE(view.paintPivots().size() - painted, std::size_t(2));
+		QVERIFY2(SamePoint(view.paintPivots()[painted], start, 0.0), qPrintable(VectorText(view.paintPivots()[painted])));
+		QVERIFY2(SamePoint(view.paintPivots()[painted + 1], picked, 0.0),
+		         qPrintable(VectorText(view.paintPivots()[painted + 1]) + " / picked " + VectorText(picked)));
+	}
+
 	void unchangedPivotDoesNotPaint_data()
 	{
 		QTest::addColumn<bool>("async");
@@ -1041,6 +1121,11 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(m_view, "No view");
 		View& view = *m_view;
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
+		{
+			// a "no paint" result counts only if this test sees the paint of a changed pivot
+			const QString why = view.changedPivotGetsItsPaint();
+			QVERIFY2(why.isEmpty(), qPrintable("positive control: " + why));
+		}
 		{
 			const QString why = view.prepareStillView(static_cast<Scene>(scene), true);
 			QVERIFY2(why.isEmpty(), qPrintable(why));
