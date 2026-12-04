@@ -674,11 +674,14 @@
          </item>
          <item row="3" column="0">
           <widget class="QCheckBox" name="decimateCloudBox">
+           <property name="toolTip">
+            <string>Automatically decimate big point clouds when moved. Clouds held on the GPU draw up to this number of points.</string>
+           </property>
            <property name="statusTip">
-            <string>Automatically decimate big point clouds when moved</string>
+            <string>Automatically decimate big point clouds when moved. Clouds held on the GPU draw up to this number of points.</string>
            </property>
            <property name="whatsThis">
-            <string>Automatically decimate big point clouds when moved</string>
+            <string>Automatically decimate big point clouds when moved. Clouds held on the GPU draw up to this number of points.</string>
            </property>
            <property name="text">
             <string>When moved, decimate clouds over</string>
@@ -716,13 +719,13 @@
          <item row="4" column="0">
           <widget class="QCheckBox" name="decimateMeshBox">
            <property name="toolTip">
-            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles.</string>
            </property>
            <property name="statusTip">
-            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles.</string>
            </property>
            <property name="whatsThis">
-            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles times a measured factor.</string>
+            <string>Automatically decimate big meshes when moved. Meshes held on the GPU draw up to this number of triangles.</string>
            </property>
            <property name="text">
             <string>When moved, decimate meshes over</string>

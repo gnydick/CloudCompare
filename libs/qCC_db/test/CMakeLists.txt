@@ -432,15 +432,15 @@ cc_bench_mesh_smoke( trinormals
 cc_bench_mesh_smoke( moving
     "moving=1.*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 .*dynamic perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=2048 "
     2048 3 moving=1 )
-# moving with the setting "When moved, decimate meshes over" at 1000 (task 15): both paths read it. The per-frame series
+# moving with the setting "When moved, decimate meshes over" at 1000: both paths read it. The per-frame series
 # decimate (step ceil(3 x 2048 / 1000) = 7: ceil(2048 / 7) = 293 triangles); the cached series send at most
-# 1000 x ccGLCachedMeshMovingFactor triangles (TestMeshMovingDraw checks that count)
+# 1000 triangles (#198): step ceil(2048 / 1000) = 3, ceil(2048 / 3) = 683 triangles
 cc_bench_mesh_smoke( movingOver
-    "moving=1 over=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=[0-9]+ trianglesSent=293 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=[0-9]+ "
+    "moving=1 over=1000 .*static cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 .*static perframe path=PerFrameShader ${CC_SMOKE_MS} meshDrawCalls=[0-9]+ trianglesSent=293 .*dynamic cached path=Cached ${CC_SMOKE_MS} meshDrawCalls=1 trianglesSent=683 "
     2048 3 moving=1 over=1000 )
 # a cloud of 300,000 points over the setting (100,000): the slow path is an LOD pass, the cached path a stride draw
 cc_bench_mesh_smoke( cloud
-    "scene=cloud points=300000 .*moving perframe path=Old ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=[1-9][0-9]*.*moving cached path=Cached ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=0"
+    "scene=cloud points=300000 .*moving perframe path=Old ms=[0-9.]+ pointsSent=[1-9][0-9]* lodPasses=[1-9][0-9]*.*moving cached path=Cached ms=[0-9.]+ pointsSent=99998 lodPasses=0"
     300000 3 scene=cloud moving=1 over=100000 )
 # decimate=0: the setting "Decimate ... on move" off. A moving frame over the setting draws every triangle on both paths
 cc_bench_mesh_smoke( movingNoDecimate

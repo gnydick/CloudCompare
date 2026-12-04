@@ -4410,10 +4410,13 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 		// the decimation step of a cached draw, before the path choice: the visible kind of the cache depends on it (#202).
 		// Level 0 of an LOD cycle (deferredLevel0): a stride draw while the camera moves (#65), else every point (#112);
-		// else the step that the draw has already set.
+		// else the step that the draw has already set. The moving stride draws at most "When moved, decimate clouds over"
+		// points (#198, owner 2026-12-04: "A, remove the factors"): each block sends floor(its points / step) of them,
+		// at or below ceil(size / step) <= the setting. Exception: a step above the stride clamp (ClampedDecimStep)
+		// is cut to the clamp, and the frame then draws more points than the setting (#238).
 		const unsigned cachedStep = !deferredLevel0 ? toDisplay.decimStep
 		                            : deferredLevel0->cameraMoving
-		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()))
+		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::Of(context.minLODPointCount).step(size()))
 		                                : 1u;
 
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
@@ -4462,8 +4465,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
-				// the cycle stays at level 0 until the camera stops. One setting for both paths (task 15): the limit is
-				// "When moved, decimate clouds over" times the cached-path factor (cachedStep)
+				// the cycle stays at level 0 until the camera stops. The limit is the setting
+				// "When moved, decimate clouds over" (cachedStep, #198)
 				toDisplay.decimStep              = cachedStep;
 				context.moreLODPointsAvailable   = true;
 				context.higherLODLevelsAvailable = false;

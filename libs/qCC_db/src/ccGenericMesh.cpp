@@ -348,10 +348,10 @@ ccGenericMesh::DisplayFlags ccGenericMesh::evaluateDisplayFlags(const CC_DRAW_CO
 
 	// the Moving sequence of a cached draw (#118): a moving frame only (R3), never in entity picking (R5), and
 	// "Decimate meshes on move" and the L.O.D. of the window gate it, as they gate the per-frame path (#200: one rule,
-	// DecimationOnMoveAllowed). One setting for both paths (task 15):
-	// the limit is "When moved, decimate meshes over" times the cached-path factor
+	// DecimationOnMoveAllowed). The limit is the setting "When moved, decimate meshes over": the moving frame draws
+	// at most that number of triangles (#198, owner 2026-12-04: "A, remove the factors")
 	flags.movingLimit = (context.cameraMoving && DecimationOnMoveAllowed(context) && !flags.entityPickingMode)
-	                        ? ccGLMovingLimit::CachedMesh(context.minLODTriangleCount)
+	                        ? ccGLMovingLimit::Of(context.minLODTriangleCount)
 	                        : ccGLMovingLimit::None();
 
 	if (flags.entityPickingMode)

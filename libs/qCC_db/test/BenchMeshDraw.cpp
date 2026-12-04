@@ -41,7 +41,7 @@
                       built before the series; needs moving=1. Two series, each one of moving level-0 frames:
                         moving <perframe|cached> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n>
                       perframe: the cloud cache is off, so the frame is the LOD pass of level 0 (the slow path);
-                      cached: the stride draw of the cloud cache, at most over x ccGLCachedCloudMovingFactor points
+                      cached: the stride draw of the cloud cache, at most 'over' points
         grid:         MeshFixtures::MakeGrid of <triangleCount> triangles
         hidden30:     the grid, 30 % of its vertices hidden (MeshFixtures::HideVertices)
         materials16:  the grid, 16 textured materials in 16 blocks of triangles, shown (MeshFixtures::SetMaterialBlocks)
@@ -55,9 +55,9 @@
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
       over=<count>        the setting "When moved, decimate meshes over" (CC_DRAW_CONTEXT::minLODTriangleCount), or
                           "... clouds over" (minLODPointCount) with scene=cloud; 1 or more; needs moving=1.
-                          Default: the CC_DRAW_CONTEXT default. Both paths read it (task 15): the per-frame path decimates
-                          a mesh over it; a cached mesh sends at most over x ccGLCachedMeshMovingFactor triangles
-                          (ccGLMovingLimit::CachedMesh: every N-th triangle, 'trianglesSent' shows it)
+                          Default: the CC_DRAW_CONTEXT default. Both paths read it: the per-frame path decimates
+                          a mesh over it; a cached mesh sends at most 'over' triangles
+                          (ccGLMovingLimit: every N-th triangle, N = ceil(count / over), 'trianglesSent' shows it)
       decimate=0|1        the setting "Decimate meshes on move" (decimateMeshOnMove), or "... clouds on move"
                           (decimateCloudOnMove) with scene=cloud; needs moving=1. Default: 1 when moving=1.
                           0: a moving frame draws every triangle or point on both paths (a cloud builds no LOD structure)

@@ -19,8 +19,8 @@
 // today's LOD pass (an index map, the old path).
 // An LOD pass is a draw with lodPasses >= 1 (owner ruling 12, 2026-11-28: bytesIndexLists stays for the cached LOD pass, #100).
 // Each image test asserts the view rule on each render (RenderWithViewRule).
-// One setting for both paths (task 15): the stride limit is "When moved, decimate clouds over" (minLODPointCount)
-// x ccGLCachedCloudMovingFactor.
+// The stride limit is the setting "When moved, decimate clouds over" (minLODPointCount): a moving frame sends at most
+// that number of points (#198, owner 2026-12-04).
 
 // qCC_db
 #include <ccGLBufferSlot.h>
@@ -63,12 +63,10 @@ namespace
 
 	//! Cloud size of the tests (5 blocks: 4 full ones and one of 37,856 points)
 	constexpr unsigned Count = 300000;
-	//! LOD minimum of the tests ("When moved, decimate clouds over"): the cloud takes the LOD path, and the stride limit
-	//! of a moving cached frame (this x ccGLCachedCloudMovingFactor) is the smallest one at or above 100,000
-	constexpr unsigned MinLODPointCount = (100000 + ccGLCachedCloudMovingFactor - 1) / ccGLCachedCloudMovingFactor;
-	//! The stride limit of a moving cached frame of the tests: step ceil(300,000 / MovingLimit) = 3
-	constexpr unsigned MovingLimit = MinLODPointCount * ccGLCachedCloudMovingFactor;
-	static_assert((Count + MovingLimit - 1) / MovingLimit == 3, "the factor is too large for the stride of the tests");
+	//! The setting "When moved, decimate clouds over" of the tests: the cloud takes the LOD path, and a moving cached
+	//! frame sends at most this number of points: step ceil(300,000 / 100,000) = 3
+	constexpr unsigned MinLODPointCount = 100000;
+	static_assert((Count + MinLODPointCount - 1) / MinLODPointCount == 3, "the stride of the tests");
 	//! Longest wait for the LOD structure (ms)
 	constexpr int WaitMs = 30000;
 
@@ -310,9 +308,13 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QVERIFY2(!image.isNull(), "view rule or GL failed");
 	QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
-	// step = ceil(300,000 / MovingLimit) = 3: floor(65,536 / 3) for each of the 4 full blocks, then floor(37,856 / 3)
+	// step = ceil(300,000 / MinLODPointCount) = 3: floor(65,536 / 3) for each of the 4 full blocks, then floor(37,856 / 3):
+	// 4 x 21,845 + 12,618 = 99,998 points, at most the setting (100,000) and more than half of it
 	QCOMPARE(moving.pointsSent, std::uint64_t(4 * (65536 / 3) + 37856 / 3));
 	QCOMPARE(moving.pointsSent, DecimatedPointCount(Count, 3));
+	QCOMPARE(moving.pointsSent, std::uint64_t(99998));
+	QVERIFY(moving.pointsSent <= MinLODPointCount);
+	QVERIFY(2 * moving.pointsSent > MinLODPointCount);
 	// the view rule holds every point in view: every block is drawn, one call per block
 	QCOMPARE(moving.blocksTotal, BlockCount(Count));
 	QCOMPARE(moving.blocksDrawn, BlockCount(Count));
@@ -333,13 +335,11 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
 
 	// the same points as the decimated draw of the old path (the second stereo pass asks for no index map;
-	// with minLODPointCount at MovingLimit, ceil(300,000 / minLODPointCount) is the same step 3)
-	h.context().stereoPassIndex  = 1;
-	h.context().minLODPointCount = MovingLimit;
+	// its step is ceil(300,000 / minLODPointCount), the same step 3)
+	h.context().stereoPassIndex = 1;
 	ccGLDrawStats oldStats;
-	const QImage  oldDecimated   = Level0Frame(h, cloud, false, false, oldStats);
-	h.context().minLODPointCount = MinLODPointCount;
-	h.context().stereoPassIndex  = 0;
+	const QImage  oldDecimated  = Level0Frame(h, cloud, false, false, oldStats);
+	h.context().stereoPassIndex = 0;
 	QVERIFY(!oldDecimated.isNull());
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
 	QCOMPARE(oldStats.pointsSent, moving.pointsSent);
@@ -646,8 +646,8 @@ void TestCloudLODCachedDraw::smallThresholdIsClamped()
 	QVERIFY(clamp > 1);
 	QVERIFY(clamp < Count); // the unclamped step (300,000) is above the clamp
 
-	// the setting 1: the limit is the factor, the unclamped step ceil(300,000 / factor) is above the clamp
-	QVERIFY(Count / ccGLCachedCloudMovingFactor > clamp);
+	// the setting 1: the unclamped step, ceil(300,000 / 1), is above the clamp. The clamped stride sends more points than
+	// the setting: the stride clamp is the one exception of "at most the setting" (#238)
 	h.context().minLODPointCount = 1;
 	ccGLDrawStats moving;
 	const QImage  image          = Level0Frame(h, cloud, true, true, moving);
@@ -721,7 +721,7 @@ void TestCloudLODCachedDraw::visibilityTableLevel0FromCache()
 		visibility[i] = (i % 2 == 0) ? CCCoreLib::POINT_HIDDEN : CCCoreLib::POINT_VISIBLE;
 	}
 
-	// the moving frame: step 3 (MovingLimit). Per block of 65,536 points (an even start s), the points s + 3k for
+	// the moving frame: step 3 (MinLODPointCount). Per block of 65,536 points (an even start s), the points s + 3k for
 	// k < floor(size / 3); s + 3k is odd (visible) when k is odd. 4 full blocks: 21845 points, 10922 visible each;
 	// the last block (37856 points): 12618 points, 6309 visible. 4 x 10922 + 6309 = 49997
 	ccGLDrawStats moving;
