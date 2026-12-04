@@ -384,8 +384,32 @@ namespace
 			return win->lastDrawStats().pickRequestsStarted + win->lastDrawStats().pickReadsSynchronous;
 		}
 
+		//! Shift of the camera of prepareStillView along X (the planes are 10 wide: the centre pixel stays on the first plane)
+		static constexpr double OffAxisShift = 0.5;
+		//! The least move of the pivot on the screen that a pick of prepareStillView makes (GL pixels; the rule limit is 1)
+		static constexpr double MinPickMovePixels = 5.0;
+
+		//! Distance on the screen (GL pixels) from the pivot to the window point that the auto-pick reads
+		/** From the camera of the view and the centre pixel only: no pick runs. -1 when the pivot does not project.
+		 **/
+		double pivotPixelsFromPick()
+		{
+			ccGLCameraParameters camera;
+			win->getGLCameraParameters(camera);
+			CCVector3d onScreen;
+			if (!camera.project(pivot(), onScreen))
+			{
+				return -1.0;
+			}
+			// the centre pixel, as a GL window point (origin: lower left)
+			const double x = win->glWidth() / 2;
+			const double y = win->glHeight() - 1 - win->glHeight() / 2;
+			return std::hypot(onScreen.x - x, onScreen.y - y);
+		}
+
 		//! A scene in a view that fits it (tilted or not), with no paint and no pick left to come
 		/** The paints that the set-up asks for are held: the next paint is the one that the test makes (paintNow).
+		    The pivot is the box centre, and the camera is off the axis of the pivot (see OffAxisShift).
 		    \return an empty text, or what failed
 		 **/
 		QString prepareStillView(Scene scene, bool symbolDrawn, bool tilted = true, bool stereo = false)
@@ -401,14 +425,31 @@ namespace
 			win->holdUpdateRequests(true);
 			setScene(scene);
 			showPivotSymbol(symbolDrawn);
-			const QString why = tilted ? fitTiltedView() : fitView();
+			QString why = tilted ? fitTiltedView() : fitView();
+			if (why.isEmpty())
+			{
+				// the fit view has the pivot on the camera axis, 1 pixel from the point of the pick: the limit of
+				// the 1 pixel rule. The camera goes to the side, so the pick moves the pivot by some pixels
+				why = shiftCamera(OffAxisShift);
+			}
+			if (!why.isEmpty())
+			{
+				win->holdUpdateRequests(false);
+				return "View rule: " + why;
+			}
+			const double pixels = pivotPixelsFromPick();
+			if (!(pixels >= MinPickMovePixels))
+			{
+				win->holdUpdateRequests(false);
+				return QString("the pivot is %1 pixels from the point of the pick, at least %2 expected").arg(pixels).arg(MinPickMovePixels);
+			}
 			if (stereo && !win->enableStereoMode(ccGLWindowInterface::StereoParams()))
 			{
 				win->holdUpdateRequests(false);
 				return "no stereo mode";
 			}
 			win->holdUpdateRequests(false);
-			return why.isEmpty() ? why : "View rule: " + why;
+			return {};
 		}
 
 		//! Shows the view on the screen and waits for its first 3D paint
