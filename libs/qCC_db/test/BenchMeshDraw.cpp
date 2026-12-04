@@ -73,6 +73,15 @@
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
       cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccPointCloud::SetGLCacheEnabled), default 1.
                           With normals=1: 1 draws the lines from the GPU buffers of the clouds, 0 from RAM (#63)
+      vbos=0|1            the setting "Cache geometry in GPU memory" (CC_DRAW_CONTEXT::useVBOs, as the window sets it from
+                          its display parameters), default 1. Every scene and every scenario accepts it. 0: no GPU cache
+                          and no VBO, on any series (#237):
+                            cloud: both series draw on the path Old from the arrays in RAM (the whole-cloud cache needs the
+                              setting too, so the "cached" series is a second run of the same path). Each cloud line ends with
+                              vbos=<0|1> vboBytes=<n> fromRam=<0|1>: vboBytes is ccPointCloud::vboSize() after the last frame;
+                              fromRam is 1 when every frame of the series (warm-up and timed) drew on the path Old with no
+                              VBO held. With vbos=0, a series with fromRam=0 is an error: a message on stderr, exit code 1.
+                            mesh: the cached series leave the cache ('path' names the path that ran).
       tablechange=0|1     1: a fifth series, "table cached": before each frame, vertex 0 of the first mesh is hidden or
                           shown again (a write of the visibility table through its non-const getter). Each frame then
                           makes the kept list and its index buffer again: 'ms' is the time of one table change.
@@ -99,6 +108,7 @@
                           <scenario> <cached|perframe> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n> (cloud)
                               submitMs=<median> cloudDrawCalls=<n> blocksDrawn=<n> blocksTotal=<n> bytesBufferBuilds=<n>
                               bytesStreamUploads=<n> order=<random|scan> warmupFrames=<n> warmupSettled=<0|1>
+                              vbos=<0|1> vboBytes=<n> fromRam=<0|1>
                               [msSwitch=<median|n/a> msStill=<median|n/a>]
                             (cloud, #204) submitMs: the median time of the draw() call alone (before the glFinish of 'full').
                             The counters are those of the last frame (ccGLDrawStats).
@@ -309,6 +319,8 @@ namespace
 		bool          cloudCache    = true;
 		bool          tableChange   = false;
 		bool          culling       = false;
+		//! vbos=: the setting "Cache geometry in GPU memory" (CC_DRAW_CONTEXT::useVBOs)
+		bool          vbos          = true;
 		//! the setting "When moved, decimate ... over" (over=); empty: the CC_DRAW_CONTEXT default
 		std::optional<unsigned long> over;
 		//! decimate= and lod=; empty: the value of 'moving'
@@ -975,8 +987,9 @@ namespace
 	    \param moving the camera flag of the frames
 	    \param label the first word of the result line
 	    \param order the order of the points of the cloud (the line names it)
+	    \return false (with a message on stderr) when the context has "Use VBOs" off (vbos=0) and a frame did not draw from RAM
 	**/
-	void RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full, bool moving, const char* label,
+	bool RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full, bool moving, const char* label,
 	                    const CloudFrames& frameSet, CloudFixtures::PointOrder order, bool frameTimes = false)
 	{
 		using Clock               = std::chrono::steady_clock;
@@ -990,6 +1003,8 @@ namespace
 			double ms       = 0.0; //!< the draw() call, and the glFinish of 'full'
 			double submitMs = 0.0; //!< the draw() call alone
 		};
+		// whether every frame so far drew on the path Old with no VBO held: the arrays in RAM (vbos=, #237)
+		bool fromRam = true;
 		// one frame, warm-up or timed: the same work
 		auto drawFrame = [&](unsigned f, ccGLDrawStats& stats)
 		{
@@ -1018,6 +1033,10 @@ namespace
 			ctx.drawStats                = nullptr;
 			// drains the GPU queue outside the timed region, so each frame starts from the same state
 			gl.glFinish();
+			if (cloud.lastDrawPath() != ccPointCloud::DrawPath::Old || cloud.vboSize() != 0)
+			{
+				fromRam = false;
+			}
 			FrameTime time;
 			time.ms       = std::chrono::duration<double, std::milli>(stop - start).count();
 			time.submitMs = std::chrono::duration<double, std::milli>(submitted - start).count();
@@ -1111,7 +1130,8 @@ namespace
 		// 'ms' of a series that splits: the switch frames (the user action); no switch frame (hold=1): every frame
 		const bool ofSwitches = !switchTimes.empty();
 		std::printf("%s %s path=%s ms=%.4f pointsSent=%llu lodPasses=%llu submitMs=%.4f cloudDrawCalls=%llu blocksDrawn=%llu blocksTotal=%llu"
-		            " bytesBufferBuilds=%llu bytesStreamUploads=%llu order=%s warmupFrames=%u warmupSettled=%d",
+		            " bytesBufferBuilds=%llu bytesStreamUploads=%llu order=%s warmupFrames=%u warmupSettled=%d"
+		            " vbos=%d vboBytes=%llu fromRam=%d",
 		            label, cache,
 		            mixed ? "Mixed" : (path == ccPointCloud::DrawPath::Cached ? "Cached" : "Old"),
 		            Median(ofSwitches ? switchTimes : times),
@@ -1119,12 +1139,20 @@ namespace
 		            Median(ofSwitches ? switchSubmitTimes : submitTimes),
 		            static_cast<unsigned long long>(last.cloudDrawCalls), static_cast<unsigned long long>(last.blocksDrawn),
 		            static_cast<unsigned long long>(last.blocksTotal), static_cast<unsigned long long>(last.bytesBufferBuilds),
-		            static_cast<unsigned long long>(last.bytesStreamUploads), CloudFixtures::PointOrderName(order), warmUpCount, settled ? 1 : 0);
+		            static_cast<unsigned long long>(last.bytesStreamUploads), CloudFixtures::PointOrderName(order), warmUpCount, settled ? 1 : 0,
+		            ctx.useVBOs ? 1 : 0, static_cast<unsigned long long>(cloud.vboSize()), fromRam ? 1 : 0);
 		if (split)
 		{
 			std::printf(" msSwitch=%s msStill=%s", MedianText(switchTimes).c_str(), MedianText(stillTimes).c_str());
 		}
 		std::printf("\n");
+		if (!ctx.useVBOs && !fromRam)
+		{
+			// the line would be labelled vbos=0 with a frame that the GPU cache or a VBO drew
+			std::fprintf(stderr, "BenchMeshDraw: %s %s vbos=0: a frame did not draw from RAM (the cloud cache drew it, or the cloud holds a VBO)\n", label, cache);
+			return false;
+		}
+		return true;
 	}
 
 	//! scene=cloud: one cloud, moving frames on the slow path (the LOD pass of level 0), then on the cached stride draw
@@ -1159,9 +1187,9 @@ namespace
 			// the setting "When moved, decimate clouds over": both paths read it (task 15)
 			ctx.minLODPointCount = static_cast<unsigned>(*o.over);
 		}
-		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=%d over=%u decimate=%d lod=%d order=%s\n",
+		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=%d over=%u decimate=%d lod=%d order=%s vbos=%d\n",
 		             o.full ? "full" : "cpu", o.triangleCount, o.zoom, o.moving ? 1 : 0, ctx.minLODPointCount, o.decimates() ? 1 : 0,
-		             o.lodActivated() ? 1 : 0, CloudFixtures::PointOrderName(order));
+		             o.lodActivated() ? 1 : 0, CloudFixtures::PointOrderName(order), ctx.useVBOs ? 1 : 0);
 
 		int code = 0;
 		{
@@ -1229,15 +1257,23 @@ namespace
 					}
 					for (char which : o.series)
 					{
-						RunCloudSeries(h, *cloud, which == 'c', n, o.full, o.moving, label, frameSet, order, o.frameTimes);
+						if (!RunCloudSeries(h, *cloud, which == 'c', n, o.full, o.moving, label, frameSet, order, o.frameTimes))
+						{
+							code = 1;
+						}
 					}
 					std::fflush(stdout);
 				}
 				else
 				{
 					const unsigned n = static_cast<unsigned>(o.frames);
-					RunCloudSeries(h, *cloud, false, n, o.full, true, "moving", {}, order);
-					RunCloudSeries(h, *cloud, true, n, o.full, true, "moving", {}, order);
+					for (bool cached : {false, true})
+					{
+						if (!RunCloudSeries(h, *cloud, cached, n, o.full, true, "moving", {}, order))
+						{
+							code = 1;
+						}
+					}
 					std::fflush(stdout);
 				}
 				fbo->release();
@@ -1334,6 +1370,11 @@ namespace
 		if (key == "tablechange")
 		{
 			return ParseFlag(value, o.tableChange);
+		}
+		if (key == "vbos")
+		{
+			// a setting of the window, not of a scenario: every scene and scenario takes it (#237)
+			return ParseFlag(value, o.vbos);
 		}
 		if (key == "culling")
 		{
@@ -1508,7 +1549,7 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1] "
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1] [vbos=0|1] "
 		                     "[scenario=view|orbit|zoom|colors|cut] [order=random|scan] [series=<c|p letters>] [frametimes=0|1] [hold=0|1]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
 		                     "over=, decimate=, lod= and scene=cloud need moving=1, except decimate=, lod= and scene=cloud with scenario=; "
@@ -1533,6 +1574,8 @@ int main(int argc, char** argv)
 		             renderer ? reinterpret_cast<const char*>(renderer) : "(null)",
 		             version ? reinterpret_cast<const char*>(version) : "(null)");
 	}
+	// the one draw context of the run (every scene and scenario draws with it): "Cache geometry in GPU memory" (vbos=, #237)
+	h.context().useVBOs = o.vbos;
 
 	if (o.scene == Scene::Cloud)
 	{
@@ -1567,9 +1610,9 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u decimate=%d lod=%d normals=%d cloudcache=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u decimate=%d lod=%d normals=%d cloudcache=%d culling=%d vbos=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0, ctx.useVBOs ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use, or of a window with scenario= (#201)
 		const bool                                atWindowSize = o.scenario.has_value();
