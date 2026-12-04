@@ -1087,6 +1087,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		// 2D foreground
 		bool drawForeground = true;
 
+		//! The paint of a move that stopped (takeStopPaint): its 3D pass uses no LOD, and its pick sets the pivot before the pivot symbol
+		bool stopPaint = false;
+
 		//! Candidate pivot point(s) (will be used when the mouse is released)
 		/** Up to 2 candidates, if stereo mode is enabled **/
 		CCVector3d autoPivotCandidates[2];
@@ -1806,6 +1809,56 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
 	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
+	//! The request of the paint of a stop: the end of a move arms it, the next paint takes it
+	/** The only read ends the request, so one stop gives one paint of the stop at most.
+	 **/
+	class StopPaintRequest
+	{
+	  public:
+		void arm()
+		{
+			m_armed = true;
+		}
+
+		//! Ends the request. \return whether one was armed
+		[[nodiscard]] bool take()
+		{
+			const bool armed = m_armed;
+			m_armed          = false;
+			return armed;
+		}
+
+	  private:
+		bool m_armed = false;
+	};
+
+	//! Ends a move of the view by the mouse or the 3D mouse (the 'mouse moved' state goes off)
+	/** The release of the mouse and the motion end of the 3D mouse (set3DMouseActive) call it.
+	    When a move was in progress and the auto-pick is on, it asks for the paint of the stop (#235).
+	    The mouse wheel has no stop event: it does not come here.
+	    \return whether a move was in progress
+	**/
+	bool endViewMove();
+
+	//! Whether a 3D pass of this view draws with LOD (the condition of the LOD block of draw3D)
+	bool paintUsesLOD();
+
+	//! Takes the request of the paint of a stop, at the start of a paint. \return whether this paint is the paint of the stop
+	/** Owner, 2026-12-04, "move stops, lod disabled, move pivot, lod enabled?": the move stops; one paint with no LOD
+	    draws the whole cloud; in that paint the pick reads the centre depth and sets the pivot, then the pass draws
+	    the pivot symbol at the new pivot; LOD is on again for the next move. No LOD cycle follows that paint.
+	    The LOD setting of the view (setLODEnabled) is never changed: the pass of this one paint does not use it.
+	    Not the paint of the stop (the request ends, the paint is as before): a new move started, the auto-pick is off,
+	    or the view draws no cloud with LOD (no LOD, no FBO, stereo, capture, "decimate clouds on move" off).
+	**/
+	[[nodiscard]] bool takeStopPaint();
+
+	//! The pick of the paint of a stop: reads the centre pixel now and sets the pivot, before the pivot symbol of the pass
+	/** When a cloud of the pass could not draw all its points (not resident, #71), no pick: the LOD cycle of before
+	    follows, and picks at its end.
+	**/
+	void stopPaintAutoPick(CC_DRAW_CONTEXT& CONTEXT);
+
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
 	/** \return false when the asynchronous read is not supported (no PBO or no query)
 	 **/
@@ -1832,9 +1885,10 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! How the view shows a pivot that the auto-pick changed (the pivot symbol is in the 3D layer)
 	enum class AutoPickRepaint
 	{
-		InThisPaint,   //!< the caller is the start of a paint, before its 3D layer: that paint draws the layer again
-		Now,           //!< no paint runs: a redraw is asked
-		AfterThisPaint //!< the caller is the end of a paint: a redraw is asked when the paint has ended
+		InThisPaint,    //!< the caller is the start of a paint, before its 3D layer: that paint draws the layer again
+		Now,            //!< no paint runs: a redraw is asked
+		AfterThisPaint, //!< the caller is the end of a paint: a redraw is asked when the paint has ended
+		InThisPass      //!< the caller is the 3D pass of the paint of a stop, before its pivot symbol: no paint is asked
 	};
 
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
@@ -1882,6 +1936,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
 	bool m_autoPickPassSkipped = false;
+
+	//! The request of the paint of a stop (endViewMove arms it, takeStopPaint takes it)
+	StopPaintRequest m_stopPaint;
 
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;

@@ -4338,6 +4338,12 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 		return;
 	}
 
+	if (renderingParams.stopPaint)
+	{
+		stopPaintAutoPick(CONTEXT);
+		return;
+	}
+
 	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
 	{
 		syncAutoPick(CONTEXT, renderingParams);
@@ -4383,6 +4389,28 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 	{
 		renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
 		renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
+	}
+}
+
+void ccGLWindowInterface::stopPaintAutoPick(CC_DRAW_CONTEXT& CONTEXT)
+{
+	if (CONTEXT.moreLODPointsAvailable || CONTEXT.higherLODLevelsAvailable)
+	{
+		// a cloud that is not resident drew one LOD pass, also with no LOD (#71): the picture is not complete.
+		// The LOD cycle of before follows, and its last paint picks
+		redrawAfterPaint();
+		return;
+	}
+
+	if (CONTEXT.drawStats)
+	{
+		++CONTEXT.drawStats->pickReadsSynchronous;
+	}
+	const QPoint pixel = autoPickPixel();
+	CCVector3d   P;
+	if (getClick3DPos(pixel.x(), pixel.y(), P))
+	{
+		applyAutoPickPivot(P, AutoPickRepaint::InThisPass);
 	}
 }
 
@@ -4549,6 +4577,10 @@ void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepain
 		break;
 	case AutoPickRepaint::AfterThisPaint:
 		redrawAfterPaint();
+		break;
+	case AutoPickRepaint::InThisPass:
+		// the pass draws the pivot symbol after this call. A change of the camera centre (setPivotPoint) deprecates
+		// the 3D layer; the end of the pass clears that, so no paint follows
 		break;
 	}
 }
@@ -5065,8 +5097,56 @@ void ccGLWindowInterface::set3DMouseActive(bool state)
 	{
 		// user input
 		stopLODFrameRateTest(true);
+		m_mouseMoved = true;
 	}
-	m_mouseMoved = state;
+	else
+	{
+		endViewMove();
+	}
+}
+
+bool ccGLWindowInterface::endViewMove()
+{
+	const bool moved = m_mouseMoved;
+	m_mouseMoved     = false;
+	if (moved && m_autoPickPivotAtCenter && !m_lodFrameRateTest)
+	{
+		// the paint of the stop (takeStopPaint). With the auto-pick off, the stop is as before: no request, no paint
+		m_stopPaint.arm();
+		redrawInSettleCount(false, true);
+	}
+	return moved;
+}
+
+bool ccGLWindowInterface::paintUsesLOD()
+{
+	return isLODEnabled()
+	       && !isFrameRateTestInProgress()
+	       && !m_stereoModeEnabled;
+}
+
+bool ccGLWindowInterface::takeStopPaint()
+{
+	if (!m_stopPaint.take())
+	{
+		return false;
+	}
+	// a new move started before this paint, or the auto-pick went off: the request ends with no paint of the stop
+	if (m_mouseMoved || !m_autoPickPivotAtCenter)
+	{
+		return false;
+	}
+	// no LOD cycle of a cloud can start in this paint: the paint is already full, and the pick stays as it is
+	if (!paintUsesLOD() || !m_fbo || m_captureMode.enabled || !getDisplayParameters().decimateCloudOnMove)
+	{
+		return false;
+	}
+
+	// a pending request is of a picture before the move
+	cancelAutoPickRequest();
+	// the pass of this paint is the first level, with no cycle
+	stopLODCycle();
+	return true;
 }
 
 void ccGLWindowInterface::doDragEnterEvent(QDragEnterEvent* event)
@@ -5550,6 +5630,9 @@ void ccGLWindowInterface::doPaintGL()
 	m_lastDrawStats                = ccGLDrawStats();
 	ccGLDrawStats* const drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
 
+	// the paint of a move that stopped (#235): before the poll, because it drops the request of a former frame
+	const bool stopPaint = takeStopPaint();
+
 	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
 	// A ready point becomes the pivot before the camera of this frame is read.
 	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
@@ -5564,12 +5647,14 @@ void ccGLWindowInterface::doPaintGL()
 	renderingParams.drawBackground = false;
 	renderingParams.draw3DPass     = false;
 	renderingParams.drawForeground = true;
+	renderingParams.stopPaint      = stopPaint;
 
 	// here are all the reasons for which we would like to update the main 3D layer
 	if (!m_fbo
 	    || m_updateFBO
 	    || m_captureMode.enabled
-	    || m_currentLODState.inProgress)
+	    || m_currentLODState.inProgress
+	    || stopPaint)
 	{
 		// we must update the FBO (or display without FBO)
 		renderingParams.drawBackground = true;
@@ -5817,10 +5902,8 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		CONTEXT.customRenderingShader = m_customRenderingShader;
 	}
 
-	// LOD
-	if (isLODEnabled()
-	    && !isFrameRateTestInProgress()
-	    && !m_stereoModeEnabled)
+	// LOD (not in the paint of a stop: it draws every point in this one pass, #235)
+	if (paintUsesLOD() && !renderingParams.stopPaint)
 	{
 		CONTEXT.drawingFlags |= CC_LOD_ACTIVATED;
 
@@ -7653,12 +7736,11 @@ void ccGLWindowInterface::processMouseReleaseEvent(QMouseEvent* event)
 		return;
 	}
 
-	bool mouseHasMoved = m_mouseMoved;
 	// setLODEnabled(false, false); //DGM: why?
 
 	// reset to default state
 	m_mouseButtonPressed = false;
-	m_mouseMoved         = false;
+	bool mouseHasMoved   = endViewMove();
 	setWindowCursor(m_defaultCursorShape);
 
 	const auto devicePixelRatio = getDevicePixelRatio();

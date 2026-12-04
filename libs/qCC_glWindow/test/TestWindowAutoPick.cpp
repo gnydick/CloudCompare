@@ -1132,7 +1132,10 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.paintPivots()[painted].z) < 1.0e-3, qPrintable(VectorText(view.paintPivots()[painted])));
 	}
 
-	//! A 3D mouse stops moving the view (as cc3DMouseEndMotion): the stop paints, then the picked pivot paints (#235)
+	//! A 3D mouse stops moving the view (as cc3DMouseEndMotion): the paint of the stop picks, and draws the picked pivot (#235)
+	/** Owner, 2026-12-04: the pick of the stop sets the pivot in the paint of the stop, before the pivot symbol.
+	    So one 3D pass comes, not two. The scene has no cloud of the LOD size (TestWindowStopPaint has one).
+	**/
 	void motionEndOf3DMousePaintsThePickedPivot()
 	{
 		QVERIFY2(m_view, "No view");
@@ -1172,11 +1175,11 @@ class TestWindowAutoPick : public QObject
 		QVERIFY(view.pivotChanges().size() > changes);
 		const CCVector3d picked = view.pivotChanges()[changes];
 		QVERIFY2(!SamePoint(picked, start, 1.0e-3), qPrintable(VectorText(picked)));
-		// two 3D passes: the paint of the stop (the former pivot), then the paint of the picked pivot
-		QCOMPARE(view.paintPivots().size() - painted, std::size_t(2));
-		QVERIFY2(SamePoint(view.paintPivots()[painted], start, 0.0), qPrintable(VectorText(view.paintPivots()[painted])));
-		QVERIFY2(SamePoint(view.paintPivots()[painted + 1], picked, 0.0),
-		         qPrintable(VectorText(view.paintPivots()[painted + 1]) + " / picked " + VectorText(picked)));
+		// one 3D pass: the paint of the stop, with the picked pivot
+		QCOMPARE(view.paintPivots().size() - painted, std::size_t(1));
+		QVERIFY2(SamePoint(view.paintPivots()[painted], picked, 0.0),
+		         qPrintable(VectorText(view.paintPivots()[painted]) + " / picked " + VectorText(picked)));
+		QCOMPARE(view.pivotChanges().size() - changes, std::size_t(1));
 	}
 
 	void unchangedPivotDoesNotPaint_data()

@@ -115,6 +115,32 @@ add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )
 
+# The paint of a move that stops, with the auto-pick on: one 3D pass with no LOD, with the picked pivot (#235)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints and mouse events.
+add_executable( TestWindowStopPaint
+    TestWindowStopPaint.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowStopPaint PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowStopPaint
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowStopPaint
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowStopPaint COMMAND TestWindowStopPaint )
+# a window on the screen: never in parallel with another test
+set_tests_properties( TestWindowStopPaint PROPERTIES RUN_SERIAL TRUE )
+
 # The frame of the GPU memory residency is one paint of one view: two views in turn, and stereo (#112)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The views are shown on the screen: the test needs real paints.
