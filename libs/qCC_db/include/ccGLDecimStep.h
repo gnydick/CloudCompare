@@ -38,13 +38,17 @@ inline unsigned ccGLDecimStepExact(unsigned count, unsigned maxPoints)
     are None() and Of().
     The limit of a cached draw is the setting itself (#198, owner 2026-12-04: "A, remove the factors"): a moving frame
     of a cached mesh draws at most "When moved, decimate meshes over" triangles (CC_DRAW_CONTEXT::minLODTriangleCount),
-    of a cached cloud at most "When moved, decimate clouds over" points (CC_DRAW_CONTEXT::minLODPointCount).
+    of a cached cloud at most "When moved, decimate clouds over" points (CC_DRAW_CONTEXT::minLODPointCount),
+    with one exception for a cloud: the stride clamp (last paragraph).
     How the step keeps the limit: step = ceil(count / limit), so step >= count / limit and a stride of that step
     draws at most ceil(count / step) <= limit elements. It is the smallest such step: step - 1 < count / limit draws
     more than the limit. So the drawn count is the closest to the limit that a whole step allows: above limit / 2
     when count > limit, and every element (step 1) when count <= limit.
     Not kept by this class: a draw that clamps the step (the stride clamp of a cloud, ClampedDecimStep of
-    ccPointCloud.cpp) draws more than the limit when step(count) is above its clamp (#238).
+    ccPointCloud.cpp) draws more than the limit when step(count) is above its clamp (#238): a cloud larger than
+    (GL_MAX_VERTEX_ATTRIB_STRIDE / 12) x limit points, 170 x limit at the GL minimum. So "drawn <= limit" is not
+    a rule of a cached cloud above that size. Accepted by the owner as won't fix (#238, 2026-12-04: "yes, close it
+    as won't fix"). Held by a test only: TestCloudLODCachedDraw::smallThresholdIsClamped pins the clamped count.
 **/
 class ccGLMovingLimit
 {

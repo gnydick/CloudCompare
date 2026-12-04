@@ -3876,6 +3876,11 @@ struct DisplayDesc : LODLevelDesc
 
 //! A decimation step clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE
 /** The result is at least 1.
+    The clamp lowers the step, so a clamped draw sends more points than the step asked for. For the moving stride of
+    a cached cloud with the limit N ("When moved, decimate clouds over"): a cloud larger than (max stride / 12) x N
+    points, 170 x N at the GL minimum of 2048 (12 bytes: 3 float coordinates), draws more than N points.
+    Accepted by the owner as won't fix (#238, 2026-12-04: "yes, close it as won't fix"). Held by a test only:
+    TestCloudLODCachedDraw::smallThresholdIsClamped pins the clamped count.
 **/
 static unsigned ClampedDecimStep(QOpenGLFunctions_2_1* glFunc, unsigned step)
 {
@@ -4413,7 +4418,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// else the step that the draw has already set. The moving stride draws at most "When moved, decimate clouds over"
 		// points (#198, owner 2026-12-04: "A, remove the factors"): each block sends floor(its points / step) of them,
 		// at or below ceil(size / step) <= the setting. Exception: a step above the stride clamp (ClampedDecimStep)
-		// is cut to the clamp, and the frame then draws more points than the setting (#238).
+		// is cut to the clamp, and the frame then draws more points than the setting: a cloud larger than
+		// (max stride / 12) x the setting, 170 x at the GL minimum. Accepted by the owner as won't fix (#238);
+		// TestCloudLODCachedDraw::smallThresholdIsClamped pins it.
 		const unsigned cachedStep = !deferredLevel0 ? toDisplay.decimStep
 		                            : deferredLevel0->cameraMoving
 		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::Of(context.minLODPointCount).step(size()))
