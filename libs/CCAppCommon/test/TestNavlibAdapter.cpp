@@ -239,7 +239,7 @@ class TestNavlibAdapter : public QObject
 	void tableHoldsEachPropertyOfTheDesign()
 	{
 		const std::vector<navlib::accessor_t> table = ccNavlibPort::AccessorTable(5);
-		QCOMPARE(PropertyCount, 22);
+		QCOMPARE(PropertyCount, 23);
 		QCOMPARE(static_cast<int>(table.size()), PropertyCount);
 
 		std::set<std::string> names;
@@ -262,13 +262,22 @@ class TestNavlibAdapter : public QObject
 		QCOMPARE(std::string(ccNavlibPropertyName(Property::PointerPosition)), std::string("pointer.position"));
 	}
 
-	void tableHasNoKeyEventAndNoUserPivot()
+	void tableHasNoKeyEvent()
 	{
 		const std::vector<navlib::accessor_t> table = ccNavlibPort::AccessorTable(5);
 		QVERIFY(Find(table, navlib::events_keyPress_k) == nullptr);
 		QVERIFY(Find(table, navlib::events_keyRelease_k) == nullptr);
-		QVERIFY(Find(table, navlib::pivot_user_k) == nullptr);
-		QVERIFY(!ccNavlibPropertyFromName(navlib::pivot_user_k).has_value());
+	}
+
+	//! #234: pivot.user has a getter (the session answers true) and no setter
+	void tableAnswersUserPivotWithGetterOnly()
+	{
+		const std::vector<navlib::accessor_t> table = ccNavlibPort::AccessorTable(5);
+		const navlib::accessor_t*             entry = Find(table, navlib::pivot_user_k);
+		QVERIFY(entry != nullptr);
+		QVERIFY(entry->fnGet != nullptr);
+		QVERIFY(entry->fnSet == nullptr);
+		QVERIFY(ccNavlibPropertyFromName(navlib::pivot_user_k) == Property::PivotUser);
 	}
 
 	void eachEntryPointsToTheAdapterEntry()

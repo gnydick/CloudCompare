@@ -103,11 +103,6 @@ bool cc3DMouseGLView::cursorOnNearPlane(CCVector3d& P)
 	return m_win->getCursorPosOnNearPlane(P);
 }
 
-void cc3DMouseGLView::setPivotPoint(const CCVector3d& P)
-{
-	m_win->setPivotPoint(P, false, false);
-}
-
 void cc3DMouseGLView::setBaseViewMat(const ccGLMatrixd& mat)
 {
 	ccGLMatrixd viewMat = mat; // the window takes a non-const reference

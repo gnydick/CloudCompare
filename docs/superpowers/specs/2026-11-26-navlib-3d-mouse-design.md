@@ -672,7 +672,16 @@
 - `selection.empty` (get): true when that box is invalid.
 
 ### Pivot
-- 2026-11-26, owner: "Driver picks". The driver chooses the rotation center of 3D mouse motion.
+- 2026-12-03, owner (#234 "Navlib: the rotation centre hops around the screen while the 3D mouse moves"): "the pivot should behave as it does upstream". This supersedes "Driver picks" and each rule below that puts a driver pivot in a view.
+  - The session never writes the pivot of a view: not at the start, not in a frame, not at the end.
+  - CloudCompare owns the pivot, as with the HID back end (`Mouse3DInput.cpp:609`, `:613`): auto-pick, user picks, auto-pick after the motion.
+  - `pivot.position` (set): accepted and dropped. `pivot.position` (get): the pivot of the view at each read.
+  - `pivot.user` (get): true, so the navlib is to turn about `pivot.position`. The property has no setter (SDK `navlib.h:573`).
+  - Each frame computes the camera center from the driver's eye and the view's pivot. The picture is right for any driver rotation center.
+  - Open: the SDK document names an application write of `pivot.user` to turn the navlib's pivot rules off (`doc/navlib.pdf` §3.4.7.3). The session writes none. An owner check with the device tells if the getter is enough.
+  - `pivot.visible` and the motion record keep their rules, without the saved pivot.
+  - Rejected: driver picks once per push; smoothing.
+- Superseded, 2026-11-26, owner: "Driver picks". The driver chooses the rotation center of 3D mouse motion.
 - 2026-11-26, owner: the pivot symbol at that center is "In first version".
 - The session never writes `pivot.user` or `pivot.position` to the navlib. The navlib's own pivot rules stay on.
   - Doc: an application write of either property turns those rules off (SDK `navlib.h:336`–`:339`, `:349`–`:350`).
@@ -884,9 +893,9 @@
   - Mechanism: only the start function and the end function change the motion record.
   - Mechanism: the end function acts on the view ID of the record, through the view finder. It needs no valid target.
   - Mechanism: `motion` and `transaction` have no target test.
-- The driver pivot is in a view only during a driver motion.
-  - Mechanism: the pivot mutator writes only the kept value; only the start function, the commit and the end function write a pivot.
-  - Mechanism: the end function always writes the saved pivot back.
+- The session never writes the pivot of a view (owner, 2026-12-03, #234; it replaces "the driver pivot is in a view only during a driver motion").
+  - Mechanism: the view type of the session (`cc3DMouseView`) has no pivot setter; the frame record and the frame plan hold no pivot.
+  - Rung: no code route exists inside the session. A new pivot setter on `cc3DMouseView` is the one way to break it.
 - A build with the option off holds no SDK part.
   - Mechanism: the adapter sources and the SDK link are inside the option's CMake branch; the SDK is not in the repository.
 - The session logic has tests that need no SDK.

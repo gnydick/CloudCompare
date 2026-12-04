@@ -36,7 +36,7 @@ const std::array<ccNav::Property, ccNavlibPropertyCount>& ccNavlibProperties();
 
 //! The SDK name of a property (an SDK constant of navlib.h)
 const char* ccNavlibPropertyName(ccNav::Property property);
-//! The property of an SDK name; nullopt for a name that the design does not answer (e.g. pivot.user, events.keyPress)
+//! The property of an SDK name; nullopt for a name that the design does not answer (e.g. events.keyPress)
 std::optional<ccNav::Property> ccNavlibPropertyFromName(const char* name);
 
 //! The type of a property in the SDK table (navlib.h propertyDescription)

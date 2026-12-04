@@ -579,10 +579,10 @@ class Test3DMouseGLView : public QObject
 		rig.readAffine();                  // the read stamp of the one-property frame below
 		const CCVector3d driverPivot = saved + CCVector3d(2, -1, 0.5);
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{driverPivot}), Result::Ok);
-		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), driverPivot), "the driver pivot is on the view during the motion");
+		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), saved), "the view keeps its pivot during the motion (#234)");
 
 		rig.opened.backEnd->close();
-		// the motion end wrote the saved pivot back, then the port closed
+		// the motion end ran, then the port closed; the pivot is still the view's own
 		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), saved), qPrintable(Describe(view.win->getViewportParameters().getPivotPoint())));
 		QVERIFY(!port->calls.empty());
 		QCOMPARE(port->calls.back().what, QStringLiteral("close"));

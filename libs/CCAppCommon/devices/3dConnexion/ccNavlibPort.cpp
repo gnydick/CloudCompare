@@ -167,6 +167,7 @@ navlib::propertyType_t ccNavlibPort::wireType(Property property) const
 	case Property::SelectionExtents:
 	case Property::SelectionEmpty:
 	case Property::PivotPosition:
+	case Property::PivotUser:
 	case Property::PivotVisible:
 	case Property::HitLookFrom:
 	case Property::HitDirection:

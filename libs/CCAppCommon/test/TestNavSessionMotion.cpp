@@ -59,7 +59,7 @@ namespace
 		return Pose(ZAxis, 0.9, -0.2, CCVector3d(3, -4, 20));
 	}
 
-	//! A motion on view 1 with a kept driver pivot and one applied frame
+	//! A motion on view 1 with a driver pivot write and one applied frame
 	void StartMotionWithFrame(Rig& rig)
 	{
 		QCOMPARE(rig.session->open(), 0L);
@@ -67,18 +67,15 @@ namespace
 		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
 		rig.readAffine();
 		rig.frame(SomePose());
-		QVERIFY(Near(rig.view->params.getPivotPoint(), DriverPivot, 0.0));
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 0);
 	}
 
-	//! The pivot of the view after a motion end: the saved pivot, written before the release helper
-	void CheckSavedPivotBack(const FakeViewState& view)
+	//! After a motion end: the release helper ran, and the view has the pivot it had before the motion (#234)
+	void CheckPivotKept(const FakeViewState& view)
 	{
 		QVERIFY(Near(view.params.getPivotPoint(), SavedPivot, 0.0));
-		const int end = view.writes.lastIndexOf(QStringLiteral("endMotion"));
-		QVERIFY(end > 0);
-		QVERIFY(view.writes.lastIndexOf(QStringLiteral("pivot")) < end);
-		QVERIFY(view.writes.lastIndexOf(QStringLiteral("pivot")) >= 0);
+		QVERIFY(view.writes.lastIndexOf(QStringLiteral("endMotion")) > 0);
 	}
 
 	//! The rows that make the target not valid
@@ -141,38 +138,95 @@ class TestNavSessionMotion : public QObject
 		ccNavTest::FinishedPortCalls().clear();
 	}
 
-	//! noPivotWriteToPort, for each test: the port holds no pivot.position write
+	//! noPivotWriteToPort, for each test: the port holds no pivot.position write and no pivot.user write
 	void cleanup()
 	{
 		QCOMPARE(ccNavSessionCore::CallbackDepth(), 0);
 		for (const ccNavTest::PortCall& call : ccNavTest::FinishedPortCalls())
 		{
 			QVERIFY2(!(call.what == QStringLiteral("write") && call.property == Property::PivotPosition), "a pivot.position write reached the port");
+			QVERIFY2(!(call.what == QStringLiteral("write") && call.property == Property::PivotUser), "a pivot.user write reached the port");
 		}
 		ccNavTest::FinishedPortCalls().clear();
 	}
 
 	// ----- pivot -----
 
-	void motionStartWritesKeptDriverPivot()
+	//! #234: the session never writes the pivot of a view; CloudCompare owns it, as with the HID back end
+	void driverMotionLeavesViewPivot()
 	{
 		Rig rig;
 		QCOMPARE(rig.session->open(), 0L);
-		const CCVector3d  eye     = ccCameraPose::Eye(rig.view->params);
-		const ccGLMatrixd viewMat = rig.view->params.viewMat;
 
+		// before the motion, in the motion (alone, then inside a frame), and at the motion end
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
-		QVERIFY(rig.view->writes.isEmpty());
 		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
+		rig.readAffine();
+		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(-1, -2, -3)}), Result::Ok);
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
+		rig.set(Property::Transaction, 1L);
+		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(7, -8, 9)}), Result::Ok);
+		QCOMPARE(rig.set(Property::ViewAffine, SomePose()), Result::Ok);
+		rig.set(Property::Transaction, 0L);
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
+		// control: the frame of that transaction did reach the view, with the eye of the driver
+		QVERIFY(Near(ccCameraPose::CameraToWorld(rig.view->params), SomePose()));
+		QCOMPARE(rig.view->writes.last(), QStringLiteral("mark"));
 
-		QVERIFY(Near(rig.view->params.getPivotPoint(), DriverPivot, 0.0));
-		QVERIFY(Near(ccCameraPose::Eye(rig.view->params), eye, 1.0e-9));
-		QVERIFY(Near(rig.view->params.viewMat, viewMat, 1.0e-9));
-		QCOMPARE(rig.view->writes.first(), QStringLiteral("beginMotion"));
-		QVERIFY(rig.view->writes.contains(QStringLiteral("pivot")));
+		QCOMPARE(rig.set(Property::Motion, false), Result::Ok);
+		QCOMPARE(rig.view->writes.last(), QStringLiteral("endMotion"));
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
+		QVERIFY(Near(ccCameraPose::CameraToWorld(rig.view->params), SomePose()));
 	}
 
-	void motionEndGivesBackSavedPivot_data()
+	//! #234: pivot.position (get) is the pivot of the view at each read, whatever the driver wrote
+	void pivotGetGivesViewPivot()
+	{
+		Rig rig;
+		QCOMPARE(rig.session->open(), 0L);
+		Value value;
+		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0));
+
+		rig.set(Property::Motion, true);
+		rig.set(Property::Transaction, 1L);
+		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(-1, -2, -3)}), Result::Ok);
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0));
+		rig.set(Property::Transaction, 0L);
+
+		// CloudCompare moves its pivot (a pick, the auto-pick): the next read gives the new point
+		rig.view->params.setPivotPoint(CCVector3d(7, 8, 9), true);
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, CCVector3d(7, 8, 9), 0.0));
+
+		// another target: the pivot of that view
+		auto other = rig.views.add(2);
+		SetPerspective(*other);
+		other->params.setPivotPoint(CCVector3d(9, 9, 9), false);
+		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
+		QVERIFY(Near(std::get<ccNav::Point>(value).p, CCVector3d(9, 9, 9), 0.0));
+	}
+
+	//! #234: pivot.user (get) is true, so the navlib is to turn about pivot.position; the property has no setter
+	void pivotUserIsTrue()
+	{
+		Rig rig;
+		QCOMPARE(rig.session->open(), 0L);
+		Value value;
+		QCOMPARE(rig.get(Property::PivotUser, value), Result::Ok);
+		QCOMPARE(std::get<bool>(value), true);
+		QCOMPARE(rig.set(Property::PivotUser, false), Result::InvalidOperation);
+		QCOMPARE(rig.get(Property::PivotUser, value), Result::Ok);
+		QCOMPARE(std::get<bool>(value), true);
+
+		rig.views.modalWidgetActive = true; // no valid target: no answer, as pivot.position
+		QCOMPARE(rig.get(Property::PivotUser, value), Result::InvalidOperation);
+	}
+
+	void motionEndLeavesPivotToCloudCompare_data()
 	{
 		QTest::addColumn<bool>("autoPick");
 		QTest::addColumn<bool>("candidate");
@@ -181,7 +235,7 @@ class TestNavSessionMotion : public QObject
 		QTest::newRow("auto-pick on, a candidate") << true << true;
 	}
 
-	void motionEndGivesBackSavedPivot()
+	void motionEndLeavesPivotToCloudCompare()
 	{
 		QFETCH(bool, autoPick);
 		QFETCH(bool, candidate);
@@ -198,13 +252,11 @@ class TestNavSessionMotion : public QObject
 		QCOMPARE(rig.set(Property::Motion, false), Result::Ok);
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
 		QCOMPARE(rig.view->writes.last(), QStringLiteral("endMotion"));
-		const int end = rig.view->writes.lastIndexOf(QStringLiteral("endMotion"));
-		QVERIFY(rig.view->writes.lastIndexOf(QStringLiteral("pivot")) >= 0);
-		QVERIFY(rig.view->writes.lastIndexOf(QStringLiteral("pivot")) < end);
+		// the only pivot change is the auto-pick of the release helper (CloudCompare's own, as with the mouse)
 		QVERIFY(Near(rig.view->params.getPivotPoint(), candidate ? picked : SavedPivot, 0.0));
 		if (!candidate)
 		{
-			// the end's pivot write keeps the eye
+			// the end writes no camera value
 			QVERIFY(Near(ccCameraPose::Eye(rig.view->params), eye, 1.0e-9));
 		}
 
@@ -213,7 +265,7 @@ class TestNavSessionMotion : public QObject
 		QCOMPARE(rig.motionFalseWrites(), 0);
 	}
 
-	void pivotWriteOutsideMotionKeepsViewPivot()
+	void pivotWriteOutsideMotionCallsNoView()
 	{
 		Rig rig;
 		QCOMPARE(rig.session->open(), 0L);
@@ -227,41 +279,9 @@ class TestNavSessionMotion : public QObject
 		QVERIFY(rig.view->writes.isEmpty());
 		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
 
-		// control: in a motion, the same write reaches the view through the commit
+		// control: the write log sees a view call (the motion start)
 		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
-		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(-1, -2, -3)}), Result::Ok);
-		QVERIFY(Near(rig.view->params.getPivotPoint(), CCVector3d(-1, -2, -3), 0.0));
-	}
-
-	void pivotGetGivesKeptPivotOrViewPivot()
-	{
-		Rig rig;
-		QCOMPARE(rig.session->open(), 0L);
-		Value value;
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0));
-
-		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, DriverPivot, 0.0));
-
-		// a pending pivot inside a transaction
-		rig.set(Property::Motion, true);
-		rig.set(Property::Transaction, 1L);
-		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(-1, -2, -3)}), Result::Ok);
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, CCVector3d(-1, -2, -3), 0.0));
-		rig.set(Property::Transaction, 0L);
-
-		// a target change clears the kept driver pivot
-		auto other = rig.views.add(2);
-		SetPerspective(*other);
-		other->params.setPivotPoint(CCVector3d(9, 9, 9), false);
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, CCVector3d(9, 9, 9), 0.0));
-		rig.views.activeID = 1;
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0));
+		QCOMPARE(rig.view->writes, QStringList{QStringLiteral("beginMotion")});
 	}
 
 	void pivotVisibleOutsideMotionCallsNoView()
@@ -286,7 +306,8 @@ class TestNavSessionMotion : public QObject
 
 		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
 		const int show = rig.view->writes.indexOf(QStringLiteral("showPivot"));
-		QVERIFY(show > rig.view->writes.lastIndexOf(QStringLiteral("pivot")));
+		QVERIFY(rig.view->writes.indexOf(QStringLiteral("beginMotion")) >= 0);
+		QVERIFY(show > rig.view->writes.indexOf(QStringLiteral("beginMotion")));
 		QVERIFY(rig.view->writes.indexOf(QStringLiteral("redraw"), show) > show);
 
 		// in a motion: the flag goes to the view at once
@@ -318,7 +339,7 @@ class TestNavSessionMotion : public QObject
 		Value value;
 		QCOMPARE(rig.get(Property::ViewAffine, value), Result::Ok);
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		QVERIFY(other->writes.isEmpty());
 
 		// a target change is an end that the driver did not ask for
@@ -350,7 +371,7 @@ class TestNavSessionMotion : public QObject
 
 		QCOMPARE(rig.set(Property::Motion, false), Result::Ok);
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		QCoreApplication::processEvents();
 		QCOMPARE(rig.motionFalseWrites(), 0);
 	}
@@ -376,16 +397,16 @@ class TestNavSessionMotion : public QObject
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
 	}
 
-	void frameThatStartsMotionPlansAfterTheStart()
+	void frameWithoutMotionFlagStartsMotion()
 	{
-		// the start writes the kept driver pivot; the frame must use it, or the eye lands off the driver's eye
+		// the frame lands on the driver's eye, about the pivot of the view
 		Rig rig;
 		QCOMPARE(rig.session->open(), 0L);
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
 		rig.readAffine();
 		rig.frame(SomePose()); // no motion = true: the commit runs the start
 		QCOMPARE(rig.view->writes.first(), QStringLiteral("beginMotion"));
-		QVERIFY(Near(rig.view->params.getPivotPoint(), DriverPivot, 0.0));
+		QVERIFY(Near(rig.view->params.getPivotPoint(), SavedPivot, 0.0));
 		QVERIFY(Near(ccCameraPose::CameraToWorld(rig.view->params), SomePose()));
 	}
 
@@ -397,7 +418,7 @@ class TestNavSessionMotion : public QObject
 
 		rig.session->checkTarget();
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		rig.session->checkTarget();
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
 		QCoreApplication::processEvents();
@@ -437,7 +458,7 @@ class TestNavSessionMotion : public QObject
 
 		rig.session->onViewAboutToClose(1);
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 	}
 
 	void closeDuringMotionEndsItOnce()
@@ -447,7 +468,7 @@ class TestNavSessionMotion : public QObject
 
 		rig.session->close();
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		QCoreApplication::processEvents();
 		QCOMPARE(rig.motionFalseWrites(), 0); // the write of a dead session is dropped
 
@@ -468,6 +489,7 @@ class TestNavSessionMotion : public QObject
 		for (const ccNavTest::PortCall& call : rig.port.writes())
 		{
 			QVERIFY(call.property != Property::PivotPosition);
+			QVERIFY(call.property != Property::PivotUser);
 		}
 	}
 
@@ -658,22 +680,20 @@ class TestNavSessionMotion : public QObject
 
 	// ----- Task 8 review, fix round 1 -----
 
-	//! Important 1: a throw inside the end still runs the release helper, posts motion = false, and clears the kept pivot
+	//! Important 1: a throw of the release helper inside the end still posts motion = false and empties the record
 	void exceptionInsideMotionEndStillReleases()
 	{
 		Rig rig;
 		StartMotionWithFrame(rig);
-		auto other = rig.views.add(2); // a different view: a forced end and a cleared kept pivot
+		auto other = rig.views.add(2); // a different view: a forced end
 		SetPerspective(*other);
 		other->params.setPivotPoint(CCVector3d(9, 9, 9), false);
-		rig.view->reads.clear();
-		rig.view->throwOnRead = true; // the saved-pivot write reads the view state: it throws
+		rig.view->throwOnEndMotion = true;
 
 		Value value;
 		QCOMPARE(rig.get(Property::ViewAffine, value), Result::Ok); // view 2 answers
-		rig.view->throwOnRead = false;
-		QVERIFY(rig.view->reads.contains(QStringLiteral("viewportParameters"))); // the saved-pivot write was tried
-		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
+		rig.view->throwOnEndMotion = false;
+		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1); // the helper ran, and threw
 		QCOMPARE(ccNavSessionCore::CallbackDepth(), 0);
 		QCoreApplication::processEvents();
 		QCOMPARE(rig.motionFalseWrites(), 1);
@@ -693,7 +713,7 @@ class TestNavSessionMotion : public QObject
 		rig.session->onExternalCameraChange(1);
 		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // dropped
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		rig.frame(Pose(ZAxis, 1.1, -0.1, CCVector3d(2, -3, 21))); // dropped again: no record, no second end
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
 		QCoreApplication::processEvents();
@@ -777,7 +797,7 @@ class TestNavSessionMotion : public QObject
 		QCoreApplication::processEvents();
 		QVERIFY(!rig.session->isOpen());
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 		int closes = 0;
 		for (const ccNavTest::PortCall& call : rig.port.calls)
 		{
@@ -785,34 +805,6 @@ class TestNavSessionMotion : public QObject
 		}
 		QCOMPARE(closes, 1);
 		QCOMPARE(rig.motionFalseWrites(), 0);
-	}
-
-	//! Minor 5: a "no valid target" interlude keeps the kept driver pivot; another view clears it
-	void keptPivotSurvivesNoTargetInterlude()
-	{
-		Rig rig;
-		QCOMPARE(rig.session->open(), 0L);
-		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{DriverPivot}), Result::Ok);
-		Value value;
-
-		rig.views.modalWidgetActive = true;
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::InvalidOperation);
-		rig.views.modalWidgetActive = false;
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, DriverPivot, 0.0));
-
-		rig.views.applicationActive = false;
-		rig.session->checkTarget();
-		rig.views.applicationActive = true;
-		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
-		QVERIFY(Near(rig.view->params.getPivotPoint(), DriverPivot, 0.0)); // the start still writes it
-
-		auto other = rig.views.add(2);
-		SetPerspective(*other);
-		rig.session->checkTarget();
-		rig.views.activeID = 1;
-		QCOMPARE(rig.get(Property::PivotPosition, value), Result::Ok);
-		QVERIFY(Near(std::get<ccNav::Point>(value).p, SavedPivot, 0.0)); // cleared by view 2
 	}
 
 	// ----- Task 7 review: branches with no test -----
@@ -1017,7 +1009,7 @@ class TestNavSessionMotion : public QObject
 		rig.session->checkTarget(); // the applicationStateChanged or timer run
 		rig.session->checkTarget();
 		QCOMPARE(rig.view->writes.count(QStringLiteral("endMotion")), 1);
-		CheckSavedPivotBack(*rig.view);
+		CheckPivotKept(*rig.view);
 
 		// the driver's own end afterwards does nothing more
 		QCOMPARE(rig.set(Property::Motion, false), Result::Ok);

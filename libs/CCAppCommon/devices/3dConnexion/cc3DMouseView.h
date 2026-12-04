@@ -52,7 +52,6 @@ class cc3DMouseView
 	virtual ccBBox     visibleObjectsBox() const  = 0;
 	virtual bool       hitTest(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit) = 0;
 	virtual bool       cursorOnNearPlane(CCVector3d& P)                                                                                        = 0;
-	virtual void       setPivotPoint(const CCVector3d& P)                                                                                      = 0; // setPivotPoint(P, false, false)
 	virtual void       setBaseViewMat(const ccGLMatrixd& mat)                                                                                  = 0;
 	virtual void       setLockedRotationAngles(double vertAngle_rad, double orthoAngle_rad)                                                    = 0;
 	virtual void       setCameraPos(const CCVector3d& C)                                                                                       = 0;

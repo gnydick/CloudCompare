@@ -49,6 +49,7 @@ namespace ccNav
 		SelectionExtents,
 		SelectionEmpty,
 		PivotPosition,
+		PivotUser,
 		PivotVisible,
 		HitLookFrom,
 		HitDirection,
