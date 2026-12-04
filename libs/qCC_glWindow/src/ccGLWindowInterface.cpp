@@ -968,6 +968,11 @@ void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/
 	// a change from outside the residency (a priority change, a selection, a camera move): a new count of settle paints
 	m_settlePaints = 0;
 
+	redrawInSettleCount(only2D, resetLOD);
+}
+
+void ccGLWindowInterface::redrawInSettleCount(bool only2D, bool resetLOD)
+{
 	if (m_currentLODState.inProgress && resetLOD)
 	{
 		// reset current LOD cycle
@@ -4397,7 +4402,6 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	}
 	if (started)
 	{
-		m_autoPickRequestFromOwnPaint = takeAutoPickOwnPaint();
 		m_autoPickPollTimer.start();
 	}
 	return started;
@@ -4441,7 +4445,7 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 	case ccGLAsyncPointRead::PollResult::NoPoint:
 		break;
 	case ccGLAsyncPointRead::PollResult::Point:
-		applyAutoPickPivot(P, site == AutoPickPollSite::PaintStart ? AutoPickRepaint::InThisPaint : AutoPickRepaint::Now, m_autoPickRequestFromOwnPaint);
+		applyAutoPickPivot(P, site == AutoPickPollSite::PaintStart ? AutoPickRepaint::InThisPaint : AutoPickRepaint::Now);
 		break;
 	}
 
@@ -4482,57 +4486,40 @@ bool ccGLWindowInterface::autoPickPassSkipped() const
 	return m_autoPickPassSkipped;
 }
 
-bool ccGLWindowInterface::AutoPickView::operator==(const AutoPickView& other) const
+bool ccGLWindowInterface::movesOnScreen(const CCVector3d& from, const CCVector3d& to)
 {
-	return std::equal(viewMat.data(), viewMat.data() + OPENGL_MATRIX_SIZE, other.viewMat.data())
-	       && cameraCenter.x == other.cameraCenter.x && cameraCenter.y == other.cameraCenter.y && cameraCenter.z == other.cameraCenter.z
-	       && pivotPoint.x == other.pivotPoint.x && pivotPoint.y == other.pivotPoint.y && pivotPoint.z == other.pivotPoint.z
-	       && fov_deg == other.fov_deg
-	       && perspectiveView == other.perspectiveView
-	       && objectCenteredView == other.objectCenteredView
-	       && glWidth == other.glWidth
-	       && glHeight == other.glHeight;
+	ccGLCameraParameters camera;
+	getGLCameraParameters(camera);
+	CCVector3d fromOnScreen;
+	CCVector3d toOnScreen;
+	if (!camera.project(from, fromOnScreen) || !camera.project(to, toOnScreen))
+	{
+		// no place on the screen to compare
+		return true;
+	}
+	const double dx = toOnScreen.x - fromOnScreen.x;
+	const double dy = toOnScreen.y - fromOnScreen.y;
+	// not "less than one pixel": a value that is not a number counts as a move
+	return !(dx * dx + dy * dy < 1.0);
 }
 
-ccGLWindowInterface::AutoPickView ccGLWindowInterface::autoPickView() const
-{
-	AutoPickView view;
-	view.viewMat            = m_viewportParams.viewMat;
-	view.cameraCenter       = m_viewportParams.getCameraCenter();
-	view.pivotPoint         = m_viewportParams.getPivotPoint();
-	view.fov_deg            = getFov();
-	view.perspectiveView    = m_viewportParams.perspectiveView;
-	view.objectCenteredView = m_viewportParams.objectCenteredView;
-	view.glWidth            = glWidth();
-	view.glHeight           = glHeight();
-	return view;
-}
-
-bool ccGLWindowInterface::takeAutoPickOwnPaint()
-{
-	const bool ownPaint = m_autoPickOwnPaintView && *m_autoPickOwnPaintView == autoPickView();
-	m_autoPickOwnPaintView.reset();
-	return ownPaint;
-}
-
-void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint, bool fromOwnPaint)
+void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint)
 {
 	if (!m_autoPickPivotAtCenter || m_mouseMoved)
 	{
 		return;
 	}
 
-	const CCVector3d& pivot   = m_viewportParams.getPivotPoint();
-	const bool        changed = pivot.x != P.x || pivot.y != P.y || pivot.z != P.z;
+	// with the camera of this time, before the pivot changes (setPivotPoint keeps the picture)
+	const bool moved = movesOnScreen(m_viewportParams.getPivotPoint(), P);
 	setPivotPoint(P, true, false);
 
 	// the pivot symbol is in the 3D layer: a 3D pass draws it at its new place, with no wait for an input (#235).
-	// The pick of that pass comes back here with 'fromOwnPaint': it asks for no pass, so one change gives one pass
-	if (!changed || fromOwnPaint || !pivotSymbolIsDrawn())
+	// The pick of that pass gives the point of the same pixel of the same picture, so it asks for no pass
+	if (!moved)
 	{
 		return;
 	}
-	m_autoPickOwnPaintView = autoPickView();
 	switch (repaint)
 	{
 	case AutoPickRepaint::InThisPaint:
@@ -4547,7 +4534,7 @@ void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepain
 		}
 		break;
 	case AutoPickRepaint::Now:
-		redraw();
+		redrawInSettleCount(false, true);
 		break;
 	case AutoPickRepaint::AfterThisPaint:
 		redrawAfterPaint();
@@ -4559,7 +4546,7 @@ void ccGLWindowInterface::redrawAfterPaint()
 {
 	// a request inside a paint would be lost when the paint ends
 	QTimer::singleShot(0, asQObject(), [this]()
-	                   { redraw(); });
+	                   { redrawInSettleCount(false, true); });
 }
 
 void ccGLWindowInterface::cancelAutoPickRequest()
@@ -5652,9 +5639,7 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		// the view of this paint is still the view of the members: no input comes inside a paint
-		const bool fromOwnPaint = takeAutoPickOwnPaint();
-		applyAutoPickPivot(pivot, AutoPickRepaint::AfterThisPaint, fromOwnPaint);
+		applyAutoPickPivot(pivot, AutoPickRepaint::AfterThisPaint);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());

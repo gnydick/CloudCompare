@@ -1118,6 +1118,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The most paints in a row that endResidencyFrame asks for (a bound for a residency that does not settle)
 	static constexpr int MaxSettlePaints = 8;
 
+	//! redraw() without a new count of the settle paints: for a paint that the view asks for by itself
+	/** The LOD cycle in progress starts again (resetLOD), as with redraw().
+	 **/
+	void redrawInSettleCount(bool only2D, bool resetLOD);
+
 	//! The end of redraw(): the 3D layer is out of date (unless only2D), and a paint is requested (no LOD reset, no new count)
 	void requestPaint(bool only2D);
 
@@ -1132,7 +1137,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Full rendering pass (drawBackground + draw3D + drawForeground)
 	void fullRenderingPass(CC_DRAW_CONTEXT& context, RenderingParams& params);
 
-	//! Whether a 3D pass draws the pivot symbol (the one condition: drawPivot and the auto-pick read it)
+	//! Whether a 3D pass draws the pivot symbol (the one condition of drawPivot)
 	bool pivotSymbolIsDrawn() const;
 
 	//! Draws pivot point symbol in 3D (nothing when not pivotSymbolIsDrawn)
@@ -1834,41 +1839,21 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
 	/** The one writer of an auto-picked pivot (the asynchronous and the synchronous reads both come here).
-	    When the pivot changes and the pivot symbol is drawn, a 3D pass shows the symbol at its new place
-	    with no wait for an input (#235, owner 2026-12-04: "should change to immediate recenter, not on next translation").
-	    That pass is the "own paint" of the auto-pick, and it runs a pick too.
-	    No paint is asked for:
-	    - a point equal to the pivot (all three coordinates, exactly);
-	    - the pick of the own paint ('fromOwnPaint'): one change of the pivot gives one paint, also when
-	      that pick gives a point that differs by a rounding error.
+	    When the pivot moves on the screen (movesOnScreen), a 3D pass shows it at its new place with no wait
+	    for an input (#235, owner 2026-12-04: "should change to immediate recenter, not on next translation").
+	    The pass comes whether or not the pivot symbol is drawn (owner, 2026-12-04).
+	    That pass runs a pick too. Its point is the point of the same pixel of the same picture: it does not
+	    move on the screen, so one move of the pivot gives one pass.
 	**/
-	void applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint, bool fromOwnPaint);
+	void applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint);
 
-	//! The view that a pick reads: the camera and the size of the GL buffer
-	struct AutoPickView
-	{
-		ccGLMatrixd viewMat;
-		CCVector3d  cameraCenter;
-		CCVector3d  pivotPoint;
-		float       fov_deg            = 0.0f;
-		bool        perspectiveView    = false;
-		bool        objectCenteredView = false;
-		int         glWidth            = 0;
-		int         glHeight           = 0;
-
-		bool operator==(const AutoPickView& other) const;
-	};
-
-	//! The view of this time
-	AutoPickView autoPickView() const;
-
-	//! Whether the pick of this time is the pick of the own paint: the view is the one that applyAutoPickPivot left
-	/** Call it once for each pick, at the time of its frame. The next pick is not from the own paint
-	    (a paint from outside, of the same view, gets a paint for its change).
+	//! Whether two points are 1 GL pixel or more from each other on the screen, with the camera of this time
+	/** Owner, 2026-12-04: a pivot change whose screen displacement is below 1 pixel counts as no change.
+	    A change of the depth only is no move. A point that does not project counts as a move.
 	**/
-	bool takeAutoPickOwnPaint();
+	bool movesOnScreen(const CCVector3d& from, const CCVector3d& to);
 
-	//! Asks for a redraw when the current paint has ended
+	//! Asks for a redraw when the current paint has ended (the count of the settle paints goes on)
 	void redrawAfterPaint();
 
 	//! Drops the pending request (resize, FBO change, release of the GL state)
@@ -1885,12 +1870,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
 	bool m_autoPickPassSkipped = false;
-
-	//! The view that applyAutoPickPivot left when it asked for its own paint (empty: a pick took it)
-	std::optional<AutoPickView> m_autoPickOwnPaintView;
-
-	//! Whether the pending request is the pick of the own paint (startAutoPickRequest sets it)
-	bool m_autoPickRequestFromOwnPaint = false;
 
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;
