@@ -365,6 +365,17 @@ target_link_libraries( BenchMeshDraw
         QCC_DB_LIB
 )
 
+# Time of a CPU point pick at the centre pixel of a large cloud, and of its octree build (#237).
+# A program, not a test: no add_test, so no commit runs it. Run it by hand on an idle machine.
+add_executable( BenchCloudPick
+    BenchCloudPick.cpp
+)
+
+target_link_libraries( BenchCloudPick
+    PRIVATE
+        QCC_DB_LIB
+)
+
 # Smoke runs of BenchMeshDraw: tiny sizes, 3 frames; each one checks the result lines (not a measurement).
 # The bench runs only through these tests. A run without GL prints "(skip)" and is skipped.
 # 'regex' must match the whole output; '.*' also crosses lines.
