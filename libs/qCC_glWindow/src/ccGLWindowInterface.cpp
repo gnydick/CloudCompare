@@ -4397,6 +4397,7 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	}
 	if (started)
 	{
+		m_autoPickRequestFromOwnPaint = takeAutoPickOwnPaint();
 		m_autoPickPollTimer.start();
 	}
 	return started;
@@ -4440,7 +4441,7 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 	case ccGLAsyncPointRead::PollResult::NoPoint:
 		break;
 	case ccGLAsyncPointRead::PollResult::Point:
-		applyAutoPickPivot(P);
+		applyAutoPickPivot(P, site == AutoPickPollSite::PaintStart ? AutoPickRepaint::InThisPaint : AutoPickRepaint::Now, m_autoPickRequestFromOwnPaint);
 		break;
 	}
 
@@ -4481,12 +4482,84 @@ bool ccGLWindowInterface::autoPickPassSkipped() const
 	return m_autoPickPassSkipped;
 }
 
-void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
+bool ccGLWindowInterface::AutoPickView::operator==(const AutoPickView& other) const
 {
-	if (m_autoPickPivotAtCenter && !m_mouseMoved)
+	return std::equal(viewMat.data(), viewMat.data() + OPENGL_MATRIX_SIZE, other.viewMat.data())
+	       && cameraCenter.x == other.cameraCenter.x && cameraCenter.y == other.cameraCenter.y && cameraCenter.z == other.cameraCenter.z
+	       && pivotPoint.x == other.pivotPoint.x && pivotPoint.y == other.pivotPoint.y && pivotPoint.z == other.pivotPoint.z
+	       && fov_deg == other.fov_deg
+	       && perspectiveView == other.perspectiveView
+	       && objectCenteredView == other.objectCenteredView
+	       && glWidth == other.glWidth
+	       && glHeight == other.glHeight;
+}
+
+ccGLWindowInterface::AutoPickView ccGLWindowInterface::autoPickView() const
+{
+	AutoPickView view;
+	view.viewMat            = m_viewportParams.viewMat;
+	view.cameraCenter       = m_viewportParams.getCameraCenter();
+	view.pivotPoint         = m_viewportParams.getPivotPoint();
+	view.fov_deg            = getFov();
+	view.perspectiveView    = m_viewportParams.perspectiveView;
+	view.objectCenteredView = m_viewportParams.objectCenteredView;
+	view.glWidth            = glWidth();
+	view.glHeight           = glHeight();
+	return view;
+}
+
+bool ccGLWindowInterface::takeAutoPickOwnPaint()
+{
+	const bool ownPaint = m_autoPickOwnPaintView && *m_autoPickOwnPaintView == autoPickView();
+	m_autoPickOwnPaintView.reset();
+	return ownPaint;
+}
+
+void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint, bool fromOwnPaint)
+{
+	if (!m_autoPickPivotAtCenter || m_mouseMoved)
 	{
-		setPivotPoint(P, true, false);
+		return;
 	}
+
+	const CCVector3d& pivot   = m_viewportParams.getPivotPoint();
+	const bool        changed = pivot.x != P.x || pivot.y != P.y || pivot.z != P.z;
+	setPivotPoint(P, true, false);
+
+	// the pivot symbol is in the 3D layer: a 3D pass draws it at its new place, with no wait for an input (#235).
+	// The pick of that pass comes back here with 'fromOwnPaint': it asks for no pass, so one change gives one pass
+	if (!changed || fromOwnPaint || !pivotSymbolIsDrawn())
+	{
+		return;
+	}
+	m_autoPickOwnPaintView = autoPickView();
+	switch (repaint)
+	{
+	case AutoPickRepaint::InThisPaint:
+		if (m_currentLODState.inProgress && m_currentLODState.level != 0)
+		{
+			// this paint adds a LOD level to the layer: the layer is drawn again from its first level after it
+			redrawAfterPaint();
+		}
+		else
+		{
+			deprecate3DLayer();
+		}
+		break;
+	case AutoPickRepaint::Now:
+		redraw();
+		break;
+	case AutoPickRepaint::AfterThisPaint:
+		redrawAfterPaint();
+		break;
+	}
+}
+
+void ccGLWindowInterface::redrawAfterPaint()
+{
+	// a request inside a paint would be lost when the paint ends
+	QTimer::singleShot(0, asQObject(), [this]()
+	                   { redraw(); });
 }
 
 void ccGLWindowInterface::cancelAutoPickRequest()
@@ -5579,7 +5652,9 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		applyAutoPickPivot(pivot);
+		// the view of this paint is still the view of the members: no input comes inside a paint
+		const bool fromOwnPaint = takeAutoPickOwnPaint();
+		applyAutoPickPivot(pivot, AutoPickRepaint::AfterThisPaint, fromOwnPaint);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
@@ -5898,11 +5973,8 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		drawCustomLight();
 	}
 
-	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
-	{
-		// draw pivot
-		drawPivot();
-	}
+	// draw pivot (when pivotSymbolIsDrawn)
+	drawPivot();
 
 	// for connected items
 	if (m_currentLODState.level == 0)
@@ -7900,11 +7972,18 @@ void ccGLWindowInterface::releasePivotSymbol(ccQOpenGLFunctions* glFunc)
 	m_pivotSphere.reset();
 }
 
+bool ccGLWindowInterface::pivotSymbolIsDrawn() const
+{
+	return m_globalDBRoot
+	       && m_globalDBRoot->getChildrenNumber() != 0
+	       && m_viewportParams.objectCenteredView
+	       && m_pivotVisibility != PIVOT_HIDE
+	       && (m_pivotVisibility != PIVOT_SHOW_ON_MOVE || m_pivotSymbolShown);
+}
+
 void ccGLWindowInterface::drawPivot()
 {
-	if (!m_viewportParams.objectCenteredView
-	    || (m_pivotVisibility == PIVOT_HIDE)
-	    || (m_pivotVisibility == PIVOT_SHOW_ON_MOVE && !m_pivotSymbolShown))
+	if (!pivotSymbolIsDrawn())
 	{
 		return;
 	}

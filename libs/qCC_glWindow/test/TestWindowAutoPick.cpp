@@ -25,6 +25,7 @@
 // qCC_db
 #include <ccGLDrawStats.h>
 #include <ccGLMemoryResidency.h>
+#include <ccHObject.h>
 #include <ccPlane.h>
 
 // qCC_db tests
@@ -129,6 +130,50 @@ namespace
 			return m_fbo != nullptr;
 		}
 
+		//! While held, a paint that the view asks for is not asked from Qt (it is not counted either)
+		void holdUpdateRequests(bool state)
+		{
+			m_updateRequestsHeld = state;
+		}
+
+		//! Paints that the view asked for (redraw and the like)
+		int updateRequests() const
+		{
+			return m_updateRequests;
+		}
+
+		//! Whether the view asked for a paint that has not come
+		bool updateAsked() const
+		{
+			return m_updateAsked;
+		}
+
+		void requestUpdate() override
+		{
+			if (m_updateRequestsHeld)
+			{
+				return;
+			}
+			++m_updateRequests;
+			m_updateAsked = true;
+			ccGLWindow::requestUpdate();
+		}
+
+	  protected:
+		void paintGL() override
+		{
+			// before the paint: a request inside the paint is a paint to come
+			m_updateAsked = false;
+			ccGLWindow::paintGL();
+		}
+
+	  private:
+		bool m_updateRequestsHeld = false;
+		int  m_updateRequests     = 0;
+		bool m_updateAsked        = false;
+
+	  public:
+
 		//! The view then paints to the default buffer
 		void removeMainFBO()
 		{
@@ -180,11 +225,16 @@ namespace
 			widget->move(0, 0);
 			win->setAutoPickPivotAtCenter(true);
 			m_spy.reset(new QSignalSpy(win->signalEmitter(), &ccGLWindowSignalEmitter::drawing3D));
+			// the signal comes in the 3D pass, after the pivot symbol
+			QObject::connect(win->signalEmitter(), &ccGLWindowSignalEmitter::drawing3D, win->signalEmitter(), [this]()
+			                 { m_paintPivots.push_back(pivot()); });
+			m_sceneRoot.addChild(&m_sceneChild, ccHObject::DP_NONE);
 		}
 
 		~View()
 		{
 			m_spy.reset();
+			win->setSceneDB(nullptr);
 			clearScene();
 			delete widget;
 		}
@@ -231,6 +281,80 @@ namespace
 			params.viewMat.toIdentity();
 			win->setViewportParameters(params);
 			return FitViewToObjects(*win);
+		}
+
+		//! As fitView, with the view turned 0.35 rad (about 20 degrees) about X (a camera matrix with no exact value)
+		/** The centre pixel of Scene::CenterHit still shows the first plane (z = 0).
+		 **/
+		QString fitTiltedView()
+		{
+			if (win->stereoModeIsEnabled())
+			{
+				win->disableStereoMode();
+			}
+			ccViewportParameters params = win->getViewportParameters();
+			params.perspectiveView      = true;
+			params.objectCenteredView   = true;
+			params.viewMat.initFromParameters(0.35, CCVector3d(1, 0, 0), CCVector3d(0, 0, 0));
+			win->setViewportParameters(params);
+			return FitViewToObjects(*win);
+		}
+
+		//! Whether each 3D pass draws the pivot symbol (as the pivot setting "always visible", with a scene in the view)
+		/** The view draws the symbol only with a child in its scene DB. The scene DB changes the camera: fit the view after.
+		 **/
+		void showPivotSymbol(bool state)
+		{
+			win->setPivotVisibility(state ? ccGLWindowInterface::PIVOT_ALWAYS_SHOW : ccGLWindowInterface::PIVOT_SHOW_ON_MOVE);
+			win->setSceneDB(state ? &m_sceneRoot : nullptr);
+		}
+
+		//! The pivot of the view at each of its 3D passes, in the order of the paints
+		const std::vector<CCVector3d>& paintPivots() const
+		{
+			return m_paintPivots;
+		}
+
+		//! Whether nothing is left that paints with no input: no pending request, no paint asked for
+		/** A pick that has not ended is a pending request. The queued calls run first (a redraw asked "after the paint").
+		 **/
+		bool atRest()
+		{
+			QCoreApplication::processEvents();
+			return !win->requestPending() && !win->updateAsked();
+		}
+
+		//! Depth reads of the last paint: requests started and synchronous reads
+		std::uint32_t picksOfLastPaint() const
+		{
+			return win->lastDrawStats().pickRequestsStarted + win->lastDrawStats().pickReadsSynchronous;
+		}
+
+		//! A scene in a view that fits it (tilted or not), with no paint and no pick left to come
+		/** The paints that the set-up asks for are held: the next paint is the one that the test makes (paintNow).
+		    \return an empty text, or what failed
+		 **/
+		QString prepareStillView(Scene scene, bool symbolDrawn, bool tilted = true, bool stereo = false)
+		{
+			// the paints and the picks of the former test end
+			win->holdUpdateRequests(false);
+			if (!QTest::qWaitFor([this]()
+			                     { return atRest(); },
+			                     WaitMs))
+			{
+				return "the view of the former test is not at rest";
+			}
+			win->holdUpdateRequests(true);
+			setScene(scene);
+			showPivotSymbol(symbolDrawn);
+			const QString why = tilted ? fitTiltedView() : fitView();
+			if (stereo && !win->enableStereoMode(ccGLWindowInterface::StereoParams()))
+			{
+				win->holdUpdateRequests(false);
+				return "no stereo mode";
+			}
+			win->holdUpdateRequests(false);
+			return why.isEmpty() ? why : "View rule: " + why;
 		}
 
 		//! Shows the view on the screen and waits for its first 3D paint
@@ -338,6 +462,10 @@ namespace
 
 		std::vector<std::unique_ptr<ccPlane>> m_planes;
 		std::unique_ptr<QSignalSpy>           m_spy;
+		std::vector<CCVector3d>               m_paintPivots;
+		//! The scene DB of showPivotSymbol: one child with nothing to draw
+		ccHObject m_sceneRoot{"scene"};
+		ccHObject m_sceneChild{"child"};
 	};
 
 	QString VectorText(const CCVector3d& v)
@@ -412,6 +540,12 @@ class TestWindowAutoPick : public QObject
 			m_view->win->setMouseMovedState(false);
 			m_view->win->holdPoll(false);
 			m_view->win->setAutoPickPivotAtCenter(true);
+			m_view->win->holdUpdateRequests(false);
+			if (m_view->win->stereoModeIsEnabled())
+			{
+				m_view->win->disableStereoMode();
+			}
+			m_view->showPivotSymbol(false);
 		}
 	}
 
@@ -773,6 +907,171 @@ class TestWindowAutoPick : public QObject
 		// the centre ray of the final camera (looking down -Z) hits the first plane at x = camera x
 		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
 		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+	}
+
+	void pickedPivotPaintsAgain_data()
+	{
+		QTest::addColumn<bool>("async");
+		QTest::addColumn<bool>("stereo");
+		QTest::addColumn<bool>("symbolDrawn");
+		QTest::addColumn<int>("expectedPasses");
+		// one paint for one change of the pivot: the paint of the new pivot runs a pick too, and that pick asks for no paint
+		QTest::newRow("asynchronous read") << true << false << true << 1;
+		QTest::newRow("synchronous read") << false << false << true << 1;
+		// stereo reads synchronously; one paint has two 3D passes (two eyes)
+		QTest::newRow("stereo") << true << true << true << 2;
+		// nothing on the screen shows the pivot: no paint
+		QTest::newRow("asynchronous read, symbol not drawn") << true << false << false << 0;
+		QTest::newRow("synchronous read, symbol not drawn") << false << false << false << 0;
+	}
+
+	//! The auto-pick changes the pivot and no input comes: the view paints once by itself, with the new pivot (#235)
+	void pickedPivotPaintsAgain()
+	{
+		QFETCH(bool, async);
+		QFETCH(bool, stereo);
+		QFETCH(bool, symbolDrawn);
+		QFETCH(int, expectedPasses);
+		// a depth read of a tilted plane gives the plane within this distance
+		constexpr double PlaneTolerance = 0.05;
+
+		QVERIFY2(m_view, "No view");
+		View& view = *m_view;
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
+		{
+			const QString why = view.prepareStillView(Scene::CenterHit, symbolDrawn, true, stereo);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+
+		// the last paint of a move: its pick moves the pivot from the box centre (z = -5) to the first plane (z = 0)
+		const CCVector3d start = view.pivot();
+		QVERIFY2(std::abs(start.z + 5.0) < 1.0e-6, qPrintable(VectorText(start)));
+		const int requests = view.win->updateRequests();
+		QVERIFY(view.paintNow());
+		const std::size_t painted = view.paintPivots().size();
+		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+		QVERIFY(QTest::qWaitFor([&view, &start]()
+		                        { return !SamePoint(view.pivot(), start, 1.0e-3); },
+		                        WaitMs));
+		const CCVector3d picked = view.pivot();
+		QVERIFY2(std::abs(picked.z) < PlaneTolerance, qPrintable(VectorText(picked)));
+
+		// no input from here. The view comes to rest (the wait is a guard against a hang: a chain of paints never rests)
+		QVERIFY2(QTest::qWaitFor([&view]()
+		                         { return view.atRest(); },
+		                         WaitMs),
+		         qPrintable(QString("the view is not at rest after %1 paints").arg(view.paintPivots().size() - painted)));
+		QCOMPARE(static_cast<int>(view.paintPivots().size() - painted), expectedPasses);
+		if (expectedPasses > 0)
+		{
+			// that paint drew the 3D layer, and the symbol in it, with the picked point as the pivot
+			for (std::size_t i = painted; i < view.paintPivots().size(); ++i)
+			{
+				QVERIFY2(SamePoint(view.paintPivots()[i], picked, 0.0),
+				         qPrintable(VectorText(view.paintPivots()[i]) + " / picked " + VectorText(picked)));
+			}
+			// positive control of the count: the paint of the new pivot ran its own pick (the next link of a chain),
+			// and that pick ended (at rest)
+			QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+		}
+		else
+		{
+			// no paint was asked for either (a paint that is asked for and not yet painted is not "at rest")
+			QCOMPARE(view.win->updateRequests(), requests);
+		}
+		QVERIFY2(std::abs(view.pivot().z) < PlaneTolerance, qPrintable(VectorText(view.pivot())));
+	}
+
+	//! The point of a request comes at the start of a paint that has no 3D layer to draw: that paint draws the 3D layer (#235)
+	void pickedPivotAtPaintStartDrawsInThatPaint()
+	{
+		QVERIFY2(m_view, "No view");
+		View& view = *m_view;
+		// not tilted: the change of the pivot leaves the camera centre, so only the auto-pick asks for the 3D layer
+		{
+			const QString why = view.prepareStillView(Scene::CenterHit, true, false);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+		const CCVector3d start = view.pivot();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+		// the GPU ends its commands: the depth of the request is ready for the next poll
+		view.win->doMakeCurrent();
+		QOpenGLContext::currentContext()->functions()->glFinish();
+		QVERIFY(view.win->requestPending());
+		QVERIFY(SamePoint(view.pivot(), start, 0.0));
+
+		const std::size_t painted  = view.paintPivots().size();
+		const int         requests = view.win->updateRequests();
+		// a paint now, with no event loop before it (the poll timer cannot end the request first).
+		// Not paintNow: the 3D layer is not deprecated here
+		view.win->grabFramebuffer();
+		// positive control: the poll at the start of that paint ended the request (the point of the first plane, z = 0)
+		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
+		// that paint drew the 3D layer, with the picked point as the pivot
+		QCOMPARE(view.paintPivots().size() - painted, std::size_t(1));
+		// and no other paint comes
+		QVERIFY(QTest::qWaitFor([&view]()
+		                        { return view.atRest(); },
+		                        WaitMs));
+		QCOMPARE(view.win->updateRequests() - requests, 0);
+		QCOMPARE(view.paintPivots().size() - painted, std::size_t(1));
+		QVERIFY2(std::abs(view.paintPivots()[painted].z) < 1.0e-3, qPrintable(VectorText(view.paintPivots()[painted])));
+	}
+
+	void unchangedPivotDoesNotPaint_data()
+	{
+		QTest::addColumn<bool>("async");
+		QTest::addColumn<int>("scene");
+		QTest::newRow("asynchronous read, same point") << true << static_cast<int>(Scene::CenterHit);
+		QTest::newRow("synchronous read, same point") << false << static_cast<int>(Scene::CenterHit);
+		// as upstream: no geometry at the centre pixel leaves the pivot
+		QTest::newRow("asynchronous read, no point") << true << static_cast<int>(Scene::EmptyCenter);
+		QTest::newRow("synchronous read, no point") << false << static_cast<int>(Scene::EmptyCenter);
+	}
+
+	//! A pick that does not change the pivot asks for no paint (the symbol is drawn)
+	void unchangedPivotDoesNotPaint()
+	{
+		QFETCH(bool, async);
+		QFETCH(int, scene);
+		//! Most paints from outside until a pick gives the pivot again
+		constexpr int MaxOutsidePaints = 8;
+
+		QVERIFY2(m_view, "No view");
+		View& view = *m_view;
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
+		{
+			const QString why = view.prepareStillView(static_cast<Scene>(scene), true);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+
+		// paints from outside, of the same view, until the pick of one gives the pivot that the view has
+		// (the pick of a still view can differ from the former one by a rounding error: that is a change)
+		bool samePoint = false;
+		for (int i = 0; i < MaxOutsidePaints && !samePoint; ++i)
+		{
+			QVERIFY(QTest::qWaitFor([&view]()
+			                        { return view.atRest(); },
+			                        WaitMs));
+			const CCVector3d  pivot    = view.pivot();
+			const int         requests = view.win->updateRequests();
+			QVERIFY(view.paintNow());
+			const std::size_t painted = view.paintPivots().size();
+			// positive control: a pick ran
+			QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+			QVERIFY(QTest::qWaitFor([&view]()
+			                        { return view.atRest(); },
+			                        WaitMs));
+			if (SamePoint(view.pivot(), pivot, 0.0))
+			{
+				samePoint = true;
+				// no paint, and none asked for
+				QCOMPARE(view.paintPivots().size() - painted, std::size_t(0));
+				QCOMPARE(view.win->updateRequests(), requests);
+			}
+		}
+		QVERIFY2(samePoint, "no pick gave the pivot of the view again");
 	}
 
 	//! Last test: the release of the GL state cancels a pending request, with no GL error
