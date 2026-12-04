@@ -968,11 +968,6 @@ void ccGLWindowInterface::redraw(bool only2D /*=false*/, bool resetLOD /*=true*/
 	// a change from outside the residency (a priority change, a selection, a camera move): a new count of settle paints
 	m_settlePaints = 0;
 
-	redrawInSettleCount(only2D, resetLOD);
-}
-
-void ccGLWindowInterface::redrawInSettleCount(bool only2D, bool resetLOD)
-{
 	if (m_currentLODState.inProgress && resetLOD)
 	{
 		// reset current LOD cycle
@@ -4338,18 +4333,6 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 		return;
 	}
 
-	switch (renderingParams.stopPaint)
-	{
-	case StopPaint::None:
-		break;
-	case StopPaint::Pick:
-		stopPaintAutoPick(CONTEXT);
-		return;
-	case StopPaint::NewRange:
-		// the picture is the picture of the paint of the stop: its pick set the pivot. No pick, so no paint after it
-		return;
-	}
-
 	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
 	{
 		syncAutoPick(CONTEXT, renderingParams);
@@ -4396,55 +4379,6 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 		renderingParams.autoPivotCandidates[renderingParams.pass]    = P;
 		renderingParams.hasAutoPivotCandidates[renderingParams.pass] = true;
 	}
-}
-
-void ccGLWindowInterface::stopPaintAutoPick(CC_DRAW_CONTEXT& CONTEXT)
-{
-	if (CONTEXT.moreLODPointsAvailable || CONTEXT.higherLODLevelsAvailable)
-	{
-		// a cloud that is not resident drew one LOD pass, also with no LOD (#71): the picture is not complete.
-		// The LOD cycle of before follows, and its last paint picks
-		redrawAfterPaint();
-		return;
-	}
-
-	if (CONTEXT.drawStats)
-	{
-		++CONTEXT.drawStats->pickReadsSynchronous;
-	}
-	const QPoint pixel = autoPickPixel();
-	CCVector3d   P;
-	if (!getClick3DPos(pixel.x(), pixel.y(), P))
-	{
-		return;
-	}
-
-	// the depth range of this pass (draw3D took the projection of the view; mono only, see takeStopPaint)
-	getProjectionMatrix();
-	const double formerNear = m_viewportParams.zNear;
-	const double formerFar  = m_viewportParams.zFar;
-	applyAutoPickPivot(P, AutoPickRepaint::InThisPass);
-	// the depth range of the view with the new pivot
-	getProjectionMatrix();
-	if (DepthRangeChanges(formerNear, formerFar, m_viewportParams.zNear, m_viewportParams.zFar, m_viewportParams.perspectiveView))
-	{
-		// one more paint with no LOD, with the new range (owner, 2026-12-04, "I-1: A")
-		m_stopPaint.armNewRange();
-		redrawAfterPaint();
-	}
-}
-
-bool ccGLWindowInterface::DepthRangeChanges(double formerNear, double formerFar, double newNear, double newFar, bool perspective)
-{
-	// the window depth that the new range gives to a distance of the former range
-	auto windowDepth = [=](double z)
-	{
-		return perspective ? newFar * (z - newNear) / (z * (newFar - newNear))
-		                   : (z - newNear) / (newFar - newNear);
-	};
-	// each test is "not below the limit": a value that is not a number counts as a change
-	return !(std::abs(windowDepth(formerNear)) < AutoPickMinDepthChange)
-	       || !(std::abs(windowDepth(formerFar) - 1.0) < AutoPickMinDepthChange);
 }
 
 bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats)
@@ -4506,7 +4440,7 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 	case ccGLAsyncPointRead::PollResult::NoPoint:
 		break;
 	case ccGLAsyncPointRead::PollResult::Point:
-		applyAutoPickPivot(P, site == AutoPickPollSite::PaintStart ? AutoPickRepaint::InThisPaint : AutoPickRepaint::Now);
+		applyAutoPickPivot(P);
 		break;
 	}
 
@@ -4547,83 +4481,12 @@ bool ccGLWindowInterface::autoPickPassSkipped() const
 	return m_autoPickPassSkipped;
 }
 
-bool ccGLWindowInterface::pivotChangeShows(const CCVector3d& from, const CCVector3d& to)
+void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
 {
-	ccGLCameraParameters camera;
-	getGLCameraParameters(camera);
-	CCVector3d fromOnScreen;
-	CCVector3d toOnScreen;
-	if (!camera.project(from, fromOnScreen) || !camera.project(to, toOnScreen))
+	if (m_autoPickPivotAtCenter && !m_mouseMoved)
 	{
-		// no place on the screen to compare
-		return true;
+		setPivotPoint(P, true, false);
 	}
-	// the former pivot is not in the depth range of the view. A point behind the camera is such a point:
-	// its projection is mirrored, and its window depth is above 1
-	if (!(fromOnScreen.z >= 0.0 && fromOnScreen.z <= 1.0))
-	{
-		return true;
-	}
-	// each test is "not below the limit": a value that is not a number counts as a change
-	const double dx = toOnScreen.x - fromOnScreen.x;
-	const double dy = toOnScreen.y - fromOnScreen.y;
-	if (!(dx * dx + dy * dy < 1.0))
-	{
-		return true;
-	}
-	return !(std::abs(toOnScreen.z - fromOnScreen.z) < AutoPickMinDepthChange);
-}
-
-void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint)
-{
-	if (!m_autoPickPivotAtCenter || m_mouseMoved)
-	{
-		return;
-	}
-
-	// with the camera of this time, before the pivot changes (setPivotPoint keeps the picture).
-	// The pass of the paint of a stop draws the pivot itself: no test
-	const bool shows = (repaint != AutoPickRepaint::InThisPass) && pivotChangeShows(m_viewportParams.getPivotPoint(), P);
-	setPivotPoint(P, true, false);
-
-	// the pivot symbol is in the 3D layer: a 3D pass draws it at its new place, with no wait for an input (#235).
-	// The pick of that pass gives the point of the same pixel of the same picture (same place, same depth),
-	// so it asks for no pass
-	if (!shows)
-	{
-		return;
-	}
-	switch (repaint)
-	{
-	case AutoPickRepaint::InThisPaint:
-		if (m_currentLODState.inProgress && m_currentLODState.level != 0)
-		{
-			// this paint adds a LOD level to the layer: the layer is drawn again from its first level after it
-			redrawAfterPaint();
-		}
-		else
-		{
-			deprecate3DLayer();
-		}
-		break;
-	case AutoPickRepaint::Now:
-		redrawInSettleCount(false, true);
-		break;
-	case AutoPickRepaint::AfterThisPaint:
-		redrawAfterPaint();
-		break;
-	case AutoPickRepaint::InThisPass:
-		// the pass draws the pivot symbol after this call. A change of the camera centre (setPivotPoint) deprecates
-		// the 3D layer; the end of the pass clears that, so no paint follows
-		break;
-	}
-}
-
-void ccGLWindowInterface::redrawAfterPaint()
-{
-	// a request inside a paint would be lost when the paint ends
-	QTimer::singleShot(0, asQObject(), [this]()
-	                   { redrawInSettleCount(false, true); });
 }
 
 void ccGLWindowInterface::cancelAutoPickRequest()
@@ -5131,57 +4994,8 @@ void ccGLWindowInterface::set3DMouseActive(bool state)
 	{
 		// user input
 		stopLODFrameRateTest(true);
-		m_mouseMoved = true;
 	}
-	else
-	{
-		endViewMove();
-	}
-}
-
-bool ccGLWindowInterface::endViewMove()
-{
-	const bool moved = m_mouseMoved;
-	m_mouseMoved     = false;
-	if (moved && m_autoPickPivotAtCenter && !m_lodFrameRateTest)
-	{
-		// the paint of the stop (takeStopPaint). With the auto-pick off, the stop is as before: no request, no paint
-		m_stopPaint.armPick();
-		redrawInSettleCount(false, true);
-	}
-	return moved;
-}
-
-bool ccGLWindowInterface::paintUsesLOD()
-{
-	return isLODEnabled()
-	       && !isFrameRateTestInProgress()
-	       && !m_stereoModeEnabled;
-}
-
-ccGLWindowInterface::StopPaint ccGLWindowInterface::takeStopPaint()
-{
-	const StopPaint armed = m_stopPaint.take();
-	if (armed == StopPaint::None)
-	{
-		return StopPaint::None;
-	}
-	// a new move started before this paint, or the auto-pick went off: the request ends with no paint of the stop
-	if (m_mouseMoved || !m_autoPickPivotAtCenter)
-	{
-		return StopPaint::None;
-	}
-	// no LOD cycle of a cloud can start in this paint: the paint is already full, and the pick stays as it is
-	if (!paintUsesLOD() || !m_fbo || m_captureMode.enabled || !getDisplayParameters().decimateCloudOnMove)
-	{
-		return StopPaint::None;
-	}
-
-	// a pending request is of a picture before the move
-	cancelAutoPickRequest();
-	// the pass of this paint is the first level, with no cycle
-	stopLODCycle();
-	return armed;
+	m_mouseMoved = state;
 }
 
 void ccGLWindowInterface::doDragEnterEvent(QDragEnterEvent* event)
@@ -5665,9 +5479,6 @@ void ccGLWindowInterface::doPaintGL()
 	m_lastDrawStats                = ccGLDrawStats();
 	ccGLDrawStats* const drawStats = ccGLDrawStats::IsEnabled() ? &m_lastDrawStats : nullptr;
 
-	// the paint of a move that stopped (#235): before the poll, because it drops the request of a former frame
-	const StopPaint stopPaint = takeStopPaint();
-
 	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
 	// A ready point becomes the pivot before the camera of this frame is read.
 	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
@@ -5682,14 +5493,12 @@ void ccGLWindowInterface::doPaintGL()
 	renderingParams.drawBackground = false;
 	renderingParams.draw3DPass     = false;
 	renderingParams.drawForeground = true;
-	renderingParams.stopPaint      = stopPaint;
 
 	// here are all the reasons for which we would like to update the main 3D layer
 	if (!m_fbo
 	    || m_updateFBO
 	    || m_captureMode.enabled
-	    || m_currentLODState.inProgress
-	    || stopPaint != StopPaint::None)
+	    || m_currentLODState.inProgress)
 	{
 		// we must update the FBO (or display without FBO)
 		renderingParams.drawBackground = true;
@@ -5770,7 +5579,7 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		applyAutoPickPivot(pivot, AutoPickRepaint::AfterThisPaint);
+		applyAutoPickPivot(pivot);
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
@@ -5937,8 +5746,10 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		CONTEXT.customRenderingShader = m_customRenderingShader;
 	}
 
-	// LOD (not in the paint of a stop: it draws every point in this one pass, #235)
-	if (paintUsesLOD() && renderingParams.stopPaint == StopPaint::None)
+	// LOD
+	if (isLODEnabled()
+	    && !isFrameRateTestInProgress()
+	    && !m_stereoModeEnabled)
 	{
 		CONTEXT.drawingFlags |= CC_LOD_ACTIVATED;
 
@@ -6087,8 +5898,11 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		drawCustomLight();
 	}
 
-	// draw pivot (when pivotSymbolIsDrawn)
-	drawPivot();
+	if (m_globalDBRoot && m_globalDBRoot->getChildrenNumber())
+	{
+		// draw pivot
+		drawPivot();
+	}
 
 	// for connected items
 	if (m_currentLODState.level == 0)
@@ -7771,11 +7585,12 @@ void ccGLWindowInterface::processMouseReleaseEvent(QMouseEvent* event)
 		return;
 	}
 
+	bool mouseHasMoved = m_mouseMoved;
 	// setLODEnabled(false, false); //DGM: why?
 
 	// reset to default state
 	m_mouseButtonPressed = false;
-	bool mouseHasMoved   = endViewMove();
+	m_mouseMoved         = false;
 	setWindowCursor(m_defaultCursorShape);
 
 	const auto devicePixelRatio = getDevicePixelRatio();
@@ -8085,18 +7900,11 @@ void ccGLWindowInterface::releasePivotSymbol(ccQOpenGLFunctions* glFunc)
 	m_pivotSphere.reset();
 }
 
-bool ccGLWindowInterface::pivotSymbolIsDrawn() const
-{
-	return m_globalDBRoot
-	       && m_globalDBRoot->getChildrenNumber() != 0
-	       && m_viewportParams.objectCenteredView
-	       && m_pivotVisibility != PIVOT_HIDE
-	       && (m_pivotVisibility != PIVOT_SHOW_ON_MOVE || m_pivotSymbolShown);
-}
-
 void ccGLWindowInterface::drawPivot()
 {
-	if (!pivotSymbolIsDrawn())
+	if (!m_viewportParams.objectCenteredView
+	    || (m_pivotVisibility == PIVOT_HIDE)
+	    || (m_pivotVisibility == PIVOT_SHOW_ON_MOVE && !m_pivotSymbolShown))
 	{
 		return;
 	}

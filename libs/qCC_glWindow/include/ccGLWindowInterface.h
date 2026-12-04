@@ -1066,14 +1066,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	};
 
 	//! Rendering params
-	//! What a paint is for a move that stopped with the auto-pick on (#235; see takeStopPaint)
-	enum class StopPaint
-	{
-		None,    //!< not such a paint: LOD and the pick are as the view sets them
-		Pick,    //!< the paint of the stop: no LOD, and its pick sets the pivot before the pivot symbol
-		NewRange //!< the paint that follows it when the new pivot changed the depth range: no LOD, no pick
-	};
-
 	struct RenderingParams
 	{
 		// Next LOD state
@@ -1094,9 +1086,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 		// 2D foreground
 		bool drawForeground = true;
-
-		//! What this paint is for a move that stopped (takeStopPaint)
-		StopPaint stopPaint = StopPaint::None;
 
 		//! Candidate pivot point(s) (will be used when the mouse is released)
 		/** Up to 2 candidates, if stereo mode is enabled **/
@@ -1129,11 +1118,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The most paints in a row that endResidencyFrame asks for (a bound for a residency that does not settle)
 	static constexpr int MaxSettlePaints = 8;
 
-	//! redraw() without a new count of the settle paints: for a paint that the view asks for by itself
-	/** The LOD cycle in progress starts again (resetLOD), as with redraw().
-	 **/
-	void redrawInSettleCount(bool only2D, bool resetLOD);
-
 	//! The end of redraw(): the 3D layer is out of date (unless only2D), and a paint is requested (no LOD reset, no new count)
 	void requestPaint(bool only2D);
 
@@ -1148,10 +1132,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Full rendering pass (drawBackground + draw3D + drawForeground)
 	void fullRenderingPass(CC_DRAW_CONTEXT& context, RenderingParams& params);
 
-	//! Whether a 3D pass draws the pivot symbol (the one condition of drawPivot)
-	bool pivotSymbolIsDrawn() const;
-
-	//! Draws pivot point symbol in 3D (nothing when not pivotSymbolIsDrawn)
+	//! Draws pivot point symbol in 3D
 	void drawPivot();
 
 	//! Draws the sphere of the pivot symbol, with the sun light (#210)
@@ -1817,78 +1798,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
 	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
-	//! The request of a paint of a stop: the end of a move arms it (or the paint of the stop, for the new depth range),
-	//! the next paint takes it
-	/** The only read ends the request, so one arm gives one such paint at most.
-	 **/
-	class StopPaintRequest
-	{
-	  public:
-		//! Arms the request of the paint of the stop
-		void armPick()
-		{
-			m_armed = StopPaint::Pick;
-		}
-
-		//! Arms the request of the paint of the new depth range
-		void armNewRange()
-		{
-			m_armed = StopPaint::NewRange;
-		}
-
-		//! Ends the request. \return the paint that was armed (StopPaint::None: none)
-		[[nodiscard]] StopPaint take()
-		{
-			const StopPaint armed = m_armed;
-			m_armed               = StopPaint::None;
-			return armed;
-		}
-
-	  private:
-		StopPaint m_armed = StopPaint::None;
-	};
-
-	//! Ends a move of the view by the mouse or the 3D mouse (the 'mouse moved' state goes off)
-	/** The release of the mouse and the motion end of the 3D mouse (set3DMouseActive) call it.
-	    When a move was in progress and the auto-pick is on, it asks for the paint of the stop (#235).
-	    The mouse wheel has no stop event: it does not come here.
-	    \return whether a move was in progress
-	**/
-	bool endViewMove();
-
-	//! Whether a 3D pass of this view draws with LOD (the condition of the LOD block of draw3D)
-	bool paintUsesLOD();
-
-	//! Takes the request of a paint of a stop, at the start of a paint. \return what this paint is
-	/** Owner, 2026-12-04, "move stops, lod disabled, move pivot, lod enabled?": the move stops; one paint with no LOD
-	    draws the whole cloud; in that paint the pick reads the centre depth and sets the pivot, then the pass draws
-	    the pivot symbol at the new pivot; LOD is on again for the next move. No LOD cycle follows that paint.
-	    The LOD setting of the view (setLODEnabled) is never changed: the pass of this one paint does not use it.
-	    The depth range of the view holds the pivot symbol (computeProjectionMatrix). When the new pivot changes it
-	    (depthRangeChanges), the symbol of that paint has the range of the former pivot, and the depth of the 3D layer
-	    is not the depth of the camera of the view. Owner, 2026-12-04, "I-1: A": "If the new pivot changes the depth
-	    range, draw one more full frame with LOD off. That frame uses the right range, still with no step cycle."
-	    That frame is StopPaint::NewRange. It does not pick, so it asks for no paint: one stop gives two paints at most.
-	    StopPaint::None (the request ends, the paint is as before): a new move started, the auto-pick is off,
-	    or the view draws no cloud with LOD (no LOD, no FBO, stereo, capture, "decimate clouds on move" off).
-	**/
-	[[nodiscard]] StopPaint takeStopPaint();
-
-	//! Whether a depth range (near, far) differs from a former one by more than the noise of a depth read
-	/** The window depth (0 to 1) that the new range gives to the two ends of the former range is compared with
-	    0 and 1. A difference below AutoPickMinDepthChange at both ends is no change: the pick of a picture that
-	    did not change gives the same pivot but for the step of the depth read, and must give no paint.
-	    'perspective': the window depth of a distance z is far * (z - near) / (z * (far - near)); else it is linear.
-	**/
-	static bool DepthRangeChanges(double formerNear, double formerFar, double newNear, double newFar, bool perspective);
-
-	//! The pick of the paint of a stop: reads the centre pixel now and sets the pivot, before the pivot symbol of the pass
-	/** When a cloud of the pass could not draw all its points (not resident, #71), no pick: the LOD cycle of before
-	    follows, and picks at its end.
-	    When the new pivot changes the depth range of the view, it asks for the paint of the new range (StopPaint::NewRange).
-	**/
-	void stopPaintAutoPick(CC_DRAW_CONTEXT& CONTEXT);
-
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
 	/** \return false when the asynchronous read is not supported (no PBO or no query)
 	 **/
@@ -1912,45 +1821,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The poll timer: makes the context current and polls
 	void onAutoPickPollTimer();
 
-	//! How the view shows a pivot that the auto-pick changed (the pivot symbol is in the 3D layer)
-	enum class AutoPickRepaint
-	{
-		InThisPaint,    //!< the caller is the start of a paint, before its 3D layer: that paint draws the layer again
-		Now,            //!< no paint runs: a redraw is asked
-		AfterThisPaint, //!< the caller is the end of a paint: a redraw is asked when the paint has ended
-		InThisPass      //!< the caller is the 3D pass of the paint of a stop, before its pivot symbol: no paint is asked here (stopPaintAutoPick asks for one when the depth range changes)
-	};
-
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
-	/** The one writer of an auto-picked pivot (the asynchronous and the synchronous reads both come here).
-	    When the change of the pivot shows (pivotChangeShows), a 3D pass draws it at its new place with no wait
-	    for an input (#235, owner 2026-12-04: "should change to immediate recenter, not on next translation").
-	    The pass comes whether or not the pivot symbol is drawn (owner, 2026-12-04).
-	    That pass runs a pick too. Its point is the point of the same pixel of the same picture: same place
-	    on the screen and same depth, so one change of the pivot gives one pass.
-	**/
-	void applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint);
-
-	//! The least change of the window depth (0 to 1) of the pivot that counts as a change of its depth
-	/** Derivation, not a measure: the pick reads the depth as a 32-bit float. Below 1, the step of such a float is
-	    at most 2^-24, so two reads of the same picture differ by one step at most (a matrix that changes by a
-	    rounding error can move a depth across one step). The limit is 16 steps: 2^-20.
-	    A depth buffer of 24 bits or more has the same step or a finer one.
-	**/
-	static constexpr double AutoPickMinDepthChange = 16.0 / 16777216.0;
-
-	//! Whether a change of the pivot shows on the screen, with the camera of this time
-	/** Owner rulings of 2026-12-04. It shows when:
-	    - the two points are 1 GL pixel or more from each other on the screen
-	      ("a pivot change whose screen displacement is below 1 pixel counts as no change");
-	    - or their window depths differ by AutoPickMinDepthChange or more (the view paints when the pivot
-	      moves only in depth);
-	    - or the former pivot is not in the depth range of the view (behind the camera), or a point does not project.
-	**/
-	bool pivotChangeShows(const CCVector3d& from, const CCVector3d& to);
-
-	//! Asks for a redraw when the current paint has ended (the count of the settle paints goes on)
-	void redrawAfterPaint();
+	void applyAutoPickPivot(const CCVector3d& P);
 
 	//! Drops the pending request (resize, FBO change, release of the GL state)
 	void cancelAutoPickRequest();
@@ -1966,9 +1838,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
 	bool m_autoPickPassSkipped = false;
-
-	//! The request of a paint of a stop (endViewMove and stopPaintAutoPick arm it, takeStopPaint takes it)
-	StopPaintRequest m_stopPaint;
 
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;
