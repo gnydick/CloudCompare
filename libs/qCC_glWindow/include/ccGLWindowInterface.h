@@ -1839,19 +1839,31 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
 	/** The one writer of an auto-picked pivot (the asynchronous and the synchronous reads both come here).
-	    When the pivot moves on the screen (movesOnScreen), a 3D pass shows it at its new place with no wait
+	    When the change of the pivot shows (pivotChangeShows), a 3D pass draws it at its new place with no wait
 	    for an input (#235, owner 2026-12-04: "should change to immediate recenter, not on next translation").
 	    The pass comes whether or not the pivot symbol is drawn (owner, 2026-12-04).
-	    That pass runs a pick too. Its point is the point of the same pixel of the same picture: it does not
-	    move on the screen, so one move of the pivot gives one pass.
+	    That pass runs a pick too. Its point is the point of the same pixel of the same picture: same place
+	    on the screen and same depth, so one change of the pivot gives one pass.
 	**/
 	void applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint);
 
-	//! Whether two points are 1 GL pixel or more from each other on the screen, with the camera of this time
-	/** Owner, 2026-12-04: a pivot change whose screen displacement is below 1 pixel counts as no change.
-	    A change of the depth only is no move. A point that does not project counts as a move.
+	//! The least change of the window depth (0 to 1) of the pivot that counts as a change of its depth
+	/** Derivation, not a measure: the pick reads the depth as a 32-bit float. Below 1, the step of such a float is
+	    at most 2^-24, so two reads of the same picture differ by one step at most (a matrix that changes by a
+	    rounding error can move a depth across one step). The limit is 16 steps: 2^-20.
+	    A depth buffer of 24 bits or more has the same step or a finer one.
 	**/
-	bool movesOnScreen(const CCVector3d& from, const CCVector3d& to);
+	static constexpr double AutoPickMinDepthChange = 16.0 / 16777216.0;
+
+	//! Whether a change of the pivot shows on the screen, with the camera of this time
+	/** Owner rulings of 2026-12-04. It shows when:
+	    - the two points are 1 GL pixel or more from each other on the screen
+	      ("a pivot change whose screen displacement is below 1 pixel counts as no change");
+	    - or their window depths differ by AutoPickMinDepthChange or more (the view paints when the pivot
+	      moves only in depth);
+	    - or the former pivot is not in the depth range of the view (behind the camera), or a point does not project.
+	**/
+	bool pivotChangeShows(const CCVector3d& from, const CCVector3d& to);
 
 	//! Asks for a redraw when the current paint has ended (the count of the settle paints goes on)
 	void redrawAfterPaint();

@@ -279,6 +279,29 @@ namespace
 			}
 		}
 
+		//! Adds a square plane to the scene, parallel to XY, with its centre at (x, y, z). The camera does not change.
+		void addPlane(PointCoordinateType size, double x, double y, double z)
+		{
+			ccGLMatrix trans;
+			trans.setTranslation(CCVector3(static_cast<PointCoordinateType>(x), static_cast<PointCoordinateType>(y), static_cast<PointCoordinateType>(z)));
+			m_planes.emplace_back(new ccPlane(size, size, &trans));
+			win->addToOwnDB(m_planes.back().get());
+		}
+
+		//! Distance on the screen (GL pixels) between two points, with the camera of the view (-1: one does not project)
+		double pixelsBetween(const CCVector3d& a, const CCVector3d& b)
+		{
+			ccGLCameraParameters camera;
+			win->getGLCameraParameters(camera);
+			CCVector3d a2D;
+			CCVector3d b2D;
+			if (!camera.project(a, a2D) || !camera.project(b, b2D))
+			{
+				return -1.0;
+			}
+			return std::hypot(b2D.x - a2D.x, b2D.y - a2D.y);
+		}
+
 		//! Mono, perspective, camera on +Z looking down -Z; then the view rule (FitViewToObjects)
 		/** \return FitViewToObjects: empty when the rule holds
 		 **/
@@ -1277,6 +1300,101 @@ class TestWindowAutoPick : public QObject
 				QCOMPARE(view.win->updateRequests(), requests);
 			}
 		}
+	}
+
+	void depthOnlyChangePaints_data()
+	{
+		QTest::addColumn<bool>("async");
+		QTest::addColumn<bool>("behindCamera");
+		// a nearer object comes over the centre pixel: the pick gives a point on the same ray, nearer
+		QTest::newRow("nearer object, asynchronous read") << true << false;
+		QTest::newRow("nearer object, synchronous read") << false << false;
+		// the former pivot is behind the camera, on the line of the centre ray
+		QTest::newRow("pivot behind the camera, asynchronous read") << true << true;
+		QTest::newRow("pivot behind the camera, synchronous read") << false << true;
+	}
+
+	//! A pivot change that moves less than 1 pixel on the screen but changes the depth gets one paint
+	/** Owner, 2026-12-04: the view paints when the pivot moves only in depth ("the symbol then shows where it really is").
+	    Then a paint from outside, of the still view, gets none.
+	 **/
+	void depthOnlyChangePaints()
+	{
+		QFETCH(bool, async);
+		QFETCH(bool, behindCamera);
+		//! Z of the plane that comes over the centre pixel (the first plane is at z = 0; the camera is on the +Z side)
+		constexpr double NearZ = 2.0;
+
+		QVERIFY2(m_view, "No view");
+		View& view = *m_view;
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
+		// not tilted: the camera looks down -Z, and a change of the pivot leaves the camera centre
+		{
+			const QString why = view.prepareStillView(Scene::CenterHit, true, false);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+		// the pivot gets the point of the centre pixel, on the first plane
+		QVERIFY(view.paintNow());
+		QVERIFY(QTest::qWaitFor([&view]()
+		                        { return view.atRest(); },
+		                        WaitMs));
+		const CCVector3d center = view.pivot();
+		QVERIFY2(std::abs(center.z) < 1.0e-3, qPrintable(VectorText(center)));
+		const CCVector3d eye = view.cameraCenter();
+		QVERIFY2(eye.z > NearZ + 1.0, qPrintable(VectorText(eye)));
+
+		// the change, with no paint asked for
+		CCVector3d former   = center;
+		double     expectedZ = 0.0;
+		view.win->holdUpdateRequests(true);
+		if (behindCamera)
+		{
+			// the mirror of the centre point through the eye: behind the camera, on the line of the centre ray
+			former = eye + (eye - center);
+			view.win->setPivotPoint(former, true, false);
+			expectedZ = 0.0; // the pick gives the first plane again
+		}
+		else
+		{
+			// a small plane on the centre ray, nearer than the first plane
+			const CCVector3d onRay = center + (eye - center) * (NearZ / (eye.z - center.z));
+			view.addPlane(1, onRay.x, onRay.y, NearZ);
+			expectedZ = NearZ;
+		}
+		view.win->holdUpdateRequests(false);
+		QVERIFY2(SamePoint(view.pivot(), former, 0.0), qPrintable(VectorText(view.pivot())));
+		QVERIFY2(SamePoint(view.cameraCenter(), eye, 0.0), qPrintable(VectorText(view.cameraCenter())));
+
+		// a paint: its pick gives a point on the same ray, at another depth
+		QVERIFY(view.paintNow());
+		const std::size_t painted = view.paintPivots().size();
+		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+		QVERIFY2(QTest::qWaitFor([&view]()
+		                         { return view.atRest(); },
+		                         WaitMs),
+		         qPrintable(QString("the view is not at rest after %1 paints").arg(view.paintPivots().size() - painted)));
+		const CCVector3d picked = view.pivot();
+		QVERIFY2(std::abs(picked.z - expectedZ) < 1.0e-3, qPrintable(VectorText(picked)));
+		// the move on the screen is below 1 pixel (same ray): only the depth changed
+		if (!behindCamera)
+		{
+			const double pixels = view.pixelsBetween(former, picked);
+			QVERIFY2(pixels >= 0.0 && pixels < 0.5, qPrintable(QString("%1 pixels").arg(pixels)));
+		}
+		// exactly one paint, with the picked point as the pivot
+		QCOMPARE(view.paintPivots().size() - painted, std::size_t(1));
+		QVERIFY2(std::abs(view.paintPivots()[painted].z - expectedZ) < 1.0e-3, qPrintable(VectorText(view.paintPivots()[painted])));
+
+		// one paint from outside, of the still view: its pick gives the same point, and no paint comes
+		const int requests = view.win->updateRequests();
+		QVERIFY(view.paintNow());
+		const std::size_t paintedAgain = view.paintPivots().size();
+		QCOMPARE(view.picksOfLastPaint(), std::uint32_t(1));
+		QVERIFY(QTest::qWaitFor([&view]()
+		                        { return view.atRest(); },
+		                        WaitMs));
+		QCOMPARE(view.paintPivots().size() - paintedAgain, std::size_t(0));
+		QCOMPARE(view.win->updateRequests(), requests);
 	}
 
 	void pivotPaintKeepsSettleCount_data()

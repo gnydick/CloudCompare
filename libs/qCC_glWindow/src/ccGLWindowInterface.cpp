@@ -4486,7 +4486,7 @@ bool ccGLWindowInterface::autoPickPassSkipped() const
 	return m_autoPickPassSkipped;
 }
 
-bool ccGLWindowInterface::movesOnScreen(const CCVector3d& from, const CCVector3d& to)
+bool ccGLWindowInterface::pivotChangeShows(const CCVector3d& from, const CCVector3d& to)
 {
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
@@ -4497,10 +4497,20 @@ bool ccGLWindowInterface::movesOnScreen(const CCVector3d& from, const CCVector3d
 		// no place on the screen to compare
 		return true;
 	}
+	// the former pivot is not in the depth range of the view. A point behind the camera is such a point:
+	// its projection is mirrored, and its window depth is above 1
+	if (!(fromOnScreen.z >= 0.0 && fromOnScreen.z <= 1.0))
+	{
+		return true;
+	}
+	// each test is "not below the limit": a value that is not a number counts as a change
 	const double dx = toOnScreen.x - fromOnScreen.x;
 	const double dy = toOnScreen.y - fromOnScreen.y;
-	// not "less than one pixel": a value that is not a number counts as a move
-	return !(dx * dx + dy * dy < 1.0);
+	if (!(dx * dx + dy * dy < 1.0))
+	{
+		return true;
+	}
+	return !(std::abs(toOnScreen.z - fromOnScreen.z) < AutoPickMinDepthChange);
 }
 
 void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepaint repaint)
@@ -4511,12 +4521,13 @@ void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P, AutoPickRepain
 	}
 
 	// with the camera of this time, before the pivot changes (setPivotPoint keeps the picture)
-	const bool moved = movesOnScreen(m_viewportParams.getPivotPoint(), P);
+	const bool shows = pivotChangeShows(m_viewportParams.getPivotPoint(), P);
 	setPivotPoint(P, true, false);
 
 	// the pivot symbol is in the 3D layer: a 3D pass draws it at its new place, with no wait for an input (#235).
-	// The pick of that pass gives the point of the same pixel of the same picture, so it asks for no pass
-	if (!moved)
+	// The pick of that pass gives the point of the same pixel of the same picture (same place, same depth),
+	// so it asks for no pass
+	if (!shows)
 	{
 		return;
 	}
