@@ -241,7 +241,7 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! The failed mark and the source checks, in the order of 'prepare' (with its warnings). Ready: a build may start.
 	ccCloudCachePrepare checks(const Sources& sources, unsigned kindBits);
 	//! Makes the sequence of each asked visible kind whose buffer is not fresh (before the reserve: its count is its size)
-	/** eturn false on std::bad_alloc (no sequence is kept for that kind) **/
+	/** \return false on std::bad_alloc (no sequence is kept for that kind) **/
 	bool updateVisibleSequences(const Sources& sources, unsigned kindBits);
 	//! Number of entries of the buffer of a kind for these sources (a visible kind: its sequence, made first)
 	std::size_t entryCountFor(ccCloudBufferKind kind, const Sources& sources) const;
