@@ -3948,6 +3948,72 @@ static LODIndexSet* NotResidentIndexMap(unsigned count)
 	return &s_map;
 }
 
+class ccPointCloud::ResidencyShownMark
+{
+  public:
+	explicit ResidencyShownMark(ccPointCloud& cloud)
+	    : m_cloud(cloud)
+	{
+	}
+
+	ResidencyShownMark(const ResidencyShownMark&)            = delete;
+	ResidencyShownMark& operator=(const ResidencyShownMark&) = delete;
+
+	//! An exit of the draw: the holders that the draw did not mark (the cache only when the cloud has one)
+	~ResidencyShownMark()
+	{
+		if (m_cloud.m_glCache)
+		{
+			cache(*m_cloud.m_glCache);
+		}
+		vbos();
+	}
+
+	//! Marks the cache of the cloud as drawn (once per draw)
+	void cache(ccPointCloudGLCache& cache)
+	{
+		assert(&cache == m_cloud.m_glCache.get());
+		if (!m_cacheMarked)
+		{
+			m_cacheMarked = true;
+			cache.markDrawn(rank(), m_cloud.isSelected());
+		}
+	}
+
+	//! Marks the old VBOs of the cloud as drawn (once per draw)
+	void vbos()
+	{
+		if (!m_vbosMarked)
+		{
+			m_vbosMarked = true;
+			m_cloud.m_vboReservation.markDrawn(rank(), m_cloud.isSelected());
+		}
+	}
+
+  private:
+	//! The rank of the cloud for this draw, read at the first mark
+	std::int64_t rank()
+	{
+		if (!m_rank)
+		{
+			// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
+			// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
+			m_cloud.m_vboReservation.setOwnerId(m_cloud.getUniqueID());
+			if (m_cloud.m_glCache)
+			{
+				m_cloud.m_glCache->setOwnerId(m_cloud.getUniqueID());
+			}
+			m_rank = ccGLRankOf(m_cloud, ccGLProcessMemoryResidency());
+		}
+		return *m_rank;
+	}
+
+	ccPointCloud&               m_cloud;
+	std::optional<std::int64_t> m_rank;
+	bool                        m_cacheMarked = false;
+	bool                        m_vbosMarked  = false;
+};
+
 void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
 	if (m_points.empty())
@@ -4078,6 +4144,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 	};
 	std::optional<DeferredLevel0> deferredLevel0;
+	// the cloud is shown in this paint (#207 review): every exit below leaves its holders marked in the residency, also
+	// a level above 0 of an LOD cycle that draws nothing. A hidden cloud never reaches this draw
+	ResidencyShownMark shownMark(*this);
 	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
 	{
 		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn from the cache yet
@@ -4133,7 +4202,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 						else if (m_lodLevel0FromCache)
 						{
 							// level 0 of this cycle drew from the cache (every point, or the stride draw while the camera
-							// moves, #207): no LOD pass of the old path at a later level
+							// moves, #207): no LOD pass of the old path at a later level. The cloud stays shown (shownMark)
 							return;
 						}
 						else
@@ -4371,19 +4440,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// already made the room that clears the mark for the next frame
 		bool budgetRefused = false;
 		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (an LOD pass):
-		// the draw first (the rank of the cloud), then an eviction request is served here
-		// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
-		// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
-		m_vboReservation.setOwnerId(getUniqueID());
-		if (m_glCache)
-		{
-			m_glCache->setOwnerId(getUniqueID());
-		}
-		const std::int64_t gpuRank = ccGLRankOf(*this, ccGLProcessMemoryResidency());
+		// the draw first (the rank of the cloud, shownMark), then an eviction request is served here
 		if (m_glCache || candidate)
 		{
 			ccPointCloudGLCache& cache = glCache();
-			cache.markDrawn(gpuRank, isSelected());
+			shownMark.cache(cache);
 			budgetRefused = cache.evictIfRequested();
 		}
 		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds, cachedStep))
@@ -4446,7 +4507,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// request is served here. A cloud that the budget refuses (its cache in this draw, or its VBOs) holds no VBO
 		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
 		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
-		m_vboReservation.markDrawn(gpuRank, isSelected());
+		shownMark.vbos();
 		bool vboRefused = budgetRefused;
 		if (m_vboReservation.evictRequested())
 		{

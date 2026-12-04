@@ -1135,6 +1135,13 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Whole-cloud GPU buffers (null until the first call of glCache)
 	std::unique_ptr<ccPointCloudGLCache> m_glCache;
 
+	//! The mark of one 3D draw of the cloud in the residency (#112, #207 review): "the cloud is shown in this paint"
+	/** The only caller of markDrawn of the two holders of the cloud (m_glCache, m_vboReservation). drawMeOnly makes one
+	    before its LOD choice. The draw marks each holder at its own time (the order of the budget asks); the destructor
+	    marks the ones that an exit with no draw left (a level above 0 of an LOD cycle that draws nothing).
+	**/
+	class ResidencyShownMark;
+
 	//! Path of the last 3D draw (see lastDrawPath)
 	DrawPath m_lastDrawPath = DrawPath::Old;
 

@@ -145,11 +145,12 @@ namespace
 		return image;
 	}
 
-	//! One frame at an LOD level above 0, with the camera still (the view rule asserted: null image when it fails)
-	QImage HigherLevelFrame(GLTestHarness& h, ccHObject& scene, unsigned char level, ccGLDrawStats& stats)
+	//! One frame at an LOD level above 0, with the camera still or moving (the view rule asserted: null image when it fails)
+	/** The camera is still after it. **/
+	QImage HigherLevelFrame(GLTestHarness& h, ccHObject& scene, unsigned char level, ccGLDrawStats& stats, bool cameraMoving = false)
 	{
 		CC_DRAW_CONTEXT& ctx         = h.context();
-		ctx.cameraMoving             = false;
+		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = level;
 		ctx.moreLODPointsAvailable   = false;
 		ctx.higherLODLevelsAvailable = false;
@@ -158,6 +159,7 @@ namespace
 		const QImage image           = RenderWithViewRule(h, scene);
 		ctx.drawStats                = nullptr;
 		ctx.currentLODLevel          = 0;
+		ctx.cameraMoving             = false;
 		return image;
 	}
 
@@ -166,6 +168,87 @@ namespace
 	{
 		return ccGLProcessMemoryResidency().budget();
 	}
+
+	//! Two LOD clouds in one view (#207): 'cached' draws first and fits the budget, 'refused' stays off the cache (#112)
+	/** Both above one LOD pass (1,048,576 points): the level 1 of each has points (an LOD pass of 'cached' at level 1
+	    would draw some). Destroy it before the harness.
+	**/
+	struct CachedAndRefusedScene
+	{
+		static constexpr unsigned PointCount = 1200000;
+
+		LODCloud  refusedLod;
+		LODCloud  cachedLod;
+		ccHObject scene{"scene"};
+
+		ccPointCloud& cached()
+		{
+			return *cachedLod.cloud;
+		}
+		ccPointCloud& refused()
+		{
+			return *refusedLod.cloud;
+		}
+
+		//! \return empty when the scene is ready, else the reason
+		QString create(GLTestHarness& h)
+		{
+			QString why = refusedLod.create(h, PointCount);
+			if (why.isEmpty())
+			{
+				why = cachedLod.create(h, PointCount);
+			}
+			if (!why.isEmpty())
+			{
+				return why;
+			}
+			// one view: both clouds in the display of 'refused'; the scene draws 'cached' first, then 'refused'
+			// (the LOD flags of the frame are the ones that 'refused' sets last)
+			cached().setDisplay(&refusedLod.display);
+			h.context().display = &refusedLod.display;
+			if (!scene.addChild(&cached(), ccHObject::DP_NONE) || !scene.addChild(&refused(), ccHObject::DP_NONE))
+			{
+				return "the scene takes no child";
+			}
+			scene.setDisplay(&refusedLod.display);
+
+			// 'cached' above 'refused'; the budget holds 'cached' and half of 'refused'
+			ccGLSetRankOrder({&cached(), &refused()}, ccGLProcessMemoryResidency());
+			const std::uint64_t cloudBytes = static_cast<std::uint64_t>(PointCount) * (sizeof(CCVector3) + 4);
+			Budget().setLimit(cloudBytes + cloudBytes / 2);
+			return {};
+		}
+
+		~CachedAndRefusedScene()
+		{
+			scene.detachAllChildren();
+			if (cachedLod.cloud)
+			{
+				cachedLod.cloud->setDisplay(&cachedLod.display);
+			}
+		}
+	};
+
+	//! The paints of one view in the process residency, as the window makes them (beginFrame, the draws, endFrame)
+	/** The tests of this file draw in the frame that is open from the start of the process. The destructor opens a frame
+	    again, so a test after this one still draws in an open frame.
+	**/
+	struct ResidencyPaints
+	{
+		void begin()
+		{
+			ccGLProcessMemoryResidency().beginFrame();
+		}
+		//! \return ccGLMemoryResidency::endFrame: the window asks for one more paint (a settle paint)
+		bool end()
+		{
+			return ccGLProcessMemoryResidency().endFrame();
+		}
+		~ResidencyPaints()
+		{
+			ccGLProcessMemoryResidency().beginFrame();
+		}
+	};
 
 	//! The stride clamp of the decimated draws: the largest step whose position stride is within GL_MAX_VERTEX_ATTRIB_STRIDE
 	unsigned StrideClamp(GLTestHarness& h)
@@ -198,6 +281,8 @@ class TestCloudLODCachedDraw : public QObject
 	void refusedCacheKeepsOldLevel0();
 	void movingHigherLevelIsIndexPass();
 	void movingCachedHigherLevelDrawsNothing();
+	void movingCachedHigherLevelStaysShown();
+	void higherLevelWithoutPointsStaysShown();
 };
 
 void TestCloudLODCachedDraw::cleanup()
@@ -732,37 +817,14 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	// both above one LOD pass (1,048,576 points): the level 1 of each has points (an LOD pass of 'cached' at level 1
-	// would draw some)
-	constexpr unsigned RefusedCount = 1200000;
-	constexpr unsigned CachedCount  = 1200000;
-	LODCloud           refusedLod;
+	CachedAndRefusedScene both;
 	{
-		const QString why = refusedLod.create(h, RefusedCount);
+		const QString why = both.create(h);
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
-	LODCloud cachedLod;
-	{
-		const QString why = cachedLod.create(h, CachedCount);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-	}
-	ccPointCloud& refused = *refusedLod.cloud;
-	ccPointCloud& cached  = *cachedLod.cloud;
-
-	// one view: both clouds in the display of 'refused'; the scene draws 'cached' first, then 'refused'
-	// (the LOD flags of the frame are the ones that 'refused' sets last)
-	cached.setDisplay(&refusedLod.display);
-	h.context().display = &refusedLod.display;
-	ccHObject scene("scene");
-	QVERIFY(scene.addChild(&cached, ccHObject::DP_NONE));
-	QVERIFY(scene.addChild(&refused, ccHObject::DP_NONE));
-	scene.setDisplay(&refusedLod.display);
-
-	// 'cached' above 'refused'; the budget holds 'cached' and half of 'refused': 'refused' stays off the cache (#112)
-	ccGLSetRankOrder({&cached, &refused}, ccGLProcessMemoryResidency());
-	const std::uint64_t cachedBytes  = static_cast<std::uint64_t>(CachedCount) * (sizeof(CCVector3) + 4);
-	const std::uint64_t refusedBytes = static_cast<std::uint64_t>(RefusedCount) * (sizeof(CCVector3) + 4);
-	Budget().setLimit(cachedBytes + refusedBytes / 2);
+	ccPointCloud& refused = both.refused();
+	ccPointCloud& cached  = both.cached();
+	ccHObject&    scene   = both.scene;
 
 	// an earlier cycle of the old path (the cache switch off): both LOD structures flag their visible cells, so a later
 	// LOD pass of 'cached' would find points (with no flagged cell, it would find none and hide the old pass)
@@ -782,22 +844,11 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
 	const std::size_t cachedHeld = cached.glCache().byteCount();
 	QVERIFY(cachedHeld > 0);
 
-	// level 1 of the same cycle, the camera still moving: the scene, then 'cached' alone (its own stats)
-	CC_DRAW_CONTEXT& ctx = h.context();
-	ctx.cameraMoving     = true;
-	ctx.currentLODLevel  = 1;
-	ccGLDrawStats sceneLevel1;
-	ctx.drawStats = &sceneLevel1;
-	QVERIFY(!RenderWithViewRule(h, scene).isNull());
-	ctx.drawStats = nullptr;
-	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	// level 1 of the same cycle, the camera still moving: 'cached' alone first (its own stats). It is the first draw of
+	// 'cached' at this level: an old LOD pass here would take the points of level 1 (a later draw at the same level
+	// could find none left and show zero stats for another reason)
 	ccGLDrawStats cachedLevel1;
-	ctx.drawStats = &cachedLevel1;
-	QVERIFY(!RenderWithViewRule(h, cached).isNull());
-	ctx.drawStats       = nullptr;
-	ctx.currentLODLevel = 0;
-	ctx.cameraMoving    = false;
-
+	QVERIFY(!HigherLevelFrame(h, cached, 1, cachedLevel1, true).isNull());
 	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(cachedLevel1.lodPasses, std::uint64_t(0));
 	QCOMPARE(cachedLevel1.lodIndexMapNs, std::int64_t(0));
@@ -805,14 +856,122 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
 	QCOMPARE(cachedLevel1.bytesIndexLists, std::uint64_t(0));
 	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
 	QCOMPARE(cached.vboSize(), std::size_t(0));
-	// positive control: the level-1 frame of the scene holds the LOD pass of 'refused' with points, so the stats see an
-	// LOD pass at this level (before the fix, 'cached' drew its own old LOD pass here: lastDrawPath Old)
+
+	// then the scene at level 1: 'refused' draws its LOD pass with points, 'cached' still draws nothing of the old path
+	ccGLDrawStats sceneLevel1;
+	QVERIFY(!HigherLevelFrame(h, scene, 1, sceneLevel1, true).isNull());
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
 	QVERIFY(sceneLevel1.lodPasses >= 1);
 	QCOMPARE(sceneLevel1.lodLevel, std::uint32_t(1));
 	QVERIFY(sceneLevel1.pointsSent > 0);
+	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
 
-	scene.detachAllChildren();
-	cached.setDisplay(&cachedLod.display);
+	// positive control: the same cycle with the cache switch off. Level 0 of 'cached' is an LOD pass, and its level 1,
+	// drawn alone, is an LOD pass that sends points: the stats above would see an old LOD pass of 'cached' at level 1
+	ccGLDrawStats oldLevel0;
+	QVERIFY(!Level0Frame(h, scene, true, false, oldLevel0).isNull());
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Old);
+	ccGLDrawStats oldCachedLevel1;
+	QVERIFY(!HigherLevelFrame(h, cached, 1, oldCachedLevel1, true).isNull());
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Old);
+	QVERIFY(oldCachedLevel1.lodPasses >= 1);
+	QCOMPARE(oldCachedLevel1.lodLevel, std::uint32_t(1));
+	QVERIFY(oldCachedLevel1.pointsSent > 0);
+}
+
+//! #207 review: a cloud that drew level 0 from the cache and draws nothing at a later level is still shown in that paint.
+//! The residency sees its draw, so the paint asks for no settle paint for a refused cloud of the same view
+void TestCloudLODCachedDraw::movingCachedHigherLevelStaysShown()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	CachedAndRefusedScene both;
+	{
+		const QString why = both.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&        refused   = both.refused();
+	ccPointCloud&        cached    = both.cached();
+	ccHObject&           scene     = both.scene;
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	ResidencyPaints      paints;
+
+	// paint 1: level 0, the camera moving: 'cached' is the stride draw of its cache, 'refused' an LOD pass
+	paints.begin();
+	ccGLDrawStats level0;
+	QVERIFY2(!Level0Frame(h, scene, true, true, level0).isNull(), "view rule or GL failed");
+	paints.end();
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(refused.lastDrawPath(), DrawPath::Old);
+	QVERIFY2(!h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
+	         "the frame does not take the LOD cycle up: the case of #207 is not reached");
+	const std::size_t cachedHeld = cached.glCache().byteCount();
+	QVERIFY(cachedHeld > 0);
+	QVERIFY(residency.shownOf(cached.getUniqueID()));
+	QVERIFY(residency.shownOf(refused.getUniqueID()));
+
+	// paint 2: level 1 of the same cycle: 'cached' draws nothing, 'refused' its LOD pass
+	paints.begin();
+	ccGLDrawStats level1;
+	QVERIFY(!HigherLevelFrame(h, scene, 1, level1, true).isNull());
+	const bool settleAfterLevel1 = paints.end();
+	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
+	QVERIFY(level1.lodPasses >= 1);
+	QVERIFY2(!settleAfterLevel1, "the paint asks for a settle paint: the residency took the cached cloud for hidden");
+	QVERIFY2(residency.shownOf(cached.getUniqueID()), "the cached cloud is hidden for the residency in a paint that shows it");
+	QVERIFY(residency.shownOf(refused.getUniqueID()));
+	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
+
+	// positive control: a paint of the view that does not draw 'cached' (really hidden) while 'refused' draws without
+	// room: the residency sees 'cached' hidden with its bytes, and the paint asks for a settle paint
+	paints.begin();
+	ccGLDrawStats alone;
+	QVERIFY(!Level0Frame(h, refused, true, true, alone).isNull());
+	const bool settleWhenHidden = paints.end();
+	QVERIFY(!residency.shownOf(cached.getUniqueID()));
+	QVERIFY(settleWhenHidden);
+}
+
+//! #207 review: a cloud of the old path whose LOD pass finds no point at a level above 0 draws nothing in that paint,
+//! and is still shown for the residency
+void TestCloudLODCachedDraw::higherLevelWithoutPointsStaysShown()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// below one LOD pass (1,048,576 points): the still level 0 shows every point, level 1 has none
+	LODCloud lod;
+	{
+		const QString why = lod.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&        cloud     = *lod.cloud;
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+	ResidencyPaints      paints;
+
+	// paint 1: level 0 of the old path (the cache switch off): an LOD pass
+	paints.begin();
+	ccGLDrawStats level0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, level0).isNull());
+	paints.end();
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
+	QVERIFY(level0.lodPasses >= 1);
+	QVERIFY(level0.pointsSent > 0);
+	QVERIFY(residency.shownOf(cloud.getUniqueID()));
+
+	// paint 2: level 1: no point left, the cloud draws nothing
+	paints.begin();
+	ccGLDrawStats level1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, level1).isNull());
+	paints.end();
+	QCOMPARE(level1.pointsSent, std::uint64_t(0));
+	QVERIFY2(residency.shownOf(cloud.getUniqueID()), "the cloud is hidden for the residency in a paint that shows it");
+
+	// positive control: a paint of the view with no draw of the cloud hides it
+	paints.begin();
+	paints.end();
+	QVERIFY(!residency.shownOf(cloud.getUniqueID()));
 }
 
 QTEST_MAIN(TestCloudLODCachedDraw)
