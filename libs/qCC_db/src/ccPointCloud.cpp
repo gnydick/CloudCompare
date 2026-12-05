@@ -2866,7 +2866,7 @@ void ccPointCloud::getDrawingParameters(glDrawParams& params) const
 	{
 		// a scalar field must have been selected for display!
 		params.showSF    = hasDisplayedScalarField() && sfShown() && m_currentDisplayedScalarField->currentSize() >= size();
-		params.showNorms = hasNormals() && normalsShown() && m_normals->currentSize() >= size();
+		params.showNorms = hasNormals() && normalsShown() && normalsCoverPoints();
 		// colors are not displayed if scalar field is displayed
 		params.showColors = !params.showSF && hasColors() && colorsShown() && m_rgbaColors->currentSize() >= size();
 	}
@@ -4291,6 +4291,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		glFunc->glPointSize(static_cast<GLfloat>(m_pointSize));
 	}
 
+	// the normal lines of this draw: none when the normals table is short (#182)
+	const std::optional<NormalLines> normalLines = normalLinesOfDraw();
 	// the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready (the normal lines read them),
 	// else null: the lines draw from RAM
 	ccPointCloudGLCache* lineBuffers = nullptr;
@@ -4432,7 +4434,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// the normal lines (#63, owner: "Draw from GPU"): the DrawNormals program reads the positions and the normal vectors
 		// of the cache. Asked only when the lines are shown and the program exists ("Only when needed"): without it, the
 		// CPU loop builds the lines in RAM. Asked with the kinds of the points, so the cloud holds both or none (all or none).
-		const unsigned lineKinds   = (m_normalsDrawnAsLines && InitProgramDrawNormals(context.qGLContext))
+		const unsigned lineKinds   = (normalLines && InitProgramDrawNormals(context.qGLContext))
 		                                 ? (ccCloudBufferBit(ccCloudBufferKind::Position) | ccCloudBufferBit(ccCloudBufferKind::NormalVector))
 		                                 : 0u;
 		const unsigned cachedKinds = programKinds | lineKinds;
@@ -5089,9 +5091,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	glFunc->glPopAttrib(); // GL_LIGHTING_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT | GL_POINT_BIT --> will switch the light off
 
-	if (m_normalsDrawnAsLines)
+	if (normalLines)
 	{
-		drawNormalsAsLines(context, lineBuffers);
+		drawNormalsAsLines(context, *normalLines, lineBuffers);
 	}
 }
 
@@ -7838,15 +7840,62 @@ static void DrawNormalLinesFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointClou
 	glFunc->glDisableVertexAttribArray(normalLocation);
 }
 
-void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers)
+bool ccPointCloud::normalsCoverPoints() const
+{
+	return m_normals && m_normals->currentSize() >= size();
+}
+
+std::optional<ccPointCloud::NormalLines> ccPointCloud::normalLinesOfDraw()
+{
+	if (!m_normalsDrawnAsLines || !hasNormals() || size() == 0)
+	{
+		return std::nullopt;
+	}
+	if (!normalsCoverPoints())
+	{
+		if (!m_warnedShortNormalLines)
+		{
+			m_warnedShortNormalLines = true;
+			ccLog::Warning(QString("[Cloud] Cloud '%1' is drawn without its normal lines: the normals table has less entries than the cloud has points").arg(getName()));
+		}
+		return std::nullopt;
+	}
+	return NormalLines(size());
+}
+
+const std::vector<CCVector3>* ccPointCloud::decompressedNormalsOf(const NormalLines& lines)
+{
+	if (m_decompressedNormals.size() != lines.count())
+	{
+		// the points changed with no call of normalsHaveChanged (a merge, for example): the copy has another size
+		decompressNormals();
+	}
+	// not enough memory: decompressNormals warned, emptied the copy and turned the lines off
+	return m_decompressedNormals.size() == lines.count() ? &m_decompressedNormals : nullptr;
+}
+
+void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, const NormalLines& lines, ccPointCloudGLCache* lineBuffers)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
 	assert(glFunc != nullptr);
 
-	if (!InitProgramDrawNormals(context.qGLContext))
+	const bool hasProgram = InitProgramDrawNormals(context.qGLContext);
+
+	// the branches that read the RAM copy of the normals: one entry per line, or no line
+	const std::vector<CCVector3>* ramNormals = nullptr;
+	if (!hasProgram || !lineBuffers)
+	{
+		ramNormals = decompressedNormalsOf(lines);
+		if (!ramNormals)
+		{
+			return;
+		}
+	}
+
+	if (!hasProgram)
 	{
 		// the reason has already been logged once, we draw the lines without the shader
-		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
+		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, *ramNormals, m_normalLineParameters.length, m_normalLineParameters.color);
 		return;
 	}
 
@@ -7869,21 +7918,21 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCa
 	if (lineBuffers)
 	{
 		// the cloud is on its cached path in this draw, and its 'prepare' made both kinds Ready (#63)
-		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, size(), context.drawStats);
+		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, lines.count(), context.drawStats);
 	}
 	else
 	{
 		// set the vertex locations array
 		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
 		// set the normals array
-		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<const GLfloat*>(ramNormals->front().u), 3);
 		// enable the vertex locations array
 		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
 		// enable the normals array
 		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
 
-		glFunc->glDrawArrays(GL_POINTS, 0, size());
-		CountNormalLines(context.drawStats, size(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
+		glFunc->glDrawArrays(GL_POINTS, 0, lines.count());
+		CountNormalLines(context.drawStats, lines.count(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
 
 		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
 		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
@@ -7897,6 +7946,13 @@ void ccPointCloud::decompressNormals()
 	// if the normals are drawn and they have changed, we need to update the array
 	if (m_normalsDrawnAsLines)
 	{
+		if (!normalsCoverPoints())
+		{
+			// a table that does not cover the points is dropped (#182, owner rule of #209): no entry is read, and the draw
+			// shows no line (normalLinesOfDraw). The lines stay on: a full table shows them again
+			m_decompressedNormals.clear();
+			return;
+		}
 		// we need to decompress the normals
 		try
 		{
@@ -7907,16 +7963,6 @@ void ccPointCloud::decompressNormals()
 			ccLog::Warning("Not enough memory to decompress normals");
 			m_normalsDrawnAsLines = false;
 			m_decompressedNormals.clear();
-			return;
-		}
-		if (!m_normals || m_normals->size() < size())
-		{
-			// a table that does not cover the points is outside the precondition of the fill below: the per-point read of
-			// before #63 (getPointNormal: an assert in debug builds, std::out_of_range at the first missing entry in release)
-			for (unsigned idx = 0; idx < size(); idx++)
-			{
-				m_decompressedNormals[idx] = getPointNormal(idx);
-			}
 			return;
 		}
 		// the fill of the NormalVector buffer of the GPU cache: the RAM lines and the GPU lines read the same values

@@ -33,6 +33,7 @@
 
 // System
 #include <memory>
+#include <optional>
 
 #ifdef _MSC_VER
 // To get rid of the warnings about dominant inheritance
@@ -482,6 +483,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	}
 
 	//! Update the decompressed normals which are used by drawNormalsAsLines
+	/** With a normals table that has less entries than the cloud has points, the copy is emptied and no entry is read
+	    (#182): the draw shows no line (normalLinesOfDraw).
+	**/
 	void decompressNormals();
 
   public: // waveform (e.g. from airborne scanners)
@@ -1028,11 +1032,56 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	// inherited from ccHObject
 	void  drawMeOnly(CC_DRAW_CONTEXT& context) override;
 
+	//! Whether the normals table has one entry or more for each point (false with no table)
+	/** The only comparison of the normals table with the points for a draw: getDrawingParameters (the normals of the
+	    point draw), normalLinesOfDraw and decompressNormals (the normal lines) read it.
+	**/
+	bool normalsCoverPoints() const;
+
+	class NormalLines;
+
+	//! The normal lines that this draw shows, or nothing
+	/** Nothing: the lines are off, or the cloud has no point or no normals, or the normals table has less entries than
+	    the cloud has points. A short table is dropped, as getDrawingParameters drops the normals of the point draw
+	    (#182, owner rule of #209): the cloud draws as if its lines were hidden, with one warning per cloud.
+	**/
+	std::optional<NormalLines> normalLinesOfDraw();
+
+	//! The normal lines of one draw: one line per point, and the normals table has an entry for each (#182)
+	/** Only normalLinesOfDraw makes one (the constructor is private), after it compared the table with the points.
+	    drawNormalsAsLines takes one, so no draw of the lines skips that comparison.
+	    It is good for the draw that made it: not kept across a change of the cloud.
+	**/
+	class NormalLines
+	{
+	  public:
+		//! Number of lines: the number of points (never 0)
+		unsigned count() const
+		{
+			return m_count;
+		}
+
+	  private:
+		friend std::optional<NormalLines> ccPointCloud::normalLinesOfDraw();
+
+		explicit NormalLines(unsigned count)
+		    : m_count(count)
+		{
+		}
+
+		unsigned m_count;
+	};
+
+	//! The RAM copy of the normals for the lines of this draw (one entry per line), or null: not enough memory
+	/** A copy of another size (the points changed with no call of normalsHaveChanged) is filled again first. **/
+	const std::vector<CCVector3>* decompressedNormalsOf(const NormalLines& lines);
+
 	//! Draws the normals as lines (the end of drawMeOnly)
-	/** \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
+	/** \param lines the lines of this draw (normalLinesOfDraw)
+	    \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
 	                       (the lines read them, #63), or null: the lines draw from RAM (m_points, m_decompressedNormals)
 	**/
-	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers);
+	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, const NormalLines& lines, ccPointCloudGLCache* lineBuffers);
 	void  applyGLTransformation(const ccGLMatrix& trans) override;
 	bool  toFile_MeOnly(QFile& out, short dataVersion) const override;
 	bool  fromFile_MeOnly(QFile& in, LoadingContext& context) override;
@@ -1206,6 +1255,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
   protected: // Normals drawing
 	bool m_normalsDrawnAsLines;
+
+	//! Whether normalLinesOfDraw already warned that the normals table is short (one warning per cloud)
+	bool m_warnedShortNormalLines = false;
 
 	struct NormalLineParameters
 	{

@@ -291,7 +291,7 @@ class TestCloudCachedDraw : public QObject
 	void sfRangeChangeEqualsFreshRender();
 	void shortTableDrawsAsHidden_data();
 	void shortTableDrawsAsHidden();
-	void shortNormalsWithLinesLeavesCache();
+	void shortNormalsWithLinesStaysCached();
 };
 
 void TestCloudCachedDraw::cleanup()
@@ -1163,14 +1163,12 @@ void TestCloudCachedDraw::shortTableDrawsAsHidden()
 	h.context().display = nullptr;
 }
 
-//! Characterization test (#209): it pins what the draw does TODAY when the normals table gets shorter than the cloud
-//! while the normal lines are shown. It is not a statement of the wanted behaviour (an owner decision, #209).
-/** The lines ask the cache for the NormalVector kind even when the point draw drops the normals: the check refuses the
-    whole cloud (one warning) and it draws on the old path; the RAM lines read the decompressed copy of the full table,
-    made when the lines were turned on. No exception: nothing decompresses the short table in this flow (turning the
-    lines on, or normalsHaveChanged, would: #182, TestNormalLines::shortNormalsTableKeepsOldBehaviour).
+//! #182 (owner rule of #209): the normals table gets shorter than the cloud while the normal lines are shown.
+//! The lines are dropped as the normals of the point draw are: the cloud stays on the cached path, the cache warns nothing.
+/** The lines ask the cache for no NormalVector kind in such a draw, so the check of the cache refuses nothing.
+    TestNormalLines::shortNormalsTableDrawsNoLines pins the picture and the warning of the cloud.
 **/
-void TestCloudCachedDraw::shortNormalsWithLinesLeavesCache()
+void TestCloudCachedDraw::shortNormalsWithLinesStaysCached()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -1194,15 +1192,18 @@ void TestCloudCachedDraw::shortNormalsWithLinesLeavesCache()
 	cloud->normals()->resize(Count - 1);
 
 	WarningCounter warnings;
+	ccGLDrawStats  stats;
+	h.context().drawStats = &stats;
 	for (int frame = 0; frame < 2; ++frame)
 	{
 		QVERIFY(!Render(h, *cloud, true).isNull());
-		QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
 	}
-	QCOMPARE(warnings.cacheWarnings, 1);
 	QVERIFY(!Render(h, *cloud, false).isNull());
+	h.context().drawStats = nullptr;
 	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
-	QCOMPARE(warnings.cacheWarnings, 1);
+	QCOMPARE(warnings.cacheWarnings, 0);
+	QCOMPARE(stats.normalLinesSent, std::uint64_t(0));
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;

@@ -44,6 +44,7 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -704,41 +705,6 @@ class TestNormalLines : public QObject
 		QCOMPARE(differing, 0);
 	}
 
-	//! A normals table shorter than the cloud: decompressNormals behaves as before #63 (no GL)
-	/** Before #63 it read each normal with getPointNormal: in release builds the read of the first missing entry throws
-	    std::out_of_range (ccArray::getValue is std::vector::at). The fill of #63 is not used for such a table.
-	    Debug builds assert in getPointNormal first: the test is skipped there.
-	**/
-	void shortNormalsTableKeepsOldBehaviour()
-	{
-#ifndef NDEBUG
-		QSKIP("debug builds assert in getPointNormal before the read throws");
-#else
-		ccPointCloud cloud{QString()};
-		QVERIFY(cloud.reserve(10) && cloud.reserveTheNormsTable());
-		for (unsigned i = 0; i < 6; ++i)
-		{
-			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
-			cloud.addNorm(LineNormal);
-		}
-		for (unsigned i = 6; i < 10; ++i)
-		{
-			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
-		}
-		QVERIFY(cloud.hasNormals());
-		QCOMPARE(cloud.normals()->size(), std::size_t(6));
-		QVERIFY_THROWS_EXCEPTION(std::out_of_range, cloud.showNormalsAsLines(true));
-
-		// positive control: a table that covers the points decompresses with no exception
-		for (unsigned i = 6; i < 10; ++i)
-		{
-			cloud.addNorm(LineNormal);
-		}
-		cloud.showNormalsAsLines(true);
-		QVERIFY(cloud.normalsAreDrawn());
-#endif
-	}
-
 	//! B-3 and "Only when needed": the NormalVector buffer is built only while the lines are shown; with the lines hidden it
 	//! stays while the budget has room, and it goes alone (before the positions) when another holder needs the room
 	void normalVectorKindBuiltOnlyWithLines()
@@ -798,6 +764,271 @@ class TestNormalLines : public QObject
 		QCOMPARE(cache.rebuildCount(Kind::Position), 1u);
 		QVERIFY(!cache.hasFailedMark());
 		other.clear();
+	}
+
+	//! #182 (owner rule of #209): a normals table shorter than the cloud. Turning the lines on and normalsHaveChanged
+	//! do not throw and read no missing entry (no GL). The lines stay on: a full table shows them again.
+	/** Release and debug builds run it: the path reads no entry of the short table (getPointNormal asserts in debug). **/
+	void shortNormalsTableDoesNotThrow()
+	{
+		ccPointCloud cloud{QString()};
+		QVERIFY(cloud.reserve(10) && cloud.reserveTheNormsTable());
+		for (unsigned i = 0; i < 6; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
+			cloud.addNorm(LineNormal);
+		}
+		for (unsigned i = 6; i < 10; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
+		}
+		QVERIFY(cloud.hasNormals());
+		QCOMPARE(cloud.normals()->size(), std::size_t(6));
+		QVERIFY_THROWS_NO_EXCEPTION(cloud.showNormalsAsLines(true));
+		QVERIFY(cloud.normalsAreDrawn());
+		QVERIFY_THROWS_NO_EXCEPTION(cloud.normalsHaveChanged());
+		QVERIFY(cloud.normalsAreDrawn());
+
+		// a table that covers the points
+		for (unsigned i = 6; i < 10; ++i)
+		{
+			cloud.addNorm(LineNormal);
+		}
+		QVERIFY_THROWS_NO_EXCEPTION(cloud.normalsHaveChanged());
+		QVERIFY(cloud.normalsAreDrawn());
+	}
+
+	void shortNormalsTableDrawsNoLines_data()
+	{
+		QTest::addColumn<int>("branchValue");
+		QTest::newRow("GPU cache") << static_cast<int>(Branch::Cache);
+		QTest::newRow("RAM program") << static_cast<int>(Branch::RamProgram);
+		QTest::newRow("CPU loop") << static_cast<int>(Branch::CpuLoop);
+	}
+
+	//! #182 (owner rule of #209): with a normals table one entry short, each branch draws the cloud as if its lines were
+	//! hidden: no line, no exception, one warning, and the cloud stays on its draw path. A full table shows the lines again.
+	/** The expectation is independent of the short table: the image of the same cloud with the lines off. **/
+	void shortNormalsTableDrawsNoLines()
+	{
+		QFETCH(int, branchValue);
+		const Branch branch = static_cast<Branch>(branchValue);
+		const bool   cache  = branch != Branch::RamProgram;
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, true));
+		ccPointCloud& cloud = *scene.cloud;
+
+		std::unique_ptr<ShaderFolder> noShaders;
+		if (branch == Branch::CpuLoop)
+		{
+			noShaders = std::make_unique<ShaderFolder>(GLTestHarness::ShaderDir() + "/no-such-folder");
+		}
+		const CloudDrawPath path = cache ? CloudDrawPath::Cached : CloudDrawPath::Old;
+
+		// positive control: with the full table the branch draws every line
+		const Frame full = Draw(h, *scene.frame, cache);
+		QVERIFY2(!full.image.isNull(), "view rule or GL failed");
+		QString why = BranchMismatch(full.stats, branch, CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+		QCOMPARE(cloud.lastDrawPath(), path);
+
+		// the reference: the short table with the lines off
+		cloud.normals()->resize(CloudCount - 1);
+		cloud.showNormalsAsLines(false);
+		const Frame hidden = Draw(h, *scene.frame, cache);
+		QVERIFY2(!hidden.image.isNull(), "view rule or GL failed");
+		QVERIFY(DifferingPixels(full.image, hidden.image) > 1000); // positive control: the lines are visible
+
+		LogRecorder log;
+		const auto  lineWarnings = [&log]()
+		{
+			return static_cast<int>(std::count_if(log.entries.begin(), log.entries.end(), [](const LogRecorder::Entry& e)
+			                                      { return e.text.contains("is drawn without its normal lines"); }));
+		};
+		QVERIFY_THROWS_NO_EXCEPTION(cloud.showNormalsAsLines(true));
+		QVERIFY(cloud.normalsAreDrawn());
+		QVERIFY_THROWS_NO_EXCEPTION(cloud.normalsHaveChanged());
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			Frame f;
+			QVERIFY_THROWS_NO_EXCEPTION(f = Draw(h, *scene.frame, cache));
+			QVERIFY2(!f.image.isNull(), "view rule or GL failed");
+			QCOMPARE(f.stats.normalLinesSent, std::uint64_t(0));
+			QCOMPARE(cloud.lastDrawPath(), path);
+			QCOMPARE(DifferingPixels(f.image, hidden.image), 0);
+		}
+		QCOMPARE(lineWarnings(), 1);
+		QCOMPARE(log.countPrefix(QStringLiteral("[Cloud GPU cache]")), 0);
+
+		// a full table again: the branch draws every line, with no new warning
+		QVERIFY(cloud.resizeTheNormsTable());
+		const Frame repaired = Draw(h, *scene.frame, cache);
+		QVERIFY2(!repaired.image.isNull(), "view rule or GL failed");
+		why = BranchMismatch(repaired.stats, branch, CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+		QCOMPARE(lineWarnings(), 1);
+	}
+
+	//! Flow (#182): the lines are on, the normals are cleared (Edit > Normals > Clear), then a cloud with normals is
+	//! merged in. The merge allocates the table while the cloud has points and no normal: no exception (no GL).
+	void flowClearNormalsThenMerge()
+	{
+		std::unique_ptr<ccPointCloud> cloud = CloudFixtures::MakeCloud(100);
+		std::unique_ptr<ccPointCloud> added = CloudFixtures::MakeCloud(50);
+		QVERIFY(cloud && added);
+		cloud->showNormalsAsLines(true);
+		QVERIFY(cloud->normalsAreDrawn());
+		cloud->unallocateNorms();
+		QVERIFY(!cloud->hasNormals());
+
+		QVERIFY_THROWS_NO_EXCEPTION(*cloud += added.get());
+		QCOMPARE(cloud->size(), 150u);
+		QVERIFY(cloud->hasNormals());
+		QCOMPARE(cloud->normals()->currentSize(), 150u);
+		QVERIFY(cloud->normalsAreDrawn());
+	}
+
+	//! Flow (#182): the lines are on, then the normals are cleared: the next frames draw no line (the RAM copy of the
+	//! cleared normals is not drawn), with no warning of the normals (no table is not a short table), and the cloud stays cached
+	void flowClearNormalsDrawsNoLines()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, true));
+		ccPointCloud& cloud = *scene.cloud;
+
+		// positive control: the lines draw
+		const Frame withLines = Draw(h, *scene.frame, true);
+		QVERIFY2(!withLines.image.isNull(), "view rule or GL failed");
+		const QString why = BranchMismatch(withLines.stats, Branch::Cache, CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+
+		cloud.unallocateNorms();
+
+		LogRecorder log;
+		for (const bool cache : {true, false})
+		{
+			Frame f;
+			QVERIFY_THROWS_NO_EXCEPTION(f = Draw(h, *scene.frame, cache));
+			QVERIFY2(!f.image.isNull(), "view rule or GL failed");
+			QCOMPARE(f.stats.normalLinesSent, std::uint64_t(0));
+			QCOMPARE(cloud.lastDrawPath(), cache ? CloudDrawPath::Cached : CloudDrawPath::Old);
+		}
+		// the old path of the harness warns of its VBOs (no display): not counted
+		QString warnings;
+		for (const LogRecorder::Entry& e : log.entries)
+		{
+			if (e.text.startsWith("[Cloud GPU cache]") || e.text.contains("normal"))
+			{
+				warnings += e.text + " | ";
+			}
+		}
+		QVERIFY2(warnings.isEmpty(), qPrintable(warnings));
+	}
+
+	//! Flow (#182): a mesh with per-vertex and per-triangle normals is subdivided (Mesh > Subdivide). The new vertices
+	//! get no normal: the vertices of the result can have less normals than points. Turning their lines on does not throw (no GL).
+	/** ccMesh::subdivide ends with ccPointCloud::shrinkToFit, which gives every table one entry per point only when
+	    the cloud has more capacity than points. This mesh ends the subdivision with as many points as capacity:
+	    49 vertices, capacity 49 + 50 at the first new vertex, then 15 triangles with 3 new vertices each, one with 2
+	    (it shares an edge with the triangle before it) and one with 3: 50 new vertices.
+	**/
+	void flowSubdivideMeshVertices()
+	{
+		constexpr unsigned VertexCount = 49;
+		ccPointCloud*      cloud       = new ccPointCloud(QString());
+		ccMesh             mesh(cloud);
+		mesh.addChild(cloud);
+		QVERIFY(cloud->reserve(VertexCount) && cloud->reserveTheNormsTable() && mesh.reserve(17));
+		const auto addVertex = [cloud](unsigned x, unsigned y)
+		{
+			cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(x), static_cast<PointCoordinateType>(y), 0));
+			cloud->addNorm(LineNormal);
+			return cloud->size() - 1;
+		};
+		// triangles of area 0.5; triangle 15 shares the edge (b, c) of triangle 14
+		unsigned lastB = 0;
+		unsigned lastC = 0;
+		for (unsigned k = 0; k < 17; ++k)
+		{
+			if (k == 15)
+			{
+				mesh.addTriangle(lastB, addVertex(3 * 14 + 1, 1), lastC);
+				continue;
+			}
+			const unsigned a = addVertex(3 * k, 0);
+			lastB            = addVertex(3 * k + 1, 0);
+			lastC            = addVertex(3 * k, 1);
+			mesh.addTriangle(a, lastB, lastC);
+		}
+		QCOMPARE(cloud->size(), VertexCount);
+		QVERIFY(mesh.computePerTriangleNormals());
+		QVERIFY(cloud->hasNormals() && mesh.hasTriNormals());
+
+		// one level: each triangle gives 4 triangles of area 0.125
+		std::unique_ptr<ccMesh> result(mesh.subdivide(static_cast<PointCoordinateType>(0.2)));
+		QVERIFY(result);
+		QVERIFY(result->getAssociatedCloud() && result->getAssociatedCloud()->isA(CC_TYPES::POINT_CLOUD));
+		ccPointCloud& vertices = *static_cast<ccPointCloud*>(result->getAssociatedCloud());
+		QCOMPARE(vertices.size(), VertexCount + 50);
+		QVERIFY(vertices.hasNormals());
+		// the flow: the table is short. When the flow keeps the table full (a follow-up of #182), this line goes
+		QCOMPARE(vertices.normals()->currentSize(), VertexCount);
+
+		QVERIFY_THROWS_NO_EXCEPTION(vertices.showNormalsAsLines(true));
+		QVERIFY(vertices.normalsAreDrawn());
+		QVERIFY_THROWS_NO_EXCEPTION(vertices.normalsHaveChanged());
+	}
+
+	//! Flow (#182): a cloud is merged into a cloud whose lines are on. The RAM copy of the normals had one entry per
+	//! point of before the merge: the RAM lines draw one line per point after it, and equal the GPU lines
+	/** Last of the #182 tests: before the fix the RAM program read past the end of the copy. **/
+	void flowMergeWithLinesOn()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, true));
+		ccPointCloud& cloud = *scene.cloud;
+
+		const Frame alone = Draw(h, *scene.frame, false);
+		QVERIFY2(!alone.image.isNull(), "view rule or GL failed");
+		QString why = BranchMismatch(alone.stats, Branch::RamProgram, CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+
+		// the added cloud: the same points, with the normals of the fixture (other directions)
+		std::unique_ptr<ccPointCloud> added = CloudFixtures::MakeCloud(CloudCount);
+		QVERIFY(added);
+		cloud += added.get();
+		QCOMPARE(cloud.size(), 2 * CloudCount);
+		QCOMPARE(cloud.normals()->currentSize(), 2 * CloudCount);
+
+		Frame ram;
+		QVERIFY_THROWS_NO_EXCEPTION(ram = Draw(h, *scene.frame, false));
+		QVERIFY2(!ram.image.isNull(), "view rule or GL failed");
+		why = BranchMismatch(ram.stats, Branch::RamProgram, 2 * CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+
+		const Frame gpu = Draw(h, *scene.frame, true);
+		QVERIFY2(!gpu.image.isNull(), "view rule or GL failed");
+		why = BranchMismatch(gpu.stats, Branch::Cache, 2 * CloudCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+
+		QCOMPARE(DifferingPixels(ram.image, gpu.image), 0);
+		QVERIFY(DifferingPixels(ram.image, alone.image) > 0); // positive control: the lines of the added points show
 	}
 };
 
