@@ -27,6 +27,7 @@
 
 // System
 #include <unordered_set>
+#include <vector>
 
 class QAction;
 class QStandardItemModel;
@@ -180,6 +181,14 @@ class ccDBRoot : public QAbstractItemModel
 	void selectEntities(const ccHObject::Container& entities, bool incremental = false);
 
   private:
+	//! Removes an object from its parent and its row from the tree: the one place that removes a row with its object
+	/** When the parent deletes the object, the sub-meshes that are deleted with it from another place of the tree
+	    (#219: a mesh deletes its sub-meshes) are removed first, each one with its own row.
+	    \param object an object of the tree (not the root)
+	    \param pending other objects to remove later (or null): the ones that this call deletes are taken out of it
+	**/
+	void removeRowOf(ccHObject* object, std::vector<ccHObject*>* pending = nullptr);
+
 	//! Entity property that can be toggled
 	enum TOGGLE_PROPERTY
 	{

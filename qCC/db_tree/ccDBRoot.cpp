@@ -364,9 +364,7 @@ void ccDBRoot::unloadAll()
 
 		object->prepareDisplayForRefresh_recursive();
 
-		beginRemoveRows(index(object).parent(), i, i);
-		m_treeRoot->removeChild(i);
-		endRemoveRows();
+		removeRowOf(object);
 	}
 
 	Q_EMIT dbIsEmpty();
@@ -465,9 +463,15 @@ void ccDBRoot::removeElements(ccHObject::Container& objects)
 	// we hide properties view in case this is the deleted object that is currently selected
 	hidePropertiesView();
 
+	// the objects still to remove, the first one at the back (the removal of an object can delete other ones of the list)
+	std::vector<ccHObject*> pending(objects.rbegin(), objects.rend());
+
 	// every object in tree must have a parent!
-	for (ccHObject* object : objects)
+	while (!pending.empty())
 	{
+		ccHObject* object = pending.back();
+		pending.pop_back();
+
 		ccHObject* parent = object->getParent();
 		if (!parent)
 		{
@@ -478,17 +482,7 @@ void ccDBRoot::removeElements(ccHObject::Container& objects)
 		// just in case
 		object->prepareDisplayForRefresh();
 
-		int childPos = parent->getChildIndex(object);
-		assert(childPos >= 0);
-		{
-			// row removal operation (start)
-			beginRemoveRows(index(parent), childPos, childPos);
-
-			parent->removeChild(childPos);
-
-			// row removal operation (end)
-			endRemoveRows();
-		}
+		removeRowOf(object, &pending);
 	}
 
 	// we restore properties view
@@ -522,17 +516,7 @@ void ccDBRoot::removeElement(ccHObject* object)
 	// just in case
 	object->prepareDisplayForRefresh();
 
-	int childPos = parent->getChildIndex(object);
-	assert(childPos >= 0);
-	{
-		// row removal operation (start)
-		beginRemoveRows(index(parent), childPos, childPos);
-
-		parent->removeChild(childPos);
-
-		// row removal operation (end)
-		endRemoveRows();
-	}
+	removeRowOf(object);
 
 	// we restore properties view
 	updatePropertiesView();
@@ -541,6 +525,66 @@ void ccDBRoot::removeElement(ccHObject* object)
 	{
 		Q_EMIT dbIsEmpty();
 	}
+}
+
+void ccDBRoot::removeRowOf(ccHObject* object, std::vector<ccHObject*>* pending /*=nullptr*/)
+{
+	ccHObject* parent = object ? object->getParent() : nullptr;
+	if (!parent)
+	{
+		assert(false);
+		return;
+	}
+
+	//! Takes out of the pending list an object that is about to be deleted, and the objects of its sub-tree
+	auto forget = [pending](const ccHObject* deleted)
+	{
+		if (pending)
+		{
+			pending->erase(std::remove_if(pending->begin(), pending->end(), [deleted](const ccHObject* other)
+			                              { return other == deleted || deleted->isAncestorOf(other); }),
+			               pending->end());
+		}
+	};
+
+	if ((parent->getDependencyFlagsWith(object) & ccHObject::DP_DELETE_OTHER) == ccHObject::DP_DELETE_OTHER)
+	{
+		// the object is deleted below, and a mesh deletes its sub-meshes with it (#219): the sub-meshes that are
+		// in another place of this tree leave it first, so that no row is left for a deleted object
+		while (true)
+		{
+			ccSubMesh* outside = nullptr;
+			for (ccSubMesh* subMesh : ccSubMesh::DeletedWithFromOutside(*object))
+			{
+				if (m_treeRoot->isAncestorOf(subMesh))
+				{
+					outside = subMesh;
+					break;
+				}
+			}
+			if (!outside)
+			{
+				break;
+			}
+
+			outside->prepareDisplayForRefresh_recursive();
+			forget(outside);
+			removeRowOf(outside, pending); // it is not in this tree any more after this call
+		}
+
+		forget(object);
+	}
+
+	const int childPos = parent->getChildIndex(object);
+	assert(childPos >= 0);
+
+	// row removal operation (start)
+	beginRemoveRows(index(parent), childPos, childPos);
+
+	parent->removeChild(childPos);
+
+	// row removal operation (end)
+	endRemoveRows();
 }
 
 void ccDBRoot::deleteSelectedEntities()
@@ -651,13 +695,8 @@ void ccDBRoot::deleteSelectedEntities()
 			}
 		}
 
-		ccHObject* parent   = object->getParent();
-		int        childPos = parent->getChildIndex(object);
-		assert(childPos >= 0);
-
-		beginRemoveRows(index(object).parent(), childPos, childPos);
-		parent->removeChild(childPos);
-		endRemoveRows();
+		// the removal can delete other objects of the list (#219): removeRowOf takes them out of it
+		removeRowOf(object, &toBeDeleted);
 	}
 
 	updatePropertiesView();

@@ -30,6 +30,9 @@ class ccMesh;
 //! A sub-mesh
 /** Equivalent to a CCCoreLib::ReferenceCloud for a mesh.
     A sub-mesh always has an associated mesh (#213): the constructor and setAssociatedMesh take a mesh, not a pointer.
+    The associated mesh owns the sub-mesh (#219): the mesh deletes its sub-meshes in its destructor, child of the mesh
+    or not. So the associated mesh lives as long as the sub-mesh. Not checked: a sub-mesh that is not made with 'new'
+    (a local variable) must be destroyed before its mesh.
  **/
 class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 {
@@ -190,10 +193,18 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	}
 
 	//! Sets the associated mesh
-	/** \param mesh parent mesh
+	/** The new mesh becomes the owner of this sub-mesh (#219): the previous one does not delete it any more.
+	    \param mesh parent mesh
 	    \param unlinkPreviousOne whether to remove any dependency with the previous parent mesh (if any)
 	**/
 	void setAssociatedMesh(ccMesh& mesh, bool unlinkPreviousOne = true);
+
+	//! The sub-meshes that are deleted with an object though they are not in its sub-tree (#219)
+	/** A mesh deletes its sub-meshes with it. These are the sub-meshes of the meshes of the sub-tree of 'object'
+	    ('object' included) that are not in this sub-tree. A child that its parent does not delete (no DP_DELETE_OTHER)
+	    is not part of the sub-tree here. A view of the tree removes them before it deletes 'object'.
+	**/
+	static std::vector<ccSubMesh*> DeletedWithFromOutside(const ccHObject& object);
 
 	//! Indexes map for createNewSubMeshFromSelection
 	using IndexMap = std::vector<unsigned int>;
@@ -237,8 +248,39 @@ class QCC_DB_LIB_API ccSubMesh : public ccGenericMesh
 	ccBBox m_bBox;
 
   private:
-	//! Associated mesh (never null: written by the constructor and by setAssociatedMesh only)
-	ccMesh* m_associatedMesh;
+	//! The link of a sub-mesh to its mesh: the one writer of the associated mesh
+	/** While the link exists, the sub-mesh is in the list of the sub-meshes of the mesh (ccMesh::subMeshes), and the
+	    mesh tells the sub-mesh of its updates. The mesh deletes the sub-meshes of its list in its destructor (#219).
+	**/
+	class MeshLink
+	{
+	  public:
+		MeshLink(ccSubMesh& subMesh, ccMesh& mesh);
+		~MeshLink();
+		MeshLink(const MeshLink&)            = delete;
+		MeshLink& operator=(const MeshLink&) = delete;
+
+		//! Links the sub-mesh to another mesh
+		void moveTo(ccMesh& mesh, bool unlinkPreviousOne);
+
+		inline ccMesh* operator->() const
+		{
+			return m_mesh;
+		}
+		inline operator ccMesh*() const
+		{
+			return m_mesh;
+		}
+
+	  private:
+		void attach();
+
+		ccSubMesh& m_subMesh;
+		ccMesh*    m_mesh;
+	};
+
+	//! Associated mesh (never null)
+	MeshLink m_associatedMesh;
 
 	//! Change stamp of the triangle references (see subMeshStamp)
 	mutable ccChangeStamp m_subMeshStamp;

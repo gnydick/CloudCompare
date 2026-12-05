@@ -78,28 +78,33 @@ ccHObject::~ccHObject()
 	m_isDeleting = true;
 
 	// process dependencies
-	std::map<ccHObject*, int> dependencies;
-	m_dependencies.swap(dependencies); // the member might be modified during the following process!
-
-	for (std::map<ccHObject*, int>::const_iterator it = dependencies.begin(); it != dependencies.end(); ++it)
+	// The member is modified during the process: each dependency is taken out of the member before its turn.
+	// The deletion of an object can delete another object of the list (#219: a mesh deletes its sub-meshes). The
+	// deleted one tells this object (onDeletionOf), which removes it from the member: it gets no turn here.
+	while (!m_dependencies.empty())
 	{
-		assert(it->first);
+		const auto       first = m_dependencies.begin();
+		ccHObject* const other = first->first;
+		const int        flags = first->second;
+		m_dependencies.erase(first);
+
+		assert(other);
 		// notify deletion to other object?
-		if ((it->second & DP_NOTIFY_OTHER_ON_DELETE) == DP_NOTIFY_OTHER_ON_DELETE)
+		if ((flags & DP_NOTIFY_OTHER_ON_DELETE) == DP_NOTIFY_OTHER_ON_DELETE)
 		{
-			it->first->onDeletionOf(this);
+			other->onDeletionOf(this);
 		}
 
 		// delete other object?
-		if ((it->second & DP_DELETE_OTHER) == DP_DELETE_OTHER)
+		if ((flags & DP_DELETE_OTHER) == DP_DELETE_OTHER)
 		{
-			it->first->removeDependencyFlag(this, DP_NOTIFY_OTHER_ON_DELETE); // in order to avoid any loop!
+			other->removeDependencyFlag(this, DP_NOTIFY_OTHER_ON_DELETE); // in order to avoid any loop!
 
-			if (!it->first->isKindOf(CC_TYPES::ARRAY) // DGM FIXME: for now arrays annd material sets are in fact shared pointers held by another entity, so we can't delete them like this
-			    && !it->first->isKindOf(CC_TYPES::MATERIAL_SET))
+			if (!other->isKindOf(CC_TYPES::ARRAY) // DGM FIXME: for now arrays annd material sets are in fact shared pointers held by another entity, so we can't delete them like this
+			    && !other->isKindOf(CC_TYPES::MATERIAL_SET))
 			{
 				// delete object
-				delete it->first;
+				delete other;
 			}
 		}
 	}
