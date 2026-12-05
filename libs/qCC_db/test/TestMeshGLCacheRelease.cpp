@@ -98,15 +98,6 @@ namespace
 		}
 		return true;
 	}
-
-	//! Gives the mesh of a grid to the caller (for a tree), with its sub-mesh
-	/** A mesh deletes its sub-meshes with it (#219): the grid must not delete the sub-mesh a second time.
-	 **/
-	ccMesh* ReleaseMeshWithItsSubMesh(MeshFixtures::Grid& grid)
-	{
-		(void)grid.sub.release();
-		return grid.mesh.release();
-	}
 } // namespace
 
 //! The release of the GPU caches of every mesh under an entity (the "Refresh GPU cache" command)
@@ -153,7 +144,7 @@ void TestMeshGLCacheRelease::releasesEveryMeshOfTheTree()
 	ccHObject  root("root");
 	ccMesh*    mesh1 = grid1.mesh.release();
 	ccSubMesh* sub   = grid1.sub.release();
-	ccMesh*    mesh2 = ReleaseMeshWithItsSubMesh(grid2);
+	ccMesh*    mesh2 = grid2.mesh.release();
 	ccHObject* group = new ccHObject("group");
 	QVERIFY(root.addChild(mesh1));
 	QVERIFY(mesh1->addChild(sub));
@@ -249,9 +240,9 @@ void TestMeshGLCacheRelease::releaseWalkCountsMeshesAndReleasesClouds()
 	{
 		cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(i % 37), static_cast<PointCoordinateType>(i / 37), 0));
 	}
-	QVERIFY(root.addChild(ReleaseMeshWithItsSubMesh(grid1)));
+	QVERIFY(root.addChild(grid1.mesh.release()));
 	QVERIFY(root.addChild(group));
-	QVERIFY(group->addChild(ReleaseMeshWithItsSubMesh(grid2)));
+	QVERIFY(group->addChild(grid2.mesh.release()));
 	QVERIFY(group->addChild(cloud));
 
 	// the cloud draws from its cache (the switch of the cloud caches is on by default)

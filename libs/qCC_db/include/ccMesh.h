@@ -26,50 +26,8 @@
 #include <PointProjectionTools.h>
 #include <SimpleTriangle.h>
 
-// System
-#include <algorithm>
-#include <vector>
-
 class ccProgressDialog;
 class ccPolyline;
-class ccSubMesh;
-
-//! The sub-meshes of a mesh (#219)
-/** A mesh deletes its sub-meshes with it (owner ruling of 2026-12-05): the mesh of a sub-mesh lives as long as the
-    sub-mesh. A sub-mesh is in the list of its mesh from its construction to its destruction, child of the mesh or not.
-    This list does not use the dependency flags of ccHObject: detachChild and removeDependencyWith do not change it.
-    Only ccSubMesh adds and removes an entry (ccSubMesh::MeshLink). Only ccMesh deletes the sub-meshes (its destructor).
-**/
-class ccMeshSubMeshes
-{
-  public:
-	ccMeshSubMeshes()                                  = default;
-	ccMeshSubMeshes(const ccMeshSubMeshes&)            = delete;
-	ccMeshSubMeshes& operator=(const ccMeshSubMeshes&) = delete;
-
-	//! The sub-meshes of the mesh, in the order of their link
-	inline const std::vector<ccSubMesh*>& all() const
-	{
-		return m_subMeshes;
-	}
-
-  private:
-	friend class ccSubMesh; // add, remove
-	friend class ccMesh;    // deleteAll
-
-	inline void add(ccSubMesh* subMesh)
-	{
-		m_subMeshes.push_back(subMesh);
-	}
-	inline void remove(ccSubMesh* subMesh)
-	{
-		m_subMeshes.erase(std::remove(m_subMeshes.begin(), m_subMeshes.end(), subMesh), m_subMeshes.end());
-	}
-	//! Deletes every sub-mesh (each one removes itself from the list, a deleted sub-mesh can take other ones with it)
-	void deleteAll();
-
-	std::vector<ccSubMesh*> m_subMeshes;
-};
 
 //! Triangular mesh
 class QCC_DB_LIB_API ccMesh : public ccGenericMesh
@@ -92,20 +50,7 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 	ccMesh(const ccMesh&) = delete;
 
 	//! Default destructor
-	/** Deletes the sub-meshes of this mesh first (#219), child of this mesh or not.
-	 **/
 	~ccMesh() override;
-
-	//! The sub-meshes of this mesh (the ones that are linked to it: see ccSubMesh::getAssociatedMesh)
-	inline const ccMeshSubMeshes& subMeshes() const
-	{
-		return m_subMeshes;
-	}
-	//! The sub-meshes of this mesh (the list has no public change: only ccSubMesh writes it)
-	inline ccMeshSubMeshes& subMeshes()
-	{
-		return m_subMeshes;
-	}
 
 	//! Returns class ID
 	inline CC_CLASS_ENUM getClassID() const override
@@ -690,7 +635,4 @@ class QCC_DB_LIB_API ccMesh : public ccGenericMesh
 
 	//! Vertex attribute buffers of this mesh and of its sub-meshes (null until the first call of vertexCacheForDraw)
 	std::unique_ptr<ccMeshVertexCache> m_vertexCache;
-
-	//! The sub-meshes that are linked to this mesh (#219: the destructor deletes them)
-	ccMeshSubMeshes m_subMeshes;
 };

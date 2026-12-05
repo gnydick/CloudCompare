@@ -100,20 +100,8 @@ ccMesh::ccMesh(CCCoreLib::GenericIndexedMesh* giMesh, ccGenericPointCloud* giVer
 		showSF(giVertices->sfShown());
 }
 
-void ccMeshSubMeshes::deleteAll()
-{
-	// read again at each turn: a deleted sub-mesh removes itself, and takes its children with it
-	while (!m_subMeshes.empty())
-	{
-		delete m_subMeshes.back();
-	}
-}
-
 ccMesh::~ccMesh()
 {
-	// first, while this mesh is whole (#219): a sub-mesh does not outlive its mesh
-	m_subMeshes.deleteAll();
-
 	clearTriNormals();
 	setMaterialSet(nullptr);
 	setTexCoordinatesTable(nullptr);

@@ -105,21 +105,6 @@ target_link_libraries( TestSubMeshParent
 
 add_test( NAME TestSubMeshParent COMMAND TestSubMeshParent )
 
-# A mesh deletes its sub-meshes with it (#219; no GL)
-add_executable( TestSubMeshLifetime
-    TestSubMeshLifetime.cpp
-)
-
-set_target_properties( TestSubMeshLifetime PROPERTIES AUTOMOC ON )
-
-target_link_libraries( TestSubMeshLifetime
-    PRIVATE
-        QCC_DB_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestSubMeshLifetime COMMAND TestSubMeshLifetime )
-
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp

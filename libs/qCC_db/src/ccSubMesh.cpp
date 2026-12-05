@@ -35,8 +35,9 @@
 ccSubMesh::ccSubMesh(ccMesh& parentMesh)
     : ccGenericMesh("Sub-mesh")
     , m_globalIterator(0)
-    , m_associatedMesh(*this, parentMesh)
+    , m_associatedMesh(&parentMesh)
 {
+	m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE); // the mesh tells its sub-mesh of its updates
 	m_subMeshStamp.touch();
 
 	showColors(parentMesh.colorsShown());
@@ -49,73 +50,13 @@ void ccSubMesh::setAssociatedMesh(ccMesh& mesh, bool unlinkPreviousOne /*=true*/
 	if (m_associatedMesh == &mesh)
 		return;
 
-	m_associatedMesh.moveTo(mesh, unlinkPreviousOne);
+	if (unlinkPreviousOne)
+		m_associatedMesh->removeDependencyWith(this);
+
+	m_associatedMesh = &mesh;
+	m_associatedMesh->addDependency(this, DP_NOTIFY_OTHER_ON_UPDATE);
 
 	m_subMeshStamp.touch();
-}
-
-ccSubMesh::MeshLink::MeshLink(ccSubMesh& subMesh, ccMesh& mesh)
-    : m_subMesh(subMesh)
-    , m_mesh(&mesh)
-{
-	attach();
-}
-
-ccSubMesh::MeshLink::~MeshLink()
-{
-	m_mesh->subMeshes().remove(&m_subMesh);
-}
-
-void ccSubMesh::MeshLink::moveTo(ccMesh& mesh, bool unlinkPreviousOne)
-{
-	m_mesh->subMeshes().remove(&m_subMesh);
-	if (unlinkPreviousOne)
-		m_mesh->removeDependencyWith(&m_subMesh);
-
-	m_mesh = &mesh;
-	attach();
-}
-
-void ccSubMesh::MeshLink::attach()
-{
-	m_mesh->subMeshes().add(&m_subMesh);
-	m_mesh->addDependency(&m_subMesh, DP_NOTIFY_OTHER_ON_UPDATE); // the mesh tells its sub-mesh of its updates
-}
-
-std::vector<ccSubMesh*> ccSubMesh::DeletedWithFromOutside(const ccHObject& object)
-{
-	std::vector<ccSubMesh*> outside;
-
-	// the meshes of the sub-tree that are deleted with the object
-	std::vector<const ccHObject*> toVisit{&object};
-	while (!toVisit.empty())
-	{
-		const ccHObject* current = toVisit.back();
-		toVisit.pop_back();
-
-		if (const ccMesh* mesh = dynamic_cast<const ccMesh*>(current))
-		{
-			for (ccSubMesh* subMesh : mesh->subMeshes().all())
-			{
-				if (subMesh != &object && !object.isAncestorOf(subMesh))
-				{
-					outside.push_back(subMesh);
-				}
-			}
-		}
-
-		for (unsigned i = 0; i < current->getChildrenNumber(); ++i)
-		{
-			// a child that its parent does not delete stays
-			const ccHObject* child = current->getChild(i);
-			if ((current->getDependencyFlagsWith(child) & DP_DELETE_OTHER) == DP_DELETE_OTHER)
-			{
-				toVisit.push_back(child);
-			}
-		}
-	}
-
-	return outside;
 }
 
 //! The stand-in mesh of ccSubMeshLoadParent: an empty mesh with no vertices
@@ -128,10 +69,19 @@ class ccSubMeshLoadParent::StandIn : public ccMesh
 		setName("Sub-mesh parent (file being read)");
 	}
 
-	//! The sub-meshes that are linked to this mesh
+	//! The sub-meshes that are linked to this mesh (a sub-mesh declares a dependency with its mesh)
 	std::vector<ccSubMesh*> linked() const
 	{
-		return subMeshes().all();
+		std::vector<ccSubMesh*> subMeshes;
+		for (const auto& dependency : m_dependencies)
+		{
+			ccHObject* other = dependency.first;
+			if (other && other->isA(CC_TYPES::SUB_MESH) && static_cast<ccSubMesh*>(other)->getAssociatedMesh() == this)
+			{
+				subMeshes.push_back(static_cast<ccSubMesh*>(other));
+			}
+		}
+		return subMeshes;
 	}
 };
 
