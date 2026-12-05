@@ -126,5 +126,24 @@ if( BUILD_TESTING )
 
 	add_test( NAME TestAutoPickPivotSetting COMMAND TestAutoPickPivotSetting )
 
+	# Auto-pick of the rotation center: the menu and the highlight of its tool bar button (#236)
+	# A tool bar is shown on the screen (the press on the button opens the menu). No GL.
+	add_executable( TestAutoPickPivotControl
+		test/TestAutoPickPivotControl.cpp
+	)
+
+	set_target_properties( TestAutoPickPivotControl PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestAutoPickPivotControl
+		PRIVATE
+			CCAppCommon
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestAutoPickPivotControl COMMAND TestAutoPickPivotControl )
+	# a window on the screen and mouse events: never in parallel with another test
+	set_tests_properties( TestAutoPickPivotControl PROPERTIES RUN_SERIAL TRUE )
+
 	add_subdirectory( test )
 endif()

@@ -3,6 +3,7 @@ target_sources( ${PROJECT_NAME}
 	PRIVATE
 		${CMAKE_CURRENT_LIST_DIR}/cc3DMouseCredit.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccApplicationBase.cpp
+		${CMAKE_CURRENT_LIST_DIR}/ccAutoPickPivotControl.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccAutoPickPivotSetting.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraParamEditDlg.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccDisplaySettingsDlg.cpp
