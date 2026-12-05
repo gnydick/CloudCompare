@@ -83,6 +83,7 @@
 #include <ui_mainWindow.h>
 
 // CCAppCommon
+#include <ccAutoPickPivotSetting.h>
 #include <ccCameraParamEditDlg.h>
 #include <ccDisplaySettingsDlg.h>
 #include <ccGPUMemoryPanel.h>
@@ -315,9 +316,10 @@ MainWindow::MainWindow()
 
 						        // save the option
 						        QSettings settings;
-						        settings.setValue(ccPS::AutoPickRotationCenterMode(), ccGLWindowInterface::AutoPickPivotModeSettingText(mode));
+						        ccAutoPickPivotSetting::Save(settings, ccAutoPickPivotSetting::Of(*win));
 					        }
-					        // with no 3D view, the menu shows the default mode again
+					        // the menu shows the mode of the view. With no 3D view, nothing is set or saved,
+					        // and the menu shows the default mode again (not the saved one)
 					        updateAutoPickPivotModeMenu(win);
 				        });
 			}
@@ -6809,9 +6811,7 @@ ccGLWindowInterface* MainWindow::new3DViewInternal(bool allowEntitySelection, bo
 	// restore options
 	{
 		QSettings settings;
-		bool      autoPickRotationCenter = settings.value(ccPS::AutoPickRotationCenter(), true).toBool();
-		view3D->setAutoPickPivotAtCenter(autoPickRotationCenter);
-		view3D->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotModeFromSettingText(settings.value(ccPS::AutoPickRotationCenterMode()).toString()));
+		ccAutoPickPivotSetting::Apply(*view3D, ccAutoPickPivotSetting::Load(settings));
 
 		bool rotationAxisLocked = settings.value(ccPS::View3dRotationAxisLocked(), false).toBool();
 		if (rotationAxisLocked)
@@ -10613,7 +10613,7 @@ void MainWindow::toggleActiveWindowAutoPickRotCenter(bool state)
 		// save the option
 		{
 			QSettings settings;
-			settings.setValue(ccPS::AutoPickRotationCenter(), state);
+			ccAutoPickPivotSetting::Save(settings, ccAutoPickPivotSetting::Of(*win));
 		}
 	}
 }

@@ -110,5 +110,21 @@ if( BUILD_TESTING )
 
 	add_test( NAME TestSceneSelection COMMAND TestSceneSelection )
 
+	# Auto-pick of the rotation center: the state of a 3D view in the persistent settings (#236; the view is not shown: no GL)
+	add_executable( TestAutoPickPivotSetting
+		test/TestAutoPickPivotSetting.cpp
+	)
+
+	set_target_properties( TestAutoPickPivotSetting PROPERTIES AUTOMOC ON )
+
+	target_link_libraries( TestAutoPickPivotSetting
+		PRIVATE
+			CCAppCommon
+			QCC_GL_LIB
+			Qt6::Test
+	)
+
+	add_test( NAME TestAutoPickPivotSetting COMMAND TestAutoPickPivotSetting )
+
 	add_subdirectory( test )
 endif()
