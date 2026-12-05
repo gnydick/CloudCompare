@@ -16,6 +16,7 @@
 // Level 0 of a cached cloud in a 3D view while the camera moves (#65): the moving frames are stride draws,
 // and the first frame after the camera stops draws every point from the cache when the budget gives it room
 // (no LOD pass: lodPasses == 0; #112, owner 2026-11-29).
+// The release of a double-click ends the moving state too, with or without a drag (#106).
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 
 // qCC_glWindow
@@ -35,6 +36,8 @@
 #include "WindowTestHelpers.h"
 
 // Qt
+#include <QApplication>
+#include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -74,6 +77,26 @@ namespace
 
 		std::vector<Frame> frames;
 
+		bool mouseMoved() const
+		{
+			return m_mouseMoved;
+		}
+		bool mouseButtonPressed() const
+		{
+			return m_mouseButtonPressed;
+		}
+		bool pivotSymbolShown() const
+		{
+			return m_pivotSymbolShown;
+		}
+		//! Whether the single-click picking waits for its start; stops it
+		bool takeDeferredPicking()
+		{
+			const bool active = m_deferredPickingTimer.isActive();
+			m_deferredPickingTimer.stop();
+			return active;
+		}
+
 		//! LOD for small clouds, and "decimate clouds on move", for this view only
 		void setLODParameters()
 		{
@@ -98,6 +121,13 @@ namespace
 		return QTest::qWaitFor([&win, from]()
 		                       { return win.frames.size() > from; },
 		                       waitMs);
+	}
+
+	//! The double-click event of the left button, as Qt sends it after the second press
+	void SendDoubleClick(TestWindow& win, const QPoint& pos)
+	{
+		QMouseEvent event(QEvent::MouseButtonDblClick, QPointF(pos), QPointF(win.mapToGlobal(pos)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+		QApplication::sendEvent(&win, &event);
 	}
 } // namespace
 
@@ -237,6 +267,98 @@ class TestWindowCloudLOD : public QObject
 			QCOMPARE(next.stats.lodPasses, std::uint64_t(0));
 			QVERIFY2(next.stats.pointsSent == m_cloud->size(), "the first frame after the 3D mouse stop does not draw every point");
 		}
+	}
+
+	//! The release of a double-click with a drag ends the moving state: the next frame draws every point (#106)
+	void doubleClickDragEndsMovingState()
+	{
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		m_win->setLODEnabled(true);
+
+		// as Qt sends a double-click to a widget: press, release, press, double-click
+		const QPoint center(ViewWidth / 2, ViewHeight / 2);
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		SendDoubleClick(*m_win, center);
+
+		// the drag before the release: its frames are stride draws (positive control)
+		m_win->frames.clear();
+		for (int i = 1; i <= 5; ++i)
+		{
+			const size_t before = m_win->frames.size();
+			QTest::mouseMove(m_win, center + QPoint(4 * i, 2 * i));
+			QVERIFY2(WaitForFrame(*m_win, before, WaitMs), "no paint after a mouse move");
+		}
+		QVERIFY(m_win->mouseMoved());
+		{
+			const TestWindow::Frame& moving = m_win->frames.back();
+			QVERIFY(moving.mouseMoved);
+			QVERIFY2(moving.stats.pointsSent > 0 && moving.stats.pointsSent < m_cloud->size(), "the drag frame is not a stride draw");
+		}
+
+		const size_t before = m_win->frames.size();
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center + QPoint(20, 10));
+		qInfo("doubleClickDragEndsMovingState: after the release: cursor shape %d, pivot symbol shown: %s, pivot visibility %d",
+		      static_cast<int>(m_win->cursor().shape()),
+		      m_win->pivotSymbolShown() ? "yes" : "no",
+		      static_cast<int>(m_win->getPivotVisibility()));
+		const bool movedAfter   = m_win->mouseMoved();
+		const bool pressedAfter = m_win->mouseButtonPressed();
+		const bool picking      = m_win->takeDeferredPicking();
+		const bool painted      = WaitForFrame(*m_win, before, UnaskedPaintMs);
+
+		// the state of the view must not stay in the next test: a click with no double-click
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		m_win->takeDeferredPicking();
+
+		QVERIFY2(!movedAfter, "the view is still in moving mode after the release of the double-click");
+		QVERIFY2(!pressedAfter, "the mouse button is still 'pressed' after the release of the double-click");
+		QVERIFY2(!picking, "the release of a double-click started the single-click picking");
+		QVERIFY2(painted, "no paint after the release of the double-click");
+		{
+			const TestWindow::Frame& next = m_win->frames[before];
+			QVERIFY(!next.mouseMoved);
+			QVERIFY2(next.stats.pointsSent == m_cloud->size(), "the first frame after the release of the double-click does not draw every point");
+		}
+	}
+
+	//! The release of a double-click with no drag ends the 'button pressed' state, and starts no picking (#106)
+	void doubleClickEndsButtonPressed()
+	{
+		QVERIFY(m_win);
+		const QPoint center(ViewWidth / 2, ViewHeight / 2);
+
+		// positive control: the release of a single click starts the single-click picking
+		QVERIFY(m_win->getDisplayParameters().singleClickPicking);
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QVERIFY(m_win->mouseButtonPressed());
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QVERIFY(!m_win->mouseButtonPressed());
+		QVERIFY2(m_win->takeDeferredPicking(), "the release of a single click started no picking");
+
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		SendDoubleClick(*m_win, center);
+		QVERIFY(m_win->mouseButtonPressed());
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		qInfo("doubleClickEndsButtonPressed: after the release: cursor shape %d", static_cast<int>(m_win->cursor().shape()));
+		const bool pressedAfter = m_win->mouseButtonPressed();
+		const bool picking      = m_win->takeDeferredPicking();
+
+		// the state of the view must not stay after the test
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		m_win->takeDeferredPicking();
+
+		QVERIFY2(!pressedAfter, "the mouse button is still 'pressed' after the release of the double-click");
+		QVERIFY2(!picking, "the release of a double-click started the single-click picking");
 	}
 };
 

@@ -7658,18 +7658,27 @@ void ccGLWindowInterface::processMouseMoveEvent(QMouseEvent* event)
 
 void ccGLWindowInterface::processMouseReleaseEvent(QMouseEvent* event)
 {
+	// every release ends the moving state, before any return: the next paint is not a moving frame (#106)
+	const bool mouseHasMoved = m_mouseMoved;
+	m_mouseButtonPressed     = false;
+	m_mouseMoved             = false;
+
 	if (m_ignoreMouseReleaseEvent)
 	{
+		// the release of a double-click: no click action (picking, signal, 2D items)
 		m_ignoreMouseReleaseEvent = false;
+		if (mouseHasMoved)
+		{
+			// the last paint of the drag was a moving frame
+			toBeRefreshed();
+			refresh(false);
+		}
 		return;
 	}
 
-	bool mouseHasMoved = m_mouseMoved;
 	// setLODEnabled(false, false); //DGM: why?
 
 	// reset to default state
-	m_mouseButtonPressed = false;
-	m_mouseMoved         = false;
 	setWindowCursor(m_defaultCursorShape);
 
 	const auto devicePixelRatio = getDevicePixelRatio();
