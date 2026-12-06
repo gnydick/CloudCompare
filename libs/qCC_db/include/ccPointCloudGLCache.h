@@ -87,8 +87,10 @@ enum class ccCloudCachePrepare
 
     Each buffer is built by the first 'prepare' that asks for it, and built again when
     the change stamp of its source, the point count or the GL share group differs.
-    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals},
+    The stamps: Position {points}, Color {colors}, SF {the values of the displayed SF}, NormalIndex {normals}, NormalVector {normals},
     VisibleIndex {visibility, point count, 1}, VisibleStepIndex {visibility, point count, step}.
+    The SF buffer holds the raw values, so its stamp is ccScalarField::valuesStamp (#227): a change of a display parameter
+    of the SF (display range, saturation, color scale...) builds no buffer. The display program reads these at each draw.
 
     Visible kinds (#202, as the kept kinds of the mesh cache, #7): the sequence of each one (its index list and the start of each
     block of ccChunk::SIZE points in it, ccCloudVisibleSequence) is made in 'prepare' when its buffer is not fresh, before the reserve,
@@ -137,7 +139,7 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	    the reserve of the bytes at the peak of the builds (BudgetRefused or Evicting: nothing built), then the build of each stale buffer.
 	    A failed check builds no buffer at all, and warns once per value of the short source's stamp and the point count.
 	    An allocation failure releases every buffer, sets the failed mark with the values
-	    {points, colors, normals, displayed SF, point count}, and warns once. Later calls return Marked until one value differs.
+	    {points, colors, normals, values of the displayed SF, point count}, and warns once. Later calls return Marked until one value differs.
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccCloudBufferBit values
 	    \param stats optional record: each build adds its bytes to bytesBufferBuilds and one to the builds counter of its kind

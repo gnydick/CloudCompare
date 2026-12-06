@@ -25,6 +25,7 @@
 #include <ccLog.h>
 #include <ccMeshGLCacheRelease.h>
 #include <ccPointCloud.h>
+#include <ccColorScale.h>
 #include <ccPointCloudGLCache.h>
 #include <ccScalarField.h>
 
@@ -245,6 +246,23 @@ namespace
 		int cacheWarnings = 0;
 	};
 
+	//! The change of the displayed SF that a row of sfDisplayChangeBuildsNoBuffer makes (#227)
+	enum class SFChange
+	{
+		MinDisplayed,
+		MaxDisplayed,
+		SaturationStart,
+		SaturationStop,
+		ColorRampSteps,
+		ColorScale,
+		SymmetricalScale,
+		LogScale,
+		HideValues, //!< grey display off, then the display start at the middle: points vanish
+		AlwaysShowZero,
+		ImportParameters,
+		ValuesWithNotice //!< control: every value written, then the notice of a values change (computeMinAndMax)
+	};
+
 	//! The release that a row of releaseThenRebuild makes
 	enum class Release
 	{
@@ -255,6 +273,7 @@ namespace
 } // namespace
 
 Q_DECLARE_METATYPE(CloudMode)
+Q_DECLARE_METATYPE(SFChange)
 Q_DECLARE_METATYPE(Release)
 
 class TestCloudCachedDraw : public QObject
@@ -289,6 +308,8 @@ class TestCloudCachedDraw : public QObject
 	void visibilityAllHiddenDrawsNothing();
 	void visibilityTableRemovedDrawsAll();
 	void sfRangeChangeEqualsFreshRender();
+	void sfDisplayChangeBuildsNoBuffer_data();
+	void sfDisplayChangeBuildsNoBuffer();
 	void shortTableDrawsAsHidden_data();
 	void shortTableDrawsAsHidden();
 	void shortNormalsWithLinesStaysCached();
@@ -1073,6 +1094,153 @@ void TestCloudCachedDraw::sfRangeChangeEqualsFreshRender()
 		QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
 		QCOMPARE(DifferingPixels(image, narrow ? freshNarrow : freshWide), 0);
 	}
+	h.makeCurrent();
+	cloud.reset();
+}
+
+namespace
+{
+	//! A color scale of the test alone, of three colors
+	/** Not a default scale of ccColorScalesManager: those are shared by every test of the process, and each one keeps
+	    its texture from the GL context of the first test that drew it (the context of a GLTestHarness that is gone).
+	**/
+	ccColorScale::Shared MakeScale(const QColor& low, const QColor& middle, const QColor& high)
+	{
+		ccColorScale::Shared scale = ccColorScale::Create("test");
+		scale->insert(ccColorScaleElement(0.0, low), false);
+		scale->insert(ccColorScaleElement(0.5, middle), false);
+		scale->insert(ccColorScaleElement(1.0, high), true);
+		return scale;
+	}
+
+	//! Makes one change of the displayed SF of the cloud
+	void ApplySFChange(ccPointCloud& cloud, SFChange change)
+	{
+		ccScalarField&   sf     = *cloud.getCurrentDisplayedScalarField();
+		const ScalarType middle = (sf.getMin() + sf.getMax()) / 2;
+		switch (change)
+		{
+		case SFChange::MinDisplayed:
+			sf.setMinDisplayed(middle);
+			return;
+		case SFChange::MaxDisplayed:
+			sf.setMaxDisplayed(middle);
+			return;
+		case SFChange::SaturationStart:
+			sf.setSaturationStart(middle);
+			return;
+		case SFChange::SaturationStop:
+			sf.setSaturationStop(middle);
+			return;
+		case SFChange::ColorRampSteps:
+			sf.setColorRampSteps(16);
+			return;
+		case SFChange::ColorScale:
+			sf.setColorScale(MakeScale(Qt::black, Qt::gray, Qt::white));
+			return;
+		case SFChange::SymmetricalScale:
+			sf.setSymmetricalScale(true);
+			return;
+		case SFChange::LogScale:
+			sf.setLogScale(true);
+			return;
+		case SFChange::HideValues:
+			sf.showNaNValuesInGrey(false);
+			sf.setMinDisplayed(middle);
+			return;
+		case SFChange::AlwaysShowZero:
+			sf.alwaysShowZero(true);
+			return;
+		case SFChange::ImportParameters:
+		{
+			ccScalarField other(sf);
+			other.setColorScale(MakeScale(Qt::black, Qt::gray, Qt::white));
+			other.setMaxDisplayed(middle);
+			sf.importParametersFrom(other);
+			return;
+		}
+		case SFChange::ValuesWithNotice:
+			for (unsigned i = 0; i < sf.currentSize(); ++i)
+			{
+				sf.setValue(i, sf.getMin() + sf.getMax() - sf.getValue(i));
+			}
+			sf.computeMinAndMax();
+			return;
+		}
+	}
+} // namespace
+
+void TestCloudCachedDraw::sfDisplayChangeBuildsNoBuffer_data()
+{
+	QTest::addColumn<SFChange>("change");
+	QTest::addColumn<bool>("valuesChange");
+	QTest::addColumn<bool>("pictureMustDiffer");
+
+	QTest::newRow("setMinDisplayed") << SFChange::MinDisplayed << false << true;
+	QTest::newRow("setMaxDisplayed") << SFChange::MaxDisplayed << false << true;
+	QTest::newRow("setSaturationStart") << SFChange::SaturationStart << false << true;
+	QTest::newRow("setSaturationStop") << SFChange::SaturationStop << false << true;
+	QTest::newRow("setColorRampSteps") << SFChange::ColorRampSteps << false << false;
+	QTest::newRow("setColorScale") << SFChange::ColorScale << false << true;
+	QTest::newRow("setSymmetricalScale") << SFChange::SymmetricalScale << false << true;
+	QTest::newRow("setLogScale") << SFChange::LogScale << false << true;
+	QTest::newRow("hide values below the middle") << SFChange::HideValues << false << true;
+	QTest::newRow("alwaysShowZero") << SFChange::AlwaysShowZero << false << false;
+	QTest::newRow("importParametersFrom") << SFChange::ImportParameters << false << true;
+	// control: the test can see a build of the SF buffer
+	QTest::newRow("control: values written, with their notice") << SFChange::ValuesWithNotice << true << true;
+}
+
+//! #227: a change of a display parameter of the shown SF builds no buffer of the cloud cache (the SF buffer holds the raw
+//! values: the display program reads every display parameter at the draw), and the picture is the picture of the old path
+//! in the new state. A change of the values, with its notice, builds the SF buffer again, and only that one.
+void TestCloudCachedDraw::sfDisplayChangeBuildsNoBuffer()
+{
+	QFETCH(SFChange, change);
+	QFETCH(bool, valuesChange);
+	QFETCH(bool, pictureMustDiffer);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned Count = 70000; // two blocks
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::SF));
+	cloud->getCurrentDisplayedScalarField()->setColorScale(MakeScale(Qt::blue, Qt::green, Qt::red));
+
+	ccGLDrawStats first;
+	h.context().drawStats = &first;
+	const QImage before   = Render(h, *cloud, true);
+	QVERIFY(!before.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	// positive control: the first draw builds the SF buffer
+	QCOMPARE(first.buildsSF, 1u);
+
+	ApplySFChange(*cloud, change);
+
+	ccGLDrawStats second;
+	h.context().drawStats = &second;
+	const QImage after    = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QVERIFY(!after.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(second.buildsSF, valuesChange ? 1u : 0u);
+	QCOMPARE(second.bytesBufferBuilds, valuesChange ? std::uint64_t(Count) * sizeof(float) : std::uint64_t(0));
+	QCOMPARE(second.bytesStreamUploads, std::uint64_t(0));
+	if (pictureMustDiffer)
+	{
+		// the new state is on the picture: a draw that kept the old parameters would fail here
+		QVERIFY(DifferingPixels(before, after) > 0);
+	}
+
+	// the old path (the upstream draw: the same program, the raw values sent per frame) in the same state
+	const QImage old = Render(h, *cloud, false);
+	QVERIFY(!old.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(DifferingPixels(after, old), 0);
+
 	h.makeCurrent();
 	cloud.reset();
 }
