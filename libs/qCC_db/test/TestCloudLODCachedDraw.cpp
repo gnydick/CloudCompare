@@ -268,6 +268,7 @@ class TestCloudLODCachedDraw : public QObject
 	void cleanup();
 
 	void movingLevel0IsStrideDraw();
+	void movingLodOffDrawsEveryPoint();
 	void stillLevel0DrawsWholeCache();
 	void stillLevel0RefusedIsIndexPass();
 	void stillWholeCacheEndsCycle();
@@ -350,6 +351,58 @@ void TestCloudLODCachedDraw::movingLevel0IsStrideDraw()
 	QVERIFY(!Level0Frame(h, cloud, false, false, still).isNull());
 	QVERIFY(still.lodPasses >= 1);
 	QVERIFY(still.lodVisibilityNs > 0);
+}
+
+//! #200, the cloud side: with the L.O.D. of the window off (no CC_LOD_ACTIVATED flag), a moving frame of a cached cloud
+//! draws every point. Every expected count comes from the setup (Count, MinLODPointCount), none from a run.
+void TestCloudLODCachedDraw::movingLodOffDrawsEveryPoint()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	LODCloud lod;
+	{
+		const QString why = lod.create(h);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&    cloud = *lod.cloud;
+	CC_DRAW_CONTEXT& ctx   = h.context();
+
+	// the cloud is over the setting and "decimate clouds on move" is on: only the L.O.D. flag differs between the
+	// two moving frames below
+	QVERIFY(Count > MinLODPointCount);
+	QVERIFY(ctx.decimateCloudOnMove);
+	QCOMPARE(ctx.minLODPointCount, MinLODPointCount);
+
+	// the reference picture: the still frame of the cache, every point (the cache is built here)
+	ccGLDrawStats still;
+	const QImage  stillImage = Level0Frame(h, cloud, false, true, still);
+	QVERIFY2(!stillImage.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(still.pointsSent, std::uint64_t(Count));
+
+	// the L.O.D. off, the camera moving: every point of the cache, the picture of the still frame, no build
+	ctx.drawingFlags &= ~CC_LOD_ACTIVATED;
+	ccGLDrawStats lodOff;
+	const QImage  lodOffImage = Level0Frame(h, cloud, true, true, lodOff);
+	ctx.drawingFlags |= CC_LOD_ACTIVATED;
+	QVERIFY2(!lodOffImage.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(lodOff.pointsSent, std::uint64_t(Count));
+	QCOMPARE(lodOff.blocksDrawn, BlockCount(Count));
+	QCOMPARE(lodOff.lodPasses, std::uint64_t(0));
+	QCOMPARE(lodOff.buildsPosition, 0u);
+	QCOMPARE(DifferingPixels(lodOffImage, stillImage), 0);
+
+	// positive control: the L.O.D. on, the same moving frame of the same cache is thinned (step 3, as
+	// movingLevel0IsStrideDraw), and its picture is another one: both observers above see a thinned cloud
+	ccGLDrawStats lodOn;
+	const QImage  lodOnImage = Level0Frame(h, cloud, true, true, lodOn);
+	QVERIFY2(!lodOnImage.isNull(), "view rule or GL failed");
+	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(lodOn.pointsSent, DecimatedPointCount(Count, 3));
+	QVERIFY(lodOn.pointsSent < std::uint64_t(Count));
+	QVERIFY(DifferingPixels(lodOnImage, stillImage) > 0);
 }
 
 void TestCloudLODCachedDraw::stillLevel0DrawsWholeCache()
