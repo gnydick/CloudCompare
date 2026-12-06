@@ -17,6 +17,8 @@
 // and the first frame after the camera stops draws every point from the cache when the budget gives it room
 // (no LOD pass: lodPasses == 0; #112, owner 2026-11-29).
 // The release of a double-click ends the moving state too, with or without a drag (#106).
+// Kept as upstream on purpose, and pinned: after a double-click drag the closed-hand cursor and the pivot of "show on
+// move" stay until the next click (#106).
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 
 // qCC_glWindow
@@ -128,6 +130,47 @@ namespace
 	{
 		QMouseEvent event(QEvent::MouseButtonDblClick, QPointF(pos), QPointF(win.mapToGlobal(pos)), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
 		QApplication::sendEvent(&win, &event);
+	}
+
+	//! The presses of a double-click of the left button, as Qt sends them to a widget; the button stays pressed
+	void PressDoubleClick(TestWindow& win, const QPoint& pos)
+	{
+		QTest::mousePress(&win, Qt::LeftButton, Qt::NoModifier, pos);
+		QTest::mouseRelease(&win, Qt::LeftButton, Qt::NoModifier, pos);
+		QTest::mousePress(&win, Qt::LeftButton, Qt::NoModifier, pos);
+		SendDoubleClick(win, pos);
+	}
+
+	//! Mouse moves of one drag
+	constexpr int DragMoves = 3;
+
+	//! The mouse position after 'moves' moves of a drag from 'from'
+	QPoint DragPos(const QPoint& from, int moves)
+	{
+		return from + QPoint(4 * moves, 2 * moves);
+	}
+
+	//! A drag of the pressed left button from 'from': DragMoves moves, with one paint after each; false when a paint did not come
+	bool Drag(TestWindow& win, const QPoint& from)
+	{
+		for (int i = 1; i <= DragMoves; ++i)
+		{
+			const size_t before = win.frames.size();
+			QTest::mouseMove(&win, DragPos(from, i));
+			if (!WaitForFrame(win, before, WaitMs))
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
+	//! A click of the left button with no move; the single-click picking that it starts is stopped
+	void Click(TestWindow& win, const QPoint& pos)
+	{
+		QTest::mousePress(&win, Qt::LeftButton, Qt::NoModifier, pos);
+		QTest::mouseRelease(&win, Qt::LeftButton, Qt::NoModifier, pos);
+		win.takeDeferredPicking();
 	}
 } // namespace
 
@@ -359,6 +402,96 @@ class TestWindowCloudLOD : public QObject
 
 		QVERIFY2(!pressedAfter, "the mouse button is still 'pressed' after the release of the double-click");
 		QVERIFY2(!picking, "the release of a double-click started the single-click picking");
+	}
+
+	//! Kept as upstream on purpose (#106): after a double-click drag the closed-hand cursor stays until the next click
+	/** A regression pin of the upstream behaviour, not a wanted design. Upstream 6147c051, ccGLWindowInterface.cpp:
+	    the release handler returns for m_ignoreMouseReleaseEvent (:6881-6885) before setWindowCursor(m_defaultCursorShape)
+	    (:6893); HEAD returns at the same place.
+	**/
+	void doubleClickDragKeepsClosedHandCursor()
+	{
+		QVERIFY(m_win);
+		const QPoint center(ViewWidth / 2, ViewHeight / 2);
+		const QPoint dragEnd = DragPos(center, DragMoves);
+
+		// the setup: the left button rotates the view, and the cursor of the idle view is not the closed hand
+		QVERIFY(m_win->getInteractionMode() & ccGLWindowInterface::INTERACT_ROTATE);
+		const Qt::CursorShape idle = m_win->cursor().shape();
+		QVERIFY(idle != Qt::ClosedHandCursor);
+
+		// positive control: the drag of a single click. The press gives the closed hand and its release the idle cursor:
+		// the cursor shape read below sees a reset by a release
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		const Qt::CursorShape pressed    = m_win->cursor().shape();
+		const bool            singleDrag = Drag(*m_win, center);
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, dragEnd);
+		const Qt::CursorShape afterSingleDrag = m_win->cursor().shape();
+
+		// the double-click drag
+		PressDoubleClick(*m_win, center);
+		const bool doubleDrag = Drag(*m_win, center);
+		const bool movedInDrag = m_win->mouseMoved();
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, dragEnd);
+		const Qt::CursorShape afterDoubleDrag = m_win->cursor().shape();
+
+		// the next click (it also leaves the view idle for the next test)
+		Click(*m_win, center);
+		const Qt::CursorShape afterNextClick = m_win->cursor().shape();
+
+		QVERIFY2(singleDrag && doubleDrag, "no paint after a mouse move");
+		QVERIFY(movedInDrag);
+		QCOMPARE(pressed, Qt::ClosedHandCursor);
+		QCOMPARE(afterSingleDrag, idle);
+		// the pin
+		QCOMPARE(afterDoubleDrag, Qt::ClosedHandCursor);
+		QCOMPARE(afterNextClick, idle);
+	}
+
+	//! Kept as upstream on purpose (#106): with "show pivot on move", the pivot stays shown after a double-click drag,
+	//! until the next click
+	/** A regression pin of the upstream behaviour, not a wanted design. Upstream 6147c051, ccGLWindowInterface.cpp:
+	    the release handler returns for m_ignoreMouseReleaseEvent (:6881-6885) before
+	    showPivotSymbol(m_pivotVisibility == PIVOT_ALWAYS_SHOW) (:6909); HEAD returns at the same place.
+	**/
+	void doubleClickDragKeepsPivotShown()
+	{
+		QVERIFY(m_win);
+		const QPoint center(ViewWidth / 2, ViewHeight / 2);
+		const QPoint dragEnd = DragPos(center, DragMoves);
+
+		// the setup: "show pivot on move", the left button rotates the view, no pivot shown in the idle view
+		m_win->setPivotVisibility(ccGLWindowInterface::PIVOT_SHOW_ON_MOVE);
+		QCOMPARE(m_win->getPivotVisibility(), ccGLWindowInterface::PIVOT_SHOW_ON_MOVE);
+		QVERIFY(m_win->getInteractionMode() & ccGLWindowInterface::INTERACT_ROTATE);
+		QVERIFY(!m_win->pivotSymbolShown());
+
+		// positive control: the drag of a single click shows the pivot, and its release hides it:
+		// the state read below sees a pivot hidden by a release
+		QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, center);
+		const bool singleDrag        = Drag(*m_win, center);
+		const bool shownInSingleDrag = m_win->pivotSymbolShown();
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, dragEnd);
+		const bool shownAfterSingleDrag = m_win->pivotSymbolShown();
+
+		// the double-click drag
+		PressDoubleClick(*m_win, center);
+		const bool doubleDrag        = Drag(*m_win, center);
+		const bool shownInDoubleDrag = m_win->pivotSymbolShown();
+		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, dragEnd);
+		const bool shownAfterDoubleDrag = m_win->pivotSymbolShown();
+
+		// the next click (it also leaves the view idle)
+		Click(*m_win, center);
+		const bool shownAfterNextClick = m_win->pivotSymbolShown();
+
+		QVERIFY2(singleDrag && doubleDrag, "no paint after a mouse move");
+		QVERIFY(shownInSingleDrag);
+		QVERIFY(!shownAfterSingleDrag);
+		QVERIFY(shownInDoubleDrag);
+		// the pin
+		QVERIFY2(shownAfterDoubleDrag, "the pivot is hidden after the release of a double-click drag: not the upstream behaviour");
+		QVERIFY(!shownAfterNextClick);
 	}
 };
 
