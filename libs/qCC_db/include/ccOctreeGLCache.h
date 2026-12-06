@@ -77,6 +77,8 @@ enum class ccOctreeBufferKind
     False when a build fails (one warning; a failed mark stops the later tries until a stamp, the level or the asked
     buffers differ), and for the cubes also with no instancing (ccGLInstancing), with no shader program, or when a
     cell has no SF color (the old path then keeps the color of the cell before it).
+    Such a draw leaves no buffer, but when the budget refuses it (below). Each end of a draw goes through conclude():
+    the caller releases nothing after a draw.
 
     Each draw needs a current GL context, on its thread, and leaves the GL_ARRAY_BUFFER binding, the client array
     state and the program binding as it found them (0, disabled, none).
@@ -84,8 +86,11 @@ enum class ccOctreeBufferKind
     GPU memory budget (owner ruling 2026-12-03, "part of the cloud"): the cache holds a reservation of
     ccGLProcessMemoryResidency() with the owner ID and the rank of the cloud, so its bytes are in the row of the cloud and
     it is evicted with the cloud (a whole object). Outside a draw it holds exactly byteCount() bytes. A draw that builds
-    reserves first the bytes at the peak of its builds. Refused: nothing is built, every buffer is released, the failed mark
-    is set (one log line) until the reservation can fit the bytes. Evicting: the same with no mark; the next draw tries again.
+    reserves first the bytes at the peak of its builds. Refused: nothing is built, and the failed mark is set (one log
+    line) until the reservation can fit the bytes. The asked buffers that are fresh stay: their bytes are in the
+    reservation, and a draw that asks for them alone (an entity picking draw asks for fewer buffers than the shown draw)
+    builds nothing (#244). Every other buffer is released. Evicting: nothing is built, every buffer is released, no mark;
+    the next draw tries again.
 
     The octree and the cloud must outlive the cache (the octree owns it).
 **/
@@ -129,7 +134,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	//! Releases every buffer and the program, clears the failed mark and the memory of the warnings. No GL call.
 	void release();
 	//! Releases every buffer, and keeps the program, the failed mark and the memory of the warnings. No GL call.
-	/** For a draw that leaves the cached path: a refused display neither tries again nor warns again. **/
+	/** For a caller that draws the shown octree with no call of a draw of this class (the GPU copies are off). **/
 	void releaseBuffers();
 
 	//! Sum of the byte counts of the built buffers
@@ -143,10 +148,27 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	struct Sources;
 	struct Fill;
 
+	//! How a draw ended. No conversion to bool: conclude() is its one reader, so each end of a draw names what its buffers become
+	enum class DrawEnd
+	{
+		Drawn,       //!< the buffers were fresh, and the draw calls were made
+		Settled,     //!< nothing drawn: 'prepare' or 'fail' left the buffers as the class says (the budget, the failed mark, a failed build)
+		NoCachedForm //!< nothing drawn, for a reason that 'prepare' does not see: no buffer stays
+	};
+	//! The one end of every public draw: releases every buffer for NoCachedForm
+	/** \return whether the draw calls were made **/
+	bool conclude(DrawEnd end);
+	//! The body of drawWire
+	DrawEnd wire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats);
+	//! The body of drawPoints
+	DrawEnd points(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats);
+	//! The body of drawCubes
+	DrawEnd cubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats);
+
 	//! Reads every change stamp (before any source)
 	Sources readSources(int level, ccOctreeCellColor color) const;
 	//! Makes the buffers of 'kindBits' fresh, and releases the buffers that 'modeBits' does not hold
-	/** \return false when a buffer of 'kindBits' is not fresh on return **/
+	/** \return false when a buffer of 'kindBits' is not fresh on return (the buffers are then as the class says: DrawEnd::Settled) **/
 	bool prepare(QOpenGLFunctions_2_1* gl, const Sources& sources, unsigned kindBits, unsigned modeBits, ccGLDrawStats* stats);
 	//! Releases every buffer and sets the failed mark for these sources and kinds
 	void fail(const Sources& sources, unsigned kindBits);
@@ -156,6 +178,8 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	void evictIfRequested();
 	//! Makes the reservation byteCount()
 	void settleReservation();
+	//! Releases every buffer but those of 'keptBits', and makes the reservation byteCount(). No GL call.
+	void releaseAllBut(unsigned keptBits);
 
 	//! Cells of equal line width that follow each other in the WireLines buffer
 	struct WireRun
@@ -171,7 +195,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccOctreeBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
-	//! The bytes of the buffers in the budget, with the owner ID and the rank of the cloud (given back by releaseBuffers and by the destructor)
+	//! The bytes of the buffers in the budget, with the owner ID and the rank of the cloud (given back by releaseAllBut and by the destructor)
 	ccGLMemoryReservation m_reservation;
 	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)
 	std::uint64_t m_refusedBytes = 0;

@@ -985,9 +985,9 @@ class TestOctreeCachedDraw : public QObject
 	}
 	void pickingUnderARefusingBudgetBuildsOnce()
 	{
-		// #230, "no per-click buffer build": the budget has room for the buffers of a picking draw (the positions only)
-		// and refuses those of the shown draw (the positions and the colors of the cells). Each click is, as in the
-		// window, a shown paint then a picking draw. The buffer builds must not grow with the clicks.
+		// #230, "no per-click buffer build" (#244): the budget has room for the buffers of a picking draw (the positions
+		// only) and refuses those of the shown draw (the positions and the colors of the cells). Each click is, as in
+		// the window, a shown paint then a picking draw. The buffer builds must not grow with the clicks.
 		QFETCH(ccOctree::DisplayMode, mode);
 
 		GLTestHarness h;
@@ -1020,13 +1020,15 @@ class TestOctreeCachedDraw : public QObject
 		{
 			ccOctree::DrawPath shownPath;
 			ccOctree::DrawPath pickingPath;
-			unsigned           builds; //!< buffer builds of the octree after the click
+			std::uint64_t      bytesAfterShown; //!< bytes of the cloud in the budget after the shown paint
+			unsigned           builds;          //!< buffer builds of the octree after the click
 		};
 		const auto click = [&](const ccOctree::Shared& octree)
 		{
 			Click c;
 			ApplyLook(*cloud, h.context(), Look::Colors);
 			c.shownPath              = Draw(h, octree, true).path;
+			c.bytesAfterShown        = residency.bytesOf(cloud->getUniqueID());
 			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
 			c.pickingPath            = Draw(h, octree, true).path;
 			c.builds                 = octree->glBufferBuildCount();
@@ -1079,26 +1081,106 @@ class TestOctreeCachedDraw : public QObject
 		QVERIFY(octree);
 		const Click first = click(octree);
 		QCOMPARE(first.shownPath, ccOctree::DrawPath::OldPath);
+		// the refused shown paint holds no buffer
+		QCOMPARE(first.bytesAfterShown, std::uint64_t(0));
 		// the picking draw fits: it builds its buffers (the counter sees a build under this budget)
 		QCOMPARE(first.pickingPath, ccOctree::DrawPath::Cached);
 		QVERIFY(first.builds > 0);
 		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes);
-		unsigned builds = first.builds;
+		const std::uint64_t inUse = residency.budget().inUse();
 		for (int i = 1; i < Clicks; ++i)
 		{
 			const Click next = click(octree);
 			QCOMPARE(next.shownPath, ccOctree::DrawPath::OldPath);
 			QCOMPARE(next.pickingPath, ccOctree::DrawPath::Cached);
-			builds = next.builds;
+			// no build per click: the later clicks build nothing (#244)
+			QCOMPARE(next.builds, first.builds);
+			// the budget rules hold: the refused shown paint holds the buffers of the picking draw and no other, and
+			// their bytes stay in the budget
+			QCOMPARE(next.bytesAfterShown, pickingBytes);
+			QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes);
+			QCOMPARE(residency.budget().inUse(), inUse);
 		}
-		// no build per click: the later clicks build nothing.
-		// Known defect, found by this test (2026-12-06): each click builds the buffers of its picking draw again, in the
-		// three modes (the builds of click 1, times the clicks). The test stays as the evidence; remove the
-		// expected-fail mark with the fix
-		QEXPECT_FAIL("", "#230 (believed untested in the ticket): with the GPU budget refusing the shown buffers, a picking draw builds its smaller buffers once per click", Continue);
-		QCOMPARE(builds, first.builds);
-		// the size of the defect, from the setup: no more than the builds of the first click, per click
-		QVERIFY(builds <= first.builds * Clicks);
+
+		// the room for the colors comes: the shown paint is cached again, and builds the colors only
+		residency.budget().setLimit(residency.budget().inUse() + colorBytes);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		const Shot fits = Draw(h, octree, true);
+		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
+		QCOMPARE(fits.stats.bytesBufferBuilds, colorBytes);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes + colorBytes);
+	}
+
+	void aRefusedDrawReleasesItsStaleBuffers()
+	{
+		// #244: a draw that the budget refuses keeps only fresh buffers. The buffers of the level shown before are
+		// stale: they go, so the buffers of the new level fit at the next draw
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		const std::uint64_t  inUse     = residency.budget().inUse();
+
+		ccOctree::Shared octree = MakeOctree(*cloud, 3, ccOctree::WIRE);
+		QVERIFY(octree);
+		const auto wireBytes = [&](int level)
+		{
+			return std::uint64_t(octree->getCellNumber(static_cast<unsigned char>(level))) * 24 * 3 * sizeof(float);
+		};
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes(3));
+
+		// room for the buffer of level 4 alone, not beside the buffer of level 3 (the old copy lives until the new one is built)
+		residency.budget().setLimit(inUse + wireBytes(4));
+		octree->setDisplayedLevel(4);
+		const Shot refused = Draw(h, octree, true);
+		QCOMPARE(refused.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(refused.stats.bytesBufferBuilds, std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.budget().inUse(), inUse);
+
+		const Shot fits = Draw(h, octree, true);
+		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes(4));
+	}
+
+	void aDrawWithNoCachedFormHoldsNoBuffer()
+	{
+		// the GPU copies stay on, and the shown draw loses its cached form (no instancing): the cache itself releases
+		// the buffers of the earlier cached draw (#244: ccOctree::draw releases only when the GPU copies are off)
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		if (!ccGLInstancing::For(h.context().qGLContext))
+		{
+			QSKIP("This OpenGL context has no instancing: the cubes are drawn on the old path");
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		const std::uint64_t  live      = ccGLBufferSlot::LiveBufferCount();
+
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, ccOctree::MEAN_CUBES);
+		QVERIFY(octree);
+		// positive control: the cached draw holds buffers, and the observers see them
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
+
+		ccGLInstancing::TestHooks::forceUnsupported = true;
+		const Shot oldPath                          = Draw(h, octree, true);
+		ccGLInstancing::TestHooks::forceUnsupported = false;
+		QCOMPARE(oldPath.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 	}
 
 	// --- the old path (the backup) ---

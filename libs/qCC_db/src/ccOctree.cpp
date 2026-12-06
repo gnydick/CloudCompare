@@ -545,9 +545,11 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 	glFunc->glPopAttrib();
 
 	m_lastDrawPath = cached ? DrawPath::Cached : DrawPath::OldPath;
-	if (!pickingColor && !cached && m_glCache)
+	if (!pickingColor && !cache && m_glCache)
 	{
-		// the old path draws the shown octree: no GPU buffer stays (the failed mark stays: no new try per frame)
+		// the GPU copies are off, and the old path draws the shown octree: no GPU buffer stays (the failed mark stays).
+		// With the copies on, each draw of the cache settles its buffers itself: a draw that the budget refuses keeps the
+		// buffers of the entity picking draw (#244)
 		m_glCache->releaseBuffers();
 	}
 }

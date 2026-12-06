@@ -474,16 +474,57 @@ void ccOctreeGLCache::settleReservation()
 // the slots free their buffers through QOpenGLBuffer, and the program through its Qt guard: no GL call is made here
 ccOctreeGLCache::~ccOctreeGLCache() = default;
 
+void ccOctreeGLCache::releaseAllBut(unsigned keptBits)
+{
+	for (std::size_t i = 0; i < KindCount; ++i)
+	{
+		if (!(keptBits & Bit(static_cast<Kind>(i))))
+		{
+			m_slots[i].release();
+		}
+	}
+	if (!(keptBits & Bit(Kind::CellColors)))
+	{
+		m_colorsHaveGaps = false;
+	}
+	if (!(keptBits & Bit(Kind::WireColors)))
+	{
+		m_wireRuns.clear();
+	}
+
+	const std::size_t held = byteCount();
+	if (held == 0)
+	{
+		// no buffer, no byte of the budget (and no eviction request)
+		m_reservation.clear();
+	}
+	else if (held != m_reservation.bytes())
+	{
+		// the bytes of the kept buffers stay in the budget
+		settleReservation();
+	}
+}
+
 void ccOctreeGLCache::releaseBuffers()
 {
-	for (ccGLBufferSlot& slot : m_slots)
+	releaseAllBut(0);
+}
+
+bool ccOctreeGLCache::conclude(DrawEnd end)
+{
+	switch (end)
 	{
-		slot.release();
+	case DrawEnd::Drawn:
+		return true;
+	case DrawEnd::Settled:
+		return false;
+	case DrawEnd::NoCachedForm:
+		// the old path draws: no buffer of a draw that has no cached form stays in the budget
+		releaseBuffers();
+		return false;
 	}
-	m_colorsHaveGaps = false;
-	m_wireRuns.clear();
-	// no buffer, no byte of the budget
-	m_reservation.clear();
+	assert(false);
+	return false;
 }
 
 void ccOctreeGLCache::release()
@@ -588,8 +629,15 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	m_reservation.markDrawn(ccGLRankOf(m_cloud, ccGLProcessMemoryResidency()), m_cloud.isSelected());
 	evictIfRequested();
 
-	if (s.cellCount == 0 || markHolds(s.markValues(kindBits)))
+	if (s.cellCount == 0)
 	{
+		// no cell: no buffer
+		releaseBuffers();
+		return false;
+	}
+	if (markHolds(s.markValues(kindBits)))
+	{
+		// a mark of the budget: the fresh buffers of the refused draw stay; else 'fail' left none
 		return false;
 	}
 
@@ -650,7 +698,10 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 			releaseBuffers();
 			return false;
 		case ccGLReserveResult::Refused:
-			releaseBuffers();
+			// nothing is built. The asked buffers that are fresh stay, with their bytes in the reservation: a draw that
+			// asks for them alone (an entity picking draw) builds nothing (#244). The stale ones and the others go: the
+			// bytes that the mark waits for are those of a build with the kept buffers
+			releaseAllBut(kindBits & ~stale);
 			m_failure.setMark(s.markValues(kindBits));
 			m_refusedBytes = askedBytes;
 			if (m_failure.warningIsDue(BudgetCode, s.markValues(kindBits)))
@@ -779,6 +830,21 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 
 bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats)
 {
+	return conclude(wire(gl, level, intersector, intersectorStamp, stats));
+}
+
+bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats)
+{
+	return conclude(points(gl, level, color, withNormals, stats));
+}
+
+bool ccOctreeGLCache::drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats)
+{
+	return conclude(cubes(context, gl, level, color, lit, stats));
+}
+
+ccOctreeGLCache::DrawEnd ccOctreeGLCache::wire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats)
+{
 	Sources s = readSources(level, ccOctreeCellColor::None);
 	if (intersector)
 	{
@@ -787,7 +853,7 @@ bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctr
 	}
 	if (!prepare(gl, s, Bit(Kind::WireLines) | (intersector ? Bit(Kind::WireColors) : 0u), WireKinds, stats))
 	{
-		return false;
+		return DrawEnd::Settled;
 	}
 
 	const ccGLBindingReset bindingReset(gl);
@@ -840,21 +906,21 @@ bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctr
 		stats->octreeDrawCalls += calls;
 		stats->octreeCellsSent += s.cellCount;
 	}
-	return bound;
+	return bound ? DrawEnd::Drawn : DrawEnd::NoCachedForm;
 }
 
-bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats)
+ccOctreeGLCache::DrawEnd ccOctreeGLCache::points(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats)
 {
 	const Sources s = readSources(level, color);
 	if (!s.colorsAvailable || (withNormals && !m_cloud.hasNormals()))
 	{
-		return false;
+		return DrawEnd::NoCachedForm;
 	}
 	const bool     withColors = (color != ccOctreeCellColor::None);
 	const unsigned kinds      = Bit(Kind::GravityCenters) | (withColors ? Bit(Kind::CellColors) : 0u) | (withNormals ? Bit(Kind::CellNormals) : 0u);
 	if (!prepare(gl, s, kinds, PointsKinds, stats))
 	{
-		return false;
+		return DrawEnd::Settled;
 	}
 
 	const ccGLBindingReset bindingReset(gl);
@@ -898,7 +964,7 @@ bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCe
 		stats->octreeDrawCalls += 1;
 		stats->octreeCellsSent += s.cellCount;
 	}
-	return bound;
+	return bound ? DrawEnd::Drawn : DrawEnd::NoCachedForm;
 }
 
 QOpenGLShaderProgram* ccOctreeGLCache::cubeProgram(QOpenGLContext* context)
@@ -937,39 +1003,39 @@ QOpenGLShaderProgram* ccOctreeGLCache::cubeProgram(QOpenGLContext* context)
 	return m_program.get();
 }
 
-bool ccOctreeGLCache::drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats)
+ccOctreeGLCache::DrawEnd ccOctreeGLCache::cubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats)
 {
 	if (!context)
 	{
-		return false;
+		return DrawEnd::NoCachedForm;
 	}
 	const std::optional<ccGLInstancing> instancing = ccGLInstancing::For(context);
 	if (!instancing)
 	{
-		return false;
+		return DrawEnd::NoCachedForm;
 	}
 	const Sources s = readSources(level, color);
 	if (!s.colorsAvailable || (lit && !m_cloud.hasNormals()))
 	{
-		return false;
+		return DrawEnd::NoCachedForm;
 	}
 	const bool     withColors = (color != ccOctreeCellColor::None);
 	const unsigned kinds      = Bit(Kind::CubeCorners) | Bit(Kind::CubeCenters) | (withColors ? Bit(Kind::CellColors) : 0u) | (lit ? Bit(Kind::CubeNormals) : 0u);
 	if (!prepare(gl, s, kinds, CubesKinds, stats))
 	{
-		return false;
+		return DrawEnd::Settled;
 	}
 	if (withColors && m_colorsHaveGaps)
 	{
 		// the old path gives a cell with no SF color the color of the cell before it: no cached form of that.
 		// The mark stops the later tries (and their builds) until a source changes.
 		fail(s, kinds);
-		return false;
+		return DrawEnd::Settled;
 	}
 	QOpenGLShaderProgram* program = cubeProgram(context);
 	if (!program || !program->bind())
 	{
-		return false;
+		return DrawEnd::NoCachedForm;
 	}
 
 	const ccGLBindingReset bindingReset(gl);
@@ -1052,5 +1118,5 @@ bool ccOctreeGLCache::drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* g
 		stats->octreeInstancedCalls += 1;
 		stats->octreeCellsSent += s.cellCount;
 	}
-	return bound;
+	return bound ? DrawEnd::Drawn : DrawEnd::NoCachedForm;
 }
