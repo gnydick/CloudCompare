@@ -72,6 +72,8 @@ namespace
 {
 	//! GL buffer objects that slots hold (ccGLBufferSlot::LiveBufferCount): written by CountedBuffer only
 	std::atomic<std::uint64_t> s_liveBuffers{0};
+	//! GL buffer objects that slots created (ccGLBufferSlot::CreatedBufferCount): written by CountedBuffer::create only
+	std::atomic<std::uint64_t> s_createdBuffers{0};
 	//! upload() calls per route (ccGLBufferSlot::MappedUploadCount, SlicedUploadCount): written by upload() only
 	std::atomic<std::uint64_t> s_mappedUploads{0};
 	std::atomic<std::uint64_t> s_slicedUploads{0};
@@ -127,6 +129,11 @@ std::uint64_t ccGLBufferSlot::LiveBufferCount()
 	return s_liveBuffers.load(std::memory_order_relaxed);
 }
 
+std::uint64_t ccGLBufferSlot::CreatedBufferCount()
+{
+	return s_createdBuffers.load(std::memory_order_relaxed);
+}
+
 std::uint64_t ccGLBufferSlot::MappedUploadCount()
 {
 	return s_mappedUploads.load(std::memory_order_relaxed);
@@ -156,6 +163,7 @@ bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
 	}
 	m_counted = true;
 	s_liveBuffers.fetch_add(1, std::memory_order_relaxed);
+	s_createdBuffers.fetch_add(1, std::memory_order_relaxed);
 	return true;
 }
 
@@ -259,22 +267,17 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 		return Result::AllocationFailed;
 	}
 
-	// a buffer of another share group (or of the other type) cannot be used here
-	if (!m_buffer.isCreated() || m_shareGroup != group || m_buffer.type() != type)
+	// Every build writes a new GL buffer object; the old one is destroyed first (#227).
+	// The data store of an object is written by one build only: a second write-only mapping of a
+	// GL_STATIC_DRAW buffer made a driver keep it in system memory, and every later draw of it was slow.
+	// release() also clears the description: the content is not valid until the build ends.
+	release();
+	if (!m_buffer.create(type))
 	{
 		release();
-		if (!m_buffer.create(type))
-		{
-			release();
-			return Result::AllocationFailed;
-		}
-		m_shareGroup = group;
+		return Result::AllocationFailed;
 	}
-
-	// the content is not valid until the build ends
-	m_stamps     = Stamps{};
-	m_entryCount = 0;
-	m_byteCount  = 0;
+	m_shareGroup = group;
 
 	const GLenum target = static_cast<GLenum>(type);
 	if (!m_buffer.bind())
@@ -315,7 +318,8 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 	unsigned     slices = 0;
 	if (byteCount != 0 && src)
 	{
-		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204)
+		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204).
+		// glBufferData with the bytes (one step, no mapping) was slower: a 400 MB build took 160 to 171 ms, not 115 to 122 ms (#227)
 		if (WriteMapped(gl, target, src, byteCount))
 		{
 			s_mappedUploads.fetch_add(1, std::memory_order_relaxed);

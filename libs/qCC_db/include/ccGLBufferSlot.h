@@ -39,6 +39,11 @@ class QOpenGLFunctions_2_1;
     its entry count, its byte count, and the GL share group of the context that built it.
     A caller asks isFresh() before a draw, and builds the buffer again when the answer is false.
 
+    Each build (upload or rebuild) writes a new GL buffer object; the old one is destroyed before the new one
+    is created (#227). So the data store of a GL buffer object is written by one build only, and at the swap
+    the slot holds one object at most. The one route is allocate(): the slot has no call that writes a held buffer.
+    Not checked here: a caller that binds the buffer (bind) can still write it with its own GL calls.
+
     The GL buffer is freed only through its QOpenGLBuffer. The destructor and release()
     need no current context, and never make one current.
     upload(), rebuild() and bind() need a current context, on the calling thread.
@@ -90,7 +95,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
-	//! Sizes the buffer with glBufferData, then copies src into it. Leaves the binding at 0.
+	//! Replaces the buffer by a new one, sized with glBufferData, then copies src into it. Leaves the binding at 0.
 	/** The copy goes through one write-only mapping (glMapBuffer), as in rebuild(): the mapped route.
 	    With glBufferSubData the next draw of a large buffer waited for the copy (#204).
 	    When the mapping fails (no pointer, or glUnmapBuffer returns GL_FALSE), the same call writes every byte again
@@ -113,7 +118,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	              std::size_t           entryCount,
 	              const Stamps&         stamps);
 
-	//! Sizes the buffer, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
+	//! Replaces the buffer by a new one, sizes it, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
 	/** On a failure the buffer is released.
 	    'fill' runs on the calling thread and must write every byte. It is not called if byteCount is 0.
 	    It can hand the memory to worker threads, if it waits for them. It must not call GL.
@@ -156,10 +161,16 @@ class QCC_DB_LIB_API ccGLBufferSlot
 
 	//! Number of GL buffer objects that slots hold: created by a slot, not yet destroyed by it (#59)
 	/** Every slot of the process counts (mesh, cloud and spare slots). A buffer counts from its creation until
-	    release(), the next creation of its slot, or the end of its slot. A buffer that Qt freed with its share group
+	    release(), the next build of its slot, or the end of its slot. A buffer that Qt freed with its share group
 	    counts until then too. GL thread only, like the slots; the counter itself is atomic.
 	**/
 	static std::uint64_t LiveBufferCount();
+
+	//! Number of GL buffer objects that the slots of the process created, from its start (never goes down; #227)
+	/** Every slot of the process counts. With LiveBufferCount it shows a build that replaced the buffer object of its slot:
+	    this count grows by one and LiveBufferCount stays. GL thread only, like the slots; the counter itself is atomic.
+	**/
+	static std::uint64_t CreatedBufferCount();
 
 	//! Number of upload() calls of the process that wrote their bytes through the mapping (the mapped route)
 	/** Every slot of the process counts. An upload of 0 bytes writes nothing and counts in neither route.
@@ -180,7 +191,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	explicit ccGLBufferSlot(EntryLimit limit);
 
   private:
-	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
+	//! Destroys the buffer, then creates, binds and sizes a new one (#227). On Ok the new buffer is bound.
+	/** The only route to a write of the buffer of the slot: upload() and rebuild() write what this call created. **/
 	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
 	//! Stores the description of a finished build
 	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);

@@ -665,7 +665,9 @@ void TestCloudBudget::reservationCoversBuildPeak()
 	// the points change: the stale position buffer stays alive until its new copy is built.
 	// Each allocation sees the old copy and the new one reserved.
 	a.cloud->pointsHaveChanged();
-	std::uint64_t inUseAtAllocation = 0;
+	const std::uint64_t createdBuffers  = ccGLBufferSlot::CreatedBufferCount();
+	const std::uint64_t liveBuffers     = ccGLBufferSlot::LiveBufferCount();
+	std::uint64_t       inUseAtAllocation = 0;
 	ccGLBufferTestHooks::onAllocate = [&inUseAtAllocation]() { inUseAtAllocation = Budget().inUse(); };
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
 	ccGLBufferTestHooks::onAllocate = nullptr;
@@ -674,6 +676,9 @@ void TestCloudBudget::reservationCoversBuildPeak()
 	// after the build, the reservation is the bytes held
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
 	QCOMPARE(Budget().inUse(), std::uint64_t(a.cloud->glCache().byteCount()));
+	// the build wrote a new GL buffer object and the old one is destroyed (#227): the bytes held are those of the new one
+	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), createdBuffers + 1);
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveBuffers);
 
 	// a peak above the limit refuses the build: the cloud is resident with none of its points for this frame
 	Budget().setLimit(ResidentBytes(Count)); // equal: no drop below the held bytes
