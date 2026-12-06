@@ -563,6 +563,22 @@ cc_bench_mesh_smoke( cloudColorsStillFrame
 cc_bench_mesh_smoke( cloudColorsHold
     "series=pc hold=1.*colors perframe warmup_ms=([0-9.]+,)+[^0-9.,].*colors perframe frame_ms=[0-9.]+,[0-9.]+,[0-9.]+,[0-9.]+,[^0-9.,].*colors perframe path=Old [^\n]*msSwitch=n/a msStill=[0-9.]+.*colors cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 [^\n]*msSwitch=n/a msStill=[0-9.]+"
     4096 4 full scene=cloud scenario=colors decimate=0 hold=1 series=pc frametimes=1 )
+# switchevery=4 (#227): frames 0, 4, 8... switch, the 3 frames after each switch change nothing; the still frames are also
+# timed by their position after the switch (msStill1..3). 3 frames: the last one (frame 2) is a still frame, the cached
+# path sends nothing (the control: cloudColorsSwitchFrame, the same run without the option, sends 16384 bytes in frame 2);
+# no frame is at position 3 (n/a). frametimes=1 adds one stderr line per position (still<k>_ms=)
+cc_bench_mesh_smoke( cloudColorsSwitchEveryStillFrame
+    "switchevery=4.*colors cached frame_ms=[0-9.]+,[0-9.]+,[0-9.]+,[^0-9.,].*colors cached still1_ms=[0-9.]+,[^0-9.,].*colors cached still2_ms=[0-9.]+,[^0-9.,].*colors cached still3_ms=[^0-9.,].*colors cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+ switchEvery=4 msStill1=[0-9.]+ msStill2=[0-9.]+ msStill3=n/a[^\n]*\n.*colors perframe path=Old [^\n]*switchEvery=4 msStill1=[0-9.]+ msStill2=[0-9.]+ msStill3=n/a"
+    4096 3 full scene=cloud scenario=colors decimate=0 switchevery=4 frametimes=1 )
+# 5 frames: the last one (frame 4) is the second switch, the cached path makes the color buffer again
+cc_bench_mesh_smoke( cloudColorsSwitchEverySwitchFrame
+    "colors cached path=Cached [^\n]*bytesBufferBuilds=16384 bytesStreamUploads=0 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+ switchEvery=4 msStill1=[0-9.]+ msStill2=[0-9.]+ msStill3=[0-9.]+"
+    4096 5 full scene=cloud scenario=colors decimate=0 switchevery=4 )
+# switchevery= is an option of colors on a cloud, from 2 frames up; hold=1 leaves it no switch
+cc_bench_mesh_smoke( switchEveryNeedsCloudColors "switchevery= needs scene=cloud with scenario=colors" 4096 3 scene=cloud scenario=view switchevery=4 )
+cc_bench_mesh_smoke( switchEveryNeedsCloud "switchevery= needs scene=cloud with scenario=colors" 2048 3 scene=grid scenario=colors switchevery=4 )
+cc_bench_mesh_smoke( switchEveryRefusesOne "switchevery= is a number of frames from 2 to 40" 4096 3 scene=cloud scenario=colors switchevery=1 )
+cc_bench_mesh_smoke( switchEveryRefusesHold "switchevery= needs a run that switches \\(no hold=1\\)" 4096 3 scene=cloud scenario=colors switchevery=4 hold=1 )
 # The scan-order cloud (order=scan; scenario=zoom takes it): the points follow a Z-order walk of a 1024 x 1024 grid over
 # the 10 x 10 square, so a block of ccChunk::SIZE (65,536) points holds a compact part of the square.
 # 1,048,576 points: one point per cell; 16 blocks, each a square of 256 x 256 cells (2.5 x 2.5), a 4 x 4 board.
