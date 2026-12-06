@@ -26,6 +26,7 @@
 
 // System
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -267,6 +268,12 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static unsigned uploadSliceCount;
 	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)
 	static std::function<void()> onAllocate;
+	//! Chunk VBOs of a cloud (ccPointCloud::updateVBOs) that still build before one fails; -1: no failure (#114)
+	/** N >= 0: the next N builds of a chunk VBO run, then one fails as a GL allocation failure, then the value is -1. **/
+	static int cloudChunkVBOBuildsBeforeFailure;
+	//! Chunk VBO objects of all clouds that exist now: +1 per construction, -1 per destruction (#114)
+	/** A value below 0 shows an object destroyed twice. Atomic: a cloud can go on any thread. **/
+	static std::atomic<int> cloudChunkVBOsAlive;
 };
 
 //! Sets the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings to 0 when it goes out of scope

@@ -24,6 +24,7 @@
 #include "../include/ccFastMarchingForNormsDirection.h"
 #include "../include/ccFrustum.h"
 #include "../include/ccGBLSensor.h"
+#include "../include/ccGLBufferSlot.h"
 #include "../include/ccGLDecimStep.h"
 #include "../include/ccGLDrawSplit.h"
 #include "../include/ccGLDrawStats.h"
@@ -118,13 +119,54 @@ class ccPointCloud::VBO
 	    , colorBuffer(QOpenGLBuffer::VertexBuffer)
 	    , normalIndexBuffer(QOpenGLBuffer::VertexBuffer)
 	{
+		++ccGLBufferTestHooks::cloudChunkVBOsAlive;
 	}
+
+	~VBO()
+	{
+		--ccGLBufferTestHooks::cloudChunkVBOsAlive;
+	}
+
+	VBO(const VBO&)            = delete;
+	VBO& operator=(const VBO&) = delete;
 
 	//! Inits the VBO
 	/** \return the number of allocated bytes (or -1 if an error occurred)
 	 **/
 	int init(int count, bool withColors, bool withNormals, int* allocationFlags = nullptr)
 	{
+		m_sizeBytes = initBuffers(count, withColors, withNormals, allocationFlags);
+		return m_sizeBytes;
+	}
+
+	//! Bytes of the buffers after the last init, or -1: it failed (the owner drops the VBO)
+	int sizeBytes() const
+	{
+		return m_sizeBytes;
+	}
+
+	//! Releases the VBO
+	void destroy()
+	{
+		vertexBuffer.destroy();
+		colorBuffer.destroy();
+		normalIndexBuffer.destroy();
+		m_sizeBytes = 0;
+	}
+
+  private:
+	//! Bytes of the buffers after the last init (0 before it), or -1: it failed
+	int m_sizeBytes = 0;
+
+	//! Creates or resizes the buffers (see init)
+	int initBuffers(int count, bool withColors, bool withNormals, int* allocationFlags)
+	{
+		// failure injection of the tests (#114)
+		if (ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure >= 0 && ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure-- == 0)
+		{
+			return -1;
+		}
+
 		auto resizeVBO = [allocationFlags](QOpenGLBuffer& buffer, int sizeBytes, int flag) -> bool
 		{
 			if (!buffer.isCreated())
@@ -214,15 +256,34 @@ class ccPointCloud::VBO
 
 		return vertexSizeBytes + colorSizeBytes + normalSizeBytes;
 	}
-
-	//! Releases the VBO
-	void destroy()
-	{
-		vertexBuffer.destroy();
-		colorBuffer.destroy();
-		normalIndexBuffer.destroy();
-	}
 };
+
+void ccPointCloud::vboSet::VBODeleter::operator()(VBO* vbo) const
+{
+	vbo->destroy();
+	delete vbo;
+}
+
+size_t ccPointCloud::vboSet::heldBytes() const
+{
+	size_t bytes = 0;
+	for (const VBOHandle& vbo : vbos)
+	{
+		if (vbo && vbo->sizeBytes() > 0)
+		{
+			bytes += static_cast<size_t>(vbo->sizeBytes());
+		}
+	}
+	return bytes;
+}
+
+void ccPointCloud::vboSet::dropFrom(size_t firstChunk)
+{
+	for (size_t i = firstChunk; i < vbos.size(); ++i)
+	{
+		vbos[i].reset();
+	}
+}
 
 void ccPointCloud::SetShaderPath(const QString& path)
 {
@@ -6910,21 +6971,10 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	// allocate per-chunk descriptors if necessary
 	if (m_vboManager.vbos.size() != chunksCount)
 	{
-		// properly remove the elements that are not needed anymore!
-		for (size_t i = chunksCount; i < m_vboManager.vbos.size(); ++i)
-		{
-			if (m_vboManager.vbos[i])
-			{
-				m_vboManager.vbos[i]->destroy();
-				delete m_vboManager.vbos[i];
-				m_vboManager.vbos[i] = nullptr;
-			}
-		}
-
-		// resize the container
+		// resize the container (a handle that is not needed anymore destroys its VBO)
 		try
 		{
-			m_vboManager.vbos.resize(chunksCount, nullptr);
+			m_vboManager.vbos.resize(chunksCount);
 		}
 		catch (const std::bad_alloc&)
 		{
@@ -6948,24 +6998,11 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		const QOpenGLContext* current = QOpenGLContext::currentContext();
 		m_vboManager.shareGroup       = current ? current->shareGroup() : nullptr;
 	}
-	// every exit below leaves the reservation at vboSize()
-	auto settleReservation = [this]()
-	{
-		// a shrink only: a growth here would skip the rank rule of reserveFor
-		if (m_vboManager.totalMemSizeBytes > m_vboReservation.bytes())
-		{
-			// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
-			assert(false);
-			return;
-		}
-		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.totalMemSizeBytes);
-		assert(shrunk); // a shrink always succeeds
-	};
 
-	// init VBOs
-	unsigned pointsInVBOs          = 0;
-	size_t   totalSizeBytesBefore  = m_vboManager.totalMemSizeBytes;
-	m_vboManager.totalMemSizeBytes = 0;
+	// init VBOs: no return between the reserve above and the settle of the reservation below the loop
+	unsigned                      pointsInVBOs         = 0;
+	[[maybe_unused]] const size_t totalSizeBytesBefore = m_vboManager.heldBytes();
+	bool                          firstChunkFailed     = false;
 	{
 		// DGM: the context should be already active as this method should only be called from 'drawMeOnly'
 		assert(!glParams.showSF || m_currentDisplayedScalarField);
@@ -6984,10 +7021,10 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 
 			if (!m_vboManager.vbos[chunkIndex])
 			{
-				m_vboManager.vbos[chunkIndex] = new VBO;
+				m_vboManager.vbos[chunkIndex].reset(new VBO);
 			}
 
-			VBO* currentVBO = m_vboManager.vbos[chunkIndex];
+			VBO* currentVBO = m_vboManager.vbos[chunkIndex].get();
 
 			// allocate memory for current VBO
 			int allocationFlags = 0;
@@ -7088,30 +7125,44 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 				}
 				else
 				{
-					m_vboManager.totalMemSizeBytes += static_cast<size_t>(vboSizeBytes);
 					pointsInVBOs += chunkSize;
 				}
 			}
 
 			if (vboSizeBytes < 0) // VBO initialization failed
 			{
-				currentVBO->destroy();
-				delete currentVBO;
+				// the VBO of this chunk goes, and those of the chunks after it (an update did not reach them:
+				// they hold the old data). Their chunks draw from RAM (#114)
 				currentVBO = nullptr;
+				m_vboManager.dropFrom(chunkIndex);
 
 				// we can stop here
-				if (chunkIndex == 0)
-				{
-					ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
-					m_vboManager.state = vboSet::FAILED;
-					m_vboManager.vbos.resize(0);
-					settleReservation();
-					m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
-					return false;
-				}
+				firstChunkFailed = (chunkIndex == 0);
 				break;
 			}
 		}
+	}
+
+	// the one exit of the build: the reservation holds the bytes of the VBOs still held (vboSize()).
+	// A shrink only: a growth here would skip the rank rule of reserveFor
+	if (m_vboManager.heldBytes() > m_vboReservation.bytes())
+	{
+		// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
+		assert(false);
+	}
+	else
+	{
+		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.heldBytes());
+		assert(shrunk); // a shrink always succeeds
+	}
+
+	if (firstChunkFailed)
+	{
+		ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
+		m_vboManager.state = vboSet::FAILED;
+		m_vboManager.vbos.clear();               // no VBO is held: dropFrom(0) emptied every handle
+		m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
+		return false;
 	}
 
 	// Display vbo(s) status
@@ -7124,23 +7175,22 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	// }
 
 #ifdef _DEBUG
-	if (m_vboManager.totalMemSizeBytes != totalSizeBytesBefore)
+	if (m_vboManager.heldBytes() != totalSizeBytesBefore)
 		ccLog::Print(QString("[VBO] VBO(s) (re)initialized for cloud '%1' (%2 Mb = %3% of points could be loaded)")
 		                 .arg(getName())
-		                 .arg(static_cast<double>(m_vboManager.totalMemSizeBytes) / (1 << 20), 0, 'f', 2)
+		                 .arg(static_cast<double>(m_vboManager.heldBytes()) / (1 << 20), 0, 'f', 2)
 		                 .arg(static_cast<double>(pointsInVBOs) / size() * 100.0, 0, 'f', 2));
 #endif
 
 	m_vboManager.state       = vboSet::INITIALIZED;
 	m_vboManager.updateFlags = 0;
 
-	settleReservation();
 	return true;
 }
 
 size_t ccPointCloud::vboSize() const
 {
-	return m_vboManager.totalMemSizeBytes;
+	return m_vboManager.heldBytes();
 }
 
 // Whether clouds draw from their whole-cloud GPU caches
@@ -7196,32 +7246,17 @@ void ccPointCloud::releaseVBOs()
 
 	++m_vboReleaseCount;
 
-	if (m_currentDisplay)
-	{
-		//'destroy' all vbos
-		for (auto& vbo : m_vboManager.vbos)
-		{
-			if (vbo)
-			{
-				vbo->destroy();
-				delete vbo;
-				vbo = nullptr;
-			}
-		}
-	}
-	else
-	{
-		assert(m_vboManager.vbos.empty());
-	}
+	// with no display, the cloud holds no VBO
+	assert(m_currentDisplay || m_vboManager.vbos.empty());
 
-	m_vboManager.vbos.resize(0);
-	m_vboManager.hasColors         = false;
-	m_vboManager.hasNormals        = false;
-	m_vboManager.colorIsSF         = false;
-	m_vboManager.sourceSF          = nullptr;
-	m_vboManager.totalMemSizeBytes = 0;
-	m_vboManager.shareGroup        = nullptr;
-	m_vboManager.state             = vboSet::NEW;
+	//'destroy' all vbos: each handle destroys and deletes its VBO
+	m_vboManager.vbos.clear();
+	m_vboManager.hasColors  = false;
+	m_vboManager.hasNormals = false;
+	m_vboManager.colorIsSF  = false;
+	m_vboManager.sourceSF   = nullptr;
+	m_vboManager.shareGroup = nullptr;
+	m_vboManager.state      = vboSet::NEW;
 }
 
 void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)

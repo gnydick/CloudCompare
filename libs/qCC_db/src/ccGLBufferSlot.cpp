@@ -37,6 +37,8 @@ bool     ccGLBufferTestHooks::failNextUploadUnmap = false;
 bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
 std::function<void()> ccGLBufferTestHooks::onAllocate;
+int      ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = -1;
+std::atomic<int> ccGLBufferTestHooks::cloudChunkVBOsAlive{0};
 
 ccGLBindingReset::~ccGLBindingReset()
 {

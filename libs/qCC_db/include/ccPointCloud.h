@@ -1151,20 +1151,34 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		    , colorIsSF(false)
 		    , sourceSF(nullptr)
 		    , hasNormals(false)
-		    , totalMemSizeBytes(0)
 		    , updateFlags(0)
 		    , shareGroup(nullptr)
 		    , state(NEW)
 		{
 		}
 
-		std::vector<VBO*>     vbos;
-		bool                  hasColors;
-		bool                  colorIsSF;
-		ccScalarField::Shared sourceSF;
-		bool                  hasNormals;
-		size_t                totalMemSizeBytes;
-		int                   updateFlags;
+		//! Destroys the GL buffers of a VBO, then deletes it
+		struct VBODeleter
+		{
+			void operator()(VBO* vbo) const;
+		};
+
+		//! The one owner of the VBO of a chunk, or null: no VBO (the chunk draws from RAM)
+		/** A handle that goes (reset, clear, a shorter vector) destroys and deletes its VBO once (#114). **/
+		using VBOHandle = std::unique_ptr<VBO, VBODeleter>;
+
+		//! Bytes of the VBOs held: the sum over the handles (the one count; vboSize())
+		size_t heldBytes() const;
+
+		//! Drops the VBOs of the chunks from 'firstChunk' on: a chunk that failed, and the chunks after it (#114)
+		void dropFrom(size_t firstChunk);
+
+		std::vector<VBOHandle> vbos; //!< one handle per chunk
+		bool                   hasColors;
+		bool                   colorIsSF;
+		ccScalarField::Shared  sourceSF;
+		bool                   hasNormals;
+		int                    updateFlags;
 		//! The GL share group of the context that built the VBOs (compared only, never read through; #112)
 		const QOpenGLContextGroup* shareGroup;
 
