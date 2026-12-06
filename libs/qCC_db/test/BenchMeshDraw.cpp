@@ -86,7 +86,7 @@
                           shown again (a write of the visibility table through its non-const getter). Each frame then
                           makes the kept list and its index buffer again: 'ms' is the time of one table change.
                           Needs a scene with a visibility table (hidden30); default 0
-      scenario=view|orbit|zoom|colors|cut   a real user action (#201; the interface both builds implement). Needs scene=grid or
+      scenario=view|orbit|zoom|colors|cut|range   a real user action (#201; the interface both builds implement). Needs scene=grid or
                           scene=cloud. The framebuffer is 1920 x 1080 (ScenarioWidth x ScenarioHeight), with the application
                           defaults: GPU caches on, block culling on (meshes and clouds). The view puts the centre of the
                           object's box at the centre of the picture ("Zoom and center"), keeps the aspect ratio, and fits the
@@ -101,6 +101,9 @@
                                 Cloud: SF shown, colors not; mesh: display mode SF
                         cut:    a visibility table; frame f hides x < centre (f even) or x > centre (f odd), as the segment
                                 tool does; a point at x = centre stays visible
+                        range:  (#227) a drag of the SF display range, as on the histogram: before every frame the start of
+                                the display range of the shown scalar field moves (frame f even: 1/4 of the range, odd: 1/2).
+                                The values do not change. Cloud: SF shown, colors not; mesh: display mode SF
                         Every scenario but orbit is a still camera (moving=1 is refused). decimate= and lod= need no moving=1.
                         zoom=, culling=, cloudcache=, tablechange= and a mode argument are refused (the scenario sets them).
                         Two series, cached then perframe, in the format of the scene, with the scenario as first word:
@@ -127,7 +130,7 @@
                             msStill is the picture right after a switch; a picture with no switch before it is the
                             view time (scenario=view).
                             The warm-up runs both kinds of frame, and each kind must settle.
-                          The warm-up ends on a whole number of rounds of the scenario (colors 4 frames, cut 2), so frame 0
+                          The warm-up ends on a whole number of rounds of the scenario (colors 4 frames, cut 2, range 2), so frame 0
                             of the timed series makes its change; up to 3 more frames run after the frame time settled.
                         order=random|scan   the order of the points of the cloud (CloudFixtures::PointOrder); needs scene=cloud.
                                             random: each point anywhere in the box, so every block spreads over the whole box
@@ -275,7 +278,8 @@ namespace
 		Orbit,
 		Zoom,
 		Colors,
-		Cut
+		Cut,
+		Range
 	};
 
 	const char* ScenarioName(Scenario scenario)
@@ -292,13 +296,15 @@ namespace
 			return "colors";
 		case Scenario::Cut:
 			return "cut";
+		case Scenario::Range:
+			return "range";
 		}
 		return "unknown";
 	}
 
 	bool ParseScenario(const char* text, std::optional<Scenario>& scenario)
 	{
-		for (Scenario candidate : {Scenario::View, Scenario::Orbit, Scenario::Zoom, Scenario::Colors, Scenario::Cut})
+		for (Scenario candidate : {Scenario::View, Scenario::Orbit, Scenario::Zoom, Scenario::Colors, Scenario::Cut, Scenario::Range})
 		{
 			if (std::strcmp(text, ScenarioName(candidate)) == 0)
 			{
@@ -606,6 +612,11 @@ namespace
 					std::fprintf(stderr, "BenchMeshDraw: scenario=cut: cannot make the visibility table\n");
 					return std::nullopt;
 				}
+				else if (scenario == Scenario::Range && !cloud->getCurrentDisplayedScalarField())
+				{
+					std::fprintf(stderr, "BenchMeshDraw: scenario=range: a cloud shows no scalar field\n");
+					return std::nullopt;
+				}
 			}
 			return run;
 		}
@@ -642,6 +653,14 @@ namespace
 				}
 				break;
 			}
+			case Scenario::Range:
+				// as a drag on the histogram: a display parameter of the shown field changes, its values do not (#227)
+				for (ccPointCloud* cloud : m_clouds)
+				{
+					ccScalarField& sf = *cloud->getCurrentDisplayedScalarField();
+					sf.setMinDisplayed(sf.getMin() + (sf.getMax() - sf.getMin()) / (f % 2 == 0 ? 4 : 2));
+				}
+				break;
 			case Scenario::View:
 			case Scenario::Orbit:
 			case Scenario::Zoom:
@@ -692,6 +711,7 @@ namespace
 			case Scenario::Colors:
 				return m_colorSwitch.period();
 			case Scenario::Cut:
+			case Scenario::Range:
 				return 2;
 			case Scenario::View:
 			case Scenario::Orbit:
@@ -1269,7 +1289,7 @@ namespace
 			return 1;
 		}
 		cloud->showColors(true);
-		if (o.scenario == Scenario::Colors)
+		if (o.scenario == Scenario::Colors || o.scenario == Scenario::Range)
 		{
 			// the colors come from the scalar field
 			cloud->showColors(false);
@@ -1619,7 +1639,7 @@ int main(int argc, char** argv)
 			// the application defaults: block culling on; the zoom and the display mode of the scenario
 			o.culling = true;
 			o.zoom    = (*o.scenario == Scenario::Zoom) ? ScenarioZoom : 1.0;
-			o.mode    = (*o.scenario == Scenario::Colors) ? Mode::SF : Mode::RGB;
+			o.mode    = (*o.scenario == Scenario::Colors || *o.scenario == Scenario::Range) ? Mode::SF : Mode::RGB;
 		}
 	}
 	if (ok && o.order && o.scene != Scene::Cloud)

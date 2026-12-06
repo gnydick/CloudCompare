@@ -558,6 +558,11 @@ cc_bench_mesh_smoke( cloudColorsSwitchFrame
 cc_bench_mesh_smoke( cloudColorsStillFrame
     "colors cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+.*colors perframe path=Old [^\n]*msSwitch=[0-9.]+ msStill=[0-9.]+"
     4096 4 full scene=cloud scenario=colors decimate=0 )
+# range on a cloud (#227): every frame moves the start of the display range of the shown field, as a drag on the histogram.
+# The values do not change: the cached path builds no buffer (the display program reads the range at the draw)
+cc_bench_mesh_smoke( cloudRangeDrag
+    "range cached path=Cached [^\n]*bytesBufferBuilds=0 bytesStreamUploads=0 .*range perframe path=Old "
+    4096 3 full scene=cloud scenario=range decimate=0 )
 # hold=1: no frame switches, so there is no switch time (n/a, never 0); series=pc: perframe first.
 # frametimes=1: on stderr (before the result lines), the time of every warm-up frame and of every timed frame (4 here)
 cc_bench_mesh_smoke( cloudColorsHold
