@@ -1028,8 +1028,9 @@ ccOctreeGLCache::DrawEnd ccOctreeGLCache::cubes(QOpenGLContext* context, QOpenGL
 	if (withColors && m_colorsHaveGaps)
 	{
 		// the old path gives a cell with no SF color the color of the cell before it: no cached form of that.
-		// The mark stops the later tries (and their builds) until a source changes.
-		fail(s, kinds);
+		// The buffers stay fresh, with their bytes in the reservation: the later tries read the gaps of the fresh
+		// CellColors buffer and build nothing, and an entity picking draw (the corners and the centers alone) builds
+		// nothing either (#252). No failed mark: a draw that asks for other buffers clears it
 		return DrawEnd::Settled;
 	}
 	QOpenGLShaderProgram* program = cubeProgram(context);

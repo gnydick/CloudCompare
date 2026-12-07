@@ -77,8 +77,10 @@ enum class ccOctreeBufferKind
     False when a build fails (one warning; a failed mark stops the later tries until a stamp, the level or the asked
     buffers differ), and for the cubes also with no instancing (ccGLInstancing), with no shader program, or when a
     cell has no SF color (the old path then keeps the color of the cell before it).
-    Such a draw leaves no buffer, but when the budget refuses it (below). Each end of a draw goes through conclude():
-    the caller releases nothing after a draw.
+    Such a draw leaves no buffer, but when the budget refuses it (below) and when a cell has no SF color: the buffers
+    of the cubes then stay fresh, with their bytes in the reservation, so the later draws build nothing while no source
+    changes, and neither does an entity picking draw (#252). Each end of a draw goes through conclude(): the caller
+    releases nothing after a draw.
 
     Each draw needs a current GL context, on its thread, and leaves the GL_ARRAY_BUFFER binding, the client array
     state and the program binding as it found them (0, disabled, none).
@@ -152,7 +154,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	enum class DrawEnd
 	{
 		Drawn,       //!< the buffers were fresh, and the draw calls were made
-		Settled,     //!< nothing drawn: 'prepare' or 'fail' left the buffers as the class says (the budget, the failed mark, a failed build)
+		Settled,     //!< nothing drawn: 'prepare' or 'fail' left the buffers as the class says (the budget, the failed mark, a failed build, a cell with no SF color)
 		NoCachedForm //!< nothing drawn, for a reason that 'prepare' does not see: no buffer stays
 	};
 	//! The one end of every public draw: releases every buffer for NoCachedForm
@@ -199,7 +201,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	ccGLMemoryReservation m_reservation;
 	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)
 	std::uint64_t m_refusedBytes = 0;
-	//! Whether a cell of the CellColors buffer has no SF color (written by each build of that buffer)
+	//! Whether a cell of the CellColors buffer has no SF color (written by each build of that buffer, cleared with it)
 	bool m_colorsHaveGaps = false;
 	//! The runs of the WireColors buffer (written by each build of that buffer, cleared with it)
 	std::vector<WireRun> m_wireRuns;

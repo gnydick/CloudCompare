@@ -1183,6 +1183,118 @@ class TestOctreeCachedDraw : public QObject
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 	}
 
+	void pickingBesideACubeWithNoSFColorBuildsOnce_data()
+	{
+		QTest::addColumn<Look>("look");
+		QTest::newRow("sf") << Look::SF;
+		QTest::newRow("sf+normals") << Look::SFNormals;
+	}
+	void pickingBesideACubeWithNoSFColorBuildsOnce()
+	{
+		// #252: a cube with no SF color has no cached form, so the old path draws the shown octree, and the entity
+		// picking draw is cached. Each click is, as in the window, a shown paint then a picking draw. The buffer
+		// builds must not grow with the clicks.
+		QFETCH(Look, look);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		if (!ccGLInstancing::For(h.context().qGLContext))
+		{
+			QSKIP("This OpenGL context has no instancing: the cubes are drawn on the old path");
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ccScalarField::Shared sf = cloud->getCurrentDisplayedScalarField();
+		QVERIFY(sf);
+		constexpr int        level     = 4;
+		constexpr int        Clicks    = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+		//! One click: the shown paint, then the picking draw
+		struct Click
+		{
+			Shot               shown;
+			ccOctree::DrawPath pickingPath;
+			unsigned           builds; //!< buffer builds of the octree after the click
+			std::uint64_t      bytes;  //!< bytes of the cloud in the budget after the click
+		};
+		const auto click = [&](const ccOctree::Shared& octree)
+		{
+			Click c;
+			ApplyLook(*cloud, h.context(), look);
+			c.shown                  = Draw(h, octree, true);
+			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
+			c.pickingPath            = Draw(h, octree, true).path;
+			c.builds                 = octree->glBufferBuildCount();
+			c.bytes                  = residency.bytesOf(cloud->getUniqueID());
+			return c;
+		};
+		ApplyLook(*cloud, h.context(), look);
+
+		{
+			// positive control, every cell has an SF color: the shown paint and the picking draw are cached.
+			// The sequence of clicks can end with no build per click, and the counter sees the builds of a draw
+			ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::MEAN_CUBES);
+			QVERIFY(octree);
+			const Click first = click(octree);
+			QCOMPARE(first.shown.path, ccOctree::DrawPath::Cached);
+			QCOMPARE(first.pickingPath, ccOctree::DrawPath::Cached);
+			QVERIFY(first.builds > 0);
+			for (int i = 1; i < Clicks; ++i)
+			{
+				const Click next = click(octree);
+				QCOMPARE(next.pickingPath, ccOctree::DrawPath::Cached);
+				QCOMPARE(next.builds, first.builds);
+			}
+		}
+
+		// the values go from 0 to 999: the cells whose mean is below 500 have no color
+		sf->showNaNValuesInGrey(false);
+		sf->setMinDisplayed(500);
+		ApplyLook(*cloud, h.context(), look);
+		const Shot reference = DrawReference(h, *cloud, level, ccOctree::MEAN_CUBES);
+		QVERIFY(!reference.image.isNull());
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::MEAN_CUBES);
+		QVERIFY(octree);
+		const Click first = click(octree);
+		// the picture of the old path, and a cached picking draw
+		QCOMPARE(first.shown.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(DifferingPixels(first.shown.image, reference.image), 0);
+		QCOMPARE(first.pickingPath, ccOctree::DrawPath::Cached);
+		QVERIFY(first.builds > 0);
+		const std::uint64_t inUse = residency.budget().inUse();
+		for (int i = 1; i < Clicks; ++i)
+		{
+			const Click next = click(octree);
+			QCOMPARE(next.shown.path, ccOctree::DrawPath::OldPath);
+			QCOMPARE(DifferingPixels(next.shown.image, reference.image), 0);
+			QCOMPARE(next.pickingPath, ccOctree::DrawPath::Cached);
+			// no build per click: the later clicks build nothing (#252)
+			QCOMPARE(next.builds, first.builds);
+			QCOMPARE(next.bytes, first.bytes);
+			QCOMPARE(residency.budget().inUse(), inUse);
+		}
+
+		// positive control, a change that must build does build: the colors of the cells change with the displayed
+		// range (the cells whose mean is below 600 have no color). Once, not per click
+		sf->setMinDisplayed(600);
+		ApplyLook(*cloud, h.context(), look);
+		const Shot  referenceAfter = DrawReference(h, *cloud, level, ccOctree::MEAN_CUBES);
+		QVERIFY(!referenceAfter.image.isNull());
+		const Click changed        = click(octree);
+		QCOMPARE(changed.shown.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(DifferingPixels(changed.shown.image, referenceAfter.image), 0);
+		QCOMPARE(changed.pickingPath, ccOctree::DrawPath::Cached);
+		QVERIFY(changed.builds > first.builds);
+		const Click after = click(octree);
+		QCOMPARE(after.pickingPath, ccOctree::DrawPath::Cached);
+		QCOMPARE(after.builds, changed.builds);
+	}
+
 	// --- the old path (the backup) ---
 
 	void oldPathDrawsTheCloudAfterAChange_data()
