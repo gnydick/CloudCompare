@@ -23,6 +23,9 @@
 // qCC_db
 #include <ccPointCloud.h>
 
+// qCC_db tests (ShowWithoutKeyboardFocus, KeyboardFocusFault)
+#include <TestWindowFocus.h>
+
 // Qt
 #include <QCoreApplication>
 #include <QDir>
@@ -32,7 +35,6 @@
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTest>
-#include <QWidget>
 
 // System
 #include <memory>
@@ -56,20 +58,6 @@ inline QSurfaceFormat TestWindowFormat()
 	format.setSwapBehavior(QSurfaceFormat::DoubleBuffer);
 	format.setStereo(false);
 	return format;
-}
-
-//! Shows a test view that never takes the keyboard focus of the desktop (#222)
-/** A view shown with QWidget::show becomes the active window, so it gets the keys that the person at the
-    computer types: a key cancels an LOD frame-rate test. The events that a test sends to the view (QTest)
-    do not need the focus.
-    \return whether the view is on the screen
-**/
-inline bool ShowWithoutKeyboardFocus(QWidget& view, int waitMs)
-{
-	view.setAttribute(Qt::WA_ShowWithoutActivating, true);
-	view.setWindowFlag(Qt::WindowDoesNotAcceptFocus, true);
-	view.show();
-	return QTest::qWaitForWindowExposed(&view, waitMs);
 }
 
 //! The settings that the view writes (QSettings) go to 'dir', not to the store of the user

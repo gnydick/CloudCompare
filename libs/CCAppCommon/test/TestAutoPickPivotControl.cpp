@@ -20,6 +20,9 @@
 
 #include <ccAutoPickPivotControl.h>
 
+// qCC_db tests
+#include <TestWindowFocus.h>
+
 // Qt
 #include <QAction>
 #include <QMenu>
@@ -38,6 +41,9 @@ namespace
 	using State   = ccAutoPickPivotSetting::State;
 	using Control = ccAutoPickPivotControl;
 	using Choice  = ccAutoPickPivotControl::Choice;
+
+	//! Longest wait for the tool bar to come on the screen (ms)
+	constexpr int WaitMs = 5000;
 
 	//! Every state of a view
 	const State AllStates[] = {{true, Mode::OnlyOnObject}, {true, Mode::Always}, {false, Mode::OnlyOnObject}, {false, Mode::Always}};
@@ -234,6 +240,15 @@ class TestAutoPickPivotControl : public QObject
 		QCOMPARE(bar.checkedItems(), QString("Always"));
 	}
 
+	//! The shown tool bar never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void toolBarTakesNoKeyboardFocus()
+	{
+		Bar bar({true, Mode::Always});
+		QVERIFY(ShowWithoutKeyboardFocus(bar.toolBar, WaitMs));
+		const QString why = KeyboardFocusFault(bar.toolBar);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+
 	void pressOnTheButtonOnlyOpensTheMenu_data()
 	{
 		QTest::addColumn<bool>("on");
@@ -250,8 +265,7 @@ class TestAutoPickPivotControl : public QObject
 		QVERIFY(bar.button);
 		QCOMPARE(bar.button->menu(), bar.control->menu());
 
-		bar.toolBar.show();
-		QVERIFY(QTest::qWaitForWindowExposed(&bar.toolBar));
+		QVERIFY(ShowWithoutKeyboardFocus(bar.toolBar, WaitMs));
 
 		// the menu runs its own event loop inside the press: a timer sees the menu, then closes it
 		bool   menuOpened = false;
@@ -284,6 +298,10 @@ class TestAutoPickPivotControl : public QObject
 		QCOMPARE(bar.checkedItems(), on ? QString("Always") : QString("Never"));
 		// the mode of the "set current view mode" button: no split button, no delay
 		QCOMPARE(bar.button->popupMode(), QToolButton::InstantPopup);
+
+		// the press and the menu give the tool bar no keyboard focus (#255)
+		const QString why = KeyboardFocusFault(bar.toolBar);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 };
 

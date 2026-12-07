@@ -35,6 +35,7 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <TestWindowFocus.h>
 
 // Qt
 #include <QCoreApplication>
@@ -357,6 +358,14 @@ class Test3DMouseGLView : public QObject
 	void cleanupTestCase()
 	{
 		m_view.reset();
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_view);
+		const QString why = KeyboardFocusFault(*m_view->widget);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void init()

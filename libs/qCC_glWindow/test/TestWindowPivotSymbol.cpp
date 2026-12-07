@@ -320,6 +320,14 @@ class TestWindowPivotSymbol : public QObject
 		m_view.reset();
 	}
 
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_view);
+		const QString why = KeyboardFocusFault(*m_view->win);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+
 	//! With "Use VBOs" on, the sphere holds GPU buffers; with it off, the display list draws and no buffer is held
 	void sphereDrawsFromGPUBuffers()
 	{

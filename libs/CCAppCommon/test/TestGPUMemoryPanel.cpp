@@ -28,6 +28,9 @@
 // qCC_glWindow
 #include <ccGuiParameters.h>
 
+// qCC_db tests
+#include <TestWindowFocus.h>
+
 // Qt
 #include <QAction>
 #include <QCheckBox>
@@ -48,6 +51,8 @@
 namespace
 {
 	constexpr quint64 MiB = 1ull << 20;
+	//! Longest wait for the panel to come on the screen (ms)
+	constexpr int WaitMs = 5000;
 
 	enum Columns
 	{
@@ -318,8 +323,7 @@ class TestGPUMemoryPanel : public QObject
 		}
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		panel.show();
-		QVERIFY(QTest::qWaitForWindowExposed(&panel));
+		QVERIFY(ShowWithoutKeyboardFocus(panel, WaitMs));
 		QTreeWidget* tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
 		QScrollBar*  scroll = tree->verticalScrollBar();
 		QVERIFY(scroll->maximum() > 10);
@@ -329,6 +333,16 @@ class TestGPUMemoryPanel : public QObject
 
 		panel.refresh();
 		QCOMPARE(scroll->value(), value);
+	}
+
+	//! The shown panel never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void panelTakesNoKeyboardFocus()
+	{
+		ccGPUMemoryPanel panel(root());
+		panel.resize(300, 200);
+		QVERIFY(ShowWithoutKeyboardFocus(panel, WaitMs));
+		const QString why = KeyboardFocusFault(panel);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void rejectedDropWritesNothing()

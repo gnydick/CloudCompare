@@ -254,8 +254,7 @@ namespace
 		//! Shows the view on the screen and waits for its first 3D paint
 		bool show()
 		{
-			widget->show();
-			if (!QTest::qWaitForWindowExposed(widget, WaitMs))
+			if (!ShowWithoutKeyboardFocus(*widget, WaitMs))
 			{
 				return false;
 			}
@@ -504,6 +503,14 @@ class TestWindowAutoPick : public QObject
 		m_view.reset();
 		ccGLDrawStats::SetEnabled(false);
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_view);
+		const QString why = KeyboardFocusFault(*m_view->widget);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void asyncIsTheDefault()

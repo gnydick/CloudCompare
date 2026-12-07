@@ -105,8 +105,7 @@ namespace
 
 		bool show()
 		{
-			win->show();
-			if (!QTest::qWaitForWindowExposed(win, WaitMs))
+			if (!ShowWithoutKeyboardFocus(*win, WaitMs))
 			{
 				return false;
 			}
@@ -179,6 +178,15 @@ class TestWindowGPUResidency : public QObject
 	void cleanupTestCase()
 	{
 		ccGLDrawStats::SetEnabled(false);
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		View view(0);
+		QVERIFY2(view.show(), "No 3D paint of the view");
+		const QString why = KeyboardFocusFault(*view.win);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	//! G2 (B-3, #29, review I-2): a view that painted is open in the residency; its destructor closes it, so the kind

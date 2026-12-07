@@ -212,8 +212,7 @@ class TestWindowCloudLOD : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		m_win->show();
-		QVERIFY(QTest::qWaitForWindowExposed(m_win, WaitMs));
+		QVERIFY(ShowWithoutKeyboardFocus(*m_win, WaitMs));
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);
 
@@ -231,6 +230,14 @@ class TestWindowCloudLOD : public QObject
 			m_win = nullptr;
 		}
 		ccGLDrawStats::SetEnabled(false);
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_win);
+		const QString why = KeyboardFocusFault(*m_win);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	//! A mouse drag release, and the stop of the 3D mouse, end the stride frames: the next frame draws every point

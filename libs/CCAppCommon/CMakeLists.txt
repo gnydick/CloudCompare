@@ -86,6 +86,12 @@ if( BUILD_TESTING )
 
 	set_target_properties( TestGPUMemoryPanel PROPERTIES AUTOMOC ON )
 
+	target_include_directories( TestGPUMemoryPanel
+		PRIVATE
+			# TestWindowFocus.h only (header only: no link to GLTestHarness)
+			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+	)
+
 	target_link_libraries( TestGPUMemoryPanel
 		PRIVATE
 			CCAppCommon
@@ -133,6 +139,12 @@ if( BUILD_TESTING )
 	)
 
 	set_target_properties( TestAutoPickPivotControl PROPERTIES AUTOMOC ON )
+
+	target_include_directories( TestAutoPickPivotControl
+		PRIVATE
+			# TestWindowFocus.h only (header only: no link to GLTestHarness)
+			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+	)
 
 	target_link_libraries( TestAutoPickPivotControl
 		PRIVATE
