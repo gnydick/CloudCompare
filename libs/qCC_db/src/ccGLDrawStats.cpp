@@ -22,6 +22,24 @@
 
 static std::atomic<bool> s_enabled{false};
 
+// the clock of the live ccGLScopedNsTimer::TestClock (null: the real clock); only TestClock writes it
+static std::atomic<ccGLScopedNsTimer::Clock> s_testClock{nullptr};
+
+ccGLScopedNsTimer::TestClock::TestClock(Clock clock)
+    : m_previous(s_testClock.exchange(clock))
+{
+}
+
+ccGLScopedNsTimer::TestClock::~TestClock()
+{
+	s_testClock.store(m_previous);
+}
+
+ccGLScopedNsTimer::Clock ccGLScopedNsTimer::TestClock::Current()
+{
+	return s_testClock.load();
+}
+
 void ccGLDrawStats::SetEnabled(bool enabled)
 {
 	s_enabled.store(enabled);

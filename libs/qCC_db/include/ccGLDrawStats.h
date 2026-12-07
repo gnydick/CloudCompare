@@ -92,16 +92,51 @@ struct QCC_DB_LIB_API ccGLDrawStats
 //! Adds the time of its scope to a time field of a record (ns)
 /** Without a record (null) it reads no clock: the draw path pays nothing when the statistics are off.
     Wrap the work only, never the test that decides whether the work runs.
+    The clock is the monotonic clock of QElapsedTimer, but for the life of a TestClock (tests only).
 **/
 class ccGLScopedNsTimer
 {
   public:
+	//! A clock: the time now (ns), from any fixed origin
+	using Clock = std::int64_t (*)();
+
+	//! Test seam (#229): for its life, the timers that start read 'clock' and not the real clock
+	/** The only way to set a clock: no setter exists, and the destructor puts back the clock it replaced.
+	    So a timer reads a test clock only inside the scope of one of these objects.
+	    Process-wide: a test keeps it on the stack, and no timer runs on another thread during its life.
+	**/
+	class QCC_DB_LIB_API TestClock
+	{
+	  public:
+		explicit TestClock(Clock clock);
+		~TestClock();
+
+		TestClock(const TestClock&)            = delete;
+		TestClock& operator=(const TestClock&) = delete;
+
+	  private:
+		friend class ccGLScopedNsTimer;
+
+		//! The clock of the live TestClock (null: none, the timers read the real clock)
+		static Clock Current();
+
+		Clock m_previous;
+	};
+
 	ccGLScopedNsTimer(ccGLDrawStats* stats, std::int64_t ccGLDrawStats::*field)
 	    : m_total(stats ? &(stats->*field) : nullptr)
 	{
 		if (m_total)
 		{
-			m_timer.start();
+			m_testClock = TestClock::Current();
+			if (m_testClock)
+			{
+				m_testStart = m_testClock();
+			}
+			else
+			{
+				m_timer.start();
+			}
 		}
 	}
 
@@ -109,7 +144,8 @@ class ccGLScopedNsTimer
 	{
 		if (m_total)
 		{
-			*m_total += m_timer.nsecsElapsed();
+			// the clock that the start read, also when the TestClock ended in between
+			*m_total += m_testClock ? m_testClock() - m_testStart : m_timer.nsecsElapsed();
 		}
 	}
 
@@ -119,6 +155,8 @@ class ccGLScopedNsTimer
   private:
 	std::int64_t* m_total;
 	QElapsedTimer m_timer;
+	Clock         m_testClock = nullptr;
+	std::int64_t  m_testStart = 0;
 };
 
 // A member declared outside CC_GL_DRAW_STATS_FIELDS would be missing from the log line: the size of the struct
