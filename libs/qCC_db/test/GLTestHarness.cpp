@@ -305,6 +305,19 @@ double GLTestHarness::DrawnFraction(const QImage& image)
 	return static_cast<double>(drawn) / (static_cast<double>(rgba.width()) * rgba.height());
 }
 
+ccBBox GLTestHarness::DrawnBox(ccHObject& entity)
+{
+	// the box that the display fits its view to (ccGLWindowInterface::getVisibleObjectsBB): the display box,
+	// with the GL features (the cubes of an octree, not only its points) and the GL transformations of the children
+	ccBBox box = entity.getDisplayBB_recursive(true);
+	// 'draw' applies the entity's own GL transformation, and none of its ancestors'
+	if (box.isValid() && entity.isGLTransEnabled())
+	{
+		box = box * entity.getGLTransformation();
+	}
+	return box;
+}
+
 QImage GLTestHarness::render(ccHObject& entity)
 {
 	return renderImpl(entity, nullptr, nullptr);
@@ -362,7 +375,7 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 		m_gl->glDisable(GL_LIGHT0);
 	}
 
-	ccBBox box = entity.getBB_recursive(false, true);
+	const ccBBox box = DrawnBox(entity);
 	if (box.isValid() && projection && modelView)
 	{
 		m_gl->glMatrixMode(GL_PROJECTION);
@@ -374,7 +387,7 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 	}
 	else if (box.isValid())
 	{
-		// orthographic view on the box, with a margin of 5% on each side
+		// orthographic view on the drawn box, with a margin of 5% on each side
 		const OrthoViewVolume view = OrthoFitVolume(box);
 		m_gl->glMatrixMode(GL_PROJECTION);
 		m_gl->glOrtho(view.minCorner.x, view.maxCorner.x,

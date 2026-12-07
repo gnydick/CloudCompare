@@ -168,8 +168,8 @@ inline OrthoViewVolume ZoomedTowardPivot(const OrthoViewVolume& view, double fac
 }
 
 //! The fit view of a box: the box with a margin of 5 % of its extent on each side (at least 1e-3), looking down -Z
-/** The one source of the fit view: GLTestHarness::render uses it, and a test that fits a box the harness does not see
-    (the box of an entity with a GL transformation) uses it too.
+/** The one source of the fit view: GLTestHarness::render uses it, and a test that fits a box of its own
+    (for a view that it gives to GLTestHarness::renderWithView) uses it too.
 **/
 inline OrthoViewVolume OrthoFitVolume(const ccBBox& box)
 {

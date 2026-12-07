@@ -82,7 +82,15 @@ class GLTestHarness
 	//! The GL functions of the context (nullptr before a successful 'create')
 	QOpenGLFunctions_2_1* gl();
 
-	//! Clears a 256 x 256 FBO, sets an orthographic view on the entity's box, draws, reads back.
+	//! The box that 'render' fits its view to: all that the entity and its enabled children draw
+	/** The display box of the entity (ccHObject::getDisplayBB_recursive, as the 3D view uses it), in the frame
+	    that 'render' draws in. It holds the display-only parts (the cubes of an octree, not only its points)
+	    and follows the GL transformations of the entity and of its children.
+	    The one source of that box: 'render' and the view rule check (RenderWithViewRule) both read it.
+	**/
+	static ccBBox DrawnBox(ccHObject& entity);
+
+	//! Clears a 256 x 256 FBO, sets an orthographic view on the entity's drawn box (DrawnBox), draws, reads back.
 	/** The view looks down the Z axis. X and Y are scaled separately, so the box fills the image.
 	    The context stays current on return.
 	    When the environment variable CC_TEST_DUMP_DIR is set and the entity has a name,
@@ -136,13 +144,13 @@ class GLTestHarness
 };
 
 //! Draws an entity (GLTestHarness::render) and checks the view rule on the view of that render
-/** The box of the rule is the box that 'render' fits: the box of the enabled entities of the tree.
+/** The box of the rule is the box that 'render' fits: GLTestHarness::DrawnBox.
     \return the image, or a null image when GL fails or the rule does not hold (the reason goes to qWarning)
 **/
 inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
 {
 	const QImage  image = h.render(entity);
-	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), entity.getBB_recursive(false, true));
+	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), GLTestHarness::DrawnBox(entity));
 	if (!why.isEmpty())
 	{
 		qWarning("view rule: %s", qPrintable(why));

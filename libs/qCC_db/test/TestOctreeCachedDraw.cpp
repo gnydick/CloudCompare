@@ -1356,6 +1356,95 @@ class TestOctreeCachedDraw : public QObject
 		check("no color and no normal shown");
 	}
 
+	void oldPathCubesFollowTheSFDisplayRange_data()
+	{
+		QTest::addColumn<Look>("look");
+		QTest::newRow("sf") << Look::SF;
+		QTest::newRow("sf+normals") << Look::SFNormals;
+	}
+	void oldPathCubesFollowTheSFDisplayRange()
+	{
+		// #254: the old-path picture of MEAN_CUBES with a shown SF changes when the display range of the SF changes
+		// (the cells whose mean leaves the range lose their color). The reference of each range is a new octree.
+		QFETCH(Look, look);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ccScalarField::Shared sf = cloud->getCurrentDisplayedScalarField();
+		QVERIFY(sf);
+		constexpr int level = 4;
+
+		// the values go from 0 to 999: the cells whose mean is below the minimum have no color
+		sf->showNaNValuesInGrey(false);
+		sf->setMinDisplayed(500);
+		ApplyLook(*cloud, h.context(), look);
+		const Shot range500 = DrawReference(h, *cloud, level, ccOctree::MEAN_CUBES);
+		QVERIFY(!range500.image.isNull());
+		QCOMPARE(range500.path, ccOctree::DrawPath::OldPath);
+
+		sf->setMinDisplayed(600);
+		ApplyLook(*cloud, h.context(), look);
+		const Shot range600 = DrawReference(h, *cloud, level, ccOctree::MEAN_CUBES);
+		QVERIFY(!range600.image.isNull());
+		QCOMPARE(range600.path, ccOctree::DrawPath::OldPath);
+
+		QVERIFY(DifferingPixels(range500.image, range600.image) > 0);
+	}
+
+	void litCubesShowTheirColors_data()
+	{
+		QTest::addColumn<Look>("look");
+		QTest::newRow("normals") << Look::Normals;
+		QTest::newRow("colors+normals") << Look::ColorsNormals;
+		QTest::newRow("sf+normals") << Look::SFNormals;
+	}
+	void litCubesShowTheirColors()
+	{
+		// #254: the view holds the whole cubes, so the camera is outside them and the light shows their faces.
+		// (A view that cuts the cubes shows their inside: black, and the lit picture tests compare black with black.)
+		QFETCH(Look, look);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), look);
+
+		const Shot shot = DrawReference(h, *cloud, 4, ccOctree::MEAN_CUBES);
+		QVERIFY(!shot.image.isNull());
+		QCOMPARE(shot.path, ccOctree::DrawPath::OldPath);
+
+		int drawn = 0;
+		int lit   = 0;
+		for (int y = 0; y < shot.image.height(); ++y)
+		{
+			for (int x = 0; x < shot.image.width(); ++x)
+			{
+				const QRgb pixel = shot.image.pixel(x, y);
+				if (pixel == GLTestHarness::BlankImage().pixel(0, 0))
+				{
+					continue;
+				}
+				++drawn;
+				if (qRed(pixel) != 0 || qGreen(pixel) != 0 || qBlue(pixel) != 0)
+				{
+					++lit;
+				}
+			}
+		}
+		QVERIFY(drawn > 0);
+		// the light comes from the camera side (see GLTestHarness::render): a cube seen from outside is not black
+		QVERIFY2(lit * 2 > drawn, qPrintable(QStringLiteral("%1 lit pixels of %2 drawn").arg(lit).arg(drawn)));
+	}
+
 	void pictureComparisonCanFail()
 	{
 		// positive control of the picture tests: two different displays give different pictures
