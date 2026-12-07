@@ -227,8 +227,7 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		m_win->show();
-		QVERIFY(QTest::qWaitForWindowExposed(m_win, WaitMs));
+		QVERIFY(ShowWithoutKeyboardFocus(*m_win, WaitMs));
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);
 
@@ -261,6 +260,17 @@ class TestWindowLODFrameRate : public QObject
 			m_win = nullptr;
 		}
 		ccGLDrawStats::SetEnabled(false);
+	}
+
+	//! The view never has the keyboard focus of the desktop, so a key that the person at the computer types cannot cancel a test (#222)
+	/** The system sends the keys to the active window only. The checks of the other tests depend on this one.
+	 **/
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_win);
+		QVERIFY(m_win->isVisible());
+		QVERIFY2(!m_win->isActiveWindow(), "the view is the active window: it gets the keys that the person types");
+		QVERIFY(QGuiApplication::focusWindow() == nullptr);
 	}
 
 	//! A displayed cloud above the LOD minimum with no ready LOD structure: no start, no change of the view
