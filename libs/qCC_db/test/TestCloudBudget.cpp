@@ -136,8 +136,8 @@ namespace
 		ctx.currentLODLevel          = 0;
 		ctx.stereoPassIndex          = 0;
 		ctx.cameraMoving             = false;
-		ctx.moreLODPointsAvailable   = false;
-		ctx.higherLODLevelsAvailable = false;
+		ctx.moreLODPointsAvailable.clear();
+		ctx.higherLODLevelsAvailable.clear();
 	}
 
 	//! One frame of one cloud, with its statistics (the view rule asserted: null image when it fails)

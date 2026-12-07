@@ -1959,9 +1959,9 @@ void ccGLWindowInterface::getContext(CC_DRAW_CONTEXT& CONTEXT)
 	CONTEXT.minLODPointCount         = guiParams.minLoDCloudSize;
 	CONTEXT.decimateMeshOnMove       = guiParams.decimateMeshOnMove && m_mouseMoved;
 	CONTEXT.minLODTriangleCount      = guiParams.minLoDMeshSize;
-	CONTEXT.higherLODLevelsAvailable = false;
-	CONTEXT.moreLODPointsAvailable   = false;
-	CONTEXT.currentLODLevel          = 0;
+	CONTEXT.higherLODLevelsAvailable.clear();
+	CONTEXT.moreLODPointsAvailable.clear();
+	CONTEXT.currentLODLevel = 0;
 	// a mouse drag or the 3D mouse moves the camera: level 0 of a cached cloud is then a stride draw (#65)
 	CONTEXT.cameraMoving = m_mouseMoved;
 
@@ -5836,10 +5836,18 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		if (CONTEXT.decimateCloudOnMove)
 		{
 			// ccLog::Print(QString("[LOD] Rendering level %1").arg(m_currentLODState.level));
-			m_currentLODState.inProgress     = true;
-			CONTEXT.currentLODLevel          = m_currentLODState.level;
-			CONTEXT.higherLODLevelsAvailable = false;
-			CONTEXT.moreLODPointsAvailable   = false;
+			m_currentLODState.inProgress = true;
+			CONTEXT.currentLODLevel      = m_currentLODState.level;
+			if (m_currentLODState.level == 0)
+			{
+				// a level-0 frame starts an LOD cycle (#215): the clouds flag their visible cells for it. The frames of
+				// the later levels keep it (the next state is a copy of this one)
+				m_currentLODState.cycle = ccLODCycle::Next();
+			}
+			CONTEXT.lodCycle = m_currentLODState.cycle;
+			// a new round of the one-way LOD flags (#215): each cloud of the scene adds its answer in its draw
+			CONTEXT.higherLODLevelsAvailable.clear();
+			CONTEXT.moreLODPointsAvailable.clear();
 		}
 	}
 

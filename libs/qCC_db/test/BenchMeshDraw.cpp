@@ -1107,8 +1107,8 @@ namespace
 			// a frame of the window: the LOD flags are reset once per paint, level 0
 			ctx.cameraMoving             = moving;
 			ctx.currentLODLevel          = 0;
-			ctx.moreLODPointsAvailable   = false;
-			ctx.higherLODLevelsAvailable = false;
+			ctx.moreLODPointsAvailable.clear();
+			ctx.higherLODLevelsAvailable.clear();
 			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 			stats                         = ccGLDrawStats();

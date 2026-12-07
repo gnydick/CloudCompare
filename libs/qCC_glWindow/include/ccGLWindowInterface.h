@@ -26,6 +26,7 @@
 #include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
+#include <ccLODCycle.h>
 
 // qCC
 #include "ccGuiParameters.h"
@@ -1087,6 +1088,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		unsigned startIndex;
 		//! Currently LOD progress indicator
 		unsigned progressIndicator;
+		//! The LOD cycle of the level (#215): draw3D takes a new one at each level-0 frame, the later levels keep it
+		ccLODCycle cycle;
 	};
 
 	//! Stereo rendering pass

@@ -77,9 +77,11 @@ inline bool IsolateSettings(const QTemporaryDir& dir, const QString& testName)
 }
 
 //! A grid of n x n x nz points, 10 units wide, centred on the origin
-inline std::unique_ptr<ccPointCloud> GridCloud(const QString& name, unsigned n, unsigned nz)
+/** \tparam Cloud the class of the cloud (ccPointCloud, or a class of a test that derives from it) **/
+template <class Cloud = ccPointCloud>
+std::unique_ptr<Cloud> GridCloud(const QString& name, unsigned n, unsigned nz)
 {
-	std::unique_ptr<ccPointCloud> cloud(new ccPointCloud(name));
+	std::unique_ptr<Cloud> cloud(new Cloud(name));
 	if (!cloud->reserve(n * n * nz))
 	{
 		return {};

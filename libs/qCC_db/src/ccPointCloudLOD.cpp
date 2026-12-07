@@ -414,6 +414,9 @@ bool ccPointCloudLOD::init(ccPointCloud* cloud)
 		return true;
 	}
 
+	// the cells of the structure to build are not flagged (#215)
+	m_flaggedCycle.reset();
+
 	m_thread->start();
 	return true;
 }
@@ -507,6 +510,7 @@ void ccPointCloudLOD::clear()
 	m_levels.clear();
 	m_octree.clear();
 	m_state = NOT_INITIALIZED;
+	m_flaggedCycle.reset();
 
 	m_mutex.unlock();
 }
@@ -651,7 +655,7 @@ class PointCloudLODVisibilityFlagger
 	bool             m_hasClipPlanes;
 };
 
-uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes /*=nullptr*/, ccGLDrawStats* stats /*=nullptr*/)
+uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccLODCycle cycle, ccClipPlaneSet* clipPlanes /*=nullptr*/, ccGLDrawStats* stats /*=nullptr*/)
 {
 	if (m_state != INITIALIZED)
 	{
@@ -674,6 +678,7 @@ uint32_t ccPointCloudLOD::flagVisibility(const Frustum& frustum, ccClipPlaneSet*
 	}
 
 	m_currentState.visiblePoints = lodVisibility.flag(root());
+	m_flaggedCycle               = cycle;
 
 	return m_currentState.visiblePoints;
 }
@@ -753,8 +758,19 @@ uint32_t ccPointCloudLOD::addNPointsToIndexMap(Node& node, uint32_t count)
 	return displayedCount;
 }
 
-LODIndexSet& ccPointCloudLOD::getIndexMap(unsigned char level, unsigned& maxCount, unsigned& remainingPointsAtThisLevel)
+std::optional<ccPointCloudLOD::Pass> ccPointCloudLOD::passAt(unsigned char level, ccLODCycle cycle) const
 {
+	QMutexLocker locker(&m_mutex);
+	if (m_state != INITIALIZED || level >= m_levels.size() || m_flaggedCycle != cycle)
+	{
+		return std::nullopt;
+	}
+	return Pass(level);
+}
+
+LODIndexSet& ccPointCloudLOD::getIndexMap(Pass pass, unsigned& maxCount, unsigned& remainingPointsAtThisLevel)
+{
+	const unsigned char level  = pass.level();
 	remainingPointsAtThisLevel = 0;
 	m_lastIndexMap.clear();
 

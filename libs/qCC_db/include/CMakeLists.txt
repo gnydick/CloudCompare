@@ -72,6 +72,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccInteractor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccKdTree.h
 		${CMAKE_CURRENT_LIST_DIR}/ccKeyedTable.h
+		${CMAKE_CURRENT_LIST_DIR}/ccLODCycle.h
 		${CMAKE_CURRENT_LIST_DIR}/ccLog.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMaterial.h
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.h
@@ -90,6 +91,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccOneWayFlag.h
 		${CMAKE_CURRENT_LIST_DIR}/ccParallelBlocks.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlane.h

@@ -21,6 +21,9 @@
 // Each image test asserts the view rule on each render (RenderWithViewRule).
 // The stride limit is the setting "When moved, decimate clouds over" (minLODPointCount): a moving frame sends at most
 // that number of points (#198, owner 2026-12-04).
+// The LOD cycle of a view with several clouds (#215): the flags of a frame are one-way (any cloud with more points holds
+// the level), a cloud draws nothing above its highest level, and an LOD pass at a level above 0 needs the cells of the
+// cloud flagged at level 0 of the same cycle.
 
 // qCC_db
 #include <ccGLBufferSlot.h>
@@ -49,8 +52,13 @@
 #include <QTest>
 
 // System
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
+#include <utility>
+#include <vector>
 
 namespace
 {
@@ -84,19 +92,28 @@ namespace
 		**/
 		QString create(GLTestHarness& h, unsigned count = Count)
 		{
-			cloud = CloudFixtures::MakeCloud(count);
+			return create(h, CloudFixtures::MakeCloud(count), MinLODPointCount);
+		}
+
+		//! The same with a cloud that the test made, and the setting "When moved, decimate clouds over" of its paints
+		/** The setting stays in the context of the harness.
+		    \return empty when the cloud is ready, else the reason
+		**/
+		QString create(GLTestHarness& h, std::unique_ptr<ccPointCloud> made, unsigned minLODPointCount)
+		{
+			cloud = std::move(made);
 			if (!cloud)
 			{
 				return "allocation failed";
 			}
-			cloud->showColors(true);
+			cloud->showColors(cloud->hasColors());
 			cloud->setDisplay(&display); // with a display, the old path builds the VBOs of the cloud (vboSet)
 
 			CC_DRAW_CONTEXT& ctx      = h.context();
 			ctx.display               = &display; // an entity draws only in its own display
 			ctx.drawingFlags          = CC_DRAW_3D | CC_LOD_ACTIVATED;
 			ctx.decimateCloudOnMove   = true;
-			ctx.minLODPointCount      = MinLODPointCount;
+			ctx.minLODPointCount      = minLODPointCount;
 			ctx.currentLODLevel       = 0;
 			ctx.stereoPassIndex       = 0;
 			ctx.cameraMoving          = false;
@@ -126,7 +143,8 @@ namespace
 	};
 
 	//! One level-0 frame: the camera moving or still, the cache switch on or off (the view rule asserted: null image when it fails)
-	/** As the window: the LOD flags are reset once per frame, before the draw of the scene ('scene': a cloud, or a group).
+	/** As the window: the LOD flags are reset once per frame, before the draw of the scene ('scene': a cloud, or a group),
+	    and a level-0 frame starts a new LOD cycle (#215).
 	**/
 	QImage Level0Frame(GLTestHarness& h, ccHObject& scene, bool cameraMoving, bool cacheEnabled, ccGLDrawStats& stats)
 	{
@@ -134,8 +152,9 @@ namespace
 		ccPointCloud::SetGLCacheEnabled(cacheEnabled);
 		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = 0;
-		ctx.moreLODPointsAvailable   = false;
-		ctx.higherLODLevelsAvailable = false;
+		ctx.lodCycle                 = ccLODCycle::Next();
+		ctx.moreLODPointsAvailable.clear();
+		ctx.higherLODLevelsAvailable.clear();
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
 		const QImage image           = RenderWithViewRule(h, scene);
@@ -144,14 +163,14 @@ namespace
 	}
 
 	//! One frame at an LOD level above 0, with the camera still or moving (the view rule asserted: null image when it fails)
-	/** The camera is still after it. **/
+	/** In the LOD cycle of the context (the cycle of the last Level0Frame). The camera is still after it. **/
 	QImage HigherLevelFrame(GLTestHarness& h, ccHObject& scene, unsigned char level, ccGLDrawStats& stats, bool cameraMoving = false)
 	{
 		CC_DRAW_CONTEXT& ctx         = h.context();
 		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = level;
-		ctx.moreLODPointsAvailable   = false;
-		ctx.higherLODLevelsAvailable = false;
+		ctx.moreLODPointsAvailable.clear();
+		ctx.higherLODLevelsAvailable.clear();
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
 		const QImage image           = RenderWithViewRule(h, scene);
@@ -227,6 +246,66 @@ namespace
 		}
 	};
 
+	//! LOD clouds in one view, drawn in a chosen order (#215). The scene does not own the clouds
+	/** Destroy it before the clouds. **/
+	struct OneViewScene
+	{
+		ccHObject              scene{"scene"};
+		std::vector<LODCloud*> members;
+
+		//! Puts the clouds in the display of the first one; the scene draws them in the order given
+		/** A second call changes the order.
+		    \return false when the scene takes no child
+		**/
+		bool show(GLTestHarness& h, std::initializer_list<LODCloud*> inDrawOrder)
+		{
+			leave();
+			members           = inDrawOrder;
+			StubDisplay* view = &members.front()->display;
+			for (LODCloud* member : members)
+			{
+				member->cloud->setDisplay(view);
+				if (!scene.addChild(member->cloud.get(), ccHObject::DP_NONE))
+				{
+					return false;
+				}
+			}
+			scene.setDisplay(view);
+			h.context().display = view;
+			return true;
+		}
+
+		~OneViewScene()
+		{
+			leave();
+		}
+
+	  private:
+		//! Each cloud back in its own display
+		void leave()
+		{
+			scene.detachAllChildren();
+			for (LODCloud* member : members)
+			{
+				member->cloud->setDisplay(&member->display);
+			}
+			members.clear();
+		}
+	};
+
+	//! The points of one LOD pass (MAX_POINT_COUNT_PER_LOD_RENDER_PASS of ccPointCloud.cpp, release build)
+	constexpr unsigned LODPassPoints = 1u << 20;
+
+	//! A test clock for the timers of the draw statistics (ccGLScopedNsTimer::TestClock): each read is one step after the
+	//! read before it, so each timer scope adds exactly one step to its field. A time field then counts its scopes
+	constexpr std::int64_t    ClockStepNs = 1000;
+	std::atomic<std::int64_t> s_clockReads{0};
+
+	std::int64_t SteppingClockNow()
+	{
+		return ++s_clockReads * ClockStepNs;
+	}
+
 	//! The paints of one view in the process residency, as the window makes them (beginFrame, the draws, endFrame)
 	/** The tests of this file draw in the frame that is open from the start of the process. The destructor opens a frame
 	    again, so a test after this one still draws in an open frame.
@@ -282,6 +361,11 @@ class TestCloudLODCachedDraw : public QObject
 	void movingCachedHigherLevelDrawsNothing();
 	void movingCachedHigherLevelStaysShown();
 	void higherLevelWithoutPointsStaysShown();
+	void cycleStaysWhileAnyCloudHasMore();
+	void levelAboveHighestDrawsNothing();
+	void structureBuiltAfterLevel0RunsNoPass();
+	void shownAfterLevel0RunsNoPass();
+	void buildingCloudLeavesCycleToOthers();
 };
 
 void TestCloudLODCachedDraw::cleanup()
@@ -864,7 +948,7 @@ void TestCloudLODCachedDraw::movingHigherLevelIsIndexPass()
 }
 
 //! #207: a cloud that drew level 0 from the cache while the camera moves (the stride draw) draws nothing at a later level
-//! of the same cycle, when another cloud of the view (off the cache) takes the cycle up: no LOD pass, no old path
+//! of the same cycle, when another cloud of the view (off the cache) asks for it: no LOD pass, no old path
 void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
 {
 	GLTestHarness h;
@@ -891,9 +975,12 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelDrawsNothing()
 	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(refused.lastDrawPath(), DrawPath::Old);
 	QVERIFY(level0.lodPasses >= 1);
-	// the window takes the cycle up to level 1 (no more points at level 0, a higher level available)
-	QVERIFY2(!h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
-	         "the frame does not take the LOD cycle up: the case of #207 is not reached");
+	// the flags of the frame (#215, one-way): 'cached' has more points (its stride draw holds the cycle at level 0 while
+	// the camera moves) and 'refused' asks for level 1. Before #215 'refused', drawn last, cleared the first flag, and the
+	// window took the cycle up to level 1 (the route of #207). The window now stays at level 0; the frames below draw
+	// level 1 by hand: the rule of #207 holds for a level-1 frame on any route
+	QVERIFY2(h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
+	         "the flags of the frame are not 'more points' (from 'cached') and 'higher level' (from 'refused')");
 	const std::size_t cachedHeld = cached.glCache().byteCount();
 	QVERIFY(cachedHeld > 0);
 
@@ -957,8 +1044,10 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelStaysShown()
 	paints.end();
 	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
 	QCOMPARE(refused.lastDrawPath(), DrawPath::Old);
-	QVERIFY2(!h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
-	         "the frame does not take the LOD cycle up: the case of #207 is not reached");
+	// the flags of the frame (#215, one-way): 'more points' from 'cached', 'higher level' from 'refused'. The window stays
+	// at level 0; paint 2 draws level 1 by hand (see movingCachedHigherLevelDrawsNothing)
+	QVERIFY2(h.context().moreLODPointsAvailable && h.context().higherLODLevelsAvailable,
+	         "the flags of the frame are not 'more points' (from 'cached') and 'higher level' (from 'refused')");
 	const std::size_t cachedHeld = cached.glCache().byteCount();
 	QVERIFY(cachedHeld > 0);
 	QVERIFY(residency.shownOf(cached.getUniqueID()));
@@ -1025,6 +1114,360 @@ void TestCloudLODCachedDraw::higherLevelWithoutPointsStaysShown()
 	paints.begin();
 	paints.end();
 	QVERIFY(!residency.shownOf(cloud.getUniqueID()));
+}
+
+//! #215 (owner 2026-12-06: "keep going while any cloud has more"): the LOD cycle stays at its level while any cloud of
+//! the view has more points at that level, whatever the draw order. The window reads the flags of the frame: more points
+//! at the level: the same level again; else a higher level: the next level (ccGLWindowInterface::draw3D)
+void TestCloudLODCachedDraw::cycleStaysWhileAnyCloudHasMore()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// both clouds on the old path (the cache switch off), the camera still, both above two LOD passes.
+	// 'unfinished': one octant holds 16 points only, so its cell of level 1 is a leaf (the build of the LOD structure
+	// splits no cell of 16 points or fewer). Level 0 shows a share of each octant (one pass for 2,240,016 points: about
+	// half of the 16), so level 1 finds the leaf with points left, and one pass cannot show the rest of the cloud:
+	// the cloud has more points at level 1.
+	// 'finished': 275,000 points in each octant: no leaf at level 1, so no more points at level 1; points are left after
+	// the two passes, so it asks for level 2.
+	constexpr unsigned SparseOctant = 16;
+	constexpr unsigned DenseOctant  = 320000;
+	constexpr unsigned EvenOctant   = 275000;
+	static_assert(7 * DenseOctant + SparseOctant > 2 * LODPassPoints + LODPassPoints / 8, "'unfinished' is above two LOD passes");
+	static_assert(8 * EvenOctant > 2 * LODPassPoints, "'finished' is above two LOD passes");
+	static_assert(SparseOctant <= 16, "the sparse octant is one leaf cell");
+	LODCloud unfinishedLod;
+	{
+		const std::array<unsigned, 8> points{DenseOctant, DenseOctant, DenseOctant, DenseOctant, DenseOctant, DenseOctant, DenseOctant, SparseOctant};
+		const QString                 why = unfinishedLod.create(h, CloudFixtures::MakeOctantCloud(points, CCVector3(0, 0, 0), 10), MinLODPointCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	LODCloud finishedLod;
+	{
+		const std::array<unsigned, 8> points{EvenOctant, EvenOctant, EvenOctant, EvenOctant, EvenOctant, EvenOctant, EvenOctant, EvenOctant};
+		const QString                 why = finishedLod.create(h, CloudFixtures::MakeOctantCloud(points, CCVector3(0, 0, 0), 10), MinLODPointCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&    unfinished = *unfinishedLod.cloud;
+	ccPointCloud&    finished   = *finishedLod.cloud;
+	CC_DRAW_CONTEXT& ctx        = h.context();
+	ccGLDrawStats    stats;
+
+	// both in one view (an entity draws only in its own display)
+	OneViewScene view;
+	QVERIFY(view.show(h, {&unfinishedLod, &finishedLod}));
+
+	// the answer of each cloud at level 1, drawn alone (one cloud: no other answer to combine with)
+	QVERIFY(!Level0Frame(h, unfinished, false, false, stats).isNull());
+	QVERIFY(stats.lodPasses >= 1);
+	QVERIFY(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable);
+	QVERIFY(!HigherLevelFrame(h, unfinished, 1, stats).isNull());
+	QVERIFY2(ctx.moreLODPointsAvailable, "'unfinished' alone has no more points at level 1: the fixture is wrong");
+
+	QVERIFY(!Level0Frame(h, finished, false, false, stats).isNull());
+	QVERIFY(stats.lodPasses >= 1);
+	QVERIFY(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable);
+	QVERIFY(!HigherLevelFrame(h, finished, 1, stats).isNull());
+	QVERIFY2(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable,
+	         "'finished' alone does not ask for level 2 after level 1: the fixture is wrong");
+
+	// both drawn, in each draw order: a cycle of its own (level 0, then level 1)
+	for (const bool unfinishedFirst : {true, false})
+	{
+		const char* order = unfinishedFirst ? "draw order: 'unfinished', then 'finished'" : "draw order: 'finished', then 'unfinished'";
+		QVERIFY(unfinishedFirst ? view.show(h, {&unfinishedLod, &finishedLod}) : view.show(h, {&finishedLod, &unfinishedLod}));
+
+		QVERIFY2(!Level0Frame(h, view.scene, false, false, stats).isNull(), order);
+		QVERIFY2(stats.lodPasses >= 2, order);
+		// level 0: no cloud has more points at it, both ask for level 1
+		QVERIFY2(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable, order);
+
+		QVERIFY2(!HigherLevelFrame(h, view.scene, 1, stats).isNull(), order);
+		QVERIFY2(stats.lodPasses >= 2, order);
+		// level 1: 'unfinished' has more points: the cycle stays at level 1 (the window reads this flag first)
+		QVERIFY2(ctx.moreLODPointsAvailable, order);
+		// and the higher level that both ask for is not lost
+		QVERIFY2(ctx.higherLODLevelsAvailable, order);
+	}
+}
+
+//! #215: at an LOD level above its highest level, a cloud draws nothing, sets no flag of the frame, and does not ask its
+//! LOD structure for an index map (the structure has no such level). Another cloud of the view takes the cycle that far
+void TestCloudLODCachedDraw::levelAboveHighestDrawsNothing()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// both clouds on the old path (the cache switch off), the camera still.
+	// 'shallow': 200 points in each octant. The build of the LOD structure splits a cell above 256 points: the root is
+	// split into its 8 octants, and no octant is split. Its highest level is 1.
+	// 'deep': 275,000 points in each octant, above two LOD passes: level 0 and level 1 show one pass each, level 2 the rest.
+	constexpr unsigned ShallowOctant = 200;
+	constexpr unsigned DeepOctant    = 275000;
+	constexpr unsigned SmallMinLOD   = 1000; // both clouds take the LOD path
+	static_assert(ShallowOctant <= 256 && 8 * ShallowOctant > 256, "'shallow' has the levels 0 and 1 only");
+	static_assert(8 * ShallowOctant > SmallMinLOD, "'shallow' takes the LOD path");
+	static_assert(8 * DeepOctant > 2 * LODPassPoints && 8 * DeepOctant < 3 * LODPassPoints, "'deep' ends at level 2");
+	LODCloud shallowLod;
+	{
+		const std::array<unsigned, 8> points{ShallowOctant, ShallowOctant, ShallowOctant, ShallowOctant, ShallowOctant, ShallowOctant, ShallowOctant, ShallowOctant};
+		const QString                 why = shallowLod.create(h, CloudFixtures::MakeOctantCloud(points, CCVector3(4, 4, 4), 2), SmallMinLOD);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	LODCloud deepLod;
+	{
+		const std::array<unsigned, 8> points{DeepOctant, DeepOctant, DeepOctant, DeepOctant, DeepOctant, DeepOctant, DeepOctant, DeepOctant};
+		const QString                 why = deepLod.create(h, CloudFixtures::MakeOctantCloud(points, CCVector3(0, 0, 0), 10), SmallMinLOD);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&    shallow = *shallowLod.cloud;
+	CC_DRAW_CONTEXT& ctx     = h.context();
+	OneViewScene     view;
+	QVERIFY(view.show(h, {&shallowLod, &deepLod}));
+
+	// lodIndexMapNs counts the asks for an index map: the timer wraps the ask alone, and each timer scope adds one step
+	ccGLScopedNsTimer::TestClock testClock(&SteppingClockNow);
+
+	// level 0: every point of 'shallow' (below one pass), one pass of 'deep', which asks for level 1
+	ccGLDrawStats level0;
+	QVERIFY2(!Level0Frame(h, view.scene, false, false, level0).isNull(), "view rule or GL failed");
+	QCOMPARE(level0.pointsSent, std::uint64_t(8 * ShallowOctant + LODPassPoints));
+	QCOMPARE(level0.lodIndexMapNs, 2 * ClockStepNs); // one ask per cloud
+	QVERIFY(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable);
+
+	// level 1, the highest level of 'shallow': one more pass of 'deep', which asks for level 2
+	ccGLDrawStats level1;
+	QVERIFY(!HigherLevelFrame(h, view.scene, 1, level1).isNull());
+	QCOMPARE(level1.pointsSent, std::uint64_t(LODPassPoints));
+	QCOMPARE(level1.lodIndexMapNs, 2 * ClockStepNs); // one ask per cloud: 'shallow' has this level (it has no point left)
+	QVERIFY(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable);
+
+	// positive control: 'shallow' alone at its highest level: the ask for an index map is seen
+	ccGLDrawStats shallowLevel1;
+	QVERIFY(!HigherLevelFrame(h, shallow, 1, shallowLevel1).isNull());
+	QCOMPARE(shallowLevel1.lodIndexMapNs, ClockStepNs);
+	QCOMPARE(shallowLevel1.pointsSent, std::uint64_t(0));
+
+	// level 2, above the highest level of 'shallow': 'shallow' alone first: no ask, no point, no flag
+	ccGLDrawStats shallowLevel2;
+	QVERIFY(!HigherLevelFrame(h, shallow, 2, shallowLevel2).isNull());
+	QCOMPARE(shallowLevel2.lodIndexMapNs, std::int64_t(0));
+	QCOMPARE(shallowLevel2.lodPasses, std::uint64_t(0));
+	QCOMPARE(shallowLevel2.pointsSent, std::uint64_t(0));
+	QVERIFY(!ctx.moreLODPointsAvailable && !ctx.higherLODLevelsAvailable);
+
+	// then the view at level 2: the one ask is the ask of 'deep', which draws its last points and ends the cycle
+	ccGLDrawStats level2;
+	QVERIFY(!HigherLevelFrame(h, view.scene, 2, level2).isNull());
+	QCOMPARE(level2.lodIndexMapNs, ClockStepNs);
+	QVERIFY(level2.lodPasses >= 1);
+	QCOMPARE(level2.lodLevel, std::uint32_t(2));
+	QCOMPARE(level2.pointsSent, std::uint64_t(8 * DeepOctant - 2 * LODPassPoints));
+	QVERIFY(!ctx.moreLODPointsAvailable && !ctx.higherLODLevelsAvailable);
+}
+
+//! #215: a cloud whose LOD structure is built again during an LOD cycle (its level 0 of the cycle started the build and
+//! flagged no cell) runs no LOD pass at a later level of that cycle. The route: an edit of the cloud clears the structure
+//! (ccPointCloud::applyRigidTransformation), the next paint (level 0) starts the build, another cloud of the view takes the
+//! cycle on (the building cloud writes no flag); the build ends, and the next paint is a frame of a level above 0
+void TestCloudLODCachedDraw::structureBuiltAfterLevel0RunsNoPass()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// above one LOD pass: level 0 of an LOD pass does not show every point, level 1 shows the rest
+	constexpr unsigned BigCount = 1200000;
+	static_assert(BigCount > LODPassPoints && BigCount < 2 * LODPassPoints, "level 1 shows the rest");
+	LODCloud lod;
+	{
+		const QString why = lod.create(h, BigCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud& cloud = *lod.cloud;
+
+	// positive control: a cycle of the old path (the cache switch off). Level 0 flags the cells and shows one pass,
+	// level 1 is an LOD pass that shows the rest: the statistics below see an LOD pass at level 1
+	ccGLDrawStats flagged0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, flagged0).isNull());
+	QVERIFY(flagged0.lodPasses >= 1);
+	QVERIFY(flagged0.lodVisibilityNs > 0);
+	QCOMPARE(flagged0.pointsSent, std::uint64_t(LODPassPoints));
+	ccGLDrawStats flagged1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, flagged1).isNull());
+	QVERIFY(flagged1.lodPasses >= 1);
+	QCOMPARE(flagged1.pointsSent, std::uint64_t(BigCount - LODPassPoints));
+
+	// a cycle that stops after its level 0 (the user moves the view): the structure keeps "one pass shown, points left"
+	ccGLDrawStats stopped0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, stopped0).isNull());
+	QCOMPARE(stopped0.pointsSent, std::uint64_t(LODPassPoints));
+
+	// the edit (a transformation that moves no point): the LOD structure is cleared
+	cloud.applyRigidTransformation(ccGLMatrix());
+	QVERIFY(!cloud.hasUsableLOD());
+
+	// a new cycle. Level 0: the draw starts the build and shows fewer points; no LOD pass, no cell flagged
+	ccGLDrawStats building0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, building0).isNull());
+	QCOMPARE(building0.lodPasses, std::uint64_t(0));
+	QCOMPARE(building0.lodVisibilityNs, std::int64_t(0));
+	QVERIFY(building0.pointsSent > 0);
+
+	// the build ends with no paint at level 0 in between
+	QVERIFY2(QTest::qWaitFor([&cloud]()
+	                         { return cloud.hasUsableLOD(); },
+	                         WaitMs),
+	         "the LOD structure is not ready");
+
+	// level 1 of the same cycle: no LOD pass, no ask for an index map, no point, no yes in the flags of the frame
+	ccGLDrawStats built1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, built1).isNull());
+	QCOMPARE(built1.pointsSent, std::uint64_t(0));
+	QCOMPARE(built1.lodPasses, std::uint64_t(0));
+	QCOMPARE(built1.lodIndexMapNs, std::int64_t(0));
+	QVERIFY(!h.context().moreLODPointsAvailable && !h.context().higherLODLevelsAvailable);
+
+	// the next cycle is whole again: level 0 flags the cells of the new structure, level 1 shows the rest
+	ccGLDrawStats next0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, next0).isNull());
+	QVERIFY(next0.lodVisibilityNs > 0);
+	QCOMPARE(next0.pointsSent, std::uint64_t(LODPassPoints));
+	ccGLDrawStats next1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, next1).isNull());
+	QVERIFY(next1.lodPasses >= 1);
+	QCOMPARE(next1.pointsSent, std::uint64_t(BigCount - LODPassPoints));
+}
+
+//! #215: a cloud that level 0 of an LOD cycle did not draw runs no LOD pass at a later level of that cycle: its cells
+//! are flagged for the camera of an earlier cycle. The route: the cloud is hidden at level 0 and shown again while the
+//! cycle goes on, with a redraw that keeps the cycle (ccGLWindowInterface::redraw(false, false); the qCompass plugin
+//! shows the objects that its tool hid in this way)
+void TestCloudLODCachedDraw::shownAfterLevel0RunsNoPass()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// above one LOD pass: level 0 of an LOD pass does not show every point, level 1 shows the rest
+	constexpr unsigned BigCount = 1200000;
+	static_assert(BigCount > LODPassPoints && BigCount < 2 * LODPassPoints, "level 1 shows the rest");
+	LODCloud lod;
+	{
+		const QString why = lod.create(h, BigCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&    cloud = *lod.cloud;
+	CC_DRAW_CONTEXT& ctx   = h.context();
+
+	// positive control: level 1 in the cycle of the level 0 that flagged the cells is an LOD pass that shows the rest
+	ccGLDrawStats same0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, same0).isNull());
+	QCOMPARE(same0.pointsSent, std::uint64_t(LODPassPoints));
+	ccGLDrawStats same1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, same1).isNull());
+	QVERIFY(same1.lodPasses >= 1);
+	QCOMPARE(same1.pointsSent, std::uint64_t(BigCount - LODPassPoints));
+
+	// an earlier cycle that stops after its level 0 (the user moves the view): the cells are flagged, points are left
+	ccGLDrawStats earlier0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, earlier0).isNull());
+	QCOMPARE(earlier0.pointsSent, std::uint64_t(LODPassPoints));
+
+	// a new cycle of the view. The cloud is hidden at its level 0: the frame does not draw it
+	ctx.lodCycle = ccLODCycle::Next();
+
+	// the cloud is shown at level 1 of that cycle: no LOD pass, no ask for an index map, no point, no yes in the flags
+	ccGLDrawStats shown1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, shown1).isNull());
+	QCOMPARE(shown1.pointsSent, std::uint64_t(0));
+	QCOMPARE(shown1.lodPasses, std::uint64_t(0));
+	QCOMPARE(shown1.lodIndexMapNs, std::int64_t(0));
+	QVERIFY(!ctx.moreLODPointsAvailable && !ctx.higherLODLevelsAvailable);
+
+	// the next cycle draws the cloud at level 0: whole again
+	ccGLDrawStats next0;
+	QVERIFY(!Level0Frame(h, cloud, false, false, next0).isNull());
+	QCOMPARE(next0.pointsSent, std::uint64_t(LODPassPoints));
+	ccGLDrawStats next1;
+	QVERIFY(!HigherLevelFrame(h, cloud, 1, next1).isNull());
+	QVERIFY(next1.lodPasses >= 1);
+	QCOMPARE(next1.pointsSent, std::uint64_t(BigCount - LODPassPoints));
+}
+
+//! #215 (owner 2026-12-07: "A for the building cloud"): a cloud whose LOD structure is being built writes no LOD flag of
+//! the frame: the cycle of the view goes on as the other clouds ask, in both draw orders. The building cloud is drawn
+//! again at the next redraw
+void TestCloudLODCachedDraw::buildingCloudLeavesCycleToOthers()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	// both clouds on the old path (the cache switch off), the camera still, 275,000 points in each octant.
+	// 'ready': above one LOD pass, and its root cell is no leaf: after level 0 it has no more points at level 0 and
+	// asks for level 1
+	constexpr unsigned            Octant = 275000;
+	const std::array<unsigned, 8> points{Octant, Octant, Octant, Octant, Octant, Octant, Octant, Octant};
+	static_assert(8 * Octant > LODPassPoints, "'ready' asks for level 1 after level 0");
+	LODCloud readyLod;
+	{
+		const QString why = readyLod.create(h, CloudFixtures::MakeOctantCloud(points, CCVector3(0, 0, 0), 10), MinLODPointCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	LODCloud                           buildingLod;
+	CloudFixtures::LODBuildProbeCloud* building = nullptr;
+	{
+		auto made         = CloudFixtures::MakeOctantCloud<CloudFixtures::LODBuildProbeCloud>(points, CCVector3(0, 0, 0), 10);
+		building          = made.get();
+		const QString why = buildingLod.create(h, std::move(made), MinLODPointCount);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+	ccPointCloud&    ready = *readyLod.cloud;
+	CC_DRAW_CONTEXT& ctx   = h.context();
+	ccGLDrawStats    stats;
+	OneViewScene     view;
+	QVERIFY(view.show(h, {&readyLod, &buildingLod}));
+
+	// the answer of 'ready' alone at level 0: the cycle goes to level 1
+	QVERIFY(!Level0Frame(h, ready, false, false, stats).isNull());
+	QVERIFY(stats.lodPasses >= 1);
+	QVERIFY(!ctx.moreLODPointsAvailable && ctx.higherLODLevelsAvailable);
+
+	for (const bool buildingFirst : {true, false})
+	{
+		const char* order = buildingFirst ? "draw order: 'building', then 'ready'" : "draw order: 'ready', then 'building'";
+		QVERIFY(buildingFirst ? view.show(h, {&buildingLod, &readyLod}) : view.show(h, {&readyLod, &buildingLod}));
+
+		// a level-0 frame of the view while 'building' builds its LOD structure. The build is short: when it ends before
+		// the end of the frame, the frame proves nothing, and the test starts another build
+		bool more          = false;
+		bool higher        = false;
+		bool whileBuilding = false;
+		for (int attempt = 0; attempt < 10 && !whileBuilding; ++attempt)
+		{
+			// an edit clears the structure (a transformation that moves no point); the next draw starts the build
+			building->applyRigidTransformation(ccGLMatrix());
+			QVERIFY2(!Level0Frame(h, *building, false, false, stats).isNull(), order);
+			QVERIFY2(QTest::qWaitFor([building]()
+			                         { return building->lodUnderConstruction() || building->hasUsableLOD(); },
+			                         WaitMs),
+			         order);
+			if (building->lodUnderConstruction())
+			{
+				QVERIFY2(!Level0Frame(h, view.scene, false, false, stats).isNull(), order);
+				more          = ctx.moreLODPointsAvailable;
+				higher        = ctx.higherLODLevelsAvailable;
+				whileBuilding = building->lodUnderConstruction();
+			}
+			QVERIFY2(QTest::qWaitFor([building]()
+			                         { return building->hasUsableLOD(); },
+			                         WaitMs),
+			         order);
+		}
+		QVERIFY2(whileBuilding, "no frame was drawn while the LOD structure was being built");
+		// the flags of the frame are the answer of 'ready' alone
+		QVERIFY2(!more, order);
+		QVERIFY2(higher, order);
+	}
 }
 
 QTEST_MAIN(TestCloudLODCachedDraw)

@@ -20,7 +20,9 @@
 // Local
 #include "ccColorBasedEntityPicking.h"
 #include "ccGLDecimStep.h"
+#include "ccLODCycle.h"
 #include "ccMaterial.h"
+#include "ccOneWayFlag.h"
 
 // Qt
 #include <QOpenGLVersionFunctionsFactory>
@@ -118,10 +120,19 @@ struct ccGLDrawContext
 	unsigned minLODPointCount;
 	//! Current level for LOD display
 	unsigned char currentLODLevel;
+	//! The LOD cycle of this frame (#215)
+	/** The 3D view takes a new cycle at each level-0 frame with LOD on; the frames of the later levels keep it.
+	    A cloud runs an LOD pass at a level above 0 only when it flagged its visible cells in a frame of the same cycle.
+	**/
+	ccLODCycle lodCycle;
 	//! Whether more points are available or not at the current level
-	bool moreLODPointsAvailable;
+	/** One-way (#215): each cloud of the view adds its answer in its draw (|=), any yes keeps the LOD cycle at the level.
+	    The window clears it once per frame, before the draw of the scene.
+	**/
+	ccOneWayFlag moreLODPointsAvailable;
 	//! Whether higher levels are available or not
-	bool higherLODLevelsAvailable;
+	/** One-way, as moreLODPointsAvailable: any yes takes the LOD cycle to the next level when no cloud has more points. **/
+	ccOneWayFlag higherLODLevelsAvailable;
 	//! Whether the camera moves in this paint (mouse drag or 3D mouse)
 	/** While it moves, level 0 of a cached cloud is a stride-decimated draw of its GPU cache, not an LOD pass (#65). **/
 	bool cameraMoving;
@@ -189,8 +200,8 @@ struct ccGLDrawContext
 	    , decimateCloudOnMove(true)
 	    , minLODPointCount(10000000)
 	    , currentLODLevel(0)
-	    , moreLODPointsAvailable(false)
-	    , higherLODLevelsAvailable(false)
+	    , moreLODPointsAvailable()
+	    , higherLODLevelsAvailable()
 	    , cameraMoving(false)
 	    , decimateMeshOnMove(true)
 	    , minLODTriangleCount(2500000)

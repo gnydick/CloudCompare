@@ -4175,7 +4175,17 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (level0Frustum)
 		{
 			// first time: we flag the cells visibility and count the number of visible points
-			m_lod->flagVisibility(*level0Frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+			m_lod->flagVisibility(*level0Frustum, context.lodCycle, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+		}
+
+		// the pass of the level of the frame in its LOD cycle (#215). None above the highest level of the cloud (another
+		// cloud of the view took the cycle that far). None at a level above 0 when level 0 of this cycle did not flag the
+		// cells of the cloud: it drew from the cache (#207), the structure was not built yet, or the cloud was hidden.
+		// The cloud then draws nothing at this level and adds no yes to the flags of the frame
+		const std::optional<ccPointCloudLOD::Pass> pass = m_lod->passAt(context.currentLODLevel, context.lodCycle);
+		if (!pass)
+		{
+			return;
 		}
 
 		unsigned remainingPointsAtThisLevel = 0;
@@ -4183,7 +4193,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
 		{
 			ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
-			toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+			toDisplay.indexMap = &m_lod->getIndexMap(*pass, toDisplay.count, remainingPointsAtThisLevel);
 		}
 		if (toDisplay.count == 0)
 		{
@@ -4197,8 +4207,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 
 		// could we draw more points at the next level?
-		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
-		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
+		// The flags of the frame are one-way (#215): a cloud adds its yes and never clears the yes of another cloud
+		context.moreLODPointsAvailable |= (remainingPointsAtThisLevel != 0);
+		context.higherLODLevelsAvailable |= (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 	};
 	// a level-0 frame of an LOD cloud with no index map (the LOD structure is not ready, or the LOD pass found no point):
 	// fewer points meanwhile
@@ -4213,11 +4224,6 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 	// the cloud is shown in this paint (#207 review): every exit below leaves its holders marked in the residency, also
 	// a level above 0 of an LOD cycle that draws nothing. A hidden cloud never reaches this draw
 	ResidencyShownMark shownMark(*this);
-	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
-	{
-		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn from the cache yet
-		m_lodLevel0FromCache = false;
-	}
 	if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
@@ -4253,9 +4259,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					// if the cloud has less LOD levels than the minimum to display
 					if (underConstruction || maxLevel == 0)
 					{
-						// not yet ready
-						context.moreLODPointsAvailable   = underConstruction;
-						context.higherLODLevelsAvailable = false;
+						// not yet ready: the cloud writes no LOD flag of the frame (#215, owner 2026-12-07). The other clouds
+						// of the view finish their cycle; this cloud is drawn with its structure at the next redraw.
+						// A "more points" here held the cycle for the whole build: at level 0 the view asks for no
+						// paint, above it the view painted every 50 ms for nothing
 					}
 					else if (context.stereoPassIndex == 0)
 					{
@@ -4265,14 +4272,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 							// the whole cloud when it is still), or today's LOD pass
 							deferredLevel0 = DeferredLevel0{maxLevel, currentFrustum(), context.cameraMoving};
 						}
-						else if (m_lodLevel0FromCache)
-						{
-							// level 0 of this cycle drew from the cache (every point, or the stride draw while the camera
-							// moves, #207): no LOD pass of the old path at a later level. The cloud stays shown (shownMark)
-							return;
-						}
 						else
 						{
+							// a later level: an LOD pass only when level 0 of this cycle was one (lodPass). After a level 0
+							// from the cache (every point, or the stride draw while the camera moves, #207) the cloud draws
+							// nothing, and stays shown (shownMark)
 							lodPass(maxLevel, nullptr);
 						}
 					}
@@ -4529,17 +4533,17 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 		if (deferredLevel0)
 		{
-			// the one site of the mark: a level 0 drawn from the cache, moving or still, ends the LOD passes of the cloud
-			// for this cycle (#207)
-			m_lodLevel0FromCache = cachedDraw;
+			// a level 0 drawn from the cache, moving or still, flags no cell: it ends the LOD passes of the cloud for this
+			// cycle (#207, #215: ccPointCloudLOD::passAt)
 			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
 				// the cycle stays at level 0 until the camera stops. The limit is the setting
 				// "When moved, decimate clouds over" (cachedStep, #198)
-				toDisplay.decimStep              = cachedStep;
-				context.moreLODPointsAvailable   = true;
-				context.higherLODLevelsAvailable = false;
+				// (one-way flags, #215: the cloud asks for no higher level, and the yes of another cloud stays; the window
+				// reads 'more points' first, so the cycle stays at level 0)
+				toDisplay.decimStep = cachedStep;
+				context.moreLODPointsAvailable |= true;
 			}
 			else if (cachedDraw)
 			{

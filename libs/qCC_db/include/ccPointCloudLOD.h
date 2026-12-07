@@ -19,6 +19,7 @@
 
 // Local
 #include "ccDrawableObject.h"
+#include "ccLODCycle.h"
 #include "ccOctree.h"
 
 // Qt
@@ -27,6 +28,7 @@
 // System
 #include <array>
 #include <cstdint>
+#include <optional>
 
 class Frustum;
 struct ccGLDrawStats;
@@ -196,12 +198,46 @@ class ccPointCloudLOD
 
 	//! Test all cells visibility with a given frustum
 	/** Automatically calls resetVisibility
+	    \param cycle the LOD cycle of the frame (#215): passAt gives a pass in this cycle only
 	    \param stats optional draw statistics: the time of the reset goes to lodResetNs and the time of the test to lodVisibilityNs
 	**/
-	uint32_t flagVisibility(const Frustum& frustum, ccClipPlaneSet* clipPlanes = nullptr, ccGLDrawStats* stats = nullptr);
+	uint32_t flagVisibility(const Frustum& frustum, ccLODCycle cycle, ccClipPlaneSet* clipPlanes = nullptr, ccGLDrawStats* stats = nullptr);
+
+	//! The right to ask for the index map of one level of the structure (#215)
+	/** Made by passAt only: getIndexMap takes nothing else, so no caller asks for a level that the structure does not have,
+	    or for points of a structure whose cells are not flagged for the LOD cycle of its frame.
+	    For the draw that asked for it: it does not follow a later build of the structure (getIndexMap then gives an
+	    empty map), or a later cycle.
+	**/
+	class Pass
+	{
+	  public:
+		//! The level of the pass
+		unsigned char level() const
+		{
+			return m_level;
+		}
+
+	  private:
+		friend class ccPointCloudLOD;
+
+		explicit Pass(unsigned char level)
+		    : m_level(level)
+		{
+		}
+
+		unsigned char m_level;
+	};
+
+	//! The pass of a level in an LOD cycle, or nothing
+	/** Nothing when the structure is not initialized, when it has no such level (a level above maxLevel), or when
+	    flagVisibility did not flag its cells in 'cycle' (since its build): the cells then hold the visibility of
+	    another camera, or none.
+	**/
+	std::optional<Pass> passAt(unsigned char level, ccLODCycle cycle) const;
 
 	//! Builds an index map with the remaining visible points
-	LODIndexSet& getIndexMap(unsigned char level, unsigned& maxCount, unsigned& remainingPointsAtThisLevel);
+	LODIndexSet& getIndexMap(Pass pass, unsigned& maxCount, unsigned& remainingPointsAtThisLevel);
 
 	//! Returns the last index map
 	inline const LODIndexSet& getLasIndexMap() const
@@ -284,6 +320,12 @@ class ccPointCloudLOD
 
 	//! Current rendering state
 	RenderParams m_currentState;
+
+	//! The LOD cycle of the last flagVisibility since the build of the structure (#215); none before it
+	/** A build (init) and 'clear' leave the render state of the structure before them (m_currentState): this is empty
+	    until the next flagVisibility, and passAt then gives no pass.
+	**/
+	std::optional<ccLODCycle> m_flaggedCycle;
 
 	//! Index map
 	LODIndexSet m_indexMap;

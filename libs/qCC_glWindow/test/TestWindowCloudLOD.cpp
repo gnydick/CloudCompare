@@ -17,6 +17,7 @@
 // and the first frame after the camera stops draws every point from the cache when the budget gives it room
 // (no LOD pass: lodPasses == 0; #112, owner 2026-11-29).
 // The release of a double-click ends the moving state too, with or without a drag (#106).
+// Each LOD cycle of the view has its own identity, shared by the frames of its levels (#215).
 // Kept as upstream on purpose, and pinned: after a double-click drag the closed-hand cursor and the pivot of "show on
 // move" stay until the next click (#106).
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
@@ -31,6 +32,7 @@
 #include <ccPointCloud.h>
 
 // qCC_db tests
+#include <CloudFixtures.h>
 #include <GLTestHarness.h>
 #include <ViewFitHelpers.h>
 
@@ -44,6 +46,8 @@
 #include <QTest>
 
 // System
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -53,6 +57,8 @@ namespace
 	constexpr int ViewHeight = 240;
 	//! Longest wait for a paint, or for an LOD structure (ms)
 	constexpr int WaitMs = 30000;
+	//! Longest wait for the paint of the next LOD level (ms): the view asks for it 50 ms after a paint
+	constexpr int LevelPaintMs = 5000;
 	//! Wait for a paint that nothing asked for (ms)
 	constexpr int UnaskedPaintMs = 1000;
 
@@ -64,6 +70,7 @@ namespace
 		{
 			bool          mouseMoved;
 			ccGLDrawStats stats;
+			unsigned char lodLevel; //!< the LOD level of the view when the paint started
 		};
 
 		explicit TestWindow(QSurfaceFormat* format)
@@ -78,6 +85,11 @@ namespace
 		}
 
 		std::vector<Frame> frames;
+
+		//! Called at the start of each paint, with the LOD level of the view (a test changes the scene for that paint)
+		std::function<void(unsigned char)> beforePaint;
+		//! Called at the end of each paint, with the LOD level that the paint drew
+		std::function<void(unsigned char)> afterPaint;
 
 		bool mouseMoved() const
 		{
@@ -111,9 +123,70 @@ namespace
 	  protected:
 		void paintGL() override
 		{
-			const bool mouseMoved = m_mouseMoved;
+			const bool          mouseMoved = m_mouseMoved;
+			const unsigned char lodLevel   = m_currentLODState.level;
+			if (beforePaint)
+			{
+				beforePaint(lodLevel);
+			}
 			ccGLWindow::paintGL();
-			frames.push_back({mouseMoved, lastDrawStats()});
+			frames.push_back({mouseMoved, lastDrawStats(), lodLevel});
+			if (afterPaint)
+			{
+				afterPaint(lodLevel);
+			}
+		}
+	};
+
+	//! Two clouds of a test in the view, on the old path (the cache switch off), in place of the cloud of the test case
+	/** The destructor puts back the state of the view and of the process, at any exit of the test. **/
+	struct TwoOldPathClouds
+	{
+		TestWindow&   win;
+		ccPointCloud& shared; //!< the cloud of the test case: disabled meanwhile
+		ccPointCloud& first;
+		ccPointCloud& second;
+
+		TwoOldPathClouds(TestWindow& win, ccPointCloud& shared, ccPointCloud& first, ccPointCloud& second)
+		    : win(win)
+		    , shared(shared)
+		    , first(first)
+		    , second(second)
+		{
+		}
+
+		//! Adds the clouds (the draw order: 'first', then 'second'), waits for their LOD structures, applies the view rule
+		/** \return empty when the view is ready, else the reason
+		 **/
+		QString show()
+		{
+			ccPointCloud::SetGLCacheEnabled(false);
+			shared.setEnabled(false);
+			win.addToOwnDB(&first);
+			win.addToOwnDB(&second);
+			if (!WaitForLOD(win, first, WaitMs) || !WaitForLOD(win, second, WaitMs))
+			{
+				return "the LOD structures are not ready";
+			}
+			const QString why = FitViewToObjects(win);
+			if (!why.isEmpty())
+			{
+				return "View rule: " + why;
+			}
+			win.setLODEnabled(true);
+			return {};
+		}
+
+		~TwoOldPathClouds()
+		{
+			win.beforePaint = nullptr;
+			win.afterPaint  = nullptr;
+			win.doMakeCurrent();
+			win.removeFromOwnDB(&first);
+			win.removeFromOwnDB(&second);
+			shared.setEnabled(true);
+			ccPointCloud::SetGLCacheEnabled(true);
+			win.redraw();
 		}
 	};
 
@@ -182,6 +255,25 @@ class TestWindowCloudLOD : public QObject
 	QTemporaryDir                 m_settingsDir;
 	TestWindow*                   m_win = nullptr;
 	std::unique_ptr<ccPointCloud> m_cloud;
+
+	//! Waits for a paint of LOD level 1; its index in the frames of the view, or -1
+	int waitForLevel1(int waitMs)
+	{
+		int        index = -1;
+		const bool found = QTest::qWaitFor([this, &index]()
+		                                   {
+			                                   for (size_t i = 0; i < m_win->frames.size(); ++i)
+			                                   {
+				                                   if (m_win->frames[i].lodLevel == 1)
+				                                   {
+					                                   index = static_cast<int>(i);
+					                                   return true;
+				                                   }
+			                                   }
+			                                   return false; },
+		                                   waitMs);
+		return found ? index : -1;
+	}
 
   private Q_SLOTS:
 	void initTestCase()
@@ -499,6 +591,155 @@ class TestWindowCloudLOD : public QObject
 		// the pin
 		QVERIFY2(shownAfterDoubleDrag, "the pivot is hidden after the release of a double-click drag: not the upstream behaviour");
 		QVERIFY(!shownAfterNextClick);
+	}
+
+	//! #215: the view gives each LOD cycle its own identity, and the frames of the levels of one cycle share it.
+	//! The levels of one cycle: level 1 shows the points that level 0 left. A cloud that is hidden at level 0 of a
+	//! cycle and shown during the cycle draws nothing at level 1: its cells are flagged for an earlier cycle
+	/** The show during the cycle is the route of ccGLWindowInterface::redraw(false, false) after setVisible(true)
+	    (the qCompass plugin shows the objects that its tool hid in this way): the next paint keeps the cycle.
+	**/
+	void cloudShownDuringCycleRunsNoPass()
+	{
+		QVERIFY(m_win);
+		// two clouds of 1,280,000 points on the old path (the cache switch off), above one LOD pass (1,048,576 points):
+		// level 0 shows one pass of each cloud, level 1 the rest of each
+		constexpr std::uint64_t PassPoints = std::uint64_t(1) << 20;
+		constexpr std::uint64_t Count      = std::uint64_t(400) * 400 * 8;
+		constexpr std::uint64_t Rest       = Count - PassPoints;
+		static_assert(Count > PassPoints && Count < 2 * PassPoints, "level 1 shows the rest");
+
+		std::unique_ptr<ccPointCloud> driver = GridCloud("driver", 400, 8);
+		std::unique_ptr<ccPointCloud> late   = GridCloud("late", 400, 8);
+		QVERIFY(driver && late);
+
+		TwoOldPathClouds scene(*m_win, *m_cloud, *driver, *late);
+		{
+			const QString why = scene.show();
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+
+		// positive control: a cycle that draws both clouds at level 0. Its level 1 shows the rest of both clouds:
+		// the frames of one cycle share its identity, and the statistics see an LOD pass of 'late' at level 1
+		m_win->frames.clear();
+		m_win->redraw();
+		{
+			const int level1 = waitForLevel1(WaitMs);
+			QVERIFY2(level1 >= 1, "the LOD cycle of the view did not reach level 1");
+			const TestWindow::Frame& before = m_win->frames[static_cast<size_t>(level1) - 1];
+			const TestWindow::Frame& at     = m_win->frames[static_cast<size_t>(level1)];
+			QCOMPARE(before.lodLevel, static_cast<unsigned char>(0));
+			QCOMPARE(before.stats.pointsSent, 2 * PassPoints);
+			QCOMPARE(at.stats.pointsSent, 2 * Rest);
+		}
+
+		// cycle A: level 0 draws both clouds (the cells of 'late' are flagged, points are left). The cycle stops there:
+		// 'late' is hidden, and a redraw starts cycle B. Level 0 of cycle B draws 'driver' only.
+		// 'late' is shown again at the start of the paint of level 1 of cycle B
+		int stage         = 0;
+		m_win->afterPaint = [&](unsigned char level)
+		{
+			if (stage == 0 && level == 0)
+			{
+				stage = 1;
+				late->setEnabled(false);
+				m_win->redraw();
+			}
+		};
+		m_win->beforePaint = [&](unsigned char level)
+		{
+			if (stage == 1 && level == 1)
+			{
+				stage = 2;
+				late->setEnabled(true);
+			}
+		};
+		m_win->frames.clear();
+		m_win->redraw();
+		const int level1   = waitForLevel1(WaitMs);
+		m_win->beforePaint = nullptr;
+		m_win->afterPaint  = nullptr;
+		QVERIFY2(level1 >= 2, "cycle B did not reach level 1");
+		QCOMPARE(stage, 2);
+		// cycle A, level 0: one pass of each cloud
+		QCOMPARE(m_win->frames[0].lodLevel, static_cast<unsigned char>(0));
+		QCOMPARE(m_win->frames[0].stats.pointsSent, 2 * PassPoints);
+		// cycle B, level 0: one pass of 'driver'
+		const TestWindow::Frame& level0B = m_win->frames[static_cast<size_t>(level1) - 1];
+		QCOMPARE(level0B.lodLevel, static_cast<unsigned char>(0));
+		QCOMPARE(level0B.stats.pointsSent, PassPoints);
+		// cycle B, level 1: the rest of 'driver', nothing of 'late'
+		QCOMPARE(m_win->frames[static_cast<size_t>(level1)].stats.pointsSent, Rest);
+	}
+
+	//! #215 (owner 2026-12-07: "A for the building cloud"): a cloud that builds its LOD structure does not hold the LOD
+	//! cycle of the view: the cycle goes to level 1 as the other cloud asks, and shows the rest of that cloud
+	void buildingCloudDoesNotHoldCycle()
+	{
+		QVERIFY(m_win);
+		// 'driver': 1,280,000 points on the old path (the cache switch off), above one LOD pass (1,048,576 points):
+		// level 0 shows one pass and asks for level 1, level 1 shows the rest.
+		// 'building': 2,880,000 points, so its build lasts longer than a paint
+		constexpr std::uint64_t PassPoints = std::uint64_t(1) << 20;
+		constexpr std::uint64_t Count      = std::uint64_t(400) * 400 * 8;
+		constexpr std::uint64_t Rest       = Count - PassPoints;
+		static_assert(Count > PassPoints && Count < 2 * PassPoints, "level 1 shows the rest");
+
+		std::unique_ptr<ccPointCloud>                      driver   = GridCloud("driver", 400, 8);
+		std::unique_ptr<CloudFixtures::LODBuildProbeCloud> building = GridCloud<CloudFixtures::LODBuildProbeCloud>("building", 600, 8);
+		QVERIFY(driver && building);
+
+		TwoOldPathClouds scene(*m_win, *m_cloud, *driver, *building);
+		{
+			const QString why = scene.show();
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+		}
+
+		// a cycle whose level 0 is painted while 'building' builds its LOD structure. The build is short: when it ends
+		// before the end of that paint, the cycle proves nothing, and the test starts another build
+		bool whileBuilding = false;
+		int  level1        = -1;
+		for (int attempt = 0; attempt < 10 && !whileBuilding; ++attempt)
+		{
+			// an edit clears the structure (a transformation that moves no point); the next paint starts the build
+			building->applyRigidTransformation(ccGLMatrix());
+			m_win->redraw();
+			QVERIFY(QTest::qWaitFor([&building]()
+			                        { return building->lodUnderConstruction() || building->hasUsableLOD(); },
+			                        WaitMs));
+			if (building->lodUnderConstruction())
+			{
+				// a new cycle: its level 0 draws 'driver' (one pass) and 'building' (fewer points, no LOD pass)
+				bool level0Painted = false;
+				m_win->afterPaint  = [&](unsigned char level)
+				{
+					if (!level0Painted && level == 0)
+					{
+						level0Painted = true;
+						whileBuilding = building->lodUnderConstruction();
+					}
+				};
+				m_win->frames.clear();
+				m_win->redraw();
+				QVERIFY(QTest::qWaitFor([&level0Painted]()
+				                        { return level0Painted; },
+				                        WaitMs));
+				m_win->afterPaint = nullptr;
+				if (whileBuilding)
+				{
+					// the paint of level 1 comes from the LOD timer of the view (50 ms)
+					level1 = waitForLevel1(LevelPaintMs);
+				}
+			}
+			QVERIFY(QTest::qWaitFor([&building]()
+			                        { return building->hasUsableLOD(); },
+			                        WaitMs));
+		}
+		QVERIFY2(whileBuilding, "no level 0 was painted while the LOD structure was being built");
+		QVERIFY2(level1 >= 1, "the LOD cycle of the view did not go to level 1 while a cloud built its LOD structure");
+		QCOMPARE(m_win->frames[static_cast<size_t>(level1) - 1].lodLevel, static_cast<unsigned char>(0));
+		// level 1: the rest of 'driver'; 'building' draws nothing more in this cycle
+		QCOMPARE(m_win->frames[static_cast<size_t>(level1)].stats.pointsSent, Rest);
 	}
 };
 
