@@ -28,6 +28,12 @@ class ccOneWayFlag
 	//! No yes yet
 	constexpr ccOneWayFlag() = default;
 
+	//! A copy is a new flag with the same answer (a copy of a draw context): it takes no yes from the first flag
+	constexpr ccOneWayFlag(const ccOneWayFlag&) = default;
+
+	//! No assignment from another flag: "flag = ccOneWayFlag()" and "flag = {}" would take back a yes
+	ccOneWayFlag& operator=(const ccOneWayFlag&) = delete;
+
 	//! Adds one answer: a yes stays, a no changes nothing
 	ccOneWayFlag& operator|=(bool answer)
 	{

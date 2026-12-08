@@ -503,7 +503,20 @@ namespace
 			ctx.stereoPassIndex         = 0;
 			ctx.cameraMoving            = false;
 			const bool drawn            = !RenderWithViewRule(h, *cloud).isNull();
-			ctx                         = saved;
+			// the restore, field by field: a context has no assignment, because its LOD flags are one-way (#215).
+			// The fields set above, then the fields that the draw of a cloud writes
+			ctx.display               = saved.display;
+			ctx.drawingFlags          = saved.drawingFlags;
+			ctx.decimateCloudOnMove   = saved.decimateCloudOnMove;
+			ctx.minLODPointCount      = saved.minLODPointCount;
+			ctx.currentLODLevel       = saved.currentLODLevel;
+			ctx.stereoPassIndex       = saved.stereoPassIndex;
+			ctx.cameraMoving          = saved.cameraMoving;
+			ctx.sfColorScaleToDisplay = saved.sfColorScaleToDisplay;
+			ctx.moreLODPointsAvailable.clear();
+			ctx.moreLODPointsAvailable |= saved.moreLODPointsAvailable;
+			ctx.higherLODLevelsAvailable.clear();
+			ctx.higherLODLevelsAvailable |= saved.higherLODLevelsAvailable;
 			return drawn;
 		}
 

@@ -46,6 +46,16 @@ namespace
 	{
 	};
 
+	//! Whether "target = {}" compiles
+	template <typename Target, typename = void>
+	struct HasAssignFromBraces : std::false_type
+	{
+	};
+	template <typename Target>
+	struct HasAssignFromBraces<Target, std::void_t<decltype(std::declval<Target&>() = {})>> : std::true_type
+	{
+	};
+
 	//! A look-alike of ccOneWayFlag without its guard: a bool makes one, so "flag = false" compiles
 	class LooseFlag
 	{
@@ -141,6 +151,7 @@ class TestLODGuards : public QObject
 
   private Q_SLOTS:
 	void noFlagFromABool();
+	void noFlagFromAnotherFlag();
 	void flagTakesAnswersAndReadsAsBool();
 	void aYesStays();
 	void frameFlagsAreOneWay();
@@ -163,6 +174,22 @@ void TestLODGuards::noFlagFromABool()
 	QVERIFY((std::is_assignable_v<LooseFlag&, int>));
 	QVERIFY((std::is_constructible_v<LooseFlag, bool>));
 	QVERIFY((std::is_convertible_v<bool, LooseFlag>));
+}
+
+void TestLODGuards::noFlagFromAnotherFlag()
+{
+	// "flag = ccOneWayFlag()", "flag = otherFlag" and "flag = {}" do not compile: each of them can take a yes back
+	QVERIFY(!(std::is_copy_assignable_v<ccOneWayFlag>));
+	QVERIFY(!(std::is_move_assignable_v<ccOneWayFlag>));
+	QVERIFY(!(std::is_assignable_v<ccOneWayFlag&, ccOneWayFlag&>));
+	QVERIFY(!(HasAssignFromBraces<ccOneWayFlag>::value));
+	// the checks can see such an assignment: the type of the flags before #215, and a look-alike with the default assignment
+	QVERIFY((std::is_copy_assignable_v<bool>));
+	QVERIFY((std::is_copy_assignable_v<LooseFlag>));
+	QVERIFY((std::is_move_assignable_v<LooseFlag>));
+	QVERIFY((std::is_assignable_v<LooseFlag&, LooseFlag&>));
+	QVERIFY((HasAssignFromBraces<LooseFlag>::value));
+	QVERIFY((HasAssignFromBraces<bool>::value));
 }
 
 void TestLODGuards::flagTakesAnswersAndReadsAsBool()
