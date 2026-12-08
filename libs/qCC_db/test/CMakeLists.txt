@@ -105,6 +105,21 @@ target_link_libraries( TestSubMeshParent
 
 add_test( NAME TestSubMeshParent COMMAND TestSubMeshParent )
 
+# The guard types of the LOD cycle: what they refuse at compile time (#215; no GL)
+add_executable( TestLODGuards
+    TestLODGuards.cpp
+)
+
+set_target_properties( TestLODGuards PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLODGuards
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLODGuards COMMAND TestLODGuards )
+
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp
