@@ -34,6 +34,7 @@
 
 // system
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -244,8 +245,9 @@ class TestAutoPickPivotControl : public QObject
 	void toolBarTakesNoKeyboardFocus()
 	{
 		Bar bar({true, Mode::Always});
-		QVERIFY(ShowWithoutKeyboardFocus(bar.toolBar, WaitMs));
-		const QString why = KeyboardFocusFault(bar.toolBar);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		QVERIFY(shown);
+		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
@@ -265,7 +267,8 @@ class TestAutoPickPivotControl : public QObject
 		QVERIFY(bar.button);
 		QCOMPARE(bar.button->menu(), bar.control->menu());
 
-		QVERIFY(ShowWithoutKeyboardFocus(bar.toolBar, WaitMs));
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		QVERIFY(shown);
 
 		// the menu runs its own event loop inside the press: a timer sees the menu, then closes it
 		bool   menuOpened = false;
@@ -300,7 +303,7 @@ class TestAutoPickPivotControl : public QObject
 		QCOMPARE(bar.button->popupMode(), QToolButton::InstantPopup);
 
 		// the press and the menu give the tool bar no keyboard focus (#255)
-		const QString why = KeyboardFocusFault(bar.toolBar);
+		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 };

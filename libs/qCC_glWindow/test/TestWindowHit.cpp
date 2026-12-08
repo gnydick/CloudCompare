@@ -45,6 +45,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -127,12 +128,13 @@ namespace
 	  public:
 		TestWindow* win    = nullptr;
 		QWidget*    widget = nullptr;
+		//! The shown widget, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		View()
 		{
 			win    = TestWindow::Create();
 			widget = win;
-			widget->setAttribute(Qt::WA_DontShowOnScreen, true);
 			widget->resize(320, 240);
 
 			// no camera write from the paint
@@ -180,7 +182,7 @@ namespace
 		//! Puts the view in its start state and paints it: mono, 320 x 240, camera on the Z axis
 		/** The first call shows the widget (not on the screen) and waits for the first 3D paint.
 		**/
-		bool show(bool perspective)
+		bool showAndPaint(bool perspective)
 		{
 			if (win->stereoModeIsEnabled())
 			{
@@ -193,9 +195,13 @@ namespace
 			widget->resize(320, 240);
 			widget->move(0, 0);
 			setCamera(perspective);
-			if (!widget->isVisible())
+			if (!shown)
 			{
-				widget->show();
+				shown = ShownTestWindow::OffScreen(*widget);
+				if (!shown)
+				{
+					return false;
+				}
 				if (!QTest::qWaitFor([this]()
 				                     { return m_spy->count() > 0; },
 				                     10000))
@@ -308,7 +314,7 @@ namespace
 	View& view = *m_view; \
 	do \
 	{ \
-		if (!view.show(perspective)) \
+		if (!view.showAndPaint(perspective)) \
 		{ \
 			QFAIL("No 3D paint of a view with Qt::WA_DontShowOnScreen"); \
 		} \
@@ -364,8 +370,8 @@ class TestWindowHit : public QObject
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void viewTakesNoKeyboardFocus()
 	{
-		QVERIFY(m_view);
-		const QString why = KeyboardFocusFault(*m_view->widget);
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 

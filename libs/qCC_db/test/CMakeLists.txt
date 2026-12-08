@@ -142,6 +142,48 @@ set_tests_properties( TestOnlyNamesControl PROPERTIES
     PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
 )
 
+# The one type of a shown test window, with the keyboard focus rule (#255; plain widgets, no GL)
+add_executable( TestShownTestWindow
+    TestShownTestWindow.cpp
+    TestWindowFocus.h
+)
+
+set_target_properties( TestShownTestWindow PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestShownTestWindow
+    PRIVATE
+        Qt6::Widgets
+        Qt6::Test
+)
+
+add_test( NAME TestShownTestWindow COMMAND TestShownTestWindow )
+
+# A test shows a window through ShownTestWindow only (#255): no other test file calls QWidget::show.
+# The control reads a look-alike test file that calls it, so it shows that the check can fail
+add_test( NAME TestWindowShowRoute
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DALLOWED=libs/qCC_db/test/TestWindowFocus.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestWindowShow.cmake
+)
+
+# The look-alike is made in the build folder: in the source tree, the check itself would read it.
+# CMake breaks the long line of the message before the file name: the expression of the control allows it
+set( CC_TEST_WINDOW_SHOW_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestWindowShowRouteControl" )
+file( WRITE "${CC_TEST_WINDOW_SHOW_CONTROL_DIR}/libs/look/test/TestLookAlike.cpp"
+    "#include <QWidget>\nvoid ShowByAnotherRoute( QWidget& window )\n{\n\twindow.show();\n}\n" )
+
+add_test( NAME TestWindowShowRouteControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CC_TEST_WINDOW_SHOW_CONTROL_DIR}
+        -DALLOWED=libs/qCC_db/test/TestWindowFocus.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestWindowShow.cmake
+)
+
+set_tests_properties( TestWindowShowRouteControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "these test files call it:[ \r\n]+libs/look/test/TestLookAlike.cpp"
+)
+
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp

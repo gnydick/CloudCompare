@@ -227,7 +227,7 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		QVERIFY(ShowWithoutKeyboardFocus(*m_win, WaitMs));
+		QVERIFY(ShownTestWindow::OnScreen(*m_win, WaitMs));
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);
 

@@ -49,6 +49,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -158,7 +159,7 @@ namespace
 		//! Adds the clouds (the draw order: 'first', then 'second'), waits for their LOD structures, applies the view rule
 		/** \return empty when the view is ready, else the reason
 		 **/
-		QString show()
+		QString showClouds()
 		{
 			ccPointCloud::SetGLCacheEnabled(false);
 			shared.setEnabled(false);
@@ -254,6 +255,8 @@ class TestWindowCloudLOD : public QObject
   private:
 	QTemporaryDir                 m_settingsDir;
 	TestWindow*                   m_win = nullptr;
+	//! The shown view, with the check of the keyboard focus rule
+	std::optional<ShownTestWindow> m_shown;
 	std::unique_ptr<ccPointCloud> m_cloud;
 
 	//! Waits for a paint of LOD level 1; its index in the frames of the view, or -1
@@ -304,7 +307,8 @@ class TestWindowCloudLOD : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		QVERIFY(ShowWithoutKeyboardFocus(*m_win, WaitMs));
+		m_shown = ShownTestWindow::OnScreen(*m_win, WaitMs);
+		QVERIFY(m_shown);
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);
 
@@ -327,8 +331,8 @@ class TestWindowCloudLOD : public QObject
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void viewTakesNoKeyboardFocus()
 	{
-		QVERIFY(m_win);
-		const QString why = KeyboardFocusFault(*m_win);
+		QVERIFY(m_win && m_shown);
+		const QString why = m_shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
@@ -615,7 +619,7 @@ class TestWindowCloudLOD : public QObject
 
 		TwoOldPathClouds scene(*m_win, *m_cloud, *driver, *late);
 		{
-			const QString why = scene.show();
+			const QString why = scene.showClouds();
 			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
 
@@ -691,7 +695,7 @@ class TestWindowCloudLOD : public QObject
 
 		TwoOldPathClouds scene(*m_win, *m_cloud, *driver, *building);
 		{
-			const QString why = scene.show();
+			const QString why = scene.showClouds();
 			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
 

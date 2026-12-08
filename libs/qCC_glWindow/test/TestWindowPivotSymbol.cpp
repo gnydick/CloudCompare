@@ -43,6 +43,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -181,12 +182,13 @@ namespace
 	{
 	  public:
 		TestWindow* win = nullptr;
+		//! The shown view, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		View()
 		{
 			QSurfaceFormat format = TestWindowFormat();
 			win                   = new TestWindow(&format);
-			win->setAttribute(Qt::WA_DontShowOnScreen, true);
 			win->resize(ViewWidth, ViewHeight);
 			// no camera write from the paint
 			win->setAutoPickPivotAtCenter(false);
@@ -243,10 +245,14 @@ namespace
 			win->setViewportParameters(params);
 		}
 
-		bool show()
+		bool showAndPaint()
 		{
 			setCamera();
-			win->show();
+			shown = ShownTestWindow::OffScreen(*win);
+			if (!shown)
+			{
+				return false;
+			}
 			return QTest::qWaitFor([this]()
 			                       { return m_spy->count() > 0; },
 			                       WaitMs);
@@ -312,7 +318,7 @@ class TestWindowPivotSymbol : public QObject
 		m_view.reset(new View);
 		m_view->win->setPivotVisibility(ccGLWindowInterface::PIVOT_HIDE);
 		m_view->setUseVBOs(true);
-		QVERIFY2(m_view->show(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
+		QVERIFY2(m_view->showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
 	}
 
 	void cleanupTestCase()
@@ -323,8 +329,8 @@ class TestWindowPivotSymbol : public QObject
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void viewTakesNoKeyboardFocus()
 	{
-		QVERIFY(m_view);
-		const QString why = KeyboardFocusFault(*m_view->win);
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 

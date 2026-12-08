@@ -49,6 +49,7 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -174,6 +175,8 @@ namespace
 	  public:
 		TestWindow* win    = nullptr;
 		QWidget*    widget = nullptr;
+		//! The shown widget, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		View()
 		{
@@ -252,9 +255,10 @@ namespace
 		}
 
 		//! Shows the view on the screen and waits for its first 3D paint
-		bool show()
+		bool showAndPaint()
 		{
-			if (!ShowWithoutKeyboardFocus(*widget, WaitMs))
+			shown = ShownTestWindow::OnScreen(*widget, WaitMs);
+			if (!shown)
 			{
 				return false;
 			}
@@ -474,7 +478,7 @@ class TestWindowAutoPick : public QObject
 
 		m_view.reset(new View);
 		m_view->setScene(Scene::CenterHit);
-		QVERIFY2(m_view->show(), "No 3D paint of the view");
+		QVERIFY2(m_view->showAndPaint(), "No 3D paint of the view");
 		m_view->win->doMakeCurrent();
 		const QString viewRenderer = GLString(GL_RENDERER);
 		qInfo("TestWindowAutoPick: view GL_RENDERER = '%s', GL_VERSION = '%s', GL size = %d x %d, main FBO = %d",
@@ -508,8 +512,8 @@ class TestWindowAutoPick : public QObject
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void viewTakesNoKeyboardFocus()
 	{
-		QVERIFY(m_view);
-		const QString why = KeyboardFocusFault(*m_view->widget);
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 

@@ -49,6 +49,7 @@
 // System
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "FakeNav.h"
@@ -77,11 +78,12 @@ namespace
 	  public:
 		ccGLWindowInterface* win    = nullptr;
 		QWidget*             widget = nullptr;
+		//! The shown widget, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		GLView()
 		{
 			ccGLWindowInterface::Create(win, widget, false, true);
-			widget->setAttribute(Qt::WA_DontShowOnScreen, true);
 			widget->resize(320, 240);
 
 			// no camera write from the paint
@@ -110,11 +112,15 @@ namespace
 		GLView& operator=(const GLView&) = delete;
 
 		//! Shows the widget (not on the screen) and waits for a 3D paint
-		bool show()
+		bool showAndPaint()
 		{
-			if (!widget->isVisible())
+			if (!shown)
 			{
-				widget->show();
+				shown = ShownTestWindow::OffScreen(*widget);
+				if (!shown)
+				{
+					return false;
+				}
 			}
 			return paint();
 		}
@@ -317,7 +323,7 @@ Q_DECLARE_METATYPE(CameraSignal)
 	GLView& view = *m_view; \
 	do \
 	{ \
-		if (!view.show()) \
+		if (!view.showAndPaint()) \
 		{ \
 			QFAIL("No 3D paint of a view with Qt::WA_DontShowOnScreen"); \
 		} \
@@ -363,8 +369,8 @@ class Test3DMouseGLView : public QObject
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void viewTakesNoKeyboardFocus()
 	{
-		QVERIFY(m_view);
-		const QString why = KeyboardFocusFault(*m_view->widget);
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 

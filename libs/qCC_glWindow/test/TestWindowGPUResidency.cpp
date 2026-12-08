@@ -49,6 +49,7 @@
 // System
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -65,6 +66,8 @@ namespace
 	{
 	  public:
 		ccGLWindow* win = nullptr;
+		//! The shown view, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		explicit View(int x)
 		{
@@ -103,9 +106,10 @@ namespace
 			m_objects.push_back(object);
 		}
 
-		bool show()
+		bool showAndPaint()
 		{
-			if (!ShowWithoutKeyboardFocus(*win, WaitMs))
+			shown = ShownTestWindow::OnScreen(*win, WaitMs);
+			if (!shown)
 			{
 				return false;
 			}
@@ -184,8 +188,8 @@ class TestWindowGPUResidency : public QObject
 	void viewTakesNoKeyboardFocus()
 	{
 		View view(0);
-		QVERIFY2(view.show(), "No 3D paint of the view");
-		const QString why = KeyboardFocusFault(*view.win);
+		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+		const QString why = view.shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
@@ -200,7 +204,7 @@ class TestWindowGPUResidency : public QObject
 		{
 			View view(0);
 			view.add(cloud.get());
-			QVERIFY2(view.show(), "No 3D paint of the view");
+			QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
 			QVERIFY(view.paintNow() > 0);
@@ -224,8 +228,8 @@ class TestWindowGPUResidency : public QObject
 		View a(0);
 		View b(ViewWidth + 10); // no object: its paints only count as frames
 		a.add(low.get());       // drawn first
-		QVERIFY2(a.show(), "No 3D paint of view A");
-		QVERIFY2(b.show(), "No 3D paint of view B");
+		QVERIFY2(a.showAndPaint(), "No 3D paint of view A");
+		QVERIFY2(b.showAndPaint(), "No 3D paint of view B");
 		{
 			const QString why = FitPerspective(*a.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
@@ -280,7 +284,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(&a);
 		view.add(&b);
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -424,7 +428,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(a.get());
 		view.add(b);
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -499,7 +503,7 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(cloud);
 		View view(0);
 		view.add(cloud.get());
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
 		{
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));

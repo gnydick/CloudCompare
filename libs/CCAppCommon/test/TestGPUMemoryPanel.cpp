@@ -46,6 +46,7 @@
 
 // System
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -323,7 +324,7 @@ class TestGPUMemoryPanel : public QObject
 		}
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		QVERIFY(ShowWithoutKeyboardFocus(panel, WaitMs));
+		QVERIFY(ShownTestWindow::OnScreen(panel, WaitMs));
 		QTreeWidget* tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
 		QScrollBar*  scroll = tree->verticalScrollBar();
 		QVERIFY(scroll->maximum() > 10);
@@ -340,8 +341,9 @@ class TestGPUMemoryPanel : public QObject
 	{
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		QVERIFY(ShowWithoutKeyboardFocus(panel, WaitMs));
-		const QString why = KeyboardFocusFault(panel);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(panel, WaitMs);
+		QVERIFY(shown);
+		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 

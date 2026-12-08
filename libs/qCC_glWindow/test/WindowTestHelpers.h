@@ -23,7 +23,7 @@
 // qCC_db
 #include <ccPointCloud.h>
 
-// qCC_db tests (ShowWithoutKeyboardFocus, KeyboardFocusFault)
+// qCC_db tests (ShownTestWindow)
 #include <TestWindowFocus.h>
 
 // Qt
