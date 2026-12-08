@@ -34,6 +34,7 @@
 #include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
 
 // Qt
@@ -513,9 +514,9 @@ namespace
 			ctx.stereoPassIndex       = saved.stereoPassIndex;
 			ctx.cameraMoving          = saved.cameraMoving;
 			ctx.sfColorScaleToDisplay = saved.sfColorScaleToDisplay;
-			ctx.moreLODPointsAvailable.clear();
+			ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
 			ctx.moreLODPointsAvailable |= saved.moreLODPointsAvailable;
-			ctx.higherLODLevelsAvailable.clear();
+			ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
 			ctx.higherLODLevelsAvailable |= saved.higherLODLevelsAvailable;
 			return drawn;
 		}

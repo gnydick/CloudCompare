@@ -34,8 +34,25 @@
 #include <utility>
 #include <vector>
 
+class ccGLWindowInterface;
+
 namespace
 {
+	//! The owner of the flags of this test: the only code here that starts a new round of them
+	class RoundOwner
+	{
+	  public:
+		static void NewRound(ccOneWayFlag<RoundOwner>& flag)
+		{
+			flag.clear();
+		}
+	};
+
+	//! A one-way flag of this test
+	using Flag = ccOneWayFlag<RoundOwner>;
+	//! The type of the two LOD flags of a frame: the window is their owner
+	using FrameFlag = ccOneWayFlag<ccGLWindowInterface>;
+
 	//! Whether "target |= answer" compiles
 	template <typename Target, typename Answer, typename = void>
 	struct HasOrAssign : std::false_type
@@ -56,7 +73,17 @@ namespace
 	{
 	};
 
-	//! A look-alike of ccOneWayFlag without its guard: a bool makes one, so "flag = false" compiles
+	//! Whether "target.clear()" compiles in code that is not the owner of the target
+	template <typename Target, typename = void>
+	struct HasClear : std::false_type
+	{
+	};
+	template <typename Target>
+	struct HasClear<Target, std::void_t<decltype(std::declval<Target&>().clear())>> : std::true_type
+	{
+	};
+
+	//! A look-alike of ccOneWayFlag without its guards: a bool makes one, so "flag = false" compiles, and any code clears it
 	class LooseFlag
 	{
 	  public:
@@ -69,6 +96,10 @@ namespace
 		{
 			m_yes = m_yes || answer;
 			return *this;
+		}
+		void clear()
+		{
+			m_yes = false;
 		}
 		constexpr operator bool() const
 		{
@@ -154,6 +185,7 @@ class TestLODGuards : public QObject
 	void noFlagFromAnotherFlag();
 	void flagTakesAnswersAndReadsAsBool();
 	void aYesStays();
+	void noClearOutsideTheOwner();
 	void frameFlagsAreOneWay();
 	void noPassFromALevel();
 	void indexMapTakesAPassOnly();
@@ -164,10 +196,10 @@ class TestLODGuards : public QObject
 void TestLODGuards::noFlagFromABool()
 {
 	// "flag = false" and "flag = true" do not compile, and no bool (or number) makes a flag
-	QVERIFY(!(std::is_assignable_v<ccOneWayFlag&, bool>));
-	QVERIFY(!(std::is_assignable_v<ccOneWayFlag&, int>));
-	QVERIFY(!(std::is_constructible_v<ccOneWayFlag, bool>));
-	QVERIFY(!(std::is_convertible_v<bool, ccOneWayFlag>));
+	QVERIFY(!(std::is_assignable_v<Flag&, bool>));
+	QVERIFY(!(std::is_assignable_v<Flag&, int>));
+	QVERIFY(!(std::is_constructible_v<Flag, bool>));
+	QVERIFY(!(std::is_convertible_v<bool, Flag>));
 	// the checks can see such an assignment: the type of the flags before #215, and a look-alike that a bool makes
 	QVERIFY((std::is_assignable_v<bool&, bool>));
 	QVERIFY((std::is_assignable_v<LooseFlag&, bool>));
@@ -179,10 +211,10 @@ void TestLODGuards::noFlagFromABool()
 void TestLODGuards::noFlagFromAnotherFlag()
 {
 	// "flag = ccOneWayFlag()", "flag = otherFlag" and "flag = {}" do not compile: each of them can take a yes back
-	QVERIFY(!(std::is_copy_assignable_v<ccOneWayFlag>));
-	QVERIFY(!(std::is_move_assignable_v<ccOneWayFlag>));
-	QVERIFY(!(std::is_assignable_v<ccOneWayFlag&, ccOneWayFlag&>));
-	QVERIFY(!(HasAssignFromBraces<ccOneWayFlag>::value));
+	QVERIFY(!(std::is_copy_assignable_v<Flag>));
+	QVERIFY(!(std::is_move_assignable_v<Flag>));
+	QVERIFY(!(std::is_assignable_v<Flag&, Flag&>));
+	QVERIFY(!(HasAssignFromBraces<Flag>::value));
 	// the checks can see such an assignment: the type of the flags before #215, and a look-alike with the default assignment
 	QVERIFY((std::is_copy_assignable_v<bool>));
 	QVERIFY((std::is_copy_assignable_v<LooseFlag>));
@@ -195,9 +227,9 @@ void TestLODGuards::noFlagFromAnotherFlag()
 void TestLODGuards::flagTakesAnswersAndReadsAsBool()
 {
 	// a party adds its answer with |=, the reader takes a bool, the owner makes a flag with no yes
-	QVERIFY((HasOrAssign<ccOneWayFlag, bool>::value));
-	QVERIFY((std::is_convertible_v<ccOneWayFlag, bool>));
-	QVERIFY((std::is_default_constructible_v<ccOneWayFlag>));
+	QVERIFY((HasOrAssign<Flag, bool>::value));
+	QVERIFY((std::is_convertible_v<Flag, bool>));
+	QVERIFY((std::is_default_constructible_v<Flag>));
 	// the checks can see a type with none of these
 	QVERIFY(!(HasOrAssign<ClosedFlag, bool>::value));
 	QVERIFY(!(std::is_convertible_v<ClosedFlag, bool>));
@@ -207,7 +239,7 @@ void TestLODGuards::flagTakesAnswersAndReadsAsBool()
 void TestLODGuards::aYesStays()
 {
 	// a new flag has no yes
-	ccOneWayFlag flag;
+	Flag flag;
 	QCOMPARE(static_cast<bool>(flag), false);
 	// no | no = no
 	flag |= false;
@@ -222,23 +254,40 @@ void TestLODGuards::aYesStays()
 	flag |= true;
 	QCOMPARE(static_cast<bool>(flag), true);
 	// the owner starts a new round
-	flag.clear();
+	RoundOwner::NewRound(flag);
 	QCOMPARE(static_cast<bool>(flag), false);
 	// |= gives the flag itself: (no | yes) | no = yes, in the same flag
-	ccOneWayFlag& same = ((flag |= true) |= false);
+	Flag& same = ((flag |= true) |= false);
 	QCOMPARE(&same, &flag);
 	QCOMPARE(static_cast<bool>(flag), true);
+}
+
+void TestLODGuards::noClearOutsideTheOwner()
+{
+	// "flag.clear()" does not compile in code that is not the owner of the flag: this test is not the owner
+	QVERIFY(!(HasClear<Flag>::value));
+	QVERIFY(!(HasClear<FrameFlag>::value));
+	QVERIFY(!(HasClear<decltype(CC_DRAW_CONTEXT::moreLODPointsAvailable)>::value));
+	QVERIFY(!(HasClear<decltype(CC_DRAW_CONTEXT::higherLODLevelsAvailable)>::value));
+	// a flag of one owner is not a flag of another owner
+	QVERIFY(!(std::is_same_v<Flag, FrameFlag>));
+	QVERIFY(!(std::is_constructible_v<FrameFlag, Flag>));
+	// the check can see a clear() that any code can call: a look-alike with a public clear(), and a list
+	QVERIFY((HasClear<LooseFlag>::value));
+	QVERIFY((HasClear<std::vector<int>>::value));
+	// and it can see a type with no clear() at all
+	QVERIFY(!(HasClear<ClosedFlag>::value));
 }
 
 void TestLODGuards::frameFlagsAreOneWay()
 {
 	// the two LOD flags of a frame are one-way flags: a cloud cannot write a no over the yes of another cloud
-	QVERIFY((std::is_same_v<decltype(CC_DRAW_CONTEXT::moreLODPointsAvailable), ccOneWayFlag>));
-	QVERIFY((std::is_same_v<decltype(CC_DRAW_CONTEXT::higherLODLevelsAvailable), ccOneWayFlag>));
+	QVERIFY((std::is_same_v<decltype(CC_DRAW_CONTEXT::moreLODPointsAvailable), FrameFlag>));
+	QVERIFY((std::is_same_v<decltype(CC_DRAW_CONTEXT::higherLODLevelsAvailable), FrameFlag>));
 	QVERIFY(!(std::is_assignable_v<decltype(CC_DRAW_CONTEXT::moreLODPointsAvailable)&, bool>));
 	QVERIFY(!(std::is_assignable_v<decltype(CC_DRAW_CONTEXT::higherLODLevelsAvailable)&, bool>));
 	// the checks can see a member of another type, and one that takes a bool: the LOD level of the same context
-	QVERIFY(!(std::is_same_v<decltype(CC_DRAW_CONTEXT::currentLODLevel), ccOneWayFlag>));
+	QVERIFY(!(std::is_same_v<decltype(CC_DRAW_CONTEXT::currentLODLevel), FrameFlag>));
 	QVERIFY((std::is_assignable_v<decltype(CC_DRAW_CONTEXT::currentLODLevel)&, bool>));
 }
 

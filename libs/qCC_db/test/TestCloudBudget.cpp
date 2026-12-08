@@ -35,6 +35,7 @@
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
 #include "GLTestHarness.h"
+#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
 
@@ -136,8 +137,8 @@ namespace
 		ctx.currentLODLevel          = 0;
 		ctx.stereoPassIndex          = 0;
 		ctx.cameraMoving             = false;
-		ctx.moreLODPointsAvailable.clear();
-		ctx.higherLODLevelsAvailable.clear();
+		ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
+		ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
 	}
 
 	//! One frame of one cloud, with its statistics (the view rule asserted: null image when it fails)

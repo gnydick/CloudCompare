@@ -174,6 +174,7 @@
 #include "CloudFixtures.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
 
 // Qt
@@ -1107,8 +1108,8 @@ namespace
 			// a frame of the window: the LOD flags are reset once per paint, level 0
 			ctx.cameraMoving             = moving;
 			ctx.currentLODLevel          = 0;
-			ctx.moreLODPointsAvailable.clear();
-			ctx.higherLODLevelsAvailable.clear();
+			ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
+			ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
 			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 			stats                         = ccGLDrawStats();

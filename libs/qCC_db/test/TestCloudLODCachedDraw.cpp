@@ -40,6 +40,7 @@
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
 #include "GLTestHarness.h"
+#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
 
@@ -153,8 +154,8 @@ namespace
 		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = 0;
 		ctx.lodCycle                 = ccLODCycle::Next();
-		ctx.moreLODPointsAvailable.clear();
-		ctx.higherLODLevelsAvailable.clear();
+		ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
+		ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
 		const QImage image           = RenderWithViewRule(h, scene);
@@ -169,8 +170,8 @@ namespace
 		CC_DRAW_CONTEXT& ctx         = h.context();
 		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = level;
-		ctx.moreLODPointsAvailable.clear();
-		ctx.higherLODLevelsAvailable.clear();
+		ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
+		ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
 		stats                        = ccGLDrawStats{};
 		ctx.drawStats                = &stats;
 		const QImage image           = RenderWithViewRule(h, scene);

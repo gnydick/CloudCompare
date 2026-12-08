@@ -120,6 +120,28 @@ target_link_libraries( TestLODGuards
 
 add_test( NAME TestLODGuards COMMAND TestLODGuards )
 
+# The route of the tests to a new round of a one-way flag stays in test code (#215): no product file has its name.
+# The control reads a look-alike product file that has the name, so it shows that the check can fail
+add_test( NAME TestOnlyNames
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DNAME=ccOneWayFlagTestAccess
+        -DALLOWED=libs/qCC_db/include/ccOneWayFlag.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+add_test( NAME TestOnlyNamesControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/TestOnlyNamesControl
+        -DNAME=ccOneWayFlagTestAccess
+        -DALLOWED=libs/qCC_db/include/ccOneWayFlag.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+set_tests_properties( TestOnlyNamesControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
+)
+
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
     TestMeshBufferFill.cpp
