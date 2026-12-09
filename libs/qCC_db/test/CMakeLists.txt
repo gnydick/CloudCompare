@@ -822,7 +822,7 @@ target_link_libraries( TestGLAsyncDepthRead
 )
 
 add_test( NAME TestGLAsyncDepthRead COMMAND TestGLAsyncDepthRead )
-# timing asserts (poll time): never in parallel with another test
+# heavy GPU draws, and a printed poll time (a measure): never in parallel with another test
 set_tests_properties( TestGLAsyncDepthRead PROPERTIES RUN_SERIAL TRUE )
 
 # Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)

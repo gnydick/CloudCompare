@@ -39,6 +39,7 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLFunctions_2_1>
 #include <QSignalSpy>
+#include <QStringList>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTest>
@@ -84,6 +85,51 @@ namespace
 			}
 		}
 		return first;
+	}
+
+	//! What one paint did with the auto-pick request, as states and counts. It holds no time: no check on it can read a clock.
+	struct PaintPollRecord
+	{
+		//! The paint took its draw context (before its first draw). False: the paint drew nothing.
+		bool tookContext = false;
+		//! A request was pending when the paint took its draw context
+		bool pendingAtContext = false;
+		//! The paint had tested a pending request by then
+		bool polledAtContext = false;
+		//! A request was pending at the end of the paint
+		bool pendingAtEnd = false;
+		//! Requests that the paint started
+		std::uint32_t requestsStarted = 0;
+		//! Depth reads of the paint that wait for the GPU by design
+		std::uint32_t syncReads = 0;
+	};
+
+	//! Why the auto-pick of a paint waits for the GPU, from what the paint did (no clock)
+	/** A PBO read waits for the draws that are queued before it (ccGLAsyncDepthRead). So no wait means:
+	    the paint tests a pending request before its first draw, nothing ends a request after that draw,
+	    and the paint makes no synchronous depth read.
+	    \return empty when none of the three happened
+	**/
+	QString PaintWaitFault(const PaintPollRecord& record)
+	{
+		if (!record.tookContext)
+		{
+			return {};
+		}
+		QStringList faults;
+		if (record.pendingAtContext && !record.polledAtContext)
+		{
+			faults << "the paint began its draws with a pending request that it did not test first";
+		}
+		if (record.pendingAtContext && (!record.pendingAtEnd || record.requestsStarted != 0))
+		{
+			faults << "a pending request ended after the paint began its draws";
+		}
+		if (record.syncReads != 0)
+		{
+			faults << QString("the paint made %1 synchronous depth read(s)").arg(record.syncReads);
+		}
+		return faults.join("; ");
 	}
 
 	//! The view of the tests: a ccGLWindow, plus access to protected states that no public function gives
@@ -153,6 +199,50 @@ namespace
 		{
 			uninitializeGL();
 		}
+
+		//! The records of the paints since the last call, in paint order
+		std::vector<PaintPollRecord> takePaintRecords()
+		{
+			std::vector<PaintPollRecord> records;
+			records.swap(m_paintRecords);
+			return records;
+		}
+
+		//! The first draw context of a paint: the paint has queued no draw yet (doPaintGL takes it before its passes)
+		void getContext(CC_DRAW_CONTEXT& context) override
+		{
+			if (m_inPaint && !m_paintRecord.tookContext)
+			{
+				m_paintRecord.tookContext      = true;
+				m_paintRecord.pendingAtContext = requestPending();
+				// the paint writes a poll time (1 ns or more) only when it tests a pending request
+				m_paintRecord.polledAtContext = lastDrawStats().pickPollNs > 0;
+			}
+			ccGLWindow::getContext(context);
+		}
+
+	  protected:
+		//! Every paint of the widget (event loop or grabFramebuffer) gives one record
+		void paintGL() override
+		{
+			m_paintRecord = PaintPollRecord();
+			m_inPaint     = true;
+			ccGLWindow::paintGL();
+			m_inPaint = false;
+			if (m_paintRecord.tookContext)
+			{
+				// the statistics are those of this paint only then (a paint that stops before its context keeps the former ones)
+				m_paintRecord.pendingAtEnd    = requestPending();
+				m_paintRecord.requestsStarted = lastDrawStats().pickRequestsStarted;
+				m_paintRecord.syncReads       = lastDrawStats().pickReadsSynchronous;
+			}
+			m_paintRecords.push_back(m_paintRecord);
+		}
+
+	  private:
+		PaintPollRecord              m_paintRecord;
+		std::vector<PaintPollRecord> m_paintRecords;
+		bool                         m_inPaint = false;
 	};
 
 	//! Scenes of the tests. Both are centred on the Z axis; the camera looks down -Z.
@@ -628,28 +718,119 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
 	}
 
-	//! With real paints and buffer swaps, the poll at the start of a paint takes less than 1 ms
-	void realSwapPollUnderOneMs()
+	//! With real paints and buffer swaps, no paint makes the auto-pick wait for the GPU (PaintWaitFault)
+	/** The check reads what the paints did, never a clock: the load of the machine cannot fail it (#256).
+	    The poll time is printed only (a measure).
+	**/
+	void realSwapPaintsNeverMakeThePickWait()
 	{
 		PREPARE_VIEW(view, Scene::CenterHit);
 
 		std::int64_t maxPollNs = 0;
-		int          polls     = 0;
+		view.win->takePaintRecords();
 		for (int i = 0; i < Paints; ++i)
 		{
 			QVERIFY(view.paintAndSwap());
-			const ccGLDrawStats& stats = view.win->lastDrawStats();
-			if (stats.pickPollNs > 0)
+			maxPollNs = std::max(maxPollNs, view.win->lastDrawStats().pickPollNs);
+		}
+		const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+
+		int polls = 0;
+		for (size_t i = 0; i < records.size(); ++i)
+		{
+			const QString why = PaintWaitFault(records[i]);
+			QVERIFY2(why.isEmpty(), qPrintable(QString("paint %1 of %2: %3").arg(i + 1).arg(records.size()).arg(why)));
+			if (records[i].polledAtContext)
 			{
 				++polls;
-				maxPollNs = std::max(maxPollNs, stats.pickPollNs);
 			}
-			QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(0));
 		}
-		qInfo("realSwapPollUnderOneMs: max poll time = %.3f ms over %d polls in %d paints", maxPollNs / 1.0e6, polls, Paints);
+		qInfo("realSwapPaintsNeverMakeThePickWait: %d polls in %d paints; max poll time = %.3f ms (a measure, not a check)",
+		      polls,
+		      static_cast<int>(records.size()),
+		      maxPollNs / 1.0e6);
+		QVERIFY2(records.size() >= static_cast<size_t>(Paints), qPrintable(QString("%1 records for %2 paints").arg(records.size()).arg(Paints)));
 		// positive control: the paints polled pending requests (the timer polls the others)
-		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(Paints)));
-		QVERIFY2(maxPollNs < 1000000, qPrintable(QString("a poll took %1 ms").arg(maxPollNs / 1.0e6)));
+		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(records.size())));
+	}
+
+	//! Positive control of PaintWaitFault: it names each paint that makes the auto-pick wait for the GPU
+	void paintWaitFaultSeesPaintsThatWait()
+	{
+		// the rules, on written records
+		{
+			PaintPollRecord drewNothing;
+			drewNothing.pendingAtContext = true;
+			drewNothing.syncReads        = 1;
+			QVERIFY(PaintWaitFault(drewNothing).isEmpty());
+
+			PaintPollRecord noRequest;
+			noRequest.tookContext     = true;
+			noRequest.pendingAtEnd    = true;
+			noRequest.requestsStarted = 1;
+			QVERIFY2(PaintWaitFault(noRequest).isEmpty(), qPrintable(PaintWaitFault(noRequest)));
+
+			PaintPollRecord polledNotReady;
+			polledNotReady.tookContext      = true;
+			polledNotReady.pendingAtContext = true;
+			polledNotReady.polledAtContext  = true;
+			polledNotReady.pendingAtEnd     = true;
+			QVERIFY2(PaintWaitFault(polledNotReady).isEmpty(), qPrintable(PaintWaitFault(polledNotReady)));
+
+			// a poll after the first draw of the paint ended the request
+			PaintPollRecord endedAfterDraws = polledNotReady;
+			endedAfterDraws.pendingAtEnd    = false;
+			QCOMPARE(PaintWaitFault(endedAfterDraws), QString("a pending request ended after the paint began its draws"));
+
+			// the same, and the scene of the paint started the next request
+			PaintPollRecord replacedAfterDraws = polledNotReady;
+			replacedAfterDraws.requestsStarted = 1;
+			QCOMPARE(PaintWaitFault(replacedAfterDraws), QString("a pending request ended after the paint began its draws"));
+		}
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+
+		// a real paint that does not test its pending request first: the poll that ends that request comes
+		// after the draws of this paint, so its read waits for them
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+		view.win->holdPoll(true);
+		view.win->takePaintRecords();
+		QVERIFY(view.paintAndSwap());
+		view.win->holdPoll(false);
+		{
+			const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+			QVERIFY(!records.empty());
+			for (const PaintPollRecord& record : records)
+			{
+				// the check of realSwapPaintsNeverMakeThePickWait, on this paint: it fails (each run prints it as XFAIL; a pass here is an XPASS failure)
+				const QString why = PaintWaitFault(record);
+				QEXPECT_FAIL("", "positive control: this paint does not test its pending request first", Continue);
+				QVERIFY2(why.isEmpty(), qPrintable(why));
+				QCOMPARE(why, QString("the paint began its draws with a pending request that it did not test first"));
+			}
+		}
+		// the late poll (the timer) ends the request; a redraw starts the request that the held paint did not start
+		{
+			const qsizetype paints = view.paintCount();
+			QVERIFY(QTest::qWaitFor([&view, paints]()
+			                        { return view.paintCount() > paints && !view.win->requestPending() && !view.win->passSkipped(); },
+			                        WaitMs));
+		}
+
+		// a real paint that reads the depth synchronously (the read as before #73: it waits for the frame)
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		view.win->takePaintRecords();
+		QVERIFY(view.paintAndSwap());
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		{
+			const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+			QVERIFY(!records.empty());
+			const QString why = PaintWaitFault(records.back());
+			QEXPECT_FAIL("", "positive control: this paint reads the depth synchronously", Continue);
+			QVERIFY2(why.isEmpty(), qPrintable(why));
+			QCOMPARE(why, QString("the paint made 1 synchronous depth read(s)"));
+		}
 	}
 
 	//! For a still view, the pivot of the asynchronous read equals the pivot of the synchronous read
