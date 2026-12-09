@@ -1099,6 +1099,14 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		RIGHT_RENDERING_PASS        = 1
 	};
 
+	//! Proof that a paint of the view tested the pending auto-pick request at its start (#73)
+	/** Only beginAutoPickPaint builds one, and it tests the pending request first. It cannot be copied or kept.
+	    A 3D pass needs one to change the asynchronous state of the auto-pick (AutoPickAsync): to start a request,
+	    or to say which pass waits for the pending one. A render that is no paint of the view (screen capture)
+	    has none, so it cannot change that state.
+	**/
+	class AutoPickPaintTurn;
+
 	//! Rendering params
 	struct RenderingParams
 	{
@@ -1125,6 +1133,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		/** Up to 2 candidates, if stereo mode is enabled **/
 		CCVector3d autoPivotCandidates[2];
 		bool       hasAutoPivotCandidates[2] = {false, false};
+
+		//! The proof of the paint that owns the pass (doPaintGL sets it). None: the pass is no paint of the view.
+		const AutoPickPaintTurn* autoPickTurn = nullptr;
 	};
 
 	//! Draws the background layer
@@ -1826,9 +1837,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	class DepthSourceBinding;
 
 	//! The auto-pick step of a 3D pass, after the scene and before the pivot symbol (draw3D)
-	/** Mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
+	/** A pass of a paint of the view (renderingParams.autoPickTurn):
+	    mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
 	    the mouse does not move the view, and no request is pending.
-	    Stereo, capture, asynchronous read off or not supported: the synchronous read (syncAutoPick).
+	    Stereo, asynchronous read off or not supported: the synchronous read (syncAutoPick).
+	    A pass with no proof (screen capture): the synchronous read, and no change of the asynchronous state.
 	**/
 	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
@@ -1838,7 +1851,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
 	/** \return false when the asynchronous read is not supported (no PBO or no query)
 	 **/
-	bool startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats);
+	bool startAutoPickRequest(const AutoPickPaintTurn& turn, const ccGLCameraParameters& camera, ccGLDrawStats* stats);
 
 	//! Caller of pollAutoPickRequest
 	enum class AutoPickPollSite
@@ -1847,9 +1860,14 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		Timer       //!< the poll timer (no paint)
 	};
 
+	//! The start of a paint of the view, before its first draw: tests the pending request (pollAutoPickRequest)
+	/** \return the proof for the passes of this paint (RenderingParams::autoPickTurn)
+	 **/
+	AutoPickPaintTurn beginAutoPickPaint(ccGLDrawStats* stats);
+
 	//! Tests the pending request without waiting. Ready: applies its point (autoPickTarget, applyAutoPickPivot).
-	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
-	    When the request ends and a newer 3D pass got none (m_autoPickPassSkipped), the 3D layer is
+	/** The start of each paint (beginAutoPickPaint) and the poll timer call it. 'stats' gets the poll time.
+	    When the request ends and a newer 3D pass got none (AutoPickAsync::passSkipped), the 3D layer is
 	    deprecated, so a new pass starts the request of the camera of that time: the paint that polls
 	    draws it (PaintStart), or a redraw is asked (Timer).
 	**/
@@ -1864,7 +1882,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	    \param picked whether the read found an object at the centre pixel ('P' is then its point)
 	    \param P the point for the pivot: the picked one, or (mode Always) the point of the centre ray at the
 	             window depth of the current pivot, with the current camera
-	    eturn false when the pivot stays: no object and mode OnlyOnObject, or mode Always and the current
+	    \return false when the pivot stays: no object and mode OnlyOnObject, or mode Always and the current
 	            pivot has no window depth in 0..1 (behind the camera, or outside the depth range)
 	**/
 	bool autoPickTarget(bool picked, CCVector3d& P);
@@ -1881,17 +1899,100 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! GL row (origin: lower left) of a pixel row of the view (origin: upper left)
 	int toGLRow(int y) const;
 
-	//! The asynchronous read of the auto-pick
-	ccGLAsyncPointRead m_autoPickRead;
+	//! The asynchronous state of the auto-pick: the request, and whether a newer 3D pass waits for its end
+	/** A 3D pass changes it only with the proof of its paint (AutoPickPaintTurn): the three functions that take one.
+	    The poll, the cancel and the release need none.
+	**/
+	class AutoPickAsync
+	{
+	  public:
+		//! Whether a request waits for its depth
+		bool pending() const
+		{
+			return m_read.pending();
+		}
 
-	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
-	bool m_autoPickPassSkipped = false;
+		//! The newest 3D pass of the view could start a request but one was pending
+		bool passSkipped() const
+		{
+			return m_passSkipped;
+		}
+
+		//! A 3D pass of a paint of the view begins its auto-pick step: it is the newest pass, and it waits for nothing yet
+		void newestPass(const AutoPickPaintTurn&)
+		{
+			m_passSkipped = false;
+		}
+
+		//! The newest pass gets no request, because one is pending: a new pass must follow the end of that request
+		void skipPass(const AutoPickPaintTurn&)
+		{
+			m_passSkipped = true;
+		}
+
+		//! Starts the request of the newest pass (ccGLAsyncPointRead::start)
+		bool start(const AutoPickPaintTurn&, QOpenGLFunctions_2_1* gl, int x, int y, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+		{
+			return m_read.start(gl, x, y, camera, stats);
+		}
+
+		//! Tests the pending request without waiting (ccGLAsyncPointRead::poll)
+		ccGLAsyncPointRead::PollResult poll(QOpenGLFunctions_2_1* gl, CCVector3d& point, ccGLDrawStats* stats)
+		{
+			return m_read.poll(gl, point, stats);
+		}
+
+		//! Whether a pass waited for the end of the request; no pass waits after the call
+		bool takePassSkipped()
+		{
+			const bool skipped = m_passSkipped;
+			m_passSkipped      = false;
+			return skipped;
+		}
+
+		//! Drops the pending request; no pass waits for it any more
+		void cancel()
+		{
+			m_read.cancel();
+			m_passSkipped = false;
+		}
+
+		//! Deletes the GL objects (ccGLAsyncPointRead::releaseGL)
+		void releaseGL(QOpenGLFunctions_2_1* gl)
+		{
+			m_read.releaseGL(gl);
+		}
+
+	  private:
+		ccGLAsyncPointRead m_read;
+		bool               m_passSkipped = false;
+	};
+
+	//! The asynchronous state of the auto-pick
+	AutoPickAsync m_autoPick;
 
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;
 
 	//! Polls a pending request when no paint comes (single shot)
 	QTimer m_autoPickPollTimer;
+
+  protected: // auto-pick: the proof of a paint (declared with RenderingParams)
+	class AutoPickPaintTurn
+	{
+	  public:
+		AutoPickPaintTurn(const AutoPickPaintTurn&)            = delete;
+		AutoPickPaintTurn& operator=(const AutoPickPaintTurn&) = delete;
+
+	  private:
+		//! The only builder: it tests the pending request first
+		friend AutoPickPaintTurn ccGLWindowInterface::beginAutoPickPaint(ccGLDrawStats* stats);
+
+		// not "= default": the type would be an aggregate (C++17), and "AutoPickPaintTurn{}" would build one anywhere
+		AutoPickPaintTurn()
+		{
+		}
+	};
 
   private: // painted camera
 	//! Whether the buffer that OpenGL draws to is the one that hitTestPaintedFrame reads (the main FBO)

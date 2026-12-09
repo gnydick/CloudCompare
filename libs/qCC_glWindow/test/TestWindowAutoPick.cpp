@@ -51,6 +51,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -147,6 +148,15 @@ namespace
 		{
 			QSurfaceFormat format = TestWindowFormat();
 			return new TestWindow(&format);
+		}
+
+		//! The proof that a paint tested its pending request (the tests cannot build one: noPaintTurnOutsideThePaintStart)
+		using PaintTurn = AutoPickPaintTurn;
+
+		//! Whether the rendering parameters of a new render path hold a proof (they must not)
+		static bool NewRenderingParamsHoldAPaintTurn()
+		{
+			return RenderingParams().autoPickTurn != nullptr;
 		}
 
 		bool requestPending() const
@@ -1049,6 +1059,112 @@ class TestWindowAutoPick : public QObject
 		// the centre ray of the final camera (looking down -Z) hits the first plane at x = camera x
 		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
 		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+	}
+
+	//! The guard type of the auto-pick: only the start of a paint gives the proof that a 3D pass needs to change the asynchronous state
+	/** Each check has a positive control: a look-alike type without the guard, for which the same trait gives the opposite answer.
+	 **/
+	void noPaintTurnOutsideThePaintStart()
+	{
+		using Turn = TestWindow::PaintTurn;
+		//! A proof that any code can build, copy and keep
+		struct LooseTurn
+		{
+		};
+
+		// "Turn turn;", "Turn()" and "Turn{}" do not compile outside the function that tests the pending request
+		QVERIFY(!(std::is_default_constructible_v<Turn>));
+		QVERIFY(!(std::is_aggregate_v<Turn>));
+		QVERIFY((std::is_default_constructible_v<LooseTurn>));
+		QVERIFY((std::is_aggregate_v<LooseTurn>));
+		// a proof cannot be copied or kept for a later render
+		QVERIFY(!(std::is_copy_constructible_v<Turn>));
+		QVERIFY(!(std::is_move_constructible_v<Turn>));
+		QVERIFY(!(std::is_copy_assignable_v<Turn>));
+		QVERIFY(!(std::is_move_assignable_v<Turn>));
+		QVERIFY((std::is_copy_constructible_v<LooseTurn>));
+		QVERIFY((std::is_move_constructible_v<LooseTurn>));
+		QVERIFY((std::is_copy_assignable_v<LooseTurn>));
+		QVERIFY((std::is_move_assignable_v<LooseTurn>));
+		// a render path that sets nothing has no proof (the screen capture is one)
+		QVERIFY(!TestWindow::NewRenderingParamsHoldAPaintTurn());
+	}
+
+	void captureWhilePendingEndsWithFinalPivot_data()
+	{
+		QTest::addColumn<float>("zoom");
+		QTest::addColumn<bool>("dontScaleFeatures");
+		// the capture draws to the main FBO of the view
+		QTest::newRow("zoom 1") << 1.0f << false;
+		// the capture draws to its own FBO, with another viewport
+		QTest::newRow("zoom 2, features not scaled") << 2.0f << true;
+		// as above; the capture also changes the point size and puts it back (that makes the 3D layer out of date)
+		QTest::newRow("zoom 2, features scaled") << 2.0f << false;
+	}
+
+	//! A screen capture (renderToImage) is no paint of the view: it leaves the pending request and the pass that waits for it
+	/** As cameraChangeWhilePendingEndsWithFinalPivot, with a capture between the last paint and the end of the request.
+	    The capture gives no point to the pivot, so the pass of the final camera must still come.
+	**/
+	void captureWhilePendingEndsWithFinalPivot()
+	{
+		QFETCH(float, zoom);
+		QFETCH(bool, dontScaleFeatures);
+		constexpr double Shift = 2.0;
+
+		// a request of a former paint (the first paint of the view, or the test before) must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending() && !m_view->win->passSkipped(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint and over the capture (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->passSkipped());
+
+		// the capture, through the function that the application calls (renderToFile calls it)
+		const CCVector3d pivotBeforeCapture = view.pivot();
+		const qsizetype  paints             = view.paintCount();
+		view.win->takePaintRecords();
+		const QImage image = view.win->renderToImage(zoom, dontScaleFeatures, false, true);
+		QVERIFY(!image.isNull());
+		QCOMPARE(image.width(), static_cast<int>(view.win->glWidth() * zoom));
+		// the capture ran its 3D pass (else it could not disturb anything), and that pass is no paint of the widget
+		QCOMPARE(view.paintCount(), paints + 1);
+		QVERIFY(view.win->takePaintRecords().empty());
+		// the capture ends no request and gives no point to the pivot
+		QVERIFY(view.win->requestPending());
+		QVERIFY2(SamePoint(view.pivot(), pivotBeforeCapture, 0.0), qPrintable(VectorText(view.pivot())));
+		view.win->holdPoll(false);
+
+		// no more input: the first request ends, then a 3D paint starts the request of the final camera.
+		// The centre ray of the final camera (looking down -Z) hits the first plane at x = camera x.
+		// The point of the first request is 'Shift' (20 times the tolerance) away: a pivot left there fails.
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		const bool finalPivot = QTest::qWaitFor([&view, &finalCamera]()
+		                                        { return std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3; },
+		                                        WaitMs);
+		QVERIFY2(finalPivot,
+		         qPrintable(QString("After the capture the pivot stays at %1 (request pending: %2); the centre point of the last paint has x = %3, z = 0")
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(view.win->requestPending() ? 1 : 0)
+		                        .arg(finalCamera.x)));
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(!view.win->passSkipped());
 	}
 
 	// re-centre modes of the auto-pick (#236)

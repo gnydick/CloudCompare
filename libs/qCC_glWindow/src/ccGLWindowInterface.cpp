@@ -907,7 +907,7 @@ void ccGLWindowInterface::uninitializeGL()
 	releasePivotSymbol(glFunc);
 
 	cancelAutoPickRequest();
-	m_autoPickRead.releaseGL(glFunc);
+	m_autoPick.releaseGL(glFunc);
 
 	m_initialized = false;
 }
@@ -4356,7 +4356,7 @@ bool ccGLWindowInterface::IsAsyncAutoPickEnabled()
 
 bool ccGLWindowInterface::autoPickRequestPending() const
 {
-	return m_autoPickRead.pending();
+	return m_autoPick.pending();
 }
 
 QPoint ccGLWindowInterface::autoPickPixel() const
@@ -4366,8 +4366,20 @@ QPoint ccGLWindowInterface::autoPickPixel() const
 
 void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
+	const AutoPickPaintTurn* const turn = renderingParams.autoPickTurn;
+	if (!turn)
+	{
+		// no paint of the view (screen capture): the synchronous read, as before #73. The pass changes nothing of the
+		// asynchronous state: its caller gives no point to the pivot, so a pass that waits for the pending request still waits.
+		if (m_autoPickPivotAtCenter)
+		{
+			syncAutoPick(CONTEXT, renderingParams);
+		}
+		return;
+	}
+
 	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
-	m_autoPickPassSkipped = false;
+	m_autoPick.newestPass(*turn);
 
 	if (!m_autoPickPivotAtCenter)
 	{
@@ -4386,17 +4398,17 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 	{
 		return;
 	}
-	if (m_autoPickRead.pending())
+	if (m_autoPick.pending())
 	{
 		// a pending request is not replaced. When it ends, a new 3D pass starts the request of
 		// the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
-		m_autoPickPassSkipped = true;
+		m_autoPick.skipPass(*turn);
 		return;
 	}
 
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
-	if (!startAutoPickRequest(camera, CONTEXT.drawStats))
+	if (!startAutoPickRequest(*turn, camera, CONTEXT.drawStats))
 	{
 		// no PBO or no query
 		syncAutoPick(CONTEXT, renderingParams);
@@ -4422,7 +4434,7 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 	}
 }
 
-bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+bool ccGLWindowInterface::startAutoPickRequest(const AutoPickPaintTurn& turn, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
 {
 	ccQOpenGLFunctions* glFunc = functions();
 	if (!glFunc)
@@ -4434,7 +4446,7 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	bool         started;
 	{
 		DepthSourceBinding depthSource(*this);
-		started = m_autoPickRead.start(glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
+		started = m_autoPick.start(turn, glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
 	}
 	if (started)
 	{
@@ -4443,9 +4455,15 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	return started;
 }
 
+ccGLWindowInterface::AutoPickPaintTurn ccGLWindowInterface::beginAutoPickPaint(ccGLDrawStats* stats)
+{
+	pollAutoPickRequest(stats, AutoPickPollSite::PaintStart);
+	return AutoPickPaintTurn();
+}
+
 void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site)
 {
-	if (!m_autoPickRead.pending())
+	if (!m_autoPick.pending())
 	{
 		return;
 	}
@@ -4463,7 +4481,7 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 	QElapsedTimer pollTimer;
 	pollTimer.start();
 	CCVector3d                           P;
-	const ccGLAsyncPointRead::PollResult result = m_autoPickRead.poll(glFunc, P, stats);
+	const ccGLAsyncPointRead::PollResult result = m_autoPick.poll(glFunc, P, stats);
 	if (stats)
 	{
 		// at least 1 ns: 0 means "no poll" in the record
@@ -4488,9 +4506,8 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 	}
 
 	// the request ended. A newer 3D pass got none (it was pending): a new 3D pass starts the request of its camera
-	if (m_autoPickPassSkipped)
+	if (m_autoPick.takePassSkipped())
 	{
-		m_autoPickPassSkipped = false;
 		deprecate3DLayer();
 		switch (site)
 		{
@@ -4521,7 +4538,7 @@ void ccGLWindowInterface::holdAutoPickPollForTest(bool state)
 
 bool ccGLWindowInterface::autoPickPassSkipped() const
 {
-	return m_autoPickPassSkipped;
+	return m_autoPick.passSkipped();
 }
 
 bool ccGLWindowInterface::autoPickTarget(bool picked, CCVector3d& P)
@@ -4570,8 +4587,7 @@ void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
 
 void ccGLWindowInterface::cancelAutoPickRequest()
 {
-	m_autoPickRead.cancel();
-	m_autoPickPassSkipped = false;
+	m_autoPick.cancel();
 	m_autoPickPollTimer.stop();
 }
 
@@ -5560,7 +5576,8 @@ void ccGLWindowInterface::doPaintGL()
 
 	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
 	// A ready point becomes the pivot before the camera of this frame is read.
-	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
+	// The passes of this paint take the proof of that test (autoPickAfterScene).
+	const AutoPickPaintTurn autoPickTurn = beginAutoPickPaint(drawStats);
 
 	// context initialization
 	CC_DRAW_CONTEXT CONTEXT;
@@ -5569,6 +5586,7 @@ void ccGLWindowInterface::doPaintGL()
 
 	// rendering parameters
 	RenderingParams renderingParams;
+	renderingParams.autoPickTurn   = &autoPickTurn;
 	renderingParams.drawBackground = false;
 	renderingParams.draw3DPass     = false;
 	renderingParams.drawForeground = true;
