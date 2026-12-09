@@ -28,7 +28,6 @@
 #include <QMenu>
 #include <QSignalSpy>
 #include <QTest>
-#include <QTimer>
 #include <QToolBar>
 #include <QToolButton>
 
@@ -54,6 +53,15 @@ namespace
 		return QString("%1 / %2").arg(state.on ? "on" : "off", ccGLWindowInterface::AutoPickPivotModeSettingText(state.mode));
 	}
 
+	//! Whether the button of the tool bar gets the menu of the control
+	enum class ButtonMenu
+	{
+		//! As the application
+		Yes,
+		//! The control gets no button: the button stays a plain button of the on/off action
+		No
+	};
+
 	//! A tool bar with the on/off action, as the tool bar of the application, and the control on its button
 	struct Bar
 	{
@@ -63,13 +71,13 @@ namespace
 		std::unique_ptr<Control> control;
 		std::unique_ptr<QSignalSpy> chosen;
 
-		explicit Bar(const State& state)
+		explicit Bar(const State& state, ButtonMenu buttonMenu = ButtonMenu::Yes)
 		{
 			toggle.setCheckable(true);
 			toggle.setChecked(true);
 			toolBar.addAction(&toggle);
 			button = qobject_cast<QToolButton*>(toolBar.widgetForAction(&toggle));
-			control.reset(new Control(toggle, button, state));
+			control.reset(new Control(toggle, buttonMenu == ButtonMenu::Yes ? button : nullptr, state));
 			chosen.reset(new QSignalSpy(control.get(), &Control::stateChosen));
 		}
 
@@ -267,33 +275,19 @@ class TestAutoPickPivotControl : public QObject
 		QVERIFY(bar.button);
 		QCOMPARE(bar.button->menu(), bar.control->menu());
 
+		// the menu runs its own event loop inside the press: the watch counts the show of the menu at its Show event,
+		// then closes the menu, so the press returns
+		const std::unique_ptr<WatchedTestPopup> menuWatch = WatchedTestPopup::OffScreen(*bar.control->menu());
+		QVERIFY(menuWatch);
+
 		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
 		QVERIFY(shown);
 
-		// the menu runs its own event loop inside the press: a timer sees the menu, then closes it
-		bool   menuOpened = false;
-		QTimer closer;
-		closer.setInterval(50);
-		int ticks = 0;
-		connect(&closer, &QTimer::timeout, &closer, [&]()
-		        {
-			        ++ticks;
-			        if (bar.control->menu()->isVisible())
-			        {
-				        menuOpened = true;
-				        bar.control->menu()->close();
-			        }
-			        if (menuOpened || ticks > 40)
-			        {
-				        closer.stop();
-			        }
-		        });
-		closer.start();
 		// the middle of the button: not the place of the arrow of a split button
 		QTest::mouseClick(bar.button, Qt::LeftButton);
-		QTRY_VERIFY(!closer.isActive());
 
-		QVERIFY(menuOpened);
+		QCOMPARE(menuWatch->shows(), 1);
+		QVERIFY(!bar.control->menu()->isVisible());
 		// no toggle of the auto-pick
 		QCOMPARE(bar.chosen->count(), 0);
 		QCOMPARE(bar.toggle.isChecked(), on);
@@ -302,9 +296,35 @@ class TestAutoPickPivotControl : public QObject
 		// the mode of the "set current view mode" button: no split button, no delay
 		QCOMPARE(bar.button->popupMode(), QToolButton::InstantPopup);
 
+		// the menu is a window of the test too: it took no keyboard focus while it was open (#257)
+		const QString menuWhy = menuWatch->keyboardFocusFault();
+		QVERIFY2(menuWhy.isEmpty(), qPrintable(menuWhy));
 		// the press and the menu give the tool bar no keyboard focus (#255)
 		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+
+	//! Control of the test above: the watch can see that a press opens no menu. A button without the menu of the
+	//! control is a plain button: the press toggles the auto-pick, and the menu of the control is never shown.
+	void pressOnAButtonWithoutTheMenuOpensNoMenu()
+	{
+		const State start{true, Mode::Always};
+		Bar         bar(start, ButtonMenu::No);
+		QVERIFY(bar.button);
+		QVERIFY(!bar.button->menu());
+
+		const std::unique_ptr<WatchedTestPopup> menuWatch = WatchedTestPopup::OffScreen(*bar.control->menu());
+		QVERIFY(menuWatch);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		QVERIFY(shown);
+
+		QTest::mouseClick(bar.button, Qt::LeftButton);
+
+		QCOMPARE(menuWatch->shows(), 0);
+		QVERIFY(menuWatch->keyboardFocusFault().contains("never shown"));
+		// the press came to the button: it is the on/off action
+		QCOMPARE(bar.chosen->count(), 1);
+		QVERIFY2(bar.lastChosen() == (State{false, Mode::Always}), qPrintable(StateText(bar.lastChosen())));
 	}
 };
 

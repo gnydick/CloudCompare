@@ -21,12 +21,16 @@
 // Mouse input rule (#255): a test window on the screen takes no mouse input of the desktop either. A click of the
 // person goes to the window below the test window.
 // ShownTestWindow is the one route of a test to a shown window, and the one place of the check of the focus rule.
+// A popup that the tested code shows by itself (the menu of a button) is a window of the test too (#257):
+// WatchedTestPopup keeps it off the screen, and counts its shows at the Show event.
 // The test TestWindowShowRoute (CheckTestWindowShow.cmake) reads the test files for a call of QWidget::show by
 // another route. It is a check of the source text: its file says what it does not read.
 // Qt only: a test of any library can include this file.
 
 // Qt
+#include <QEvent>
 #include <QGuiApplication>
+#include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QTest>
@@ -34,6 +38,7 @@
 #include <QWindow>
 
 // System
+#include <memory>
 #include <optional>
 
 //! A test window that is shown by the keyboard focus rule
@@ -149,4 +154,126 @@ class ShownTestWindow final
 
 	//! The test owns the window: it can delete it while this object lives
 	QPointer<QWidget> m_window;
+};
+
+//! A popup (a menu) that the tested code shows by itself, kept off the screen, with the count of its shows (#257)
+/** A test does not show such a popup: the tested code does (a press on a button opens its menu, and stays in
+    QMenu::exec until the menu closes). The static route is the only way to an object of the type.
+    A popup on the screen takes the input of the desktop (measured, #257): the test program has no focus window, so
+    Qt makes the popup the foreground window of the desktop, and the popup takes the mouse capture. A click of the
+    person then closes the popup. The route sets Qt::WA_DontShowOnScreen: Qt holds the popup as shown (its Show
+    event, isVisible, QMenu::exec), the system shows no window.
+    The object counts each show at the Show event of the popup: an answer of the event, not of a clock. A popup that
+    another hand closes at once is counted too.
+    After each show, at the next turn of the event loop, the object checks the keyboard focus rule on the popup,
+    then closes it: the call of the tested code that waits for the popup returns.
+    The route refuses (no object):
+    - a widget that is not a popup window (Qt::Popup);
+    - a popup that is shown already: the object did not see its show.
+**/
+class WatchedTestPopup final : public QObject
+{
+  public:
+	//! Watches a popup that the tested code shows later
+	/** \param settleMs the longest time that the check of the focus rule lets the events run after a show
+	        (as ShownTestWindow::keyboardFocusFault)
+	    \return no object when the popup is refused
+	**/
+	[[nodiscard]] static std::unique_ptr<WatchedTestPopup> OffScreen(QWidget& popup, int settleMs = 250)
+	{
+		if (!popup.isWindow() || popup.windowType() != Qt::Popup || popup.isVisible())
+		{
+			return nullptr;
+		}
+		return std::unique_ptr<WatchedTestPopup>(new WatchedTestPopup(popup, settleMs));
+	}
+
+	//! The count of the shows of the popup since the route
+	int shows() const
+	{
+		return m_shows;
+	}
+
+	//! The rule on the shows of the popup: it was not on the screen, and had no keyboard focus.
+	/** Empty string: the rule held at each show; else the first reason. **/
+	QString keyboardFocusFault() const
+	{
+		if (m_shows == 0)
+		{
+			return QStringLiteral("the popup was never shown: the check proves nothing");
+		}
+		if (m_checks != m_shows)
+		{
+			return QStringLiteral("the check ran on %1 of the %2 shows of the popup").arg(m_checks).arg(m_shows);
+		}
+		return m_fault;
+	}
+
+  protected:
+	bool eventFilter(QObject* object, QEvent* event) override
+	{
+		if (object == m_popup && event->type() == QEvent::Show)
+		{
+			++m_shows;
+			QMetaObject::invokeMethod(this, [this]()
+			                          { checkThenClose(); },
+			                          Qt::QueuedConnection);
+		}
+		return false;
+	}
+
+  private:
+	WatchedTestPopup(QWidget& popup, int settleMs)
+	    : m_popup(&popup)
+	    , m_settleMs(settleMs)
+	{
+		// before the show of the tested code: Qt holds the popup as shown, the system shows no window
+		popup.setAttribute(Qt::WA_DontShowOnScreen, true);
+		popup.installEventFilter(this);
+	}
+
+	//! Whether the window of the popup is the active window of the test program
+	/** QWidget::isActiveWindow is true for each visible popup: it gives no answer here. **/
+	static bool IsActive(const QPointer<QWidget>& popup)
+	{
+		return popup && popup->windowHandle() && popup->windowHandle()->isActive();
+	}
+
+	void checkThenClose()
+	{
+		const QPointer<QWidget>& popup = m_popup;
+		if (popup && popup->isVisible())
+		{
+			// the state after the wait gives the answer, not the result of the wait
+			static_cast<void>(QTest::qWaitFor([&popup]()
+			                                  { return !popup || !popup->isVisible() || IsActive(popup) || QGuiApplication::focusWindow() != nullptr; },
+			                                  m_settleMs));
+		}
+		const QWindow* focus = QGuiApplication::focusWindow();
+		QString        fault = ShownTestWindow::FaultOf(!popup.isNull(),
+		                                               popup && popup->isVisible(),
+		                                               IsActive(popup),
+		                                               focus ? focus->objectName() : QString(),
+		                                               focus != nullptr);
+		if (popup && popup->windowHandle() && popup->windowHandle()->isVisible())
+		{
+			fault = QStringLiteral("the system shows the window of the popup: it gets the keys and the clicks of the person");
+		}
+		++m_checks;
+		if (m_fault.isEmpty())
+		{
+			m_fault = fault;
+		}
+		if (popup)
+		{
+			popup->close();
+		}
+	}
+
+	//! The test or the tested code owns the popup: it can delete it while this object lives
+	QPointer<QWidget> m_popup;
+	int               m_settleMs;
+	int               m_shows  = 0;
+	int               m_checks = 0;
+	QString           m_fault;
 };

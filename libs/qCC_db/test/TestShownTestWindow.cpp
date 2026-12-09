@@ -15,6 +15,7 @@
 // ##########################################################################
 
 // The one type of a shown test window (#255): what it refuses at compile time, and what its two routes do.
+// The watch of a popup that the tested code shows (#257): its count of the shows, its check, what it refuses.
 // The windows of this test are plain QWidgets: no OpenGL.
 
 // qCC_db tests
@@ -22,6 +23,7 @@
 
 // Qt
 #include <QApplication>
+#include <QMenu>
 #include <QMouseEvent>
 #include <QObject>
 #include <QString>
@@ -128,6 +130,22 @@ namespace
 	static_assert(!std::is_constructible_v<ShownTestWindow, QWidget&>, "ShownTestWindow has a public constructor from a widget");
 	static_assert(!std::is_constructible_v<ShownTestWindow, QWidget*>, "ShownTestWindow has a public constructor from a widget");
 	static_assert(!std::is_convertible_v<QWidget&, ShownTestWindow>, "a widget converts to ShownTestWindow");
+
+	// the route is the only way to a watch of a popup
+	static_assert(!std::is_default_constructible_v<WatchedTestPopup>, "WatchedTestPopup has a default constructor");
+	static_assert(!std::is_constructible_v<WatchedTestPopup, QWidget&>, "WatchedTestPopup has a public constructor from a widget");
+	static_assert(!std::is_constructible_v<WatchedTestPopup, QWidget&, int>, "WatchedTestPopup has a public constructor from a widget");
+	static_assert(!std::is_copy_constructible_v<WatchedTestPopup> && !std::is_move_constructible_v<WatchedTestPopup>, "a WatchedTestPopup can be copied");
+
+	//! A menu with one item
+	struct OneItemMenu
+	{
+		QMenu menu;
+		OneItemMenu()
+		{
+			menu.addAction("Item");
+		}
+	};
 } // namespace
 
 class TestShownTestWindow : public QObject
@@ -282,6 +300,103 @@ class TestShownTestWindow : public QObject
 
 		window.reset();
 		QVERIFY(shown->keyboardFocusFault(0).contains("deleted"));
+	}
+
+	//! A popup that the tested code shows (QMenu::exec, as the press on a button with a menu): each show is counted, and the popup is closed
+	void popupShowIsCountedAndThePopupIsClosed()
+	{
+		OneItemMenu                             item;
+		const std::unique_ptr<WatchedTestPopup> watch = WatchedTestPopup::OffScreen(item.menu);
+		QVERIFY(watch);
+		QCOMPARE(watch->shows(), 0);
+
+		// the call returns: the watch closes the popup
+		item.menu.exec(QPoint(0, 0));
+		QCOMPARE(watch->shows(), 1);
+		QVERIFY(!item.menu.isVisible());
+
+		item.menu.exec(QPoint(0, 0));
+		QCOMPARE(watch->shows(), 2);
+		QVERIFY(!item.menu.isVisible());
+	}
+
+	//! The popup never comes on the screen, and takes no keyboard focus: the system shows no window (#257)
+	void popupIsNotOnTheScreenAndTakesNoKeyboardFocus()
+	{
+		OneItemMenu                             item;
+		const std::unique_ptr<WatchedTestPopup> watch = WatchedTestPopup::OffScreen(item.menu);
+		QVERIFY(watch);
+
+		item.menu.exec(QPoint(0, 0));
+		QCOMPARE(watch->shows(), 1);
+
+		// the check ran while the popup was shown
+		const QString why = watch->keyboardFocusFault();
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+
+	//! Control: a popup that is never shown has a count of 0, and its check proves nothing: it is a fault
+	void popupNeverShownIsSeen()
+	{
+		OneItemMenu                             item;
+		const std::unique_ptr<WatchedTestPopup> watch = WatchedTestPopup::OffScreen(item.menu);
+		QVERIFY(watch);
+		// the events run, and no show comes
+		QCoreApplication::processEvents();
+		QCOMPARE(watch->shows(), 0);
+		QVERIFY(watch->keyboardFocusFault().contains("never shown"));
+	}
+
+	//! A popup that another hand closes at once (a click outside it) is counted: the count comes from the Show event, not from a later look (#257)
+	void popupClosedAtOnceIsStillCounted()
+	{
+		OneItemMenu                             item;
+		const std::unique_ptr<WatchedTestPopup> watch = WatchedTestPopup::OffScreen(item.menu);
+		QVERIFY(watch);
+
+		// the other hand: its close is in the event queue before the Show event, so it runs before the check of the watch
+		int closedByOtherHand = 0;
+		connect(&item.menu, &QMenu::aboutToShow, this, [&]()
+		        { QMetaObject::invokeMethod(
+			          &item.menu, [&]()
+			          {
+				          ++closedByOtherHand;
+				          item.menu.close();
+			          },
+			          Qt::QueuedConnection); });
+		item.menu.exec(QPoint(0, 0));
+
+		QCOMPARE(closedByOtherHand, 1);
+		QCOMPARE(watch->shows(), 1);
+		// the check came after the close: it says that it proves nothing
+		QVERIFY(watch->keyboardFocusFault().contains("not shown"));
+	}
+
+	//! The watch is for a popup that is not shown yet: a plain window, a widget inside another one and a shown popup get no object
+	void popupWatchRefuses()
+	{
+		QWidget window;
+		QVERIFY(!WatchedTestPopup::OffScreen(window));
+
+		QWidget  parent;
+		QWidget* child = new QWidget(&parent);
+		QVERIFY(!WatchedTestPopup::OffScreen(*child));
+
+		// a shown popup: the first watch holds it shown (a settle time that is longer than the test)
+		OneItemMenu                             item;
+		const std::unique_ptr<WatchedTestPopup> first = WatchedTestPopup::OffScreen(item.menu, 60000);
+		QVERIFY(first);
+		bool refusedWhileShown = false;
+		connect(&item.menu, &QMenu::aboutToShow, this, [&]()
+		        { QMetaObject::invokeMethod(
+			          &item.menu, [&]()
+			          {
+				          refusedWhileShown = item.menu.isVisible() && !WatchedTestPopup::OffScreen(item.menu);
+				          item.menu.close();
+			          },
+			          Qt::QueuedConnection); });
+		item.menu.exec(QPoint(0, 0));
+		QVERIFY(refusedWhileShown);
 	}
 };
 
