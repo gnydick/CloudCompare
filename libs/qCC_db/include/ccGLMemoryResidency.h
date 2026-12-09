@@ -123,6 +123,23 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		ccGLHolderOutcome outcome = ccGLHolderOutcome::NotDrawn;
 	};
 
+	//! The result of readBytesOf: the bytes of one owner, with the work of that read (#116)
+	struct OwnerBytesRead
+	{
+		std::uint64_t bytes          = 0; //!< the bytes held by every holder of the owner
+		std::size_t   holdersVisited = 0; //!< the holders that the loop of the read went through (one step each)
+	};
+
+	//! The work of a call for whole objects (#116): the steps of its loops over the holders of one owner
+	/** A call returns it; the residency keeps no count. It is the number of holders of the owners that the call reads
+	    or names, whatever the number of other holders (the owner index); a test asserts it. A scan that a call makes
+	    of every holder for another purpose (the candidates of the room order) is not in it.
+	**/
+	struct OwnerLoopWork
+	{
+		std::size_t holdersVisited = 0;
+	};
+
 	//! Rank of a holder before its first markDrawn: the least important
 	static constexpr std::int64_t RankUnset = INT64_MAX;
 
@@ -213,16 +230,24 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	}
 
 	//! Marks targets, largest key first, until inUse() minus the bytes of the targets is at most limit()
-	void trimToLimit();
+	/** \return the work of the naming of the whole objects: one step per holder of each object that it names **/
+	OwnerLoopWork trimToLimit();
 
-	//! Bytes held by every holder of the owner
+	//! Bytes held by every holder of the owner (readBytesOf, without its count)
 	std::uint64_t bytesOf(std::uint64_t ownerId) const;
+
+	//! The bytes held by every holder of the owner, and the number of holders that this read went through (#116)
+	/** The one body of bytesOf. The count is the work of this call only: it is returned, never kept. It is the number
+	    of holders of the owner, whatever the number of other holders (the owner index); a test asserts it.
+	**/
+	OwnerBytesRead readBytesOf(std::uint64_t ownerId) const;
 
 	//! Names every holder of the owner that holds bytes as a target, then calls the release callback of each one now
 	/** For an owner that gives back all its buffers at once (all or none). A holder without a callback keeps its request.
 	    A callback may destroy reservations.
+	    \return the work of the search of the holders of the owner: one step per holder of the owner
 	**/
-	void evictOwnerNow(std::uint64_t ownerId);
+	OwnerLoopWork evictOwnerNow(std::uint64_t ownerId);
 
 	//! Calls the release callback of each holder whose eviction request is still open (the end of the paint)
 	/** A holder without a callback is skipped. A callback may destroy reservations. **/
@@ -238,8 +263,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::int64_t topRank() const;
 
 	//! Gives the rank to every holder of the owner at once (as a markDrawn would) and notes it
-	/** So a rank written by the owner side (a reorder) is the rank that rankTakenByOther sees. **/
-	void setRankOf(std::uint64_t ownerId, std::int64_t rank);
+	/** So a rank written by the owner side (a reorder) is the rank that rankTakenByOther sees.
+	    \return the work of the write: one step per holder of the owner
+	**/
+	OwnerLoopWork setRankOf(std::uint64_t ownerId, std::int64_t rank);
 
 	//! Whether a holder of another owner, with a smaller ownerId, has the rank 'rank'
 	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way.
@@ -261,6 +288,12 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! The room that a growth of 'holder' may take: room() minus the open part of the claims of more important holders
 	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
+
+	//! The work of the naming of the whole objects for an ask of 'growth' more bytes by 'asker', now (#116)
+	/** A read: it names nothing. The body is the one of the ask (ccGLMemoryReservation::reserveFor): one step per holder
+	    of each object that the ask goes through (also when the objects cannot cover the growth). 0 when the room fits.
+	**/
+	OwnerLoopWork targetsWorkFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
 
   private:
 	friend class ccGLMemoryReservation;
@@ -342,6 +375,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	{
 		std::vector<Target> targets;
 		bool                covered = false;
+		OwnerLoopWork       objects; //!< the steps of the loops over the holders of the whole objects (#116)
 	};
 
 	//! The one room order, with m_mutex held: 'missing' bytes for 'asker' (null: the limit, trimToLimit)
@@ -349,6 +383,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	    can appear twice (its unused kinds, then its whole object): the eviction releases all, the trim then finds nothing.
 	**/
 	Plan planLocked(const ccGLMemoryReservation* asker, std::uint64_t missing, std::uint64_t named, TargetScope scope) const;
+
+	//! The plan of an ask of 'growth' more bytes by 'asker' (it takes m_mutex): no target when the room fits or when the
+	//! targets cannot cover the growth. The one body of targetsFor and targetsWorkFor
+	Plan planFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const;
 
 	//! Targets of 'asker' for 'growth' bytes, in the room order; empty when the room fits or they cannot cover the growth
 	std::vector<Target> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const;

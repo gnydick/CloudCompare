@@ -19,6 +19,10 @@
 // QElapsedTimer (the clock of the draw statistics). The mesh variant adds the bytesOf of the family, as the cached
 // mesh draw does once per draw (ccMeshVertexCache::reserveForDraw). It prints the median frame time; it asserts no time.
 // No GL.
+// The work of the calls for one object is counted, not timed (#116): the holders that a call goes through for one
+// object are the holders of that object, whatever the number of other meshes. Each count is a value that the call
+// returns: readBytesOf (the body of bytesOf), setRankOf, evictOwnerNow, trimToLimit, and targetsWorkFor (the targets
+// of an ask). The expected counts are the shape of the fixture.
 
 // qCC_db
 #include <ccGLMemoryResidency.h>
@@ -116,6 +120,88 @@ namespace
 		std::sort(frameMs.begin(), frameMs.end());
 		return frameMs[frameMs.size() / 2];
 	}
+
+	//! Holders of one mesh of MeshScene: its cache holder and its old-VBO holder (as DrawnObject)
+	constexpr std::size_t HoldersPerMesh = 2;
+
+	//! Bytes that the cache holder of each mesh of MeshScene holds
+	constexpr std::uint64_t HeldBytes = 1000;
+
+	//! 'count' meshes drawn once (#116): every holder is registered and ranked; each cache holder holds HeldBytes
+	/** The per-draw calls are those of MedianFrameMs (mesh). The first mesh is the most important, the last one the least. **/
+	struct MeshScene
+	{
+		ccGLMemoryResidency      residency; // first: every reservation is destroyed before it
+		std::vector<DrawnObject> objects;
+		bool                     ok = true; //!< every holder took its bytes, and none became an eviction target in a draw
+
+		explicit MeshScene(int count)
+		{
+			objects.reserve(count);
+			for (int i = 0; i < count; ++i)
+			{
+				DrawnObject o;
+				o.object.reset(new ccHObject("object"));
+				o.cache.reset(new ccGLMemoryReservation(residency, o.object->getUniqueID()));
+				o.vbos.reset(new ccGLMemoryReservation(residency, o.object->getUniqueID()));
+				objects.push_back(std::move(o));
+			}
+			residency.beginFrame();
+			for (DrawnObject& o : objects)
+			{
+				draw(o);
+				// the default limit holds them all (4000 * HeldBytes is far below ccGLMemoryBudget::FallbackLimit)
+				ok = ok && o.cache->resize(HeldBytes);
+			}
+			residency.releaseRequested();
+		}
+
+		//! The per-draw residency calls of one mesh, without the read of its bytes. \return its ID
+		std::uint64_t draw(DrawnObject& o)
+		{
+			const std::uint64_t id = o.object->getUniqueID();
+			o.vbos->setOwnerId(id);
+			o.cache->setOwnerId(id);
+			const std::int64_t rank = ccGLRankOf(*o.object, residency);
+			o.cache->markDrawn(rank, false);
+			ok = ok && !o.cache->evictRequested();
+			o.vbos->markDrawn(rank, false);
+			ok = ok && !o.vbos->evictRequested();
+			return id;
+		}
+
+		//! The mesh in the middle
+		DrawnObject& middle()
+		{
+			return objects[objects.size() / 2];
+		}
+
+		//! The holders with an open eviction request
+		int requested() const
+		{
+			int n = 0;
+			for (const DrawnObject& o : objects)
+			{
+				n += (o.cache->evictRequested() ? 1 : 0) + (o.vbos->evictRequested() ? 1 : 0);
+			}
+			return n;
+		}
+
+		//! The bytes that all the holders hold
+		std::uint64_t held() const
+		{
+			return HeldBytes * objects.size();
+		}
+	};
+
+	//! The rows of the counting tests: the number of meshes
+	void AddCountRows()
+	{
+		QTest::addColumn<int>("count");
+		QTest::newRow("2 meshes") << 2;
+		QTest::newRow("1000 meshes") << 1000;
+		QTest::newRow("4000 meshes") << 4000;
+	}
 } // namespace
 
 class TestGLResidencyCost : public QObject
@@ -152,6 +238,194 @@ class TestGLResidencyCost : public QObject
 		{
 			qInfo("TestGLResidencyCost: %d %s (%d holders), median per-frame residency cost = %.4f ms over %d frames", count, mesh ? "meshes" : "clouds", 2 * count, ms, frames);
 		}
+	}
+
+	//! Positive control of the counts of one owner (#116): a call counts each holder of its owner, and none for an unknown owner
+	/** So a count that stays at its start value, or a call that visits nothing, fails here. **/
+	void ownerCallsCountTheHoldersTheyVisit()
+	{
+		ccGLMemoryResidency   residency;
+		ccGLMemoryReservation a(residency, 7);
+		ccGLMemoryReservation b(residency, 7);
+		ccGLMemoryReservation c(residency, 7);
+		ccGLMemoryReservation other(residency, 8);
+		QVERIFY(a.resize(10));
+		QVERIFY(b.resize(20));
+		QVERIFY(c.resize(30));
+		QVERIFY(other.resize(40));
+
+		const ccGLMemoryResidency::OwnerBytesRead three = residency.readBytesOf(7);
+		QCOMPARE(three.holdersVisited, std::size_t(3));
+		QCOMPARE(three.bytes, std::uint64_t(60));
+		const ccGLMemoryResidency::OwnerBytesRead one = residency.readBytesOf(8);
+		QCOMPARE(one.holdersVisited, std::size_t(1));
+		QCOMPARE(one.bytes, std::uint64_t(40));
+		const ccGLMemoryResidency::OwnerBytesRead none = residency.readBytesOf(9);
+		QCOMPARE(none.holdersVisited, std::size_t(0));
+		QCOMPARE(none.bytes, std::uint64_t(0));
+
+		QCOMPARE(residency.setRankOf(7, 5).holdersVisited, std::size_t(3));
+		QCOMPARE(residency.setRankOf(8, 6).holdersVisited, std::size_t(1));
+		QCOMPARE(residency.setRankOf(9, 7).holdersVisited, std::size_t(0));
+
+		QCOMPARE(residency.evictOwnerNow(9).holdersVisited, std::size_t(0));
+		QVERIFY(!a.evictRequested() && !b.evictRequested() && !c.evictRequested() && !other.evictRequested());
+		QCOMPARE(residency.evictOwnerNow(7).holdersVisited, std::size_t(3));
+		// no release callback: the three requests stay open
+		QVERIFY(a.evictRequested() && b.evictRequested() && c.evictRequested() && !other.evictRequested());
+	}
+
+	//! Positive control of the count of the named objects (#116): the limit and an ask count each holder of each
+	//! object that they name, and none when they name no object
+	void namingCountsTheHoldersOfTheNamedObjects()
+	{
+		ccGLMemoryResidency   residency;
+		// three objects: 1 (rank 1, the most important, 100 bytes), 3 (rank 2, 40 bytes), 2 (rank 3, three holders, 60 bytes)
+		ccGLMemoryReservation top(residency, 1);
+		ccGLMemoryReservation a(residency, 2);
+		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation c(residency, 2);
+		ccGLMemoryReservation mid(residency, 3);
+		residency.beginFrame();
+		top.markDrawn(1, false);
+		a.markDrawn(3, false);
+		b.markDrawn(3, false);
+		c.markDrawn(3, false);
+		mid.markDrawn(2, false);
+		QVERIFY(top.resize(100));
+		QVERIFY(a.resize(10));
+		QVERIFY(b.resize(20));
+		QVERIFY(c.resize(30));
+		QVERIFY(mid.resize(40));
+		residency.budget().setLimit(200); // full
+
+		// an ask: no object when the room fits; the least important object (three holders); then the next one too (one holder)
+		QCOMPARE(residency.targetsWorkFor(top, 0).holdersVisited, std::size_t(0));
+		QCOMPARE(residency.targetsWorkFor(top, 50).holdersVisited, std::size_t(3));
+		QCOMPARE(residency.targetsWorkFor(top, 90).holdersVisited, std::size_t(4));
+		// a read only: no request
+		QVERIFY(!a.evictRequested() && !b.evictRequested() && !c.evictRequested() && !mid.evictRequested());
+
+		// the limit: no object at the limit; one byte above it, the least important object
+		QCOMPARE(residency.trimToLimit().holdersVisited, std::size_t(0));
+		QVERIFY(!a.evictRequested() && !b.evictRequested() && !c.evictRequested() && !mid.evictRequested());
+		residency.budget().setLimit(199);
+		QCOMPARE(residency.trimToLimit().holdersVisited, std::size_t(3));
+		QVERIFY(a.evictRequested() && b.evictRequested() && c.evictRequested());
+		QVERIFY(!mid.evictRequested() && !top.evictRequested());
+	}
+
+	void ownerReadVisitsOnlyItsOwnHolders_data()
+	{
+		AddCountRows();
+	}
+
+	//! The per-draw cost of one mesh does not grow with the number of meshes (#116): the read of its bytes visits its
+	//! own holders only. The expected count is the shape of the fixture (HoldersPerMesh); no time is read
+	void ownerReadVisitsOnlyItsOwnHolders()
+	{
+		QFETCH(int, count);
+		MeshScene scene(count);
+		// the second draw of the mesh in the middle, then the read of the bytes of its family
+		scene.residency.beginFrame();
+		const std::uint64_t                       id   = scene.draw(scene.middle());
+		const ccGLMemoryResidency::OwnerBytesRead read = scene.residency.readBytesOf(id);
+		QVERIFY2(scene.ok, "a holder did not take its bytes, or became an eviction target");
+		qInfo("TestGLResidencyCost: %d meshes (%d holders): the read of the bytes of one mesh visited %d holders", count, static_cast<int>(HoldersPerMesh) * count, static_cast<int>(read.holdersVisited));
+		// the read reached the holders of the mesh: only its cache holder holds bytes
+		QCOMPARE(read.bytes, HeldBytes);
+		QCOMPARE(scene.residency.bytesOf(id), HeldBytes);
+		QCOMPARE(read.holdersVisited, HoldersPerMesh);
+	}
+
+	void rankWriteVisitsOnlyItsOwnHolders_data()
+	{
+		AddCountRows();
+	}
+
+	//! The write of the rank of one mesh visits its own holders only (#116)
+	void rankWriteVisitsOnlyItsOwnHolders()
+	{
+		QFETCH(int, count);
+		MeshScene scene(count);
+		QVERIFY2(scene.ok, "a holder did not take its bytes, or became an eviction target");
+		const std::uint64_t id   = scene.middle().object->getUniqueID();
+		const std::int64_t  rank = scene.residency.bottomRank(); // a rank that no holder has
+		const ccGLMemoryResidency::OwnerLoopWork work = scene.residency.setRankOf(id, rank);
+		qInfo("TestGLResidencyCost: %d meshes (%d holders): the write of the rank of one mesh visited %d holders", count, static_cast<int>(HoldersPerMesh) * count, static_cast<int>(work.holdersVisited));
+		// the write reached the holders of the mesh: they have the rank, and no other holder has it
+		std::size_t ranked = 0;
+		for (const ccGLMemoryResidency::HolderInfo& row : scene.residency.snapshot())
+		{
+			QCOMPARE(row.rank == rank, row.ownerId == id);
+			ranked += (row.rank == rank) ? 1 : 0;
+		}
+		QCOMPARE(ranked, HoldersPerMesh);
+		QCOMPARE(work.holdersVisited, HoldersPerMesh);
+	}
+
+	void ownerEvictionVisitsOnlyItsOwnHolders_data()
+	{
+		AddCountRows();
+	}
+
+	//! The eviction of one mesh (evictOwnerNow) looks for its holders among its own holders only (#116)
+	void ownerEvictionVisitsOnlyItsOwnHolders()
+	{
+		QFETCH(int, count);
+		MeshScene scene(count);
+		QVERIFY2(scene.ok, "a holder did not take its bytes, or became an eviction target");
+		DrawnObject&                             mesh = scene.middle();
+		const ccGLMemoryResidency::OwnerLoopWork work = scene.residency.evictOwnerNow(mesh.object->getUniqueID());
+		qInfo("TestGLResidencyCost: %d meshes (%d holders): the eviction of one mesh visited %d holders", count, static_cast<int>(HoldersPerMesh) * count, static_cast<int>(work.holdersVisited));
+		// the eviction reached the mesh: its holder with bytes is the one target (no callback: the request stays open)
+		QVERIFY(mesh.cache->evictRequested());
+		QCOMPARE(scene.requested(), 1);
+		QCOMPARE(work.holdersVisited, HoldersPerMesh);
+	}
+
+	void limitNamingVisitsOnlyTheHoldersOfItsTargets_data()
+	{
+		AddCountRows();
+	}
+
+	//! A limit one byte below the bytes held names one whole object: the naming visits the holders of that object only (#116)
+	void limitNamingVisitsOnlyTheHoldersOfItsTargets()
+	{
+		QFETCH(int, count);
+		MeshScene scene(count);
+		QVERIFY2(scene.ok, "a holder did not take its bytes, or became an eviction target");
+		scene.residency.budget().setLimit(scene.held() - 1);
+		const ccGLMemoryResidency::OwnerLoopWork work = scene.residency.trimToLimit();
+		qInfo("TestGLResidencyCost: %d meshes (%d holders): the limit named one mesh and visited %d of its holders", count, static_cast<int>(HoldersPerMesh) * count, static_cast<int>(work.holdersVisited));
+		// one object is named, the least important: its holder with bytes is the one target
+		QVERIFY(scene.objects.back().cache->evictRequested());
+		QCOMPARE(scene.requested(), 1);
+		QCOMPARE(work.holdersVisited, HoldersPerMesh);
+	}
+
+	void askNamingVisitsOnlyTheHoldersOfItsTargets_data()
+	{
+		AddCountRows();
+	}
+
+	//! An ask that needs the room of one object names it whole: the naming visits the holders of that object only (#116)
+	void askNamingVisitsOnlyTheHoldersOfItsTargets()
+	{
+		QFETCH(int, count);
+		MeshScene scene(count);
+		QVERIFY2(scene.ok, "a holder did not take its bytes, or became an eviction target");
+		scene.residency.budget().setLimit(scene.held()); // full
+		// the most important mesh asks half the bytes of one object more
+		ccGLMemoryReservation&                   asker = *scene.objects.front().cache;
+		const ccGLMemoryResidency::OwnerLoopWork work  = scene.residency.targetsWorkFor(asker, HeldBytes / 2);
+		qInfo("TestGLResidencyCost: %d meshes (%d holders): an ask named one mesh and visited %d of its holders", count, static_cast<int>(HoldersPerMesh) * count, static_cast<int>(work.holdersVisited));
+		// a read only: it names nothing. The ask itself then names the same object: the least important one
+		QCOMPARE(scene.requested(), 0);
+		QCOMPARE(asker.reserveFor(HeldBytes + HeldBytes / 2), ccGLReserveResult::Evicting);
+		QVERIFY(scene.objects.back().cache->evictRequested());
+		QCOMPARE(scene.requested(), 1);
+		QCOMPARE(work.holdersVisited, HoldersPerMesh);
 	}
 };
 

@@ -420,11 +420,13 @@ std::int64_t ccGLMemoryResidency::topRank() const
 	return m_smallestRank > INT64_MIN ? m_smallestRank - 1 : INT64_MIN;
 }
 
-void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
+	OwnerLoopWork               work;
 	for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 	{
+		++work.holdersVisited;
 		if (!(h->m_ranked && h->m_rank == rank))
 		{
 			if (h->m_ranked)
@@ -437,6 +439,7 @@ void ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
 		}
 	}
 	noteRankLocked(rank);
+	return work;
 }
 
 bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
@@ -540,6 +543,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		const bool forHidden = asker && c.key.shown == 1 && !OrderKey{0, c.key.focused, c.key.rank}.lessImportantThan(askerKey);
 		for (ccGLMemoryReservation* h : holdersOfLocked(c.holder->m_ownerId))
 		{
+			++plan.objects.holdersVisited;
 			if (h->m_bytes > 0 && !(forLimit && h->m_evictRequested))
 			{
 				plan.targets.push_back({h, forHidden, false, false});
@@ -555,7 +559,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 	return plan;
 }
 
-std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const
+ccGLMemoryResidency::Plan ccGLMemoryResidency::planFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	// compared as 'freed >= growth - room': no sum with the room, so no wrap (freed is at most inUse())
@@ -565,7 +569,22 @@ std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const c
 		return {};
 	}
 	Plan plan = planLocked(&asker, growth - room, 0, scope);
-	return plan.covered ? std::move(plan.targets) : std::vector<Target>{};
+	if (!plan.covered)
+	{
+		// they cannot cover the growth: no holder is a target (the work was done all the same)
+		plan.targets.clear();
+	}
+	return plan;
+}
+
+std::vector<ccGLMemoryResidency::Target> ccGLMemoryResidency::targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const
+{
+	return planFor(asker, growth, scope).targets;
+}
+
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::targetsWorkFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const
+{
+	return planFor(asker, growth, TargetScope::WholeObjects).objects;
 }
 
 std::uint64_t ccGLMemoryResidency::unusedOfLocked(const ccGLMemoryReservation& holder, bool ownAsk)
@@ -618,14 +637,14 @@ bool ccGLMemoryResidency::takeTrimRequest(ccGLMemoryReservation& holder)
 	return requested;
 }
 
-void ccGLMemoryResidency::trimToLimit()
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimit()
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	const std::uint64_t inUse = m_budget.inUse();
 	const std::uint64_t limit = m_budget.limit();
 	if (inUse <= limit)
 	{
-		return;
+		return {};
 	}
 
 	// the targets already named count first: their bytes (or their unused bytes) are on the way back
@@ -656,27 +675,37 @@ void ccGLMemoryResidency::trimToLimit()
 			requestEvictLocked(*t.holder, nullptr);
 		}
 	}
+	return plan.objects;
 }
 
 std::uint64_t ccGLMemoryResidency::bytesOf(std::uint64_t ownerId) const
 {
-	std::lock_guard<std::mutex> lock(m_mutex);
-	std::uint64_t bytes = 0;
-	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
-	{
-		bytes += h->m_bytes;
-	}
-	return bytes;
+	return readBytesOf(ownerId).bytes;
 }
 
-void ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
+ccGLMemoryResidency::OwnerBytesRead ccGLMemoryResidency::readBytesOf(std::uint64_t ownerId) const
+{
+	std::lock_guard<std::mutex> lock(m_mutex);
+	OwnerBytesRead              read;
+	for (const ccGLMemoryReservation* h : holdersOfLocked(ownerId))
+	{
+		// one step of the loop: the count is the work that this read did
+		++read.holdersVisited;
+		read.bytes += h->m_bytes;
+	}
+	return read;
+}
+
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
 {
 	// a copy: a callback may destroy reservations (each one leaves m_holders). The callbacks run with the mutex free
 	std::vector<ccGLMemoryReservation*> targets;
+	OwnerLoopWork                       work;
 	{
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (ccGLMemoryReservation* h : holdersOfLocked(ownerId))
 		{
+			++work.holdersVisited;
 			if (h->m_bytes > 0)
 			{
 				requestEvictLocked(*h, nullptr);
@@ -697,6 +726,7 @@ void ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
 			h->m_onEvict();
 		}
 	}
+	return work;
 }
 
 void ccGLMemoryResidency::releaseRequested()

@@ -1200,7 +1200,8 @@ target_link_libraries( TestGLResidencyThreads
 
 add_test( NAME TestGLResidencyThreads COMMAND TestGLResidencyThreads )
 
-# Per-frame cost of the residency with 1000 objects: the draw-time calls of a cloud, timed (#112; no GL)
+# Per-frame cost of the residency with 1000 objects: the draw-time calls of a cloud, timed (#112; no GL);
+# the holders that the calls for one object go through, counted (#116)
 add_executable( TestGLResidencyCost
     TestGLResidencyCost.cpp
 )
