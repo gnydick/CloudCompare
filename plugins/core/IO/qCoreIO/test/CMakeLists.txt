@@ -89,3 +89,22 @@ target_link_libraries( TestObjReadFailure
 )
 
 add_test( NAME TestObjReadFailure COMMAND TestObjReadFailure )
+
+# The work of the OBJ reader per line: lines read as text (every platform), heap allocations (Windows) (#188)
+add_executable( TestObjParseWork
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjParseWork.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+)
+
+set_target_properties( TestObjParseWork PROPERTIES AUTOMOC ON )
+
+# TestHeapCount.h: the heap allocation counter of the tests (Windows)
+target_include_directories( TestObjParseWork PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
+
+target_link_libraries( TestObjParseWork
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjParseWork COMMAND TestObjParseWork )

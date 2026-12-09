@@ -551,18 +551,32 @@ struct facetElement
 
 CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container, LoadParameters& parameters)
 {
+	return loadFileCounted(filename, container, parameters).error;
+}
+
+ObjLoadResult ObjFilter::loadFileCounted(const QString& filename, ccHObject& container, LoadParameters& parameters)
+{
 	ccLog::Print(QString("[OBJ] Loading ") + filename);
 
 	QFile file(filename);
 	if (!file.open(QFile::ReadOnly))
 	{
-		return CC_FERR_READING;
+		return {CC_FERR_READING, {}};
 	}
 	return loadDevice(file, filename, container, parameters);
 }
 
-CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters)
+ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters)
 {
+	// the work of this load: the lines read, and those made into a QString (returned with the result) (#188)
+	ObjLoadWork work;
+	// the only way from a line to a QString: a rare line ('g', 'o', 'usemtl', 'mtllib'), counted
+	const auto lineAsText = [&work](std::string_view line)
+	{
+		++work.linesReadAsText;
+		return QString::fromUtf8(line.data(), static_cast<qsizetype>(line.size()));
+	};
+
 	// the lines of the text, read in blocks with ordinary read calls: no QString per line, bounded memory, and a read
 	// error ends the text (no memory mapping: a failing page would crash) (#188)
 	ccUtf8LineStream reader(device);
@@ -587,7 +601,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 	if (!baseMesh->reserve(128))
 	{
 		ccLog::Error("Not engouh memory!");
-		return CC_FERR_NOT_ENOUGH_MEMORY;
+		return {CC_FERR_NOT_ENOUGH_MEMORY, work};
 	}
 
 	// groups (starting index + name)
@@ -638,7 +652,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 
 	try
 	{
-		unsigned                  lineCount = 0;
+		quint64&                  lineCount = work.lines;
 		unsigned                  polyCount = 0;
 		std::string_view          currentLine;
 		std::string               joinedLine;  // a line continued with '\' (its pieces joined)
@@ -816,7 +830,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				// update new group index
 				facesRead = 0;
 				// a rare line: the tokens of the QString reader
-				const QStringList tokens = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).simplified().split(QChar(' '), Qt::SkipEmptyParts);
+				const QStringList tokens = lineAsText(currentLine).simplified().split(QChar(' '), Qt::SkipEmptyParts);
 				// get the group name
 				QString groupName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "default");
 				for (int i = 2; i < tokens.size(); ++i) // multiple parts?
@@ -864,7 +878,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 
 				if (currentFace.size() < 3)
 				{
-					ccLog::Warningf("[OBJ] Malformed file: polygon on line %i has less than 3 vertices!", lineCount);
+					ccLog::Warningf("[OBJ] Malformed file: polygon on line %i has less than 3 vertices!", static_cast<unsigned>(lineCount));
 					error = true;
 					break;
 				}
@@ -1159,7 +1173,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				if (materials) // otherwise we have failed to load MTL file!!!
 				{
 					// a rare line: the text of the QString reader
-					QString mtlName = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
+					QString mtlName = lineAsText(currentLine).mid(7).trimmed();
 					// DGM: in case there's space characters in the material name, we must read it again from the original line buffer
 					// QString mtlName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "");
 					currentMaterial        = (!mtlName.isEmpty() ? materials->findMaterialByName(mtlName) : -1);
@@ -1179,7 +1193,7 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					// we build the whole MTL filename + path
 					// DGM: in case there's space characters in the filename, we must read it again from the original line buffer
 					// QString mtlFilename = tokens[1];
-					QString mtlFilename = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
+					QString mtlFilename = lineAsText(currentLine).mid(7).trimmed();
 					// remove any quotes around the filename (Photoscan 1.4 bug)
 					if (mtlFilename.startsWith("\""))
 					{
@@ -1453,10 +1467,10 @@ CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 	if (error)
 	{
 		if (objWarnings[NOT_ENOUGH_MEMORY])
-			return CC_FERR_NOT_ENOUGH_MEMORY;
+			return {CC_FERR_NOT_ENOUGH_MEMORY, work};
 		if (objWarnings[CANCELLED_BY_USER])
-			return CC_FERR_CANCELED_BY_USER;
-		return CC_FERR_MALFORMED_FILE;
+			return {CC_FERR_CANCELED_BY_USER, work};
+		return {CC_FERR_MALFORMED_FILE, work};
 	}
-	return CC_FERR_NO_ERROR;
+	return {CC_FERR_NO_ERROR, work};
 }
