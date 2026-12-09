@@ -22,11 +22,12 @@
 
 class QIODevice;
 
-//! The work of one OBJ load, counted by the load itself (#188)
+//! The work of one OBJ load, counted by the load itself (#188, #190)
 struct ObjLoadWork
 {
-	quint64 lines           = 0; //!< lines of the file that the load read
-	quint64 linesReadAsText = 0; //!< of those: lines that the reader made into a QString (the others are parsed in place)
+	quint64 lines            = 0; //!< lines of the file that the load read
+	quint64 linesReadAsText  = 0; //!< of those: lines that the reader made into a QString (the others are parsed in place)
+	quint64 meshTableGrowths = 0; //!< times the capacity of the triangle tables of the mesh changed when the load asked for more room
 };
 
 //! The result of one OBJ load, with its work

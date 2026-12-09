@@ -603,6 +603,17 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 		ccLog::Error("Not engouh memory!");
 		return {CC_FERR_NOT_ENOUGH_MEMORY, work};
 	}
+	// the loader's way to more room for triangles: geometric growth (#190); a change of capacity is one growth step, counted
+	const auto reserveMoreTriangles = [&work](ccMesh& mesh, size_t count)
+	{
+		const unsigned capacity = mesh.capacity();
+		const bool     reserved = mesh.reserveMore(count);
+		if (mesh.capacity() != capacity)
+		{
+			++work.meshTableGrowths;
+		}
+		return reserved;
+	};
 
 	// groups (starting index + name)
 	std::vector<std::pair<unsigned, QString>> groups;
@@ -1010,7 +1021,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 						{
 							// need more space?
 							unsigned triCount = dMesh->size();
-							if (!baseMesh->reserveMore(triCount))
+							if (!reserveMoreTriangles(*baseMesh, triCount))
 							{
 								objWarnings[NOT_ENOUGH_MEMORY] = true;
 								error                          = true;
@@ -1091,7 +1102,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					for (; C != currentFace.end(); ++B, ++C)
 					{
 						// need more space? (geometric growth: #190)
-						if (!baseMesh->reserveMore(1))
+						if (!reserveMoreTriangles(*baseMesh, 1))
 						{
 							objWarnings[NOT_ENOUGH_MEMORY] = true;
 							error                          = true;

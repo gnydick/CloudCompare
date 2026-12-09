@@ -108,3 +108,22 @@ target_link_libraries( TestObjParseWork
 )
 
 add_test( NAME TestObjParseWork COMMAND TestObjParseWork )
+
+# The growth of the mesh tables during an OBJ load: growth steps (every platform), large heap allocations (Windows) (#190)
+add_executable( TestObjMeshGrowth
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjMeshGrowth.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+)
+
+set_target_properties( TestObjMeshGrowth PROPERTIES AUTOMOC ON )
+
+# TestHeapCount.h: the heap allocation counter of the tests (Windows)
+target_include_directories( TestObjMeshGrowth PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
+
+target_link_libraries( TestObjMeshGrowth
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjMeshGrowth COMMAND TestObjMeshGrowth )
