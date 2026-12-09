@@ -39,6 +39,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
@@ -150,7 +151,7 @@ namespace
 	QImage Level0Frame(GLTestHarness& h, ccHObject& scene, bool cameraMoving, bool cacheEnabled, ccGLDrawStats& stats)
 	{
 		CC_DRAW_CONTEXT& ctx = h.context();
-		ccPointCloud::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cacheEnabled);
 		ctx.cameraMoving             = cameraMoving;
 		ctx.currentLODLevel          = 0;
 		ctx.lodCycle                 = ccLODCycle::Next();
@@ -371,7 +372,7 @@ class TestCloudLODCachedDraw : public QObject
 
 void TestCloudLODCachedDraw::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
 	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
@@ -503,7 +504,7 @@ void TestCloudLODCachedDraw::stillLevel0DrawsWholeCache()
 	ccPointCloud& cloud = *lod.cloud;
 
 	// the reference: a full draw of the old path (LOD off, the cache switch off)
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	h.context().drawingFlags &= ~CC_LOD_ACTIVATED;
 	ccGLDrawStats fullStats;
 	h.context().drawStats = &fullStats;
@@ -622,7 +623,7 @@ void TestCloudLODCachedDraw::stillWholeCacheEndsCycle()
 	QVERIFY(oldLevel1.pointsSent > 0);
 
 	// the cache switch on: level 0 draws every point from the cache and ends the cycle
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLDrawStats level0;
 	QVERIFY(!Level0Frame(h, cloud, false, true, level0).isNull());
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Cached);
@@ -689,7 +690,7 @@ void TestCloudLODCachedDraw::stillLevel0AfterMovingKeepsCache()
 
 	// positive control: a draw that leaves the cached path otherwise (LOD off: a full draw of the old path)
 	// still frees the cache, so the next moving frame builds again
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	h.context().drawingFlags &= ~CC_LOD_ACTIVATED;
 	QVERIFY(!RenderWithViewRule(h, cloud).isNull());
 	h.context().drawingFlags |= CC_LOD_ACTIVATED;
@@ -932,7 +933,7 @@ void TestCloudLODCachedDraw::movingHigherLevelIsIndexPass()
 	// and the cache switch on: the rule is for level 0 only
 	ccGLDrawStats level0;
 	QVERIFY(!Level0Frame(h, cloud, false, false, level0).isNull());
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	QVERIFY(h.context().moreLODPointsAvailable || h.context().higherLODLevelsAvailable);
 	CC_DRAW_CONTEXT& ctx = h.context();
 	ctx.cameraMoving     = true;

@@ -33,6 +33,7 @@
 
 // qCC_db tests
 #include <CloudFixtures.h>
+#include <GLCacheTestAccess.h>
 #include <GLTestHarness.h>
 #include <ViewFitHelpers.h>
 
@@ -161,7 +162,7 @@ namespace
 		 **/
 		QString showClouds()
 		{
-			ccPointCloud::SetGLCacheEnabled(false);
+			ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 			shared.setEnabled(false);
 			win.addToOwnDB(&first);
 			win.addToOwnDB(&second);
@@ -186,7 +187,7 @@ namespace
 			win.removeFromOwnDB(&first);
 			win.removeFromOwnDB(&second);
 			shared.setEnabled(true);
-			ccPointCloud::SetGLCacheEnabled(true);
+			ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 			win.redraw();
 		}
 	};

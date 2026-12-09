@@ -982,13 +982,20 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	 **/
 	void releaseGLCache();
 
-	//! Sets whether clouds draw from their whole-cloud GPU caches (default: true)
-	/** drawMeOnly reads it at each draw (the path choice).
+	//! Returns whether clouds draw from their whole-cloud GPU caches (default: true)
+	/** drawMeOnly reads it at each draw (the path choice). No product code turns it off (#211): only the tests have a
+	    route to the switch (ccGLCacheTestAccess).
 	 **/
+	static bool IsGLCacheEnabled();
+
+  private:
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type (test TestOnlyNamesGLCache)
+	friend struct ccGLCacheTestAccess;
+
+	//! Sets whether clouds draw from their whole-cloud GPU caches (test code only)
 	static void SetGLCacheEnabled(bool state);
 
-	//! Returns whether clouds draw from their whole-cloud GPU caches
-	static bool IsGLCacheEnabled();
+  public:
 
 	//! Sets whether the cached full and decimated draws skip the blocks of ccChunk::SIZE points that are outside the view (default: true)
 	/** Read at each cached draw. Off: every block is drawn (as before #69). The LOD passes never skip blocks.

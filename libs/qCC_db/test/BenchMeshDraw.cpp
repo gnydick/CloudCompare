@@ -71,7 +71,7 @@
                           summed over the meshes; a block is skipped when the view test of the view of the run rejects its
                           box (ccBlockBoxes::ViewTest::FromGLForPixels, margin TriangleMarginPixels).
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
-      cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccPointCloud::SetGLCacheEnabled), default 1.
+      cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccGLCacheTestAccess::SetCloudCacheEnabled), default 1.
                           With normals=1: 1 draws the lines from the GPU buffers of the clouds, 0 from RAM (#63)
       vbos=0|1            the setting "Cache geometry in GPU memory" (CC_DRAW_CONTEXT::useVBOs, as the window sets it from
                           its display parameters), default 1. Every scene and every scenario accepts it. 0: no GPU cache
@@ -172,6 +172,7 @@
 
 // Local
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "OneWayFlagTestAccess.h"
@@ -854,7 +855,7 @@ namespace
 		const bool dynamic = (change == FrameChange::Points);
 		using Clock = std::chrono::steady_clock;
 
-		ccGenericMesh::SetGLCacheEnabled(cached);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cached);
 
 		QOpenGLFunctions_2_1& gl     = *h.gl();
 		CC_DRAW_CONTEXT&      ctx    = h.context();
@@ -1088,7 +1089,7 @@ namespace
 		using Clock               = std::chrono::steady_clock;
 		QOpenGLFunctions_2_1& gl  = *h.gl();
 		CC_DRAW_CONTEXT&      ctx = h.context();
-		ccPointCloud::SetGLCacheEnabled(cached);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cached);
 		const char* cache = cached ? "cached" : "perframe";
 
 		struct FrameTime
@@ -1338,7 +1339,7 @@ namespace
 
 				// still frames until the LOD structure is ready (as in the application, the draw starts the build).
 				// Without decimation or without the L.O.D. flag, the draw never starts the build: nothing to wait for
-				ccPointCloud::SetGLCacheEnabled(false);
+				ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 				ctx.cameraMoving    = false;
 				const bool needLod  = o.decimates() && o.lodActivated() && cloud->size() > ctx.minLODPointCount;
 				const bool lodReady = !needLod || QTest::qWaitFor([&]()
@@ -1406,7 +1407,7 @@ namespace
 				fbo->release();
 			}
 		}
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 		// the cloud (and its GL buffers) goes before the harness releases the context
 		cloud->setDisplay(nullptr);
 		cloud.reset();
@@ -1747,7 +1748,7 @@ int main(int argc, char** argv)
 		ctx.cameraMoving        = o.moving;
 		ctx.decimateMeshOnMove  = o.decimates();
 		ctx.decimateCloudOnMove = false; // the vertices clouds draw whole (normals=1 times the lines, not the cloud LOD)
-		ccPointCloud::SetGLCacheEnabled(o.cloudCache);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(o.cloudCache);
 		if (o.lodActivated())
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
@@ -1804,7 +1805,7 @@ int main(int argc, char** argv)
 			PrintSeries(label, "perframe", perFrame, layout);
 			std::fflush(stdout);
 			fbo->release();
-			ccGenericMesh::SetGLCacheEnabled(false);
+			ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 			return 0;
 		}
 
@@ -1842,7 +1843,7 @@ int main(int argc, char** argv)
 		std::fflush(stdout);
 
 		fbo->release();
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		// the meshes (and their GL buffers) go before the harness releases the context
 	}
 

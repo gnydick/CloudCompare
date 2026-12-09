@@ -24,6 +24,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "ViewFitHelpers.h"
 
@@ -126,7 +127,7 @@ void TestCloudLargeBuffer::largePositionBufferDrawsLastBlock()
 	ccGLProcessMemoryResidency().budget().setLimit(std::numeric_limits<std::uint64_t>::max());
 
 	// the reference: the square alone, drawn from the cache
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	std::unique_ptr<ccPointCloud> square = MakeSquareCloud();
 	QVERIFY(square);
 	const QImage reference = RenderWithViewRule(h, *square);

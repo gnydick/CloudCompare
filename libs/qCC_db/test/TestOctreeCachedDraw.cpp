@@ -34,6 +34,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 
 // Qt
@@ -181,7 +182,7 @@ namespace
 	Shot Draw(GLTestHarness& h, const ccOctree::Shared& octree, bool gpuCopies)
 	{
 		Shot shot;
-		ccPointCloud::SetGLCacheEnabled(gpuCopies);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(gpuCopies);
 		ccOctreeProxy proxy(octree, QString()); // no name: no PNG file
 		proxy.setVisible(true);
 		h.context().entityPicking.reset();
@@ -189,7 +190,7 @@ namespace
 		shot.image            = RenderWithViewRule(h, proxy);
 		h.context().drawStats = nullptr;
 		shot.path             = octree->lastDrawPath();
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		return shot;
 	}
 
@@ -373,7 +374,7 @@ class TestOctreeCachedDraw : public QObject
 	void cleanup()
 	{
 		ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		ccGLInstancing::TestHooks::forceUnsupported = false;
 	}
 

@@ -32,6 +32,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -126,7 +127,7 @@ class TestSubMeshCachedDraw : public QObject
 
 void TestSubMeshCachedDraw::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -134,7 +135,7 @@ void TestSubMeshCachedDraw::init()
 void TestSubMeshCachedDraw::cleanup()
 {
 	ccGLProcessMemoryResidency().budget().setLimit(ccGLMemoryBudget::FallbackLimit);
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -545,7 +546,7 @@ void TestSubMeshCachedDraw::parentShrinkUsesPerFramePath()
 	// The per-frame path keeps today's behaviour for such data: its read of the missing triangle
 	// can throw. 'render' is not used: it asks the bounding box, which reads the same triangle.
 	h.makeCurrent();
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	bool threw = false;
 	try
 	{
@@ -599,7 +600,7 @@ namespace
 	//! The glBegin picture of a mesh or sub-mesh (CC_NO_SHADER, no cache), in the view rule
 	QImage GlBeginPicture(GLTestHarness& h, ccGenericMesh& mesh)
 	{
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		h.context().drawingFlags |= CC_NO_SHADER;
 		const QImage image = RenderWithViewRule(h, mesh);
 		h.context().drawingFlags &= ~CC_NO_SHADER;
@@ -637,7 +638,7 @@ void TestSubMeshCachedDraw::oneMaterialSubMeshOfMultiMaterialParentIsCached()
 
 	ccGLDrawStats stats;
 	h.context().drawStats = &stats;
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	const QImage img      = RenderWithViewRule(h, sub);
 	h.context().drawStats = nullptr;
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
@@ -674,7 +675,7 @@ void TestSubMeshCachedDraw::subMeshMaterialsR1()
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback);
 	QVERIFY(GLTestHarness::DrawnFraction(ref) > MinSubMeshFraction);
 
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	const QImage img = RenderWithViewRule(h, sub);
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
 	const int differing = DifferingPixels(img, ref);
@@ -866,14 +867,14 @@ void TestSubMeshCachedDraw::hiddenVerticesSubMeshR1()
 	const auto glBegin = [&](ccHObject& entity)
 	{
 		ctx.drawingFlags |= CC_NO_SHADER;
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		const QImage image = RenderWithViewRule(h, entity);
 		ctx.drawingFlags &= ~CC_NO_SHADER;
 		return image;
 	};
 	const auto cached = [&](ccHObject& entity)
 	{
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return RenderWithViewRule(h, entity);
 	};
 
@@ -926,7 +927,7 @@ void TestSubMeshCachedDraw::refusedSubMeshDrawsUncached()
 	QVERIFY(ApplyModeToBoth(grid, sub, h.context(), Mode::RGB));
 	QCOMPARE(sub.cacheLayout(), Layout::Indexed);
 
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	const QImage subRef = RenderWithViewRule(h, sub);
 	QVERIFY(!subRef.isNull());
 	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
@@ -936,7 +937,7 @@ void TestSubMeshCachedDraw::refusedSubMeshDrawsUncached()
 
 	// the parent is resident: its vertex cache and its index cache
 	const std::uint64_t base = budget.inUse();
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	ccGLProcessMemoryResidency().beginFrame();
 	QVERIFY(RenderWithViewRule(h, *grid.mesh) == parentRef);
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
@@ -1014,7 +1015,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	ccGLSetRankOrder({cloud.get(), grid.mesh.get()}, ccGLProcessMemoryResidency());
 
 	// the family is resident: the parent's vertex and index caches, the sub-mesh's index cache
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	const std::uint64_t base = budget.inUse();
 	ccGLProcessMemoryResidency().beginFrame();
 	QVERIFY(!RenderWithViewRule(h, *grid.mesh).isNull());

@@ -32,6 +32,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
@@ -184,7 +185,7 @@ namespace
 	/** The picking table is reset first, so the picking color is the same on each render. **/
 	QImage Render(GLTestHarness& h, ccPointCloud& cloud, bool cacheEnabled)
 	{
-		ccPointCloud::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cacheEnabled);
 		h.context().entityPicking.reset();
 		return RenderWithViewRule(h, cloud);
 	}
@@ -317,7 +318,7 @@ class TestCloudCachedDraw : public QObject
 
 void TestCloudCachedDraw::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
 }

@@ -29,6 +29,7 @@
 #include <ccGuiParameters.h>
 
 // qCC_db tests
+#include <GLCacheTestAccess.h>
 #include <TestWindowFocus.h>
 
 // Qt
@@ -168,7 +169,7 @@ class TestGPUMemoryPanel : public QObject
 		m_objects.clear();
 		ccGLProcessMemoryResidency().budget().setLimit(1024 * MiB);
 		ccGui::Set(m_saved);
-		ccGenericMesh::SetGLCacheEnabled(m_savedMeshCache);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(m_savedMeshCache);
 		QSettings().remove("GPUMemoryPanel");
 	}
 
@@ -499,7 +500,7 @@ class TestGPUMemoryPanel : public QObject
 		panel.refresh();
 		QCOMPARE(Cell(*tree, "never drawn", ColReason), QString("GPU copy off"));
 		QCOMPARE(Cell(*tree, "mesh", ColReason), QString("Not drawn")); // positive control: the mesh cache is on
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		panel.refresh();
 		QCOMPARE(Cell(*tree, "mesh", ColReason), QString("GPU copy off"));
 	}

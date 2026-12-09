@@ -4,6 +4,7 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
@@ -56,12 +57,12 @@ class TestCloudDrawStats : public QObject
 	// these tests count the old draw path: the whole-cloud GPU cache is off (#67)
 	void init()
 	{
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	}
 
 	void cleanup()
 	{
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	}
 
 	void oldPathFullDrawCounts_data()

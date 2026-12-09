@@ -29,6 +29,7 @@
 #include <ccSphere.h>
 
 // qCC_db tests
+#include <GLCacheTestAccess.h>
 #include <GLTestHarness.h>
 
 #include "WindowTestHelpers.h"
@@ -387,10 +388,10 @@ class TestWindowPivotSymbol : public QObject
 		QCOMPARE(view.win->pivotSpherePath(), ccGenericMesh::DrawPath::Cached);
 
 		// the backup, with no change of the draw of the scene: the mesh GPU caches are off (the cloud has its own switch)
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		const QImage fromList  = view.picture();
 		const QImage fromList2 = view.picture();
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		QVERIFY(!fromList.isNull());
 		QCOMPARE(view.win->pivotSpherePath(), ccGenericMesh::DrawPath::None);
 
@@ -423,10 +424,10 @@ class TestWindowPivotSymbol : public QObject
 		const QImage fromBuffers = view.picture();
 		QVERIFY(!fromBuffers.isNull());
 
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		const QImage        fromList  = view.picture();
 		const std::uint64_t listBytes = BytesInUse();
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		QVERIFY(!view.paintNow().isNull());
 		const std::uint64_t bufferBytes = BytesInUse();
 		view.win->resize(ViewWidth, ViewHeight);

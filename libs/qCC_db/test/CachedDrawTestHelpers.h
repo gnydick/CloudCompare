@@ -29,6 +29,7 @@
 #include <ccSubMesh.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -95,7 +96,7 @@ namespace CachedDrawTestHelpers
 	//! Draws one entity with the GPU caches switched on or off
 	inline QImage Render(GLTestHarness& h, ccHObject& entity, bool cacheEnabled)
 	{
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		return h.render(entity);
 	}
 
@@ -470,7 +471,7 @@ namespace CachedDrawTestHelpers
 				parent->releaseGLCache();
 			}
 		}
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return RenderWithViewRule(h, mesh);
 	}
 
@@ -511,7 +512,7 @@ namespace CachedDrawTestHelpers
 		{
 			FixedFrame frame(*mesh, drawn.getOwnBB());
 			flags = mesh->evaluateDisplayFlags(h.context(), *cloud, false);
-			ccGenericMesh::SetGLCacheEnabled(false);
+			ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 			ref  = RenderWithViewRule(h, frame);
 			path = mesh->lastDrawPath();
 		}

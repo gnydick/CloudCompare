@@ -20,6 +20,7 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -66,7 +67,7 @@ class TestMeshDrawPaths : public QObject
 void TestMeshDrawPaths::init()
 {
 	// these tests define the per-frame reference: no mesh draws from its GPU caches
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 void TestMeshDrawPaths::perFramePathDrawsEachMode_data()

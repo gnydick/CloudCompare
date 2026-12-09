@@ -34,6 +34,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "ViewFitHelpers.h"
@@ -165,12 +166,12 @@ namespace
 	{
 		Frame          frame;
 		WarningCounter glErrors(QStringLiteral("[ccMesh::cached.draw]"));
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		h.context().entityPicking.reset();
 		h.context().drawStats = &frame.stats;
 		frame.image           = RenderWithViewRule(h, mesh);
 		h.context().drawStats = nullptr;
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		frame.path     = mesh.lastDrawPath();
 		frame.glErrors = glErrors.count;
 		return frame;
@@ -207,7 +208,7 @@ namespace
                                               { return (mode != Mode::Texture || CopyTexCoords(*grid.mesh, local, drawn)) && applyMode(drawn, ctx, mode); },
                                               why);
 		// ShaderImageOfDrawn leaves the cache off
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return ref;
 	}
 
@@ -265,7 +266,7 @@ class TestMeshMovingDraw : public QObject
 
 void TestMeshMovingDraw::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	ccGenericMesh::SetBlockCullingEnabled(true);
 }
 

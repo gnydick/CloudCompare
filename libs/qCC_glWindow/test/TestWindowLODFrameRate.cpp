@@ -27,6 +27,7 @@
 #include <ccPointCloud.h>
 
 // qCC_db tests
+#include <GLCacheTestAccess.h>
 #include <GLTestHarness.h>
 #include <ViewFitHelpers.h>
 
@@ -237,7 +238,7 @@ class TestWindowLODFrameRate : public QObject
 
 	void init()
 	{
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		if (m_win)
 		{
 			m_win->setLODParameters(true);
@@ -246,7 +247,7 @@ class TestWindowLODFrameRate : public QObject
 
 	void cleanup()
 	{
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	}
 
 	void cleanupTestCase()
@@ -352,7 +353,7 @@ class TestWindowLODFrameRate : public QObject
 		QCOMPARE(still.front().stats.pointsSent, std::uint64_t(m_cloud->size()));
 
 		// positive control: with the cache switch off, the moving frames are LOD passes, so the checks above can fail
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 		{
 			const QString why = runTest();
 			QVERIFY2(why.isEmpty(), qPrintable(why));
@@ -391,7 +392,7 @@ class TestWindowLODFrameRate : public QObject
 		}
 
 		// the cache switch off: the LOD cycle of the still phase takes several passes
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 		{
 			const QString why = runTest();
 			QVERIFY2(why.isEmpty(), qPrintable(why));

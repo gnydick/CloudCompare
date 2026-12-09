@@ -120,6 +120,21 @@ target_link_libraries( TestLODGuards
 
 add_test( NAME TestLODGuards COMMAND TestLODGuards )
 
+# The switches of the GPU caches: what product code cannot do at compile time (#211; no GL)
+add_executable( TestGLCacheGuards
+    TestGLCacheGuards.cpp
+)
+
+set_target_properties( TestGLCacheGuards PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLCacheGuards
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLCacheGuards COMMAND TestGLCacheGuards )
+
 # The route of the tests to a new round of a one-way flag stays in test code (#215): no product file has its name.
 # The control reads a look-alike product file that has the name, so it shows that the check can fail
 add_test( NAME TestOnlyNames
@@ -140,6 +155,51 @@ add_test( NAME TestOnlyNamesControl
 
 set_tests_properties( TestOnlyNamesControl PROPERTIES
     PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
+)
+
+# The route of the tests to the switches of the GPU caches stays in test code (#211): no product file has its name,
+# but the two headers that name it as a friend. The control reads the same look-alike product file
+add_test( NAME TestOnlyNamesGLCache
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DNAME=ccGLCacheTestAccess
+        -DALLOWED=libs/qCC_db/include/ccPointCloud.h,libs/qCC_db/include/ccGenericMesh.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+add_test( NAME TestOnlyNamesGLCacheControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/TestOnlyNamesControl
+        -DNAME=ccGLCacheTestAccess
+        -DALLOWED=libs/qCC_db/include/ccPointCloud.h,libs/qCC_db/include/ccGenericMesh.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+set_tests_properties( TestOnlyNamesGLCacheControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
+)
+
+# No product file has the name of the start-up switch CC_CLOUD_GL_CACHE (#211): the application does not read it.
+# The check reads the source text only. The control reads the same look-alike product file
+add_test( NAME TestNoCloudCacheStartUpSwitch
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DNAME=CC_CLOUD_GL_CACHE
+        -DALLOWED=none
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+add_test( NAME TestNoCloudCacheStartUpSwitchControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/TestOnlyNamesControl
+        -DNAME=CC_CLOUD_GL_CACHE
+        -DALLOWED=none
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+# (cmake breaks the line of the message at a space that depends on the length of the name)
+set_tests_properties( TestNoCloudCacheStartUpSwitchControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "product[ \r\n]+files[ \r\n]+have[ \r\n]+it:[ \r\n]+libs/ProductLookAlike.h"
 )
 
 # The one type of a shown test window, with the keyboard focus rule (#255; plain widgets, no GL)

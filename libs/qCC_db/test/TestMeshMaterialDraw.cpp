@@ -32,6 +32,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "OneWayFlagTestAccess.h"
@@ -92,7 +93,7 @@ namespace
 	//! The glBegin picture of a mesh (CC_NO_SHADER, no cache), in the view rule
 	QImage GlBeginPicture(GLTestHarness& h, ccMesh& mesh)
 	{
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		h.context().drawingFlags |= CC_NO_SHADER;
 		const QImage image = RenderWithViewRule(h, mesh);
 		h.context().drawingFlags &= ~CC_NO_SHADER;
@@ -341,7 +342,7 @@ namespace
 			QImage image;
 			{
 				FixedFrame frame(*part, mesh.getOwnBB());
-				ccGenericMesh::SetGLCacheEnabled(true);
+				ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 				image = RenderWithViewRule(h, frame);
 			}
 			if (image.isNull() || part->lastDrawPath() != ccGenericMesh::DrawPath::Cached)
@@ -367,7 +368,7 @@ namespace
 	//! The cached picture of a mesh (cache on, no release first)
 	QImage CachedPicture(GLTestHarness& h, ccMesh& mesh)
 	{
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return RenderWithViewRule(h, mesh);
 	}
 
@@ -428,7 +429,7 @@ namespace
 		~BudgetScope()
 		{
 			ccGLProcessMemoryResidency().budget().setLimit(limit);
-			ccPointCloud::SetGLCacheEnabled(cloud);
+			ccGLCacheTestAccess::SetCloudCacheEnabled(cloud);
 		}
 	};
 
@@ -438,7 +439,7 @@ namespace
 	//! The picture of a mesh with its cache off (glBegin or the per-frame shader): it makes the textures, and the mesh holds no GPU buffer
 	QImage UncachedPicture(GLTestHarness& h, ccMesh& mesh)
 	{
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		return RenderWithViewRule(h, mesh);
 	}
 
@@ -590,12 +591,12 @@ class TestMeshMaterialDraw : public QObject
 
 void TestMeshMaterialDraw::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 void TestMeshMaterialDraw::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 void TestMeshMaterialDraw::measureDifferenceCountsRawSteps()
@@ -1231,7 +1232,7 @@ void TestMeshMaterialDraw::textureFillingBudgetSendsCloudToRam()
 		CC_GL_SKIP();
 	}
 	const BudgetScope scope; // the limit and the cloud cache switch come back, also after a failure
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid));

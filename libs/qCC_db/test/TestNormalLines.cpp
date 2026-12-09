@@ -34,6 +34,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -164,8 +165,8 @@ namespace
 	{
 		constexpr std::uintptr_t View      = 1;
 		ccGLMemoryResidency&     residency = ccGLProcessMemoryResidency();
-		ccGenericMesh::SetGLCacheEnabled(true);
-		ccPointCloud::SetGLCacheEnabled(cloudCache);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cloudCache);
 		Frame f;
 		h.context().drawStats = &f.stats;
 		residency.beginFrame(View);
@@ -173,7 +174,7 @@ namespace
 		residency.endFrame();
 		residency.releaseRequested();
 		h.context().drawStats = nullptr;
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		return f;
 	}
 
@@ -218,7 +219,7 @@ namespace
 	//! Draws the scene with the mesh GPU caches on, the view rule asserted on the frame (null image when it fails)
 	QImage DrawCached(GLTestHarness& h, Scene& scene)
 	{
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return RenderWithViewRule(h, *scene.frame);
 	}
 
@@ -304,8 +305,8 @@ class TestNormalLines : public QObject
   private Q_SLOTS:
 	void init()
 	{
-		ccGenericMesh::SetGLCacheEnabled(true);
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		// the DrawNormals program and its failure flag are process statics: each test tries to build it again
 		// (the harness of the test before released them with its context current; this release finds them null)
 		ccPointCloud::ReleaseShaders();
@@ -314,8 +315,8 @@ class TestNormalLines : public QObject
 	void cleanup()
 	{
 		ccLog::RegisterInstance(nullptr);
-		ccGenericMesh::SetGLCacheEnabled(true);
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	}
 
 	//! The lines on a cached mesh: no GL error, no display program warning, one line per vertex

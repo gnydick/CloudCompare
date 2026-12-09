@@ -387,14 +387,22 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		return m_lastDrawPath;
 	}
 
-	//! Sets whether meshes draw from their per-mesh GPU caches (default: true)
+	//! Returns whether meshes draw from their per-mesh GPU caches (default: true)
+	/** No product code turns it off (#211): only the tests have a route to the switch (ccGLCacheTestAccess).
+	 **/
+	static bool IsGLCacheEnabled();
+
+  private:
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type (test TestOnlyNamesGLCache)
+	friend struct ccGLCacheTestAccess;
+
+	//! Sets whether meshes draw from their per-mesh GPU caches (test code only)
 	/** With 'false', every mesh uses the per-frame shader path or the immediate mode, and keeps its L.O.D.
 	    The buffers that exist stay as they are.
 	**/
 	static void SetGLCacheEnabled(bool state);
 
-	//! Returns whether meshes draw from their per-mesh GPU caches
-	static bool IsGLCacheEnabled();
+  public:
 
 	//! Sets whether the cached draws skip the blocks of ccMeshBlockTriangles triangles that are outside the view (default: true)
 	/** Read at each cached draw (#19). Off: every block is drawn. The draw of the visible blocks equals the draw of every block

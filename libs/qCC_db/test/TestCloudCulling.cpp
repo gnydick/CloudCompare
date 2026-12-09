@@ -30,6 +30,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "ViewFitHelpers.h"
 
@@ -93,7 +94,7 @@ namespace
 	PartialResult RenderPartial(GLTestHarness& h, ccPointCloud& cloud, double factor)
 	{
 		PartialResult result;
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		h.context().drawStats = nullptr;
 		const QImage fit      = RenderWithViewRule(h, cloud); // null when the view rule does not hold
 		if (fit.isNull())
@@ -109,9 +110,9 @@ namespace
 		result.cachedPath     = (cloud.lastDrawPath() == ccPointCloud::DrawPath::Cached);
 		h.context().drawStats = nullptr;
 
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 		result.old = h.renderWithView(cloud, projection, modelView);
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 
 		result.ok = !result.cached.isNull() && !result.old.isNull();
 		return result;
@@ -189,7 +190,7 @@ namespace
 	CullCompare RenderCulledAndNot(GLTestHarness& h, ccPointCloud& cloud, const ccGLMatrixd& projection, const ccGLMatrixd& modelView)
 	{
 		CullCompare result;
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 
 		ccPointCloud::SetBlockCullingEnabled(true);
 		h.context().entityPicking.reset();
@@ -210,7 +211,7 @@ namespace
 	CullCompare RenderPartialCulledAndNot(GLTestHarness& h, ccPointCloud& cloud, double factor, bool& ok)
 	{
 		ok = false;
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		h.context().drawStats = nullptr;
 		h.context().entityPicking.reset();
 		if (RenderWithViewRule(h, cloud).isNull())
@@ -290,7 +291,7 @@ class TestCloudCulling : public QObject
 
 void TestCloudCulling::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccPointCloud::SetBlockCullingEnabled(true);
 	ccGLBufferTestHooks::failNextBoxTable = false;
 }
@@ -624,7 +625,7 @@ void TestCloudCulling::wideEdgePoints()
 	const PointStateScope pointState(h.gl(), glPointSize, attenuationA, programPointSize);
 
 	// the fit view, then a zoom that puts the edges of the view 2.5 pixels inside the edge points (at +-1)
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	QVERIFY2(!RenderWithViewRule(h, *cloud).isNull(), "view rule or GL failed");
 	const double fitHalf = (h.lastView().maxCorner.x - h.lastView().minCorner.x) / 2.0;
 	QCOMPARE((h.lastView().maxCorner.y - h.lastView().minCorner.y) / 2.0, fitHalf); // a square view: one factor for X and Y

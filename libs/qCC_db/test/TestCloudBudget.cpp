@@ -34,6 +34,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
@@ -271,14 +272,14 @@ class TestCloudBudget : public QObject
 
 void TestCloudBudget::init()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	Budget().setLimit(std::numeric_limits<std::uint64_t>::max());
 	QCOMPARE(Budget().inUse(), std::uint64_t(0));
 }
 
 void TestCloudBudget::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
 	ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = -1;
@@ -1002,7 +1003,7 @@ void TestCloudBudget::smallRefusedCloudHoldsNoVBOs()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	QVERIFY(a.create(SmallCount));
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
@@ -1038,7 +1039,7 @@ void TestCloudBudget::plannedVBOBytesMatchesBuild()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	for (const bool colors : {true, false})
 	{
 		for (const bool normals : {true, false})
@@ -1072,7 +1073,7 @@ void TestCloudBudget::vboReservationFollowsRelease()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	QVERIFY(a.create(SmallCount));
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
@@ -1101,7 +1102,7 @@ void TestCloudBudget::vboEvictedForHigherPriority()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1149,7 +1150,7 @@ void TestCloudBudget::vboEvictionAtEndOfPaintNeedsContext()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1190,7 +1191,7 @@ void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
 	GLTestHarnessPair pair;
 	if (!pair.createFirst())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1275,7 +1276,7 @@ void TestCloudBudget::largeRefusedCloudWithoutCacheIsBounded()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	// above 4 x 1,048,576 points: the bounded pass (no LOD structure) sends every 2nd point
 	constexpr unsigned Large = 5000000;
 	TestCloud          a;
@@ -1363,7 +1364,7 @@ void TestCloudBudget::colorOverrideDrawIsNoFastPath()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const auto StateOf = [](ccPointCloud& cloud)
 	{
 		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
@@ -1405,7 +1406,7 @@ void TestCloudBudget::vboFirstChunkFailureDropsEveryChunk()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const int aliveAtStart = ChunkVBOsAlive();
 	TestCloud a;
 	QVERIFY(a.create(SmallCount)); // two chunks
@@ -1444,7 +1445,7 @@ void TestCloudBudget::vboLaterChunkFailureOfFirstBuildKeepsEarlierChunks()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const int aliveAtStart = ChunkVBOsAlive();
 	TestCloud a;
 	QVERIFY(a.create(ThreeChunkCount));
@@ -1484,7 +1485,7 @@ void TestCloudBudget::vboLaterChunkFailureOfUpdateDropsLaterChunks()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const int aliveAtStart = ChunkVBOsAlive();
 	TestCloud a;
 	QVERIFY(a.create(ThreeChunkCount));

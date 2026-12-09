@@ -27,6 +27,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -117,12 +118,12 @@ class TestMeshGLCacheRelease : public QObject
 
 void TestMeshGLCacheRelease::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 void TestMeshGLCacheRelease::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 void TestMeshGLCacheRelease::releasesEveryMeshOfTheTree()

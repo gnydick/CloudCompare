@@ -28,6 +28,7 @@
 #include <ccScalarField.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 
 // CCCoreLib
@@ -280,9 +281,9 @@ void TestCloudGLCache::glCacheSwitchDefaultsOn()
 {
 	// the first test of the process: no test has changed the switch before
 	QVERIFY(ccPointCloud::IsGLCacheEnabled());
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	QVERIFY(!ccPointCloud::IsGLCacheEnabled());
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	QVERIFY(ccPointCloud::IsGLCacheEnabled());
 }
 

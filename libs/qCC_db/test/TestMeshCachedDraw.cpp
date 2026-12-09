@@ -33,6 +33,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -124,7 +125,7 @@ namespace
 	//! Draws one entity with the GPU caches switched on or off, the view rule asserted (null image when it fails)
 	QImage RenderInView(GLTestHarness& h, ccHObject& entity, bool cacheEnabled)
 	{
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		return RenderWithViewRule(h, entity);
 	}
 
@@ -288,7 +289,7 @@ class TestMeshCachedDraw : public QObject
 
 void TestMeshCachedDraw::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -297,8 +298,8 @@ void TestMeshCachedDraw::cleanup()
 {
 	ccLog::RegisterInstance(nullptr);
 	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
-	ccGenericMesh::SetGLCacheEnabled(false);
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
@@ -307,9 +308,9 @@ void TestMeshCachedDraw::cleanup()
 void TestMeshCachedDraw::switchSetsAndReads()
 {
 	// the default of the switch is checked in TestMeshCacheDefault, a process of its own
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	QVERIFY(ccGenericMesh::IsGLCacheEnabled());
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	QVERIFY(!ccGenericMesh::IsGLCacheEnabled());
 }
 
@@ -930,7 +931,7 @@ void TestMeshCachedDraw::cloudVBODrawWorksAfterCachedDraw()
 
 	// the vertex cloud is visible, with its own display state (the scalar field) and its own VBOs
 	// (the old cloud path: the whole-cloud GPU cache of #67 is off, else the cloud holds no VBO)
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	grid.mesh->setDisplay_recursive(&display);
 	ctx.display = &display;
 	QVERIFY(ctx.useVBOs);
@@ -2038,7 +2039,7 @@ void TestMeshCachedDraw::hiddenMeshGivesWayToRefusedMesh()
 		else
 		{
 			// the scene walk reaches the hidden A: it does not draw (the image is blank, not used)
-			ccGenericMesh::SetGLCacheEnabled(true);
+			ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 			(void)h.render(a);
 		}
 		if (drawB)

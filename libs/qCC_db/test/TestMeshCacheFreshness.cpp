@@ -31,6 +31,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StampTestHelpers.h"
@@ -388,12 +389,12 @@ class TestMeshCacheFreshness : public QObject
 
 void TestMeshCacheFreshness::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 }
 
 void TestMeshCacheFreshness::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 }
 
 namespace

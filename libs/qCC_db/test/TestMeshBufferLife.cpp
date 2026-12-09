@@ -25,6 +25,7 @@
 #include <ccSubMesh.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -115,7 +116,7 @@ namespace
 	QImage Draw(GLTestHarness& h, ccHObject& entity, ccGenericGLDisplay* display, bool cacheEnabled = true)
 	{
 		h.context().display = display;
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		return h.render(entity);
 	}
 
@@ -156,14 +157,14 @@ class TestMeshBufferLife : public QObject
 
 void TestMeshBufferLife::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
 
 void TestMeshBufferLife::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
