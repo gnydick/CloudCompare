@@ -150,6 +150,34 @@ namespace
 		    .arg(stats.normalLinesCpuLoop);
 	}
 
+	//! Number of GL vertex attributes that read from the RAM array of the points of 'cloud' (no GPU buffer bound)
+	/** GL keeps the pointer and the buffer binding of each vertex attribute after a draw (no vertex array object in a
+	    2.1 context). The DrawNormals program reads the positions through one attribute: from RAM (the address of the
+	    first point, no buffer bound: 1) or from a GPU buffer (0).
+	    It reads GL only, no count of the product: the same check runs on a tree that has no branch count (#63, red check).
+	    The context of 'h' must be current.
+	**/
+	int AttributesReadingPointsFromRam(GLTestHarness& h, const ccPointCloud& cloud)
+	{
+		QOpenGLFunctions_2_1* gl = h.gl();
+		GLint                 n  = 0;
+		gl->glGetIntegerv(GL_MAX_VERTEX_ATTRIBS, &n);
+		const void* ram   = cloud.getPoint(0)->u;
+		int         count = 0;
+		for (GLint i = 0; i < n; ++i)
+		{
+			GLvoid* pointer = nullptr;
+			GLint   buffer  = 0;
+			gl->glGetVertexAttribPointerv(static_cast<GLuint>(i), GL_VERTEX_ATTRIB_ARRAY_POINTER, &pointer);
+			gl->glGetVertexAttribiv(static_cast<GLuint>(i), GL_VERTEX_ATTRIB_ARRAY_BUFFER_BINDING, &buffer);
+			if (buffer == 0 && pointer == ram)
+			{
+				++count;
+			}
+		}
+		return count;
+	}
+
 	//! One frame: its image (null when the view rule or GL fails) and its counts
 	struct Frame
 	{
@@ -532,6 +560,156 @@ class TestNormalLines : public QObject
 		const Frame off = Draw(h, *scene.frame, true);
 		QVERIFY2(!off.image.isNull(), "view rule or GL failed");
 		QVERIFY(DifferingPixels(gpu.image, off.image) >= MinFullLinePixels);
+	}
+
+	// ---- #63, tests seen failing on the code before the fix (ab78cd3a) ----
+	// They read only what that code also has: the vertex attribute state of GL after a draw, byteCount() of the cloud
+	// GPU cache, normalLinesSent, lastDrawPath and the log. No branch count, no Kind::NormalVector.
+
+	//! Control of AttributesReadingPointsFromRam: with the cloud cache off, the DrawNormals program reads the points from RAM
+	/** It shows that the check sees a RAM draw, and that the program builds (no log error: the CPU loop did not draw). **/
+	void ramLinesReadThePointsFromRam()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, true));
+		ccPointCloud& cloud = *scene.cloud;
+
+		// before any draw: no attribute points at the RAM array
+		QCOMPARE(AttributesReadingPointsFromRam(h, cloud), 0);
+
+		Frame ram;
+		int   errors = 0;
+		{
+			LogRecorder log;
+			ram    = Draw(h, *scene.frame, false);
+			errors = log.countLevel(ccLog::LOG_ERROR) + log.countPrefix(QString::fromLatin1(NoGeometryShaderStart));
+		}
+		QVERIFY2(!ram.image.isNull(), "view rule or GL failed");
+		QCOMPARE(errors, 0);
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Old);
+		QCOMPARE(ram.stats.normalLinesSent, std::uint64_t(CloudCount));
+		QCOMPARE(AttributesReadingPointsFromRam(h, cloud), 1);
+	}
+
+	//! The lines of a cloud on its cached path read no RAM array, and the picture equals the RAM picture
+	void cachedCloudLinesReadNoRamArray()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, true));
+		ccPointCloud& cloud = *scene.cloud;
+
+		Frame gpu;
+		int   errors = 0;
+		{
+			LogRecorder log;
+			gpu    = Draw(h, *scene.frame, true);
+			errors = log.countLevel(ccLog::LOG_ERROR) + log.countPrefix(QString::fromLatin1(NoGeometryShaderStart));
+		}
+		QVERIFY2(!gpu.image.isNull(), "view rule or GL failed");
+		QCOMPARE(errors, 0); // the DrawNormals program built: the CPU loop (no vertex attribute at all) did not draw
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Cached);
+		QCOMPARE(gpu.stats.normalLinesSent, std::uint64_t(CloudCount));
+		const int ramReads = AttributesReadingPointsFromRam(h, cloud);
+		QVERIFY2(ramReads == 0,
+		         qPrintable(QString("the normal lines of a cloud on its cached path read the points from RAM (%1 vertex attribute points at the RAM array)").arg(ramReads)));
+
+		// positive control in this scene: the RAM lines are seen, and they give the same picture
+		const Frame ram = Draw(h, *scene.frame, false);
+		QVERIFY2(!ram.image.isNull(), "view rule or GL failed");
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Old);
+		QCOMPARE(ram.stats.normalLinesSent, std::uint64_t(CloudCount));
+		QCOMPARE(AttributesReadingPointsFromRam(h, cloud), 1);
+		QCOMPARE(DifferingPixels(gpu.image, ram.image), 0);
+
+		// positive control: the lines change the picture
+		cloud.showNormalsAsLines(false);
+		const Frame off = Draw(h, *scene.frame, true);
+		QVERIFY2(!off.image.isNull(), "view rule or GL failed");
+		QVERIFY(DifferingPixels(gpu.image, off.image) > 1000);
+	}
+
+	//! The lines on the vertices of a cached mesh read no RAM array (the scene of the ticket)
+	void cachedMeshVertexLinesReadNoRamArray()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		Scene scene;
+		QVERIFY(MakeScene(h, scene, true));
+		ccPointCloud&  cloud = *scene.grid.cloud;
+		const unsigned n     = cloud.size();
+
+		Frame gpu;
+		int   errors = 0;
+		{
+			LogRecorder log;
+			gpu    = Draw(h, *scene.frame, true);
+			errors = log.countLevel(ccLog::LOG_ERROR) + log.countPrefix(QString::fromLatin1(NoGeometryShaderStart));
+		}
+		QVERIFY2(!gpu.image.isNull(), "view rule or GL failed");
+		QCOMPARE(errors, 0);
+		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Cached);
+		QCOMPARE(gpu.stats.normalLinesSent, std::uint64_t(n));
+		const int ramReads = AttributesReadingPointsFromRam(h, cloud);
+		QVERIFY2(ramReads == 0,
+		         qPrintable(QString("the normal lines on the vertices of a cached mesh read the points from RAM (%1 vertex attribute points at the RAM array)").arg(ramReads)));
+
+		// positive control in this scene: the RAM lines are seen (the draw of the mesh does not hide them), same picture
+		const Frame ram = Draw(h, *scene.frame, false);
+		QVERIFY2(!ram.image.isNull(), "view rule or GL failed");
+		QCOMPARE(scene.grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(ram.stats.normalLinesSent, std::uint64_t(n));
+		QCOMPARE(AttributesReadingPointsFromRam(h, cloud), 1);
+		QCOMPARE(DifferingPixels(gpu.image, ram.image), 0);
+
+		// positive control: the lines change the picture
+		cloud.showNormalsAsLines(false);
+		const Frame off = Draw(h, *scene.frame, true);
+		QVERIFY2(!off.image.isNull(), "view rule or GL failed");
+		QVERIFY(DifferingPixels(gpu.image, off.image) >= MinFullLinePixels);
+	}
+
+	//! With the lines shown, the GPU cache of the cloud holds 3 more coordinates per point (the normal vectors)
+	/** Expected bytes from the scene: CloudCount points, 3 coordinates and 4 colour bytes each; then 3 coordinates more. **/
+	void normalVectorsAreInTheGpuCache()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		CloudScene scene;
+		QVERIFY(MakeCloudScene(scene, false));
+		ccPointCloud&        cloud = *scene.cloud;
+		ccPointCloudGLCache& cache = cloud.glCache();
+
+		// lines off: positions and colours
+		const Frame off = Draw(h, *scene.frame, true);
+		QVERIFY2(!off.image.isNull(), "view rule or GL failed");
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Cached);
+		QCOMPARE(off.stats.normalLinesSent, std::uint64_t(0));
+		QCOMPARE(cache.byteCount(), static_cast<std::size_t>(CloudCount) * (sizeof(CCVector3) + 4));
+
+		// lines on: the bytes of 3 coordinates per point more
+		cloud.showNormalsAsLines(true);
+		const Frame on = Draw(h, *scene.frame, true);
+		QVERIFY2(!on.image.isNull(), "view rule or GL failed");
+		QCOMPARE(cloud.lastDrawPath(), CloudDrawPath::Cached);
+		QCOMPARE(on.stats.normalLinesSent, std::uint64_t(CloudCount));
+		QCOMPARE(cache.byteCount(), static_cast<std::size_t>(CloudCount) * (sizeof(CCVector3) + 4 + sizeof(CCVector3)));
 	}
 
 	//! T4: one normal changes (through normalsHaveChanged): the next GPU frame shows it, and equals the RAM lines
