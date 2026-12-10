@@ -2309,7 +2309,10 @@ class TestGLMemoryResidency : public QObject
 					const bool         selected = pick(4) == 0;
 					drawn.a->markDrawn(rank, selected);
 					// the other holder: sometimes another selected flag, sometimes another rank
-					drawn.b->markDrawn(pick(10) == 0 ? rank + 1 : rank, pick(8) == 0 ? !selected : selected);
+					// one draw per statement: the compiler chooses the order of two draws in one argument list (#214)
+					const std::int64_t otherRank     = pick(10) == 0 ? rank + 1 : rank;
+					const bool         otherSelected = pick(8) == 0 ? !selected : selected;
+					drawn.b->markDrawn(otherRank, otherSelected);
 				}
 				residency.endFrame();
 				break;
