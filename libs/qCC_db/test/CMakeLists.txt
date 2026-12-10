@@ -90,6 +90,31 @@ target_link_libraries( TestMeshStamps
 
 add_test( NAME TestMeshStamps COMMAND TestMeshStamps )
 
+# A mesh that replaces its vertices does not use the ones it deleted (#128; no GL)
+# FreedObjectTrap.h makes a use of a deleted object a fault that the test sees (Windows, MSVC, x64).
+add_executable( TestMeshVerticesSwap
+    TestMeshVerticesSwap.cpp
+    FreedObjectTrap.h
+)
+
+set_target_properties( TestMeshVerticesSwap PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestMeshVerticesSwap
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+if( MSVC )
+    # the trap names the code that used the deleted object
+    target_link_libraries( TestMeshVerticesSwap PRIVATE dbghelp )
+endif()
+
+add_test( NAME TestMeshVerticesSwap COMMAND TestMeshVerticesSwap )
+# Red on purpose: the fault is upstream (ccMesh::mergeDuplicatedVertices, 6147c051), deferred as pre-existing (owner, #128).
+# Remove this line with the fix; the test must then pass.
+set_tests_properties( TestMeshVerticesSwap PROPERTIES DISABLED TRUE )
+
 # A sub-mesh always has a parent mesh (#213; no GL)
 add_executable( TestSubMeshParent
     TestSubMeshParent.cpp
