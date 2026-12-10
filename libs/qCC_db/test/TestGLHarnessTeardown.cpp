@@ -15,9 +15,12 @@
 // ##########################################################################
 
 // qCC_db
+#include <ccColorScale.h>
+#include <ccColorScalesManager.h>
 #include <ccGLBufferSlot.h>
 #include <ccGenericMesh.h>
 #include <ccPointCloud.h>
+#include <ccScalarField.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
@@ -29,6 +32,7 @@
 #include <QObject>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
+#include <QOpenGLTexture>
 #include <QTest>
 
 // System
@@ -76,6 +80,97 @@ namespace
 		const QImage image = RenderWithViewRule(h, *cloud);
 		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		return GLTestHarness::DrawnFraction(image) > 0.0;
+	}
+
+	//! Cloud of 100 x 100 points with a shown scalar field of two values: the lowest in the left half, the highest in the right half
+	/** With a relative scale, the left half has the first color of the scale and the right half has its last color.
+	    \param scale the color scale of the scalar field
+	**/
+	std::unique_ptr<ccPointCloud> MakeTwoValueCloud(const ccColorScale::Shared& scale)
+	{
+		constexpr unsigned Side = 100;
+		auto               cloud = std::make_unique<ccPointCloud>(QString()); // no name: no PNG file
+		if (!cloud->reserve(Side * Side))
+		{
+			return nullptr;
+		}
+		for (unsigned i = 0; i < Side * Side; ++i)
+		{
+			cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(i % Side), static_cast<PointCoordinateType>(i / Side), 0));
+		}
+		const int index = cloud->addScalarField("two values");
+		if (index < 0)
+		{
+			return nullptr;
+		}
+		ccScalarField::Shared sf = cloud->getCCScalarField(index);
+		for (unsigned i = 0; i < Side * Side; ++i)
+		{
+			sf->setValue(i, (i % Side) < Side / 2 ? 0.0f : 1.0f);
+		}
+		sf->computeMinAndMax();
+		sf->setColorScale(scale);
+		cloud->setCurrentDisplayedScalarField(index);
+		cloud->showSF(true);
+		return cloud;
+	}
+
+	//! What the drawn pixels of a picture of MakeTwoValueCloud show, for the scale Blue>Green>Yellow>Red
+	struct ScaleEnds
+	{
+		int blueLeft  = 0; //!< drawn pixels of the left part that are blue (the first color of the scale)
+		int redRight  = 0; //!< drawn pixels of the right part that are red (the last color of the scale)
+		int otherSeen = 0; //!< drawn pixels of the two parts with another color
+	};
+
+	//! Reads the drawn pixels of the two parts of a picture (the 16 columns about the middle are not read)
+	ScaleEnds ReadScaleEnds(const QImage& image)
+	{
+		ScaleEnds    ends;
+		const QImage blank = GLTestHarness::BlankImage();
+		for (int y = 0; y < image.height(); ++y)
+		{
+			for (int x = 0; x < image.width(); ++x)
+			{
+				const QRgb pixel = image.pixel(x, y);
+				if (pixel == blank.pixel(x, y) || (x >= image.width() / 2 - 8 && x < image.width() / 2 + 8))
+				{
+					continue;
+				}
+				const bool left = (x < image.width() / 2);
+				const bool blue = (qBlue(pixel) > 200 && qRed(pixel) < 60 && qGreen(pixel) < 60);
+				const bool red  = (qRed(pixel) > 200 && qBlue(pixel) < 60 && qGreen(pixel) < 60);
+				if (left && blue)
+				{
+					++ends.blueLeft;
+				}
+				else if (!left && red)
+				{
+					++ends.redRight;
+				}
+				else
+				{
+					++ends.otherSeen;
+				}
+			}
+		}
+		return ends;
+	}
+
+	//! Draws MakeTwoValueCloud with a scale in a harness, then destroys the cloud (the context of the harness is current)
+	/** \return the picture, or a null image when the cloud cannot be built or the draw gives none
+	 **/
+	QImage DrawTwoValueCloud(GLTestHarness& h, const ccColorScale::Shared& scale)
+	{
+		std::unique_ptr<ccPointCloud> cloud = MakeTwoValueCloud(scale);
+		if (!cloud)
+		{
+			return {};
+		}
+		const QImage image = RenderWithViewRule(h, *cloud);
+		h.makeCurrent();
+		cloud.reset();
+		return image;
 	}
 
 	//! Counts the buffer objects of a context at the moment Qt is about to destroy it
@@ -133,6 +228,12 @@ class TestGLHarnessTeardown : public QObject
 	void harnessEndFailsATestWhoseObjectOutlivesTheContext();
 	void lastHarnessOfAShareGroupChecksTheGroup();
 	void namedCallLetsTheContextEndBeforeATestObject();
+
+	void defaultScaleDrawsItsColorsInEachHarness();
+	void harnessEndFailsATestWhoseScaleTextureOutlivesTheContext();
+	void harnessEndFailsATestWhoseTextureOutlivesTheContext();
+	void harnessEndTakesATextureThatTheTestDeleted();
+	void namedCallLetsTheContextEndBeforeATexture();
 };
 
 void TestGLHarnessTeardown::cleanup()
@@ -368,6 +469,162 @@ void TestGLHarnessTeardown::namedCallLetsTheContextEndBeforeATestObject()
 		QVERIFY(ccGLBufferSlot::LiveBufferCount() > slotsStart);
 	}
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
+}
+
+//! A default color scale shows its colors in a harness that follows another one (#245)
+/** A default scale is one object for the whole process, and it keeps one GL texture. The texture is of the context
+    that drew the scale first: a later harness has another context, where that texture name is no texture.
+    The expected colors are the first and the last color of the scale (blue and red), not a picture of a run.
+**/
+void TestGLHarnessTeardown::defaultScaleDrawsItsColorsInEachHarness()
+{
+	const ccColorScale::Shared scale = ccColorScalesManager::GetDefaultScale(ccColorScalesManager::BGYR);
+	QVERIFY(scale);
+	QCOMPARE(scale->getColorByRelativePos(0.0)->r, static_cast<ColorCompType>(0));
+	QCOMPARE(scale->getColorByRelativePos(0.0)->b, static_cast<ColorCompType>(255));
+	QCOMPARE(scale->getColorByRelativePos(1.0)->r, static_cast<ColorCompType>(255));
+	QCOMPARE(scale->getColorByRelativePos(1.0)->b, static_cast<ColorCompType>(0));
+
+	QImage first;
+	{
+		GLTestHarness h;
+		if (!h.create())
+			CC_GL_SKIP();
+
+		// positive control: the reading sees a picture with no color of the scale (a scale of the test, black only)
+		ccColorScale::Shared black = ccColorScale::Create("black");
+		black->insert(ccColorScaleElement(0.0, Qt::black), false);
+		black->insert(ccColorScaleElement(1.0, Qt::black), true);
+		const QImage    blackImage = DrawTwoValueCloud(h, black);
+		const ScaleEnds blackEnds  = ReadScaleEnds(blackImage);
+		QVERIFY(!blackImage.isNull());
+		QCOMPARE(blackEnds.blueLeft, 0);
+		QCOMPARE(blackEnds.redRight, 0);
+		QVERIFY2(blackEnds.otherSeen > 1000, "the reading does not see the black points");
+
+		first = DrawTwoValueCloud(h, scale);
+		QVERIFY(!first.isNull());
+		const ScaleEnds ends = ReadScaleEnds(first);
+		QVERIFY2(ends.blueLeft > 1000, qPrintable(QString("first harness: %1 blue pixels in the left part").arg(ends.blueLeft)));
+		QVERIFY2(ends.redRight > 1000, qPrintable(QString("first harness: %1 red pixels in the right part").arg(ends.redRight)));
+		QCOMPARE(ends.otherSeen, 0);
+		// positive control: the comparison of two pictures sees the colors
+		QVERIFY(first != blackImage);
+	}
+
+	// a second harness, after the end of the first one: a new GL context that shares nothing
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	const QImage second = DrawTwoValueCloud(h, scale);
+	QVERIFY(!second.isNull());
+	const ScaleEnds ends = ReadScaleEnds(second);
+	QVERIFY2(ends.blueLeft > 1000, qPrintable(QString("second harness: %1 blue pixels in the left part").arg(ends.blueLeft)));
+	QVERIFY2(ends.redRight > 1000, qPrintable(QString("second harness: %1 red pixels in the right part").arg(ends.redRight)));
+	QCOMPARE(ends.otherSeen, 0);
+	QCOMPARE(second, first);
+}
+
+namespace
+{
+	//! Creates one texture object in the current context (a name is a texture object from its first binding)
+	GLuint MakeTexture(QOpenGLFunctions_2_1* gl)
+	{
+		GLuint id = 0;
+		gl->glGenTextures(1, &id);
+		gl->glBindTexture(GL_TEXTURE_2D, id);
+		gl->glBindTexture(GL_TEXTURE_2D, 0);
+		return id;
+	}
+} // namespace
+
+//! A test that keeps a color scale with its GL texture past the end of its harness fails at that end (#245)
+/** The scale is of the test (not of the manager, whose scales the harness releases). Its texture would be no texture
+    in the context of a later harness. QEXPECT_FAIL takes the failure that the harness reports. With no failure from
+    the harness, the next verification takes the expectation and fails as an unexpected pass.
+**/
+void TestGLHarnessTeardown::harnessEndFailsATestWhoseScaleTextureOutlivesTheContext()
+{
+	ccColorScale::Shared scale = ccColorScale::Create("of the test");
+	scale->insert(ccColorScaleElement(0.0, Qt::blue), false);
+	scale->insert(ccColorScaleElement(1.0, Qt::red), true);
+	{
+		auto h = std::make_unique<GLTestHarness>();
+		if (!h->create())
+			CC_GL_SKIP();
+
+		const QImage image = DrawTwoValueCloud(*h, scale);
+		QVERIFY(!image.isNull());
+		// positive control: the scale holds a texture object of this context (the cloud is gone, the scale is not)
+		const QSharedPointer<QOpenGLTexture> texture = scale->getTexture(h->gl());
+		QVERIFY(texture);
+		QCOMPARE(h->gl()->glIsTexture(texture->textureId()), static_cast<GLboolean>(GL_TRUE));
+
+		QEXPECT_FAIL("", "the check of the harness end: the scale still holds a GL texture", Continue);
+		h.reset();
+		QVERIFY2(true, "takes the expectation when the harness end reported no failure");
+	}
+	// (the scale goes with no context: Qt cannot delete its texture, which died with the context)
+}
+
+//! The same with a texture that the test itself created
+void TestGLHarnessTeardown::harnessEndFailsATestWhoseTextureOutlivesTheContext()
+{
+	auto h = std::make_unique<GLTestHarness>();
+	if (!h->create())
+		CC_GL_SKIP();
+
+	const GLuint id = MakeTexture(h->gl());
+	QCOMPARE(h->gl()->glIsTexture(id), static_cast<GLboolean>(GL_TRUE));
+
+	QEXPECT_FAIL("", "the check of the harness end: a GL texture is left", Continue);
+	h.reset();
+	QVERIFY2(true, "takes the expectation when the harness end reported no failure");
+}
+
+//! No failure for a texture that the test deleted, and none for a picture with a default scale and with a material texture
+void TestGLHarnessTeardown::harnessEndTakesATextureThatTheTestDeleted()
+{
+	auto h = std::make_unique<GLTestHarness>();
+	if (!h->create())
+		CC_GL_SKIP();
+
+	GLuint id = MakeTexture(h->gl());
+	QCOMPARE(h->gl()->glIsTexture(id), static_cast<GLboolean>(GL_TRUE));
+	h->gl()->glDeleteTextures(1, &id);
+	QCOMPARE(h->gl()->glIsTexture(id), static_cast<GLboolean>(GL_FALSE));
+
+	// textures of qCC_db that the harness releases: of a default scale, and of a material
+	QVERIFY(!DrawTwoValueCloud(*h, ccColorScalesManager::GetDefaultScale(ccColorScalesManager::BGYR)).isNull());
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
+		QVERIFY(applyMode(*grid.mesh, h->context(), Mode::Texture));
+		grid.mesh->setName(QString()); // no PNG file
+		QVERIFY(!Render(*h, *grid.mesh, true).isNull());
+		h->makeCurrent();
+		grid.sub.reset();
+		grid.mesh.reset();
+	}
+
+	h.reset();
+	QVERIFY(!QTest::currentTestFailed());
+}
+
+//! GLTestHarness::DestroyContextBeforeTestObjects ends the harness with no failure for a texture that is left
+void TestGLHarnessTeardown::namedCallLetsTheContextEndBeforeATexture()
+{
+	auto h = std::make_unique<GLTestHarness>();
+	if (!h->create())
+		CC_GL_SKIP();
+
+	// positive control: the check of the harness end has a texture to find
+	const GLuint id = MakeTexture(h->gl());
+	QCOMPARE(h->gl()->glIsTexture(id), static_cast<GLboolean>(GL_TRUE));
+
+	GLTestHarness::DestroyContextBeforeTestObjects(h);
+	QVERIFY(!h);
+	QVERIFY(!QTest::currentTestFailed());
 }
 
 QTEST_MAIN(TestGLHarnessTeardown)

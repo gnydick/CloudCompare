@@ -17,6 +17,8 @@
 #include "GLTestHarness.h"
 
 // qCC_db
+#include <ccColorScale.h>
+#include <ccColorScalesManager.h>
 #include <ccGLBufferSlot.h>
 #include <ccGenericMesh.h>
 #include <ccGenericPointCloud.h>
@@ -90,6 +92,36 @@ namespace
 		return mesh.hasMaterials();
 	}
 
+	//! The route of the harness to the GL texture that a color scale keeps (#245)
+	/** A scale builds one texture at its first draw and keeps it (ccColorScale::getTexture), with no look at the
+	    context. ccColorScale has no call that drops the texture alone, and the member is protected: this type names
+	    it as a derived class does. No object of this type exists.
+	**/
+	struct ColorScaleTexture : ccColorScale
+	{
+		//! Destroys the texture of a scale (a GL context of the share group of the texture is current)
+		static void Release(ccColorScale& scale)
+		{
+			(scale.*(&ColorScaleTexture::m_texture)).clear();
+		}
+	};
+
+	//! Destroys the texture of every scale of the manager: the default scales, and the scales added to it
+	/** These scales are one object each for the whole process. The next draw of a scale builds its texture again. **/
+	void ReleaseColorScaleTextures()
+	{
+		if (ccColorScalesManager* manager = ccColorScalesManager::GetUniqueInstance())
+		{
+			for (const ccColorScale::Shared& scale : manager->map())
+			{
+				if (scale)
+				{
+					ColorScaleTexture::Release(*scale);
+				}
+			}
+		}
+	}
+
 	//! Whether a GL_RENDERER string names a software renderer
 	bool IsSoftwareRenderer(const QString& renderer)
 	{
@@ -107,6 +139,7 @@ namespace
 
 GLTestHarness::GLTestHarness()
     : m_ownBufferObjects(0)
+    , m_ownTextureObjects(0)
     , m_contextEndsFirst(false)
     , m_gl(nullptr)
 {
@@ -125,15 +158,21 @@ GLTestHarness::~GLTestHarness()
 
 		// the buffer objects die with the last context of their share group: what GL still has then is of a test object
 		// (every name is read only when qCC_db counts a live buffer: that reading is slow)
-		const bool     lastOfGroup = (m_context->shareGroup()->shares().size() == 1);
-		const bool     countedLive = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
-		const unsigned lastName    = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
-		const int      left        = lastOfGroup ? CountBufferObjects(lastName) - m_ownBufferObjects : 0;
+		const bool     lastOfGroup  = (m_context->shareGroup()->shares().size() == 1);
+		const bool     countedLive  = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
+		const unsigned lastName     = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
+		const int      left         = lastOfGroup ? CountBufferObjects(lastName) - m_ownBufferObjects : 0;
+		// the same for the texture objects (#245): the one of the framebuffer is gone, those of qCC_db are released
+		const int      texturesLeft = lastOfGroup ? CountTextureObjects(TextureNameScanLimit) - m_ownTextureObjects : 0;
 		m_context->doneCurrent();
 
 		if (left > 0 && !m_contextEndsFirst)
 		{
-			ReportBufferObjectsLeft(left);
+			ReportObjectsLeft(left, "buffer");
+		}
+		if (texturesLeft > 0 && !m_contextEndsFirst)
+		{
+			ReportObjectsLeft(texturesLeft, "texture");
 		}
 	}
 }
@@ -147,15 +186,15 @@ void GLTestHarness::DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarnes
 	}
 }
 
-void GLTestHarness::ReportBufferObjectsLeft(int count)
+void GLTestHarness::ReportObjectsLeft(int count, const char* kind)
 {
-	const QByteArray what = QByteArray::number(count) + " GL buffer object(s) of test objects outlive the context of the harness: "
-	                                                    "destroy the objects first, or, when that order is the subject of the test, "
-	                                                    "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
+	const QByteArray what = QByteArray::number(count) + " GL " + kind + " object(s) of test objects outlive the context of the harness: "
+	                                                                    "destroy the objects first, or, when that order is the subject of the test, "
+	                                                                    "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
 	if (QTest::currentTestFunction())
 	{
 		// a failure of the running test (a verification, so a self-test can expect it: QEXPECT_FAIL)
-		QTest::qVerify(false, "no GL buffer object is left at the end of the harness", what.constData(), __FILE__, __LINE__);
+		QTest::qVerify(false, "no GL buffer or texture object is left at the end of the harness", what.constData(), __FILE__, __LINE__);
 	}
 	else
 	{
@@ -177,6 +216,9 @@ bool GLTestHarness::releaseProcessStatics()
 	// the per-frame VBOs of the clouds, and the DrawNormals program (and its failure flag): the next harness
 	// builds them in its own context
 	ccPointCloud::ReleaseOpenGLRessources();
+	// the texture of each scale of the manager: the application has no such call, its contexts are one share group
+	// that lives as long as the scales (#245)
+	ReleaseColorScaleTextures();
 	return true;
 }
 
@@ -239,6 +281,10 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 		return false;
 	}
 
+	// before the framebuffer, whose texture ends in the destructor before the count of the end
+	// (a context that shares sees the textures of its group, which are of test objects)
+	const int ownTextureObjects = shareWith ? 0 : CountTextureObjects(TextureNameScanLimit);
+
 	QOpenGLFramebufferObjectFormat fboFormat;
 	fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
 	fboFormat.setInternalTextureFormat(GL_RGBA8);
@@ -259,6 +305,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	m_drawContext.qGLContext = m_context.get();
 	// (a context that shares sees the buffers of its group, which are of test objects)
 	m_ownBufferObjects       = shareWith ? 0 : CountBufferObjects(BufferNameQuickScanLimit);
+	m_ownTextureObjects      = ownTextureObjects;
 
 	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
 	ccPointCloud::SetShaderPath(ShaderDir());
@@ -528,6 +575,26 @@ int GLTestHarness::CountBufferObjects(unsigned lastName)
 	for (GLuint name = 1; name <= lastName; ++name)
 	{
 		if (gl->glIsBuffer(name) == GL_TRUE)
+		{
+			++count;
+		}
+	}
+	return count;
+}
+
+int GLTestHarness::CountTextureObjects(unsigned lastName)
+{
+	QOpenGLContext* current = QOpenGLContext::currentContext();
+	if (!current)
+	{
+		return -1;
+	}
+
+	QOpenGLFunctions* gl    = current->functions();
+	int               count = 0;
+	for (GLuint name = 1; name <= lastName; ++name)
+	{
+		if (gl->glIsTexture(name) == GL_TRUE)
 		{
 			++count;
 		}

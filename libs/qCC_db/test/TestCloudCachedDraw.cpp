@@ -1102,8 +1102,10 @@ void TestCloudCachedDraw::sfRangeChangeEqualsFreshRender()
 namespace
 {
 	//! A color scale of the test alone, of three colors
-	/** Not a default scale of ccColorScalesManager: those are shared by every test of the process, and each one keeps
-	    its texture from the GL context of the first test that drew it (the context of a GLTestHarness that is gone).
+	/** Not a default scale of ccColorScalesManager: those are shared by every test of the process, and these tests
+	    need scales with colors of their own (a change of scale that shows in the picture).
+	    The stale texture is no reason any more: the GLTestHarness releases the texture of each default scale when the
+	    last context of its share group ends (#245), so a default scale draws its colors in every harness.
 	**/
 	ccColorScale::Shared MakeScale(const QColor& low, const QColor& middle, const QColor& high)
 	{
