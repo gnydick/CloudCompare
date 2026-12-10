@@ -70,6 +70,9 @@
 #include <ccPointCloud.h>
 #include <ccViewportParameters.h>
 
+// Local
+#include "FixtureDraws.h"
+
 // Qt
 #include <QCoreApplication>
 #include <QElapsedTimer>
@@ -197,19 +200,16 @@ namespace
 			return nullptr;
 		}
 		const unsigned side = static_cast<unsigned>(std::ceil(std::sqrt(static_cast<double>(count))));
-		std::uint32_t  state = 12345u;
-		auto           next  = [&state]()
-		{
-			state = state * 1664525u + 1013904223u;
-			return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
-		};
+		// 3 numbers per point, in this order: u, v, w
+		FixtureDraws::Stream  draws(12345u);
+		std::array<double, 3> d{};
 		constexpr double TwoPi = 6.283185307179586;
 		for (unsigned i = 0; i < count; ++i)
 		{
-			// one draw per statement: the order of the draws is the same with every compiler
-			const double u = (i % side + next()) / side;
-			const double v = (i / side + next()) / side;
-			const double w = next();
+			draws.next(d);
+			const double u = (i % side + d[0]) / side;
+			const double v = (i / side + d[1]) / side;
+			const double w = d[2];
 			const double relief = 0.05 * extent * (0.6 * std::sin(TwoPi * 3.0 * u) * std::cos(TwoPi * 2.0 * v) + 0.4 * std::sin(TwoPi * 7.0 * (u + v)));
 			const double noise  = 0.0005 * extent * (w - 0.5);
 			cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(extent * u),

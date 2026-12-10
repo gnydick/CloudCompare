@@ -371,6 +371,7 @@ add_executable( TestNormalLines
     TestNormalLines.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
     MeshFixtures.h
 )
 
@@ -674,13 +675,35 @@ cc_bench_mesh_smoke( scenarioOrbitCloud
     4096 3 full scene=cloud scenario=orbit decimate=0 moving=1 )
 # cut on a cloud (#202): the cached series draws from the cloud cache and sends the visible points only (the element buffer
 # of the visible points); the perframe series (cache off) sends every point with its visibility, and the shader drops the
-# hidden ones. The last frame (f = 2) hides x < centre: CloudFixtures::MakeCloud(4096) has 2051 points with x >= centre,
-# so 2051 sent. Derived from the generator of the fixture: x = float(10 * u), u the third value that each point draws
-# (MSVC evaluates the arguments of CCVector3(next(), next(), next()) right to left: the order is unspecified, so another
-# compiler can give other points); centre = (min x + max x) / 2 = 5.001166 (the objectCentre line); no point at the centre
+# hidden ones. The last frame (f = 2) hides x < centre: CloudFixtures::MakeCloud(4096) has CC_CUT_CLOUD_KEPT_POINTS points
+# with x >= centre, so that many sent. Derived from the generator of the fixture: x = float(10 * u), u the first of the 5
+# values that each point draws (x, y, z, normal x, normal y: the same order with every compiler, #214);
+# centre = (min x + max x) / 2 = 5.000033; no point at the centre.
+# TestCloudFixtures counts the same value again from the generator alone, and on the cloud of the fixture
+set( CC_CUT_CLOUD_KEPT_POINTS 2041 )
 cc_bench_mesh_smoke( scenarioCutCloud
-    "scene=cloud points=4096 .*cut cached path=Cached ms=[0-9.]+ pointsSent=2051 lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
+    "scene=cloud points=4096 .*cut cached path=Cached ms=[0-9.]+ pointsSent=${CC_CUT_CLOUD_KEPT_POINTS} lodPasses=0.*cut perframe path=Old ms=[0-9.]+ pointsSent=4096 lodPasses=0"
     4096 3 full scene=cloud scenario=cut decimate=0 )
+
+# The clouds of CloudFixtures are the same with every compiler: each draw of the generator goes to a fixed coordinate (#214; no GL)
+add_executable( TestCloudFixtures
+    TestCloudFixtures.cpp
+    CloudFixtures.h
+    FixtureDraws.h
+)
+
+set_target_properties( TestCloudFixtures PROPERTIES AUTOMOC ON )
+
+target_compile_definitions( TestCloudFixtures PRIVATE CC_CUT_CLOUD_KEPT_POINTS=${CC_CUT_CLOUD_KEPT_POINTS} )
+
+target_link_libraries( TestCloudFixtures
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestCloudFixtures COMMAND TestCloudFixtures )
+
 # An honest cloud bench (#204). Every cloud series runs untimed warm-up frames first; its line says how many, and whether
 # the frame time settled (a tiny frame need not settle: either value passes; the line must say it). 'order' names the
 # order of the points
@@ -777,6 +800,7 @@ add_executable( TestOctreeCachedDraw
     TestOctreeCachedDraw.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
 )
 
 set_target_properties( TestOctreeCachedDraw PROPERTIES AUTOMOC ON )
@@ -862,6 +886,7 @@ add_executable( TestCloudCachedDraw
     TestCloudCachedDraw.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
     StubDisplay.h
 )
 
@@ -881,6 +906,7 @@ add_executable( TestCloudLODCachedDraw
     TestCloudLODCachedDraw.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
     StubDisplay.h
 )
 
@@ -900,6 +926,7 @@ add_executable( TestCloudBudget
     TestCloudBudget.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
     StubDisplay.h
 )
 
@@ -936,6 +963,7 @@ add_executable( TestCloudSplitDraw
     TestCloudSplitDraw.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
 )
 
 set_target_properties( TestCloudSplitDraw PROPERTIES AUTOMOC ON )
@@ -1223,6 +1251,7 @@ add_executable( TestMeshMaterialDraw
     TestMeshMaterialDraw.cpp
     CachedDrawTestHelpers.h
     CloudFixtures.h
+    FixtureDraws.h
     MeshFixtures.h
     StubDisplay.h
 )

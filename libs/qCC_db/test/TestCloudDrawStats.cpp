@@ -4,6 +4,7 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "FixtureDraws.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
@@ -14,6 +15,7 @@
 #include <QTest>
 
 // System
+#include <array>
 #include <atomic>
 
 namespace
@@ -24,16 +26,15 @@ namespace
 	{
 		QVERIFY(cloud.reserve(count));
 		QVERIFY(cloud.reserveTheRGBTable());
-		std::uint32_t state = 12345u;
-		auto          next  = [&state]() {
-            state = state * 1664525u + 1013904223u;
-            return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
-		};
+		// 3 numbers per point, in this order: x, y, z
+		FixtureDraws::Stream  draws(12345u);
+		std::array<double, 3> u{};
 		for (unsigned i = 0; i < count; ++i)
 		{
-			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * next()),
-			                         static_cast<PointCoordinateType>(10.0 * next()),
-			                         static_cast<PointCoordinateType>(next())));
+			draws.next(u);
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * u[0]),
+			                         static_cast<PointCoordinateType>(10.0 * u[1]),
+			                         static_cast<PointCoordinateType>(u[2])));
 			cloud.addColor(ccColor::Rgb(static_cast<ColorCompType>(64 + i % 192), 200, static_cast<ColorCompType>(255 - i % 200)));
 		}
 		cloud.showColors(true);
