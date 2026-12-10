@@ -23,6 +23,9 @@
 // object are the holders of that object, whatever the number of other meshes. Each count is a value that the call
 // returns: readBytesOf (the body of bytesOf), setRankOf, evictOwnerNow, trimToLimit, and targetsWorkFor (the targets
 // of an ask). The expected counts are the shape of the fixture.
+// The work of one ask for its room order is counted too (#29): askFor, askTogether and askOptional return the times
+// the ask read the room order, and the holders that those reads sorted. An ask reads the order once, and it sorts only
+// the holders that can give room to it: the ones with unused kinds, and the less important ones that hold bytes.
 
 // qCC_db
 #include <ccGLMemoryResidency.h>
@@ -191,6 +194,67 @@ namespace
 		std::uint64_t held() const
 		{
 			return HeldBytes * objects.size();
+		}
+	};
+
+	//! The scene of the timed row "N meshes, F fit" after its first paint (#29): the budget holds the cache bytes of the
+	//! first 'fitting' meshes (the most important ones); the ask of each other mesh was refused
+	struct FitScene
+	{
+		ccGLMemoryResidency      residency; // first: every reservation is destroyed before it
+		std::vector<DrawnObject> objects;
+		int                      taken   = 0;    //!< the asks of the first paint that were taken
+		int                      refused = 0;    //!< the asks of the first paint that were refused
+		bool                     ok      = true; //!< the first 'fitting' asks were the ones taken; no holder became a target
+
+		FitScene(int count, int fitting)
+		{
+			residency.budget().setLimit(AskBytes * static_cast<std::uint64_t>(fitting));
+			objects.reserve(count);
+			for (int i = 0; i < count; ++i)
+			{
+				DrawnObject o;
+				o.object.reset(new ccHObject("object"));
+				o.cache.reset(new ccGLMemoryReservation(residency, o.object->getUniqueID()));
+				o.vbos.reset(new ccGLMemoryReservation(residency, o.object->getUniqueID()));
+				objects.push_back(std::move(o));
+			}
+			residency.beginFrame();
+			for (int i = 0; i < count; ++i)
+			{
+				draw(objects[i]);
+				const ccGLReserveResult result = objects[i].cache->reserveFor(AskBytes);
+				taken += (result == ccGLReserveResult::Taken) ? 1 : 0;
+				refused += (result == ccGLReserveResult::Refused) ? 1 : 0;
+				ok = ok && (result == (i < fitting ? ccGLReserveResult::Taken : ccGLReserveResult::Refused));
+			}
+			residency.endFrame();
+			residency.releaseRequested();
+			residency.beginFrame();
+		}
+
+		//! The per-draw residency calls of one mesh before its ask (as MedianFrameMs)
+		void draw(DrawnObject& o)
+		{
+			const std::uint64_t id = o.object->getUniqueID();
+			o.vbos->setOwnerId(id);
+			o.cache->setOwnerId(id);
+			const std::int64_t rank = ccGLRankOf(*o.object, residency);
+			o.cache->markDrawn(rank, false);
+			ok = ok && !o.cache->evictRequested();
+			o.vbos->markDrawn(rank, false);
+			ok = ok && !o.vbos->evictRequested();
+		}
+
+		//! The holders with an open eviction request
+		int requested() const
+		{
+			int n = 0;
+			for (const DrawnObject& o : objects)
+			{
+				n += (o.cache->evictRequested() ? 1 : 0) + (o.vbos->evictRequested() ? 1 : 0);
+			}
+			return n;
 		}
 	};
 
@@ -426,6 +490,178 @@ class TestGLResidencyCost : public QObject
 		QVERIFY(scene.objects.back().cache->evictRequested());
 		QCOMPARE(scene.requested(), 1);
 		QCOMPARE(work.holdersVisited, HoldersPerMesh);
+	}
+
+	//! Positive control of the counts of an ask (#29): an ask that fits reads no room order; an ask that does not fit
+	//! reads it once and sorts the holders that can give room to it (here: the less important ones that hold bytes)
+	void askCountsItsPlansAndTheHoldersItOrders()
+	{
+		ccGLMemoryResidency   residency;
+		// three objects: 1 (rank 1, 100 bytes), 3 (rank 2, 40 bytes), 2 (rank 3, three holders, 60 bytes)
+		ccGLMemoryReservation top(residency, 1);
+		ccGLMemoryReservation a(residency, 2);
+		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation c(residency, 2);
+		ccGLMemoryReservation mid(residency, 3);
+		residency.beginFrame();
+		top.markDrawn(1, false);
+		a.markDrawn(3, false);
+		b.markDrawn(3, false);
+		c.markDrawn(3, false);
+		mid.markDrawn(2, false);
+		QVERIFY(top.resize(100));
+		QVERIFY(a.resize(10));
+		QVERIFY(b.resize(20));
+		QVERIFY(c.resize(30));
+		QVERIFY(mid.resize(40));
+		residency.budget().setLimit(210); // room: 10 bytes
+
+		// a growth within the room: taken, with no read of the room order
+		const ccGLAskOutcome fits = mid.askFor(45);
+		QCOMPARE(fits.result, ccGLReserveResult::Taken);
+		QCOMPARE(fits.work.plans, std::size_t(0));
+		QCOMPARE(fits.work.holdersOrdered, std::size_t(0));
+
+		// the least important object asks more than the room (5 bytes): no holder can give room to it
+		// (the two other objects are more important, and no holder has an unused kind)
+		const ccGLAskOutcome none = c.askFor(40);
+		QCOMPARE(none.result, ccGLReserveResult::Refused);
+		QCOMPARE(none.work.plans, std::size_t(1));
+		QCOMPARE(none.work.holdersOrdered, std::size_t(0));
+		QVERIFY(!top.evictRequested() && !mid.evictRequested() && !a.evictRequested() && !b.evictRequested());
+
+		// the middle object asks 50 more: the three holders of the least important object can give room (60 bytes)
+		const ccGLAskOutcome three = mid.askFor(95);
+		QCOMPARE(three.result, ccGLReserveResult::Evicting);
+		QVERIFY(a.evictRequested() && b.evictRequested() && c.evictRequested() && !top.evictRequested());
+		QCOMPARE(three.work.plans, std::size_t(1));
+		QCOMPARE(three.work.holdersOrdered, std::size_t(3));
+	}
+
+	//! Positive control (#29): the holders with unused kinds enter the room order whatever their key, the asker's own
+	//! too; an optional ask sorts no holder without an unused kind (it never names a whole object)
+	void askOrdersTheHoldersWithUnusedKinds()
+	{
+		ccGLMemoryResidency   residency;
+		// three objects: 1 (rank 1, 100 bytes, 30 of an unused kind), 2 (rank 2, 100 bytes, 40 of an unused kind), 3 (rank 3, 50 bytes)
+		ccGLMemoryReservation top(residency, 1);
+		ccGLMemoryReservation mid(residency, 2);
+		ccGLMemoryReservation low(residency, 3);
+		std::uint64_t         topUnused = 30;
+		std::uint64_t         midUnused = 40;
+		top.setUnused([&](bool) { return topUnused; }, [&](bool) {
+			const bool shrunk = top.resize(top.bytes() - topUnused);
+			topUnused         = shrunk ? 0 : topUnused;
+		});
+		mid.setUnused([&](bool) { return midUnused; }, [&](bool) {
+			const bool shrunk = mid.resize(mid.bytes() - midUnused);
+			midUnused         = shrunk ? 0 : midUnused;
+		});
+		residency.beginFrame();
+		top.markDrawn(1, false);
+		mid.markDrawn(2, false);
+		low.markDrawn(3, false);
+		QVERIFY(top.resize(100));
+		QVERIFY(mid.resize(100));
+		QVERIFY(low.resize(50));
+		residency.budget().setLimit(250); // full
+
+		// an optional ask of the least important object, 20 more: the two holders with an unused kind are sorted; the
+		// least important of them (object 2) covers it and is named for its unused kind only
+		const ccGLOptionalOutcome optional = low.askOptional(70);
+		QVERIFY(!optional.held);
+		QVERIFY(mid.trimRequested() && !top.trimRequested());
+		QVERIFY(!mid.evictRequested() && !top.evictRequested());
+		QCOMPARE(optional.work.plans, std::size_t(1));
+		QCOMPARE(optional.work.holdersOrdered, std::size_t(2));
+
+		// object 2 asks 20 more (its 100 bytes stay in the ask): its own unused kind alone covers it and goes now.
+		// One read of the room order (the two holders with an unused kind, and the holder of the less important
+		// object 3), then the ask fits
+		const ccGLAskOutcome own = mid.askFor(120);
+		QCOMPARE(own.result, ccGLReserveResult::Taken);
+		QCOMPARE(mid.bytes(), std::uint64_t(80));
+		QCOMPARE(own.work.plans, std::size_t(1));
+		QCOMPARE(own.work.holdersOrdered, std::size_t(3));
+
+		// an optional ask of the least important object, 50 more than the room (20 bytes): the one holder with an unused
+		// kind left (object 1, 30 bytes) cannot cover it; the holders without one are not sorted
+		const ccGLOptionalOutcome refused = low.askOptional(120);
+		QVERIFY(!refused.held);
+		QCOMPARE(refused.work.plans, std::size_t(1));
+		QCOMPARE(refused.work.holdersOrdered, std::size_t(1));
+		QVERIFY(!top.trimRequested() && !top.evictRequested() && !mid.evictRequested());
+	}
+
+	//! One reserve for two holders of one object reads the room order once (#29), as the reserve of one holder
+	void togetherAskReadsTheRoomOrderOnce()
+	{
+		ccGLMemoryResidency   residency;
+		// three objects: 1 (rank 1, 100 bytes), 2 (rank 2, two holders, 30 bytes), 3 (rank 3, 70 bytes)
+		ccGLMemoryReservation top(residency, 1);
+		ccGLMemoryReservation a(residency, 2);
+		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation low(residency, 3);
+		residency.beginFrame();
+		top.markDrawn(1, false);
+		a.markDrawn(2, false);
+		b.markDrawn(2, false);
+		low.markDrawn(3, false);
+		QVERIFY(top.resize(100));
+		QVERIFY(a.resize(10));
+		QVERIFY(b.resize(20));
+		QVERIFY(low.resize(70));
+		residency.budget().setLimit(200); // full
+
+		// 60 more for object 2: the one holder of the less important object can give room
+		const ccGLAskOutcome both = ccGLMemoryReservation::askTogether({{&a, 40}, {&b, 50}});
+		QCOMPARE(both.result, ccGLReserveResult::Evicting);
+		QVERIFY(low.evictRequested() && !top.evictRequested());
+		QCOMPARE(both.work.plans, std::size_t(1));
+		QCOMPARE(both.work.holdersOrdered, std::size_t(1));
+	}
+
+	void refusedAskOrdersOnlyTheHoldersThatCanGiveRoom_data()
+	{
+		QTest::addColumn<int>("count");
+		QTest::addColumn<int>("fitting");
+		QTest::newRow("4 meshes, 2 fit") << 4 << 2;
+		QTest::newRow("1000 meshes, 250 fit") << 1000 << 250;
+		QTest::newRow("4000 meshes, 1000 fit") << 4000 << 1000; // the timed row
+	}
+
+	//! The work of an ask that finds no room does not grow with the meshes that hold bytes (#29): a refused mesh reads
+	//! the room order once and sorts no holder, because no holder can give room to it (every resident is more important
+	//! and has no unused kind). The expected counts are the shape of the fixture; no time is read.
+	//! Positive control in the same scene: the ask of the most important mesh sorts every other resident
+	void refusedAskOrdersOnlyTheHoldersThatCanGiveRoom()
+	{
+		QFETCH(int, count);
+		QFETCH(int, fitting);
+		FitScene scene(count, fitting);
+		QCOMPARE(scene.taken, fitting);
+		QCOMPARE(scene.refused, count - fitting);
+		QVERIFY2(scene.ok, "the first paint did not take the most important meshes only, or a holder became a target");
+
+		// the second paint: the least important mesh asks again
+		DrawnObject& last = scene.objects.back();
+		scene.draw(last);
+		const ccGLAskOutcome refused = last.cache->askFor(AskBytes);
+		qInfo("TestGLResidencyCost: %d meshes, %d fit: a refused ask read the room order %d times and sorted %d holders", count, fitting, static_cast<int>(refused.work.plans), static_cast<int>(refused.work.holdersOrdered));
+		QCOMPARE(refused.result, ccGLReserveResult::Refused);
+		QCOMPARE(scene.requested(), 0);
+		QCOMPARE(refused.work.plans, std::size_t(1));
+		QCOMPARE(refused.work.holdersOrdered, std::size_t(0));
+
+		// the control: the most important mesh asks the bytes of one more mesh; each other resident can give room
+		DrawnObject& first = scene.objects.front();
+		scene.draw(first);
+		const ccGLAskOutcome evicting = first.cache->askFor(2 * AskBytes);
+		QCOMPARE(evicting.result, ccGLReserveResult::Evicting);
+		QVERIFY(scene.objects[fitting - 1].cache->evictRequested());
+		QCOMPARE(scene.requested(), 1);
+		QCOMPARE(evicting.work.plans, std::size_t(1));
+		QCOMPARE(evicting.work.holdersOrdered, static_cast<std::size_t>(fitting - 1));
 	}
 };
 

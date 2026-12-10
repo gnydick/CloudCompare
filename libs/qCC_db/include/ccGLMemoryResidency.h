@@ -376,6 +376,20 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::vector<Target> targets;
 		bool                covered = false;
 		OwnerLoopWork       objects; //!< the steps of the loops over the holders of the whole objects (#116)
+		std::size_t         ordered = 0; //!< the holders that entered the room order: the ones sorted (#29, ccGLAskWork)
+
+		//! Whether every target is an unused kind of the asker's own object (and one target at least)
+		bool ownOnly() const
+		{
+			for (const Target& t : targets)
+			{
+				if (!t.own)
+				{
+					return false;
+				}
+			}
+			return !targets.empty();
+		}
 	};
 
 	//! The one room order, with m_mutex held: 'missing' bytes for 'asker' (null: the limit, trimToLimit)

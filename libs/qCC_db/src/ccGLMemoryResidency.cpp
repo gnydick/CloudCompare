@@ -492,7 +492,10 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		ccGLMemoryReservation* holder;
 		bool                   own;    //!< a holder of the asker's object
 		std::uint64_t          unused; //!< the bytes of its unused kinds (B-3)
+		bool                   whole;  //!< its object can be named whole: of a larger key than the asker (never its own); for the limit, every object
 	};
+	// only the holders that can give room enter the order (#29): the ones with an unused kind, and the ones whose object
+	// can be named whole. So an ask that no holder can give room to sorts nothing, whatever the number of holders with bytes
 	std::vector<Candidate> candidates;
 	for (ccGLMemoryReservation* h : m_holders)
 	{
@@ -501,9 +504,22 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		{
 			continue;
 		}
-		const bool own = asker && h->m_ownerId == asker->m_ownerId;
-		candidates.push_back({keyOfLocked(*h), h, own, unusedOfLocked(*h, own)});
+		const bool          own      = asker && h->m_ownerId == asker->m_ownerId;
+		const std::uint64_t unused   = unusedOfLocked(*h, own);
+		const bool          mayWhole = scope == TargetScope::WholeObjects && !own;
+		if (unused == 0 && !mayWhole)
+		{
+			continue;
+		}
+		const OrderKey key   = keyOfLocked(*h);
+		const bool     whole = mayWhole && (forLimit || key.lessImportantThan(askerKey));
+		if (unused == 0 && !whole)
+		{
+			continue;
+		}
+		candidates.push_back({key, h, own, unused, whole});
 	}
+	plan.ordered = candidates.size();
 	// largest key first; the holders of the asker's object at its own key (owner ruling "Least important first")
 	std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) { return a.key.lessImportantThan(b.key); });
 
@@ -524,18 +540,14 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 			return plan;
 		}
 	}
-	if (scope == TargetScope::UnusedKindsOnly)
-	{
-		// an optional ask never names a whole object (B5)
-		return plan;
-	}
+	// an optional ask never names a whole object (B5): none of its candidates is 'whole'
 
 	// then whole objects: for an asker of a larger key, never its own; for the limit every object. Every holder of the
 	// object that holds bytes is named; its unused bytes are counted above
 	std::unordered_set<std::uint64_t> namedOwners;
 	for (const Candidate& c : candidates)
 	{
-		if (c.own || (asker && !c.key.lessImportantThan(askerKey)) || !namedOwners.insert(c.holder->m_ownerId).second)
+		if (!c.whole || !namedOwners.insert(c.holder->m_ownerId).second)
 		{
 			continue;
 		}

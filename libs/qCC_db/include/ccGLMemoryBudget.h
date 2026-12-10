@@ -109,6 +109,30 @@ enum class ccGLHolderOutcome : std::uint8_t
 	NoFastPath  //!< the latest draw used no GPU buffer (markNoFastPath): a draw path that asks for no byte
 };
 
+//! The work of one ask for its room order (#29): each count is of that ask only, returned by it, never kept
+/** A test asserts the counts (TestGLResidencyCost): the work of an ask that finds no room is bounded by the holders that
+    can give room to it, not by the holders that hold bytes.
+**/
+struct ccGLAskWork
+{
+	std::size_t plans          = 0; //!< the times the ask read the room order of the residency (0 when the room fits)
+	std::size_t holdersOrdered = 0; //!< the holders that those reads put in the room order (sorted), in total
+};
+
+//! The result of an ask, with its work (ccGLMemoryReservation::askFor, askTogether)
+struct ccGLAskOutcome
+{
+	ccGLReserveResult result;
+	ccGLAskWork       work;
+};
+
+//! The result of an optional ask, with its work (ccGLMemoryReservation::askOptional)
+struct ccGLOptionalOutcome
+{
+	bool        held = false;
+	ccGLAskWork work;
+};
+
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
 /** The holder changes its bytes only through resize(), reserveFor() and clear(); the destructor gives them all back.
     So the bytes taken from the budget by this object are always bytes(), and they go back exactly once.
@@ -166,7 +190,13 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	    holder releases every buffer).
 	    Refused: the targets cannot make room; nothing is taken and no holder is a target.
 	**/
-	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes);
+	[[nodiscard]] ccGLReserveResult reserveFor(std::uint64_t bytes)
+	{
+		return askFor(bytes).result;
+	}
+
+	//! reserveFor, with the work of the ask (the one body of reserveFor)
+	[[nodiscard]] ccGLAskOutcome askFor(std::uint64_t bytes);
 
 	//! One holder and the bytes it must hold, for reserveTogether
 	struct Ask
@@ -188,6 +218,13 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	template <std::size_t N>
 	[[nodiscard]] static ccGLReserveResult reserveTogether(const Ask (&asks)[N])
 	{
+		return askTogether(asks).result;
+	}
+
+	//! reserveTogether, with the work of the ask (the one body of reserveTogether)
+	template <std::size_t N>
+	[[nodiscard]] static ccGLAskOutcome askTogether(const Ask (&asks)[N])
+	{
 		static_assert(N != 0, "one ask at least");
 		Pending pending[N];
 		for (std::size_t i = 0; i < N; ++i)
@@ -207,7 +244,13 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	    draw or at the end of the paint), with no claim. No whole object is ever named: an optional ask never makes
 	    another object give way, nor its own family (B5).
 	**/
-	[[nodiscard]] bool reserveOptional(std::uint64_t bytes);
+	[[nodiscard]] bool reserveOptional(std::uint64_t bytes)
+	{
+		return askOptional(bytes).held;
+	}
+
+	//! reserveOptional, with the work of the ask (the one body of reserveOptional)
+	[[nodiscard]] ccGLOptionalOutcome askOptional(std::uint64_t bytes);
 
 	//! Whether reserveFor(bytes) would be taken now: a shrink, or a growth within ccGLMemoryResidency::roomFor (no side effect)
 	bool fitsNow(std::uint64_t bytes) const;
@@ -306,11 +349,34 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	};
 
 	//! The body of reserveTogether, on a local copy of the asks (giveOwnUnused lowers them)
-	static ccGLReserveResult reserveAsks(Pending* asks, std::size_t count);
+	static ccGLAskOutcome reserveAsks(Pending* asks, std::size_t count);
 
-	//! B-3: when the room order names only unused kinds of the asks' own object for 'growth', releases them (giveOwnUnused)
-	/** \return whether it released them (then the asks are lowered) **/
-	static bool takeOwnUnusedWhenTheyCover(Pending* asks, std::size_t count, std::uint64_t growth, bool optional);
+	//! What the room gives to an ask (decide)
+	enum class RoomStep
+	{
+		Fits,  //!< the growth fits the room now
+		Named, //!< it does not fit; the targets of the room order are named
+		NoRoom //!< it does not fit, and the room order has no target that covers it
+	};
+
+	//! The step of an ask, and the work of its reads of the room order
+	struct Decided
+	{
+		RoomStep    step = RoomStep::NoRoom;
+		ccGLAskWork work;
+	};
+
+	//! The one route of every ask to the room order (reserveFor, reserveTogether, reserveOptional; #29)
+	/** Whether the growth of the asks fits the room; else one read of the room order (ccGLMemoryResidency::planFor), and
+	    the act on that same plan: no target (NoRoom), or the targets are named (Named). When the plan names only unused
+	    kinds of the asks' own object, they go now (giveOwnUnused, the asks are lowered) and the step is read once more,
+	    because the room changed. So an ask reads the room order once for each state of the holders: at most twice.
+	    'optional': unused kinds only (B5). It registers the first holder.
+	**/
+	static Decided decide(Pending* asks, std::size_t count, bool optional);
+
+	//! The bytes that the asks lack: the sum of each ask above the bytes of its holder
+	static std::uint64_t growthOf(const Pending* asks, std::size_t count);
 
 	//! B-3: releases the unused kinds of the object of the asks now, and lowers each ask by the bytes its holder gave back
 	/** The one step that takes the object's own unused kinds, for every kind of ask (reserveFor, reserveTogether,
@@ -319,8 +385,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	static void giveOwnUnused(Pending* asks, std::size_t count);
 
-	//! The rank rule for a growth of this holder to 'bytes' (no release of its own unused kinds: they are never named)
-	ccGLReserveResult reserveGrowth(std::uint64_t bytes);
+	//! Ends an ask of this holder for 'bytes' after its step: Fits takes them (Taken); Named records the refused bytes
+	//! and the claim (Evicting); NoRoom records the refused bytes (Refused)
+	ccGLReserveResult settle(RoomStep step, std::uint64_t bytes);
 
 	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
 	void setBytes(std::uint64_t bytes);
