@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 class QOpenGLFunctions_2_1;
@@ -92,7 +93,40 @@ class QCC_DB_LIB_API ccGLMemoryBudget
 };
 
 class ccGLMemoryResidency;
+class ccGLHolderList;
 enum class ccGLReserveResult;
+
+//! A field of a holder that the lists of its residency read (the owner index, the rank index, the importance order)
+/** Everyone reads it. Only ccGLHolderList writes it (the one friend), and it moves the holder in its indexes in the same
+    step: so no index of the list can go stale. A write from any other class does not compile (no assignment, no copy).
+**/
+template <typename T>
+class ccGLOrderField
+{
+  public:
+	explicit ccGLOrderField(T initial)
+	    : m_value(std::move(initial))
+	{
+	}
+
+	ccGLOrderField(const ccGLOrderField&)            = delete;
+	ccGLOrderField& operator=(const ccGLOrderField&) = delete;
+
+	const T& get() const
+	{
+		return m_value;
+	}
+
+	operator const T&() const
+	{
+		return m_value;
+	}
+
+  private:
+	friend class ccGLHolderList;
+
+	T m_value;
+};
 
 //! What the latest ask of a holder did about its GPU bytes (#112): why a holder with no bytes holds none
 /** One value per holder, so two reasons cannot be held at once. Every value but NotDrawn and Drawn is an event with a
@@ -116,7 +150,8 @@ enum class ccGLHolderOutcome : std::uint8_t
 struct ccGLAskWork
 {
 	std::size_t plans          = 0; //!< the times the ask read the room order of the residency (0 when the room fits)
-	std::size_t holdersOrdered = 0; //!< the holders that those reads put in the room order (sorted), in total
+	std::size_t holdersOrdered = 0; //!< the holders that can give room to the ask, as far as its reads went (ccGLMemoryResidency::Plan::ordered), in total
+	std::size_t holdersVisited = 0; //!< the holders of the list that those reads stepped on, in total (the room scan of roomFor is not in it, #146)
 };
 
 //! The result of an ask, with its work (ccGLMemoryReservation::askFor, askTogether)
@@ -340,6 +375,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 
   private:
 	friend class ccGLMemoryResidency;
+	friend class ccGLHolderList;
 
 	//! One ask of reserveTogether, and the bytes its holder held before the release of the unused kinds of the object
 	struct Pending
@@ -409,19 +445,22 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	void setOutcome(ccGLHolderOutcome outcome);
 
 	ccGLMemoryResidency&  m_residency;
-	std::uint64_t         m_ownerId;
-	std::uint64_t         m_bytes          = 0;
+	// the fields that the lists of the residency read (ccGLOrderField): written through the residency only
+	// (setOwnerOf, setBytesOf, markDrawn, setRankOf, endFrame, clearDrawStateOf, setUnusedBytesOf)
+	ccGLOrderField<std::uint64_t> m_ownerId;
+	ccGLOrderField<std::uint64_t> m_bytes{0};
+	ccGLOrderField<std::int64_t>  m_rank{INT64_MAX}; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
+	ccGLOrderField<bool>          m_ranked{false};   //!< a markDrawn gave the rank
+	ccGLOrderField<bool>          m_shownByDraw{false}; //!< the last markDrawn keeps the object shown (ccGLMemoryResidency::endFrame clears it)
+	ccGLOrderField<bool>          m_selected{false};
+	ccGLOrderField<std::function<std::uint64_t(bool)>> m_unusedBytes{nullptr}; //!< B-3: see setUnused
 	std::uint64_t         m_generation     = 0;
 	std::uint64_t         m_refusedBytes   = 0;
-	std::int64_t          m_rank           = INT64_MAX; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
-	bool                  m_ranked         = false;     //!< a markDrawn gave the rank
 	std::uint64_t         m_claimTotal     = 0;         //!< bytes asked by the last Evicting reserveFor (0: no claim)
 	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve (ccGLMemoryResidency says when a claim ends)
 	std::uintptr_t        m_claimView      = 0;         //!< view of that frame
-	bool                  m_shownByDraw    = false;     //!< the last markDrawn keeps the object shown (ccGLMemoryResidency::endFrame clears it)
 	std::uint64_t         m_shownFrame     = 0;         //!< frame of the last markDrawn (ccGLMemoryResidency::endFrame reads it)
 	std::uintptr_t        m_shownView      = 0;         //!< view of that frame
-	bool                  m_selected       = false;
 	bool                  m_evictRequested = false;
 	//! the request was made only because the object was hidden (B-2 fix round 1, I-2): a draw of the object later in
 	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequestLocked), under the residency mutex
@@ -433,7 +472,6 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;
 	std::uint64_t         m_outcomeStamp   = 0; //!< see outcomeStamp()
 	std::function<void()> m_onEvict;
-	std::function<std::uint64_t(bool)> m_unusedBytes; //!< B-3: see setUnused
 	std::function<void(bool)>          m_trimUnused;  //!< B-3: see setUnused
 };
 

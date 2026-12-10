@@ -25,8 +25,11 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <random>
+#include <set>
 #include <vector>
 
 namespace
@@ -2214,6 +2217,284 @@ class TestGLMemoryResidency : public QObject
 		// the freed room is taken by the next optional ask
 		QVERIFY(asker.reserveOptional(30));
 		QCOMPARE(low.bytes(), std::uint64_t(30));
+	}
+	//! The holders that an ask names, against a model, through random changes of the holders: the importance order of
+	//! the holder list follows every change (a draw with another rank or selected flag, an object that becomes hidden,
+	//! bytes taken and given back, the focus setting, another owner ID, a pin, a holder destroyed and a new one)
+	/** The model reads snapshot() (the rows in the order of registration, with the shown and focused state of each
+	    holder): the holders with bytes of a larger key than the asker, the largest key first, ties in the order of
+	    registration; whole objects until they cover the growth; none when they cannot (the class comment of
+	    ccGLMemoryResidency). The budget is full and no claim is open at each ask. No unused kind.
+	    Positive control: the run must hold asks that name one object, asks that name several, and refused asks.
+	**/
+	void namedObjectsFollowAModelThroughRandomChanges()
+	{
+		constexpr std::uint64_t Huge    = 1ull << 40;
+		constexpr int           Objects = 40;
+		constexpr int           Steps   = 1500;
+
+		ccGLMemoryResidency residency; // first: every reservation is destroyed before it
+		residency.budget().setLimit(Huge);
+		std::mt19937 rng(20261209u); // the same numbers on every platform (no distribution object)
+		const auto   pick = [&rng](unsigned n) { return static_cast<unsigned>(rng() % n); };
+
+		struct Object
+		{
+			std::unique_ptr<ccGLMemoryReservation> a;
+			std::unique_ptr<ccGLMemoryReservation> b;
+		};
+		std::vector<Object>                 objects(Objects);
+		std::vector<ccGLMemoryReservation*> order; // the registered holders, in the order of registration
+		std::uint64_t                       nextId = 100;
+		bool                                ok     = true; // every setup call did what the model assumes
+		const auto                          make   = [&](Object& o)
+		{
+			const std::uint64_t id = nextId++;
+			o.a.reset(new ccGLMemoryReservation(residency, id));
+			o.b.reset(new ccGLMemoryReservation(residency, id));
+			// the first use registers the holder
+			ok = ok && o.a->resize(0) && o.b->resize(0);
+			order.push_back(o.a.get());
+			order.push_back(o.b.get());
+		};
+		const auto leave = [&](const ccGLMemoryReservation* h) { order.erase(std::find(order.begin(), order.end(), h)); };
+		for (Object& o : objects)
+		{
+			make(o);
+		}
+
+		// the key of a row, and its order (the class comment of ccGLMemoryResidency)
+		struct Key
+		{
+			int          shown;
+			int          focused;
+			std::int64_t rank;
+		};
+		const auto keyOf = [](const ccGLMemoryResidency::HolderInfo& row) { return Key{row.shown ? 0 : 1, row.focused ? 0 : 1, row.rank}; };
+		const auto lessImportant = [](const Key& a, const Key& b)
+		{
+			if (a.shown != b.shown)
+			{
+				return a.shown > b.shown;
+			}
+			if (a.focused != b.focused)
+			{
+				return a.focused > b.focused;
+			}
+			return a.rank > b.rank;
+		};
+
+		int oneObject      = 0;
+		int severalObjects = 0;
+		int refused        = 0;
+		for (int step = 0; step < Steps; ++step)
+		{
+			// one change
+			Object&                o = objects[pick(Objects)];
+			ccGLMemoryReservation* h = pick(2) ? o.a.get() : o.b.get();
+			switch (pick(8))
+			{
+			case 0:
+			case 1:
+			{
+				// a paint: about two objects of three draw; the others become hidden
+				residency.beginFrame();
+				for (Object& drawn : objects)
+				{
+					if (pick(3) == 0)
+					{
+						continue;
+					}
+					const std::int64_t rank     = 1 + pick(12); // few ranks: ties between objects
+					const bool         selected = pick(4) == 0;
+					drawn.a->markDrawn(rank, selected);
+					// the other holder: sometimes another selected flag, sometimes another rank
+					drawn.b->markDrawn(pick(10) == 0 ? rank + 1 : rank, pick(8) == 0 ? !selected : selected);
+				}
+				residency.endFrame();
+				break;
+			}
+			case 2:
+			case 3:
+				// bytes taken or given back (the limit is huge: taken)
+				ok = ok && h->resize(pick(3) == 0 ? 0 : 10 + pick(40));
+				break;
+			case 4:
+				residency.setFocusSelection(!residency.focusSelection());
+				break;
+			case 5:
+			{
+				// another owner ID: of the object, or of one holder only (the holders then are two objects)
+				const std::uint64_t id = nextId++;
+				h->setOwnerId(id);
+				if (pick(4) != 0)
+				{
+					(h == o.a.get() ? o.b : o.a)->setOwnerId(id);
+				}
+				break;
+			}
+			case 6:
+				// a pin and its end: the holder leaves the list, then enters it again as a holder never drawn, the last one
+				h->setPinned(true);
+				h->setPinned(false);
+				leave(h);
+				order.push_back(h);
+				break;
+			default:
+				// the object is destroyed; a new one takes its place
+				leave(o.a.get());
+				leave(o.b.get());
+				make(o);
+				break;
+			}
+			QVERIFY2(ok, "a setup call of the model failed");
+
+			// the ask: a full budget, no claim, a random holder asks a random growth
+			const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
+			QCOMPARE(rows.size(), order.size());
+			for (std::size_t i = 0; i < rows.size(); ++i)
+			{
+				QCOMPARE(rows[i].bytes, order[i]->bytes());
+			}
+			const std::size_t      askerRow = pick(static_cast<unsigned>(order.size()));
+			ccGLMemoryReservation& asker    = *order[askerRow];
+			const std::uint64_t    growth   = 1 + pick(120);
+			const Key              askerKey = keyOf(rows[askerRow]);
+			residency.budget().setLimit(residency.budget().inUse());
+
+			// the model
+			std::vector<std::size_t> candidates;
+			for (std::size_t i = 0; i < rows.size(); ++i)
+			{
+				if (rows[i].bytes > 0 && rows[i].ownerId != rows[askerRow].ownerId && lessImportant(keyOf(rows[i]), askerKey))
+				{
+					candidates.push_back(i);
+				}
+			}
+			std::stable_sort(candidates.begin(), candidates.end(), [&](std::size_t a, std::size_t b) { return lessImportant(keyOf(rows[a]), keyOf(rows[b])); });
+			std::set<std::size_t>   named;
+			std::set<std::uint64_t> namedOwners;
+			std::uint64_t           freed = 0;
+			for (const std::size_t c : candidates)
+			{
+				if (freed >= growth)
+				{
+					break;
+				}
+				if (!namedOwners.insert(rows[c].ownerId).second)
+				{
+					continue;
+				}
+				for (std::size_t i = 0; i < rows.size(); ++i)
+				{
+					if (rows[i].ownerId == rows[c].ownerId && rows[i].bytes > 0)
+					{
+						named.insert(i);
+						freed += rows[i].bytes;
+					}
+				}
+			}
+			const bool covered = freed >= growth;
+			if (!covered)
+			{
+				named.clear();
+				namedOwners.clear();
+			}
+
+			QCOMPARE(asker.reserveFor(asker.bytes() + growth), covered ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+			for (std::size_t i = 0; i < order.size(); ++i)
+			{
+				if (order[i]->evictRequested() != (named.count(i) != 0))
+				{
+					QFAIL(qPrintable(QString("step %1: holder %2 of owner %3 is %4, the model says %5").arg(step).arg(i).arg(rows[i].ownerId).arg(order[i]->evictRequested() ? "named" : "not named", named.count(i) != 0 ? "named" : "not named")));
+				}
+			}
+			oneObject += namedOwners.size() == 1 ? 1 : 0;
+			severalObjects += namedOwners.size() > 1 ? 1 : 0;
+			refused += covered ? 0 : 1;
+
+			// the next step starts with room, no claim and no request
+			residency.budget().setLimit(Huge);
+			QCOMPARE(asker.reserveFor(asker.bytes()), ccGLReserveResult::Taken);
+			residency.beginFrame();
+		}
+		// the run held every kind of ask (else the comparison above proved little)
+		QVERIFY2(oneObject >= 50 && severalObjects >= 50 && refused >= 50, qPrintable(QString("asks that named one object: %1, several: %2, refused: %3").arg(oneObject).arg(severalObjects).arg(refused)));
+	}
+
+	//! The order of registration (snapshot()) through many removals: the holder list closes the empty places of the
+	//! holders that left (more than half of 300 leave here), and the holders that stay keep their order; a new holder
+	//! is the last one. The expected rows are the shape of the fixture
+	void snapshotKeepsTheOrderOfRegistrationThroughRemovals()
+	{
+		constexpr int Count   = 300;
+		constexpr int Removed = 240; // of the first 240 holders, four of five leave: 192 holders
+		constexpr int Added   = 10;
+
+		ccGLMemoryResidency residency; // first: every reservation is destroyed before it
+		std::vector<std::unique_ptr<ccGLMemoryReservation>> holders;
+		for (int i = 0; i < Count; ++i)
+		{
+			holders.emplace_back(new ccGLMemoryReservation(residency, 1000 + i));
+			QVERIFY(holders.back()->resize(1));
+		}
+		std::vector<std::uint64_t> expected;
+		for (int i = 0; i < Count; ++i)
+		{
+			if (i < Removed && i % 5 != 0)
+			{
+				holders[i].reset();
+			}
+			else
+			{
+				expected.push_back(1000 + i);
+			}
+		}
+		for (int i = 0; i < Added; ++i)
+		{
+			holders.emplace_back(new ccGLMemoryReservation(residency, 2000 + i));
+			QVERIFY(holders.back()->resize(1));
+			expected.push_back(2000 + i);
+		}
+		QCOMPARE(expected.size(), std::size_t(Count - 192 + Added));
+
+		const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
+		QCOMPARE(rows.size(), expected.size());
+		for (std::size_t i = 0; i < rows.size(); ++i)
+		{
+			QCOMPARE(rows[i].ownerId, expected[i]);
+		}
+		// every holder that stays is found, with its bytes; a holder that left is not an owner any more
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				QVERIFY(residency.searchOf(*h).found);
+			}
+		}
+		QCOMPARE(residency.bytesOf(1000), std::uint64_t(1));
+		QCOMPARE(residency.bytesOf(1001), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(2000 + Added - 1), std::uint64_t(1));
+
+		// the importance order still names the least important holder: the last one registered (the largest rank)
+		residency.beginFrame();
+		std::int64_t rank = 0;
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				h->markDrawn(++rank, false);
+			}
+		}
+		residency.budget().setLimit(residency.budget().inUse()); // full
+		QCOMPARE(holders.front()->reserveFor(2), ccGLReserveResult::Evicting);
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				QCOMPARE(h->evictRequested(), h == holders.back());
+			}
+		}
 	}
 };
 

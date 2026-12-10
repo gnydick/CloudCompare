@@ -112,12 +112,7 @@ ccGLMemoryReservation::~ccGLMemoryReservation()
 
 void ccGLMemoryReservation::setOwnerId(std::uint64_t ownerId)
 {
-	if (!listed())
-	{
-		m_ownerId = ownerId;
-		return;
-	}
-	// the rank index of the residency follows the owner
+	// the owner index and the rank index of the residency follow the owner (a holder in no list: the ID only)
 	m_residency.setOwnerOf(*this, ownerId);
 }
 
@@ -147,12 +142,9 @@ void ccGLMemoryReservation::setPinned(bool pinned)
 	}
 	m_pinned = pinned;
 	// no rank, no claim, no request, not shown: as a holder never drawn. A pinned holder keeps this state
-	m_rank         = ccGLMemoryResidency::RankUnset;
-	m_ranked       = false;
-	m_selected     = false;
+	m_residency.clearDrawStateOf(*this);
 	m_claimTotal   = 0;
 	m_refusedBytes = 0;
-	m_shownByDraw  = false;
 	m_trimRequested = false;
 	dropEvictRequestLocked(); // in no list now: no residency path reads the request
 	if (listed())
@@ -177,7 +169,7 @@ bool ccGLMemoryReservation::generationChanged() const
 
 void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 {
-	m_bytes      = bytes;
+	m_residency.setBytesOf(*this, bytes); // the importance order of the residency follows the bytes
 	m_generation = m_residency.budget().generation();
 	if (m_bytes != 0)
 	{
@@ -321,6 +313,7 @@ ccGLMemoryReservation::Decided ccGLMemoryReservation::decide(Pending* asks, std:
 		const ccGLMemoryResidency::Plan plan = first.m_residency.planFor(first, growth, scope);
 		++decided.work.plans;
 		decided.work.holdersOrdered += plan.ordered;
+		decided.work.holdersVisited += plan.visited;
 		if (plan.targets.empty())
 		{
 			decided.step = RoomStep::NoRoom;
@@ -492,8 +485,8 @@ void ccGLMemoryReservation::setOnEvict(std::function<void()> release)
 
 void ccGLMemoryReservation::setUnused(std::function<std::uint64_t(bool ownAsk)> unusedBytes, std::function<void(bool ownAsk)> trimUnused)
 {
-	m_unusedBytes = std::move(unusedBytes);
-	m_trimUnused  = std::move(trimUnused);
+	m_residency.setUnusedBytesOf(*this, std::move(unusedBytes));
+	m_trimUnused = std::move(trimUnused);
 }
 
 std::uint64_t ccGLAutomaticBudget(QOpenGLFunctions_2_1* gl)

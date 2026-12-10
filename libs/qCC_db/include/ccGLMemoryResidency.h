@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -74,8 +75,8 @@ enum class ccGLReserveResult
     The budget, the bytes and the draw state of a holder stay GUI-thread only (all GL work is). The release callbacks
     run with the mutex free (a callback may destroy reservations).
     Every reservation must be destroyed before its residency.
-    A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: m_holders, the owner index and the rank
-    index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
+    A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: the holder list, its owner index and its
+    rank index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
     budget: a pinned growth calls trimToLimit().
 
     Unused kinds (B-3, #29; owner: "Only when needed"): a holder can report the bytes of its buffer kinds that no draw
@@ -96,6 +97,12 @@ enum class ccGLReserveResult
     Views (G2): the residency knows the views that are open: a view opens at its first beginFrame and closes at
     viewClosed (the window's destructor). A closed view gets a new epoch if it opens again (a new window at the same
     address), so the kind records of the closed view never count again (ccGLKindUse).
+
+    The holder list (ccGLHolderList, in the source file): one container with an index by holder (register, deregister and
+    the search of a holder cost one bucket, #260) and two in the importance order (the room order walks them from the
+    least important holder; no sort per ask), and the holders in the order of registration (snapshot(), the scans of
+    every holder). The fields of a holder that the indexes read (ccGLOrderField) are written by the list only, which
+    moves the holder in the same step.
 **/
 class QCC_DB_LIB_API ccGLMemoryResidency
 {
@@ -140,6 +147,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::size_t holdersVisited = 0;
 	};
 
+	//! The work of the search of one holder in the list (#260): the search of remove (the one body)
+	struct HolderSearch
+	{
+		bool        found           = false; //!< the holder is in the list (registered, not pinned)
+		std::size_t entriesCompared = 0;     //!< the entries of the list that the search compared with the holder
+	};
+
 	//! Rank of a holder before its first markDrawn: the least important
 	static constexpr std::int64_t RankUnset = INT64_MAX;
 
@@ -148,6 +162,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! A residency with view 0 open (a caller that never names a view)
 	ccGLMemoryResidency();
+	//! Every reservation is destroyed before it
+	~ccGLMemoryResidency();
 
 	ccGLMemoryResidency(const ccGLMemoryResidency&)            = delete;
 	ccGLMemoryResidency& operator=(const ccGLMemoryResidency&) = delete;
@@ -219,15 +235,9 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	}
 
 	//! Whether the selected holders rank above every other holder
-	void setFocusSelection(bool on)
-	{
-		m_focusSelection = on;
-	}
+	void setFocusSelection(bool on);
 
-	bool focusSelection() const
-	{
-		return m_focusSelection;
-	}
+	bool focusSelection() const;
 
 	//! Marks targets, largest key first, until inUse() minus the bytes of the targets is at most limit()
 	/** \return the work of the naming of the whole objects: one step per holder of each object that it names **/
@@ -289,6 +299,12 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! The room that a growth of 'holder' may take: room() minus the open part of the claims of more important holders
 	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
 
+	//! Searches 'holder' in the list, with the work of the search (#260). A read: the one body of the search of remove
+	/** The count is the work of this call only: it is returned, never kept. A test asserts that it does not grow with
+	    the number of holders.
+	**/
+	HolderSearch searchOf(const ccGLMemoryReservation& holder) const;
+
 	//! The work of the naming of the whole objects for an ask of 'growth' more bytes by 'asker', now (#116)
 	/** A read: it names nothing. The body is the one of the ask (ccGLMemoryReservation::reserveFor): one step per holder
 	    of each object that the ask goes through (also when the objects cannot cover the growth). 0 when the room fits.
@@ -304,55 +320,19 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void remove(ccGLMemoryReservation* holder);
 	//! Stores the rank and the selected flag of a draw in the holder, and notes the rank
 	void markDrawn(ccGLMemoryReservation& holder, std::int64_t rank, bool selected);
-	//! Sets the owner ID of a registered holder (the rank index follows)
+	//! Sets the owner ID of a holder (the owner index and the rank index follow; a holder in no list: the ID only)
 	void setOwnerOf(ccGLMemoryReservation& holder, std::uint64_t ownerId);
-
-	//! The rank index: a ranked registered holder enters it under (its rank, its owner), and leaves it
-	void indexAddLocked(const ccGLMemoryReservation& holder);
-	void indexRemoveLocked(const ccGLMemoryReservation& holder);
-
-	//! The owner index: a registered holder enters it under its owner ID, and leaves it (#116)
-	/** Only add, remove and setOwnerOf call them, in the critical section that changes m_holders or the owner ID. **/
-	void ownerAddLocked(ccGLMemoryReservation* holder);
-	void ownerRemoveLocked(ccGLMemoryReservation* holder);
-	//! The registered holders of the owner (empty when none), in the order they entered the owner index
-	const std::vector<ccGLMemoryReservation*>& holdersOfLocked(std::uint64_t ownerId) const;
+	//! Sets the bytes of a holder (ccGLMemoryReservation::setBytes; the importance order follows)
+	void setBytesOf(ccGLMemoryReservation& holder, std::uint64_t bytes);
+	//! No rank, not selected, not shown: as a holder never drawn (ccGLMemoryReservation::setPinned)
+	void clearDrawStateOf(ccGLMemoryReservation& holder);
+	//! Sets the unused-bytes callback of a holder (ccGLMemoryReservation::setUnused; the importance order follows)
+	void setUnusedBytesOf(ccGLMemoryReservation& holder, std::function<std::uint64_t(bool)> unusedBytes);
 
 	// the bodies of the public functions, with m_mutex held
 	void          noteRankLocked(std::int64_t rank);
 	//! roomFor, as if 'freed' more bytes were given back to the budget (the unused kinds of the asker's own object)
 	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder, std::uint64_t freed = 0) const;
-	bool          isRegisteredLocked(const ccGLMemoryReservation* holder) const;
-
-	//! The body of shownOf, with m_mutex held (a read of the owner index)
-	bool shownOfLocked(std::uint64_t ownerId) const;
-
-	//! Whether the holder ranks above every other holder (focus on and selected)
-	bool focused(const ccGLMemoryReservation& holder) const;
-
-	//! The order key of a holder: (shown ? 0 : 1, focused ? 0 : 1, rank); a larger key is less important
-	struct OrderKey
-	{
-		int          shown;
-		int          focused;
-		std::int64_t rank;
-
-		//! Whether this key is larger (less important) than 'other'
-		bool lessImportantThan(const OrderKey& other) const
-		{
-			if (shown != other.shown)
-			{
-				return shown > other.shown;
-			}
-			if (focused != other.focused)
-			{
-				return focused > other.focused;
-			}
-			return rank > other.rank;
-		}
-	};
-	//! The key of a holder, with m_mutex held (one read of the owner index): compute it once per holder per scan
-	OrderKey keyOfLocked(const ccGLMemoryReservation& holder) const;
 
 	//! One target of an asker or of the limit
 	struct Target
@@ -376,7 +356,11 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::vector<Target> targets;
 		bool                covered = false;
 		OwnerLoopWork       objects; //!< the steps of the loops over the holders of the whole objects (#116)
-		std::size_t         ordered = 0; //!< the holders that entered the room order: the ones sorted (#29, ccGLAskWork)
+		//! the holders that can give room to the ask (#29, ccGLAskWork): the ones with an unused kind, and the ones
+		//! whose object can be named whole. A count, not a walk, for the whole objects (their rank in the order). 0 for the limit.
+		//! When the unused kinds cover the ask, the read stops there: only the holders with an unused kind that it reached
+		std::size_t         ordered = 0;
+		std::size_t         visited = 0; //!< the holders of the list that the read stepped on (ccGLAskWork)
 
 		//! Whether every target is an unused kind of the asker's own object (and one target at least)
 		bool ownOnly() const
@@ -434,15 +418,9 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void endHiddenNamingLocked(std::uint64_t ownerId);
 
 	ccGLMemoryBudget                    m_budget;
-	mutable std::mutex                  m_mutex; //!< guards m_holders, m_ownerHolders, m_rankOwners and the seen ranks
-	std::vector<ccGLMemoryReservation*> m_holders;
-	//! owner ID -> its registered holders: exactly the holders of m_holders with that m_ownerId (#116)
-	/** So a read for one owner (bytesOf, setRankOf, evictOwnerNow, a whole-object target) costs the holders of that
-	    owner, not a scan of every holder.
-	**/
-	std::unordered_map<std::uint64_t, std::vector<ccGLMemoryReservation*>> m_ownerHolders;
-	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
-	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
+	mutable std::mutex                  m_mutex; //!< guards the holder list (m_list) and the seen ranks
+	//! the registered holders, with the owner index, the rank index and the focus setting (see the class)
+	std::unique_ptr<ccGLHolderList>     m_list;
 	std::atomic<std::uint64_t>          m_outcomeStamps{0}; //!< the last stamp given (ccGLMemoryReservation::setOutcome)
 	std::uint64_t                       m_frame          = 1;
 	//! between beginFrame and endFrame (true for frame 1). A draw outside it (a picking draw) changes no shown state
@@ -452,7 +430,6 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::uint64_t                       m_lastEpoch      = 1; //!< the last epoch given to a view
 	//! the open views and their epochs (G2). Written by beginFrame and viewClosed under m_mutex, on the GUI thread
 	std::unordered_map<std::uintptr_t, std::uint64_t> m_viewEpochs;
-	bool                                m_focusSelection = false;
 	bool                                m_rankSeen       = false;
 	std::int64_t                        m_smallestRank   = 0;
 	std::int64_t                        m_largestRank    = 0;
