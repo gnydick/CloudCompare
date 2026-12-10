@@ -1609,7 +1609,7 @@ void TestMeshGLCache::deleteAfterContextDestroyed()
 	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
 	QVERIFY(c.vertex->slot(Kind::IdxPosition).byteCount() != 0);
 
-	pair.first.reset();
+	GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	// the buffers died with their share group: the slots know it, with no GL call
 	QVERIFY(!c.vertex->slot(Kind::IdxPosition).bind());

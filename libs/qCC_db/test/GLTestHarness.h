@@ -40,9 +40,16 @@ class QOpenGLFramebufferObject;
 
 //! Offscreen OpenGL 2.1 context with a framebuffer, for the tests that draw
 /** The process needs a QGuiApplication (QTEST_MAIN gives one).
-    The destructor makes the context current, releases the static GL resources of qCC_db
-    (shader programs, per-frame VBOs, textures), then releases the context.
-    Destroy every entity that owns GL objects before the harness.
+    The harness owns its context: the context ends in the destructor only, and the destructor first makes it
+    current and releases the static GL resources of qCC_db (releaseProcessStatics: shader programs, textures,
+    the per-frame VBOs of the meshes and of the clouds). A test has no release call to make for them (#179).
+    A test destroys its objects that hold GL buffers (an entity with a GPU cache, a slot) before the harness.
+    The destructor checks it: when the last context of a share group ends and GL still has a buffer object in it,
+    the current test fails (with no running test: qFatal). The check reads GL itself (glIsBuffer): the names up to
+    BufferNameQuickScanLimit at each end, and the names up to BufferNameScanLimit when a counter of qCC_db says
+    that a buffer of a slot or a chunk VBO of a cloud is alive (the full reading takes about 20 ms).
+    Unchecked here: a buffer that qCC_db does not count, with a name above BufferNameQuickScanLimit.
+    The one way past the check is DestroyContextBeforeTestObjects, for a test whose subject is that order.
     Keep one harness alive at a time: the destructor releases process statics of qCC_db,
     and a draw in another live harness would use them. A harness created with 'shareWith'
     is the one exception (the statics are created again on the next draw).
@@ -58,6 +65,14 @@ class GLTestHarness
 
 	GLTestHarness(const GLTestHarness&)            = delete;
 	GLTestHarness& operator=(const GLTestHarness&) = delete;
+
+	//! Destroys a harness while objects of the test still hold GL buffers of its context: the check of the destructor is off
+	/** Only for a test whose subject is a context that ends before the objects drawn in it (a window closed with
+	    its entities alive, a static primitive at the end of the process). Every other test destroys its objects first.
+	    The permission is this one destruction: it cannot be given ahead, or to a harness on the stack.
+	    \param harness the harness to destroy (null on return)
+	**/
+	static void DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarness>& harness);
 
 	//! Creates the surface, the context and the framebuffer. The context is current on return.
 	/** \param shareWith optional context to share GL objects with
@@ -131,9 +146,47 @@ class GLTestHarness
 	//! Current GL_ELEMENT_ARRAY_BUFFER binding
 	GLint elementArrayBufferBinding();
 
+	//! Largest buffer name that LiveBufferObjectCount reads
+	static constexpr unsigned BufferNameScanLimit = 65536;
+	//! Largest buffer name that the check of the destructor reads when no counter of qCC_db reports a live buffer
+	static constexpr unsigned BufferNameQuickScanLimit = 4096;
+
+	//! Number of buffer objects of the current context (of its share group), as GL itself reports them
+	/** It asks GL for each name from 1 to BufferNameScanLimit (glIsBuffer), so it sees every buffer object: those of
+	    the slots (ccGLBufferSlot), the per-frame VBOs of the clouds and of the meshes, and the buffers of a test.
+	    A name is a buffer object from its first binding to its deletion.
+	    Unchecked here: a buffer with a name above the limit is not counted. A reader proves that the count sees the
+	    buffers it speaks about (the count grows when they are created).
+	    \return the count, or -1 with no current context
+	**/
+	static int LiveBufferObjectCount();
+
   private:
+	// GLTestHarnessPair releases the statics of its first harness before it creates an unshared second one
+	friend struct GLTestHarnessPair;
+
+	//! Makes the context current and releases the static GL resources of qCC_db, which are of its share group
+	/** The one place of the test code that lists them. The same three calls as the quit of the application
+	    (ccApplicationBase): textures, then the statics of the meshes, then the statics of the clouds.
+	    The context stays current on return.
+	    \return false when the harness has no context, or the context cannot be made current (nothing is released)
+	**/
+	bool releaseProcessStatics();
+
+	//! Number of buffer objects of the current context with a name from 1 to 'lastName' (glIsBuffer); -1 with no current context
+	static int CountBufferObjects(unsigned lastName);
+
+	//! Fails the running test (no running test: qFatal) for 'count' buffer objects left at the end of the harness
+	static void ReportBufferObjectsLeft(int count);
+
 	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
 	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
+
+	//! Buffer objects that the context had after 'create', names up to BufferNameQuickScanLimit (none of a test object);
+	//! 0 for a context that shares
+	int m_ownBufferObjects;
+	//! Set by DestroyContextBeforeTestObjects only: the destructor does not check the buffer objects left
+	bool m_contextEndsFirst;
 
 	std::unique_ptr<QOffscreenSurface>        m_surface;
 	std::unique_ptr<QOpenGLContext>           m_context;
@@ -164,10 +217,10 @@ inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
     Both harnesses are on the heap, so a test can destroy one before the objects it built
     ('first.reset()'). The second one is destroyed first.
     A draw creates process statics of qCC_db in one share group (see GLTestHarness).
-    With Sharing::NotShared, a test may draw in the second harness only after the statics of the
-    first group are released: it destroys the first harness, or, with the first context current,
-    it calls ccGenericMesh::ReleaseOpenGLRessources() and ccMaterial::ReleaseTextures()
-    before it creates the second one. It then draws no more in the first harness.
+    With Sharing::NotShared, 'createSecond' releases the statics of the first group before it creates the
+    second harness, so a draw in the second group creates its own (#179). A test has no release call to make.
+    Unchecked here: the test then draws no more in the first harness (a draw there would create the statics
+    again in the first group).
 **/
 struct GLTestHarnessPair
 {
@@ -187,8 +240,10 @@ struct GLTestHarnessPair
 	bool createFirst();
 
 	//! Creates the second harness. Its context is current on return.
-	/** \return false when GLTestHarness::create fails, or with Sharing::Shared and no first harness
-	 **/
+	/** With Sharing::NotShared and a first harness, it first releases the statics of qCC_db in the first group.
+	    \return false when GLTestHarness::create fails, with Sharing::Shared and no first harness,
+	            or with Sharing::NotShared when the first context cannot be made current
+	**/
 	bool createSecond(Sharing sharing);
 };
 

@@ -25,9 +25,7 @@
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
 #include <ccGLObjectResidency.h>
-#include <ccGenericMesh.h>
 #include <ccLog.h>
-#include <ccMaterial.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
@@ -1210,9 +1208,7 @@ void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
 	pair.first->context().display = nullptr;
 
 	// the paint of another window whose context does not share with the cloud's: no context switch, no release there
-	// (the statics of the first group go first, as GLTestHarnessPair asks; nothing draws in the second harness)
-	ccGenericMesh::ReleaseOpenGLRessources();
-	ccMaterial::ReleaseTextures();
+	// (the statics of the first group go first: 'createSecond' releases them; nothing draws in the second harness)
 	if (!pair.createSecond(GLTestHarnessPair::Sharing::NotShared))
 		CC_GL_SKIP();
 	QVERIFY(QOpenGLContext::currentContext()->shareGroup() != pair.first->context().qGLContext->shareGroup());

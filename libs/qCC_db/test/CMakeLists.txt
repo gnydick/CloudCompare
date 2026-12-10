@@ -493,6 +493,24 @@ target_link_libraries( TestMeshStreamBufferFailure
 
 add_test( NAME TestMeshStreamBufferFailure COMMAND TestMeshStreamBufferFailure )
 
+# The GL test harness leaves no GL buffer object of qCC_db in a context that ends (#179; needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLHarnessTeardown
+    TestGLHarnessTeardown.cpp
+    CachedDrawTestHelpers.h
+    MeshFixtures.h
+)
+
+set_target_properties( TestGLHarnessTeardown PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLHarnessTeardown
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLHarnessTeardown COMMAND TestGLHarnessTeardown )
+
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
     BenchMeshDraw.cpp

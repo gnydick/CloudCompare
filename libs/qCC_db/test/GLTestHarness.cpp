@@ -17,6 +17,7 @@
 #include "GLTestHarness.h"
 
 // qCC_db
+#include <ccGLBufferSlot.h>
 #include <ccGenericMesh.h>
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
@@ -27,6 +28,7 @@
 #include <QDir>
 #include <QOffscreenSurface>
 #include <QOpenGLFramebufferObject>
+#include <QOpenGLFunctions>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
 
@@ -104,7 +106,9 @@ namespace
 } // namespace
 
 GLTestHarness::GLTestHarness()
-    : m_gl(nullptr)
+    : m_ownBufferObjects(0)
+    , m_contextEndsFirst(false)
+    , m_gl(nullptr)
 {
 	m_drawContext.drawingFlags = CC_DRAW_3D;
 	m_drawContext.display      = nullptr;
@@ -114,16 +118,66 @@ GLTestHarness::GLTestHarness()
 
 GLTestHarness::~GLTestHarness()
 {
-	if (m_context && m_surface && m_context->makeCurrent(m_surface.get()))
+	// the static GL resources of qCC_db belong to this context (or to its share group)
+	if (releaseProcessStatics())
 	{
-		// the static GL resources of qCC_db belong to this context (or to its share group)
-		ccGenericMesh::ReleaseOpenGLRessources();
-		ccMaterial::ReleaseTextures();
-		// the DrawNormals program (and its failure flag): the next harness builds it in its own context
-		ccPointCloud::ReleaseShaders();
 		m_fbo.reset();
+
+		// the buffer objects die with the last context of their share group: what GL still has then is of a test object
+		// (every name is read only when qCC_db counts a live buffer: that reading is slow)
+		const bool     lastOfGroup = (m_context->shareGroup()->shares().size() == 1);
+		const bool     countedLive = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
+		const unsigned lastName    = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
+		const int      left        = lastOfGroup ? CountBufferObjects(lastName) - m_ownBufferObjects : 0;
 		m_context->doneCurrent();
+
+		if (left > 0 && !m_contextEndsFirst)
+		{
+			ReportBufferObjectsLeft(left);
+		}
 	}
+}
+
+void GLTestHarness::DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarness>& harness)
+{
+	if (harness)
+	{
+		harness->m_contextEndsFirst = true;
+		harness.reset();
+	}
+}
+
+void GLTestHarness::ReportBufferObjectsLeft(int count)
+{
+	const QByteArray what = QByteArray::number(count) + " GL buffer object(s) of test objects outlive the context of the harness: "
+	                                                    "destroy the objects first, or, when that order is the subject of the test, "
+	                                                    "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
+	if (QTest::currentTestFunction())
+	{
+		// a failure of the running test (a verification, so a self-test can expect it: QEXPECT_FAIL)
+		QTest::qVerify(false, "no GL buffer object is left at the end of the harness", what.constData(), __FILE__, __LINE__);
+	}
+	else
+	{
+		// no test to fail (a bench program): the same in every build type
+		qFatal("GLTestHarness: %s", what.constData());
+	}
+}
+
+bool GLTestHarness::releaseProcessStatics()
+{
+	if (!m_context || !m_surface || !m_context->makeCurrent(m_surface.get()))
+	{
+		return false;
+	}
+
+	ccMaterial::ReleaseTextures();
+	// programs, the normal LUT texture and the per-frame VBOs of the meshes
+	ccGenericMesh::ReleaseOpenGLRessources();
+	// the per-frame VBOs of the clouds, and the DrawNormals program (and its failure flag): the next harness
+	// builds them in its own context
+	ccPointCloud::ReleaseOpenGLRessources();
+	return true;
 }
 
 bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
@@ -203,6 +257,8 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	m_fbo                    = std::move(fbo);
 	m_gl                     = gl;
 	m_drawContext.qGLContext = m_context.get();
+	// (a context that shares sees the buffers of its group, which are of test objects)
+	m_ownBufferObjects       = shareWith ? 0 : CountBufferObjects(BufferNameQuickScanLimit);
 
 	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
 	ccPointCloud::SetShaderPath(ShaderDir());
@@ -262,6 +318,11 @@ bool GLTestHarnessPair::createSecond(Sharing sharing)
 		{
 			return false;
 		}
+	}
+	else if (first && !first->releaseProcessStatics())
+	{
+		// the statics of the first group would stay, and a draw in the second group would use them
+		return false;
 	}
 
 	second = std::make_unique<GLTestHarness>();
@@ -446,6 +507,32 @@ GLint GLTestHarness::elementArrayBufferBinding()
 		m_gl->glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
 	}
 	return binding;
+}
+
+int GLTestHarness::LiveBufferObjectCount()
+{
+	return CountBufferObjects(BufferNameScanLimit);
+}
+
+int GLTestHarness::CountBufferObjects(unsigned lastName)
+{
+	QOpenGLContext* current = QOpenGLContext::currentContext();
+	if (!current)
+	{
+		return -1;
+	}
+
+	// the functions of the context itself: they stay valid until the end of its destruction (see QOpenGLContext::aboutToBeDestroyed)
+	QOpenGLFunctions* gl    = current->functions();
+	int               count = 0;
+	for (GLuint name = 1; name <= lastName; ++name)
+	{
+		if (gl->glIsBuffer(name) == GL_TRUE)
+		{
+			++count;
+		}
+	}
+	return count;
 }
 
 const std::array<Mode, 12>& allModes()

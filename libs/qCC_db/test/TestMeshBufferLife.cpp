@@ -18,7 +18,6 @@
 #include <ccGLBufferSlot.h>
 #include <ccGenericGLDisplay.h>
 #include <ccGenericMesh.h>
-#include <ccMaterial.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
@@ -522,10 +521,8 @@ void TestMeshBufferLife::drawInSecondShareGroupRebuilds()
 	QCOMPARE(vertexBuilt.rebuilds, 2u);
 
 	// The first context stays alive, so the buffers of the mesh still exist in its share group.
-	// The process statics of qCC_db (programs, per-frame buffers) are released here, in their group:
-	// the draw in the second group creates them again there. The same two calls as the destructor of the harness.
-	ccGenericMesh::ReleaseOpenGLRessources(); // programs and per-frame buffers
-	ccMaterial::ReleaseTextures();            // material textures and the normal LUT texture
+	// The process statics of qCC_db (programs, per-frame buffers, textures) are released in their group by
+	// 'createSecond': the draw in the second group creates them again there.
 	QOpenGLContext* firstContext = pair.first->context().qGLContext;
 	QVERIFY(firstContext);
 
@@ -669,7 +666,7 @@ void TestMeshBufferLife::deleteDrawnMeshAfterContextDestroyed()
 	QCOMPARE(VertexState(*grid.mesh).buffers, 2u);
 
 	// the context dies first (as for a static primitive at the end of the process)
-	pair.first.reset();
+	GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	// the mesh still holds its buffer objects
 	QCOMPARE(IndexState(*grid.mesh).buffers, 1u);

@@ -834,7 +834,7 @@ void TestCloudGLCache::releaseNeedsNoContext()
 		QVERIFY(cloud);
 		QCOMPARE(cloud->glCache().prepare(pair.first->gl(), AllKinds, nullptr), Prepare::Ready);
 
-		pair.first.reset();
+		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
 		QVERIFY(QOpenGLContext::currentContext() == nullptr);
 		cloud->releaseGLCache();
 		cloud.reset();
@@ -846,7 +846,7 @@ void TestCloudGLCache::releaseNeedsNoContext()
 		std::unique_ptr<ccPointCloud> other = MakeCloud();
 		QVERIFY(other);
 		QCOMPARE(other->glCache().prepare(pair.first->gl(), AllKinds, nullptr), Prepare::Ready);
-		pair.first.reset();
+		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
 		other.reset();
 		QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	}
