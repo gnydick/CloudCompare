@@ -5,6 +5,7 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowAutoPick
     TestWindowAutoPick.cpp
+    GLWindowTestAccess.h
     WindowTestHelpers.h
 )
 
@@ -73,6 +74,7 @@ add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowLODFrameRate
     TestWindowLODFrameRate.cpp
+    GLWindowTestAccess.h
     SteppedClock.h
     WindowTestHelpers.h
 )

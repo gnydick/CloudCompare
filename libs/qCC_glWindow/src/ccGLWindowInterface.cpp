@@ -4367,10 +4367,11 @@ QPoint ccGLWindowInterface::autoPickPixel() const
 void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
 	const AutoPickPaintTurn* const turn = renderingParams.autoPickTurn;
-	if (!turn)
+	if (!turn || m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
 	{
-		// no paint of the view (screen capture): the synchronous read, as before #73. The pass changes nothing of the
-		// asynchronous state: its caller gives no point to the pivot, so a pass that waits for the pending request still waits.
+		// no paint of the view (screen capture), stereo, capture mode or asynchronous read off: the synchronous read,
+		// as before #73. The pass changes nothing of the asynchronous state. The pending request (of an older camera)
+		// still gives its point to the pivot when it ends, so a pass that waits for that end still waits (#256, #83).
 		if (m_autoPickPivotAtCenter)
 		{
 			syncAutoPick(CONTEXT, renderingParams);
@@ -4378,17 +4379,16 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 		return;
 	}
 
+	asyncAutoPickAfterScene(AutoPickAsyncPass(*turn), CONTEXT, renderingParams);
+}
+
+void ccGLWindowInterface::asyncAutoPickAfterScene(const AutoPickAsyncPass& pass, CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
 	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
-	m_autoPick.newestPass(*turn);
+	m_autoPick.newestPass(pass);
 
 	if (!m_autoPickPivotAtCenter)
 	{
-		return;
-	}
-
-	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
-	{
-		syncAutoPick(CONTEXT, renderingParams);
 		return;
 	}
 
@@ -4402,13 +4402,13 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 	{
 		// a pending request is not replaced. When it ends, a new 3D pass starts the request of
 		// the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
-		m_autoPick.skipPass(*turn);
+		m_autoPick.skipPass(pass);
 		return;
 	}
 
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
-	if (!startAutoPickRequest(*turn, camera, CONTEXT.drawStats))
+	if (!startAutoPickRequest(pass, camera, CONTEXT.drawStats))
 	{
 		// no PBO or no query
 		syncAutoPick(CONTEXT, renderingParams);
@@ -4434,7 +4434,7 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 	}
 }
 
-bool ccGLWindowInterface::startAutoPickRequest(const AutoPickPaintTurn& turn, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+bool ccGLWindowInterface::startAutoPickRequest(const AutoPickAsyncPass& pass, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
 {
 	ccQOpenGLFunctions* glFunc = functions();
 	if (!glFunc)
@@ -4446,7 +4446,7 @@ bool ccGLWindowInterface::startAutoPickRequest(const AutoPickPaintTurn& turn, co
 	bool         started;
 	{
 		DepthSourceBinding depthSource(*this);
-		started = m_autoPick.start(turn, glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
+		started = m_autoPick.start(pass, glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
 	}
 	if (started)
 	{

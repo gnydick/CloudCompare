@@ -38,6 +38,7 @@
 #include <ViewFitHelpers.h>
 
 // Local
+#include "GLWindowTestAccess.h"
 #include "SteppedClock.h"
 #include "WindowTestHelpers.h"
 
@@ -188,7 +189,7 @@ namespace
 
 		void holdAutoPickPoll(bool state)
 		{
-			holdAutoPickPollForTest(state);
+			ccGLWindowTestAccess::HoldAutoPickPoll(*this, state);
 		}
 
 		//! The messages that the view shows
@@ -308,7 +309,7 @@ namespace
 			if (running && freeAutoPickPollAtFrame == static_cast<int>(frames.size()))
 			{
 				freeAutoPickPollAtFrame = -1;
-				holdAutoPickPollForTest(false);
+				ccGLWindowTestAccess::HoldAutoPickPoll(*this, false);
 			}
 			Frame frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), m_viewportParams.getPivotPoint(), {}};
 			ccGLWindow::paintGL();

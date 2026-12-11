@@ -1113,6 +1113,14 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	**/
 	class AutoPickPaintTurn;
 
+	//! Proof that a 3D pass of a paint of the view takes the asynchronous read of the auto-pick (#83)
+	/** Only autoPickAfterScene builds one, from the proof of the paint, and only when the pass is mono, not in capture
+	    mode, and the asynchronous read is on. The functions of AutoPickAsync that a 3D pass calls take one. So a pass
+	    with the synchronous read (stereo, capture mode, asynchronous read off, screen capture) cannot change the
+	    asynchronous state: a pass that waits for the pending request still waits after it.
+	**/
+	class AutoPickAsyncPass;
+
 	//! Rendering params
 	struct RenderingParams
 	{
@@ -1428,9 +1436,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Whether a 3D pass got no request because one was pending (a new pass follows when it ends; the tests read it)
 	bool autoPickPassSkipped() const;
-
-	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
-	void holdAutoPickPollForTest(bool state);
 
 	//! Fills the fields of the camera parameters that are not matrices (viewport, pixel size, projection mode...)
 	/** It reads members only: it starts no computation on the scene.
@@ -1863,13 +1868,19 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	class DepthSourceBinding;
 
 	//! The auto-pick step of a 3D pass, after the scene and before the pivot symbol (draw3D)
-	/** A pass of a paint of the view (renderingParams.autoPickTurn):
-	    mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
-	    the mouse does not move the view, and no request is pending.
-	    Stereo, asynchronous read off or not supported: the synchronous read (syncAutoPick).
-	    A pass with no proof (screen capture): the synchronous read, and no change of the asynchronous state.
+	/** The one place that chooses the read of the pass, and the only builder of AutoPickAsyncPass:
+	    a pass of a paint of the view (renderingParams.autoPickTurn), mono, not in capture mode, asynchronous read on:
+	    the asynchronous step (asyncAutoPickAfterScene).
+	    Any other pass (stereo, capture mode, asynchronous read off, or no proof: screen capture): the synchronous
+	    read (syncAutoPick), and no change of the asynchronous state.
 	**/
 	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! The auto-pick step of a 3D pass with the asynchronous read
+	/** Starts a request (startAutoPickRequest) when the frame ends its LOD cycle, the mouse does not move the view,
+	    and no request is pending. Asynchronous read not supported: the synchronous read (syncAutoPick).
+	**/
+	void asyncAutoPickAfterScene(const AutoPickAsyncPass& pass, CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
 	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass (autoPickTarget)
 	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
@@ -1877,7 +1888,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
 	/** \return false when the asynchronous read is not supported (no PBO or no query)
 	 **/
-	bool startAutoPickRequest(const AutoPickPaintTurn& turn, const ccGLCameraParameters& camera, ccGLDrawStats* stats);
+	bool startAutoPickRequest(const AutoPickAsyncPass& pass, const ccGLCameraParameters& camera, ccGLDrawStats* stats);
 
 	//! Caller of pollAutoPickRequest
 	enum class AutoPickPollSite
@@ -1926,8 +1937,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	int toGLRow(int y) const;
 
 	//! The asynchronous state of the auto-pick: the request, and whether a newer 3D pass waits for its end
-	/** A 3D pass changes it only with the proof of its paint (AutoPickPaintTurn): the three functions that take one.
-	    The poll, the cancel and the release need none.
+	/** A 3D pass changes it only with the proof that it takes the asynchronous read (AutoPickAsyncPass, built from
+	    the proof of its paint): the three functions that take one. The poll, the cancel and the release need none.
 	**/
 	class AutoPickAsync
 	{
@@ -1944,20 +1955,20 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 			return m_passSkipped;
 		}
 
-		//! A 3D pass of a paint of the view begins its auto-pick step: it is the newest pass, and it waits for nothing yet
-		void newestPass(const AutoPickPaintTurn&)
+		//! A 3D pass with the asynchronous read begins its auto-pick step: it is the newest pass, and it waits for nothing yet
+		void newestPass(const AutoPickAsyncPass&)
 		{
 			m_passSkipped = false;
 		}
 
 		//! The newest pass gets no request, because one is pending: a new pass must follow the end of that request
-		void skipPass(const AutoPickPaintTurn&)
+		void skipPass(const AutoPickAsyncPass&)
 		{
 			m_passSkipped = true;
 		}
 
 		//! Starts the request of the newest pass (ccGLAsyncPointRead::start)
-		bool start(const AutoPickPaintTurn&, QOpenGLFunctions_2_1* gl, int x, int y, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+		bool start(const AutoPickAsyncPass&, QOpenGLFunctions_2_1* gl, int x, int y, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
 		{
 			return m_read.start(gl, x, y, camera, stats);
 		}
@@ -1997,6 +2008,15 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The asynchronous state of the auto-pick
 	AutoPickAsync m_autoPick;
 
+	//! The route of the tests to holdAutoPickPollForTest. No product file defines this type (test TestOnlyNamesGLWindow)
+	friend struct ccGLWindowTestAccess;
+
+	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
+	/** Private, and no class that derives from the view is a friend: held by product code, the auto-pick would stop
+	    with no sign (#83). Only the tests have a route to it (ccGLWindowTestAccess).
+	**/
+	void holdAutoPickPollForTest(bool state);
+
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;
 
@@ -2016,6 +2036,22 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 		// not "= default": the type would be an aggregate (C++17), and "AutoPickPaintTurn{}" would build one anywhere
 		AutoPickPaintTurn()
+		{
+		}
+	};
+
+	class AutoPickAsyncPass
+	{
+	  public:
+		AutoPickAsyncPass(const AutoPickAsyncPass&)            = delete;
+		AutoPickAsyncPass& operator=(const AutoPickAsyncPass&) = delete;
+
+	  private:
+		//! The only builder: it chooses the read of the pass first
+		friend void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+		//! From the proof of the paint: a render that is no paint of the view has no pass of this kind
+		explicit AutoPickAsyncPass(const AutoPickPaintTurn&)
 		{
 		}
 	};

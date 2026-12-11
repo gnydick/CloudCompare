@@ -219,6 +219,28 @@ set_tests_properties( TestOnlyNamesGLCacheControl PROPERTIES
     PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
 )
 
+# The route of the tests to the hold of the auto-pick poll stays in test code (#83): no product file has its name,
+# but the header that names it as a friend. The control reads the same look-alike product file
+add_test( NAME TestOnlyNamesGLWindow
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DNAME=ccGLWindowTestAccess
+        -DALLOWED=libs/qCC_glWindow/include/ccGLWindowInterface.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+add_test( NAME TestOnlyNamesGLWindowControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/TestOnlyNamesControl
+        -DNAME=ccGLWindowTestAccess
+        -DALLOWED=libs/qCC_glWindow/include/ccGLWindowInterface.h
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+set_tests_properties( TestOnlyNamesGLWindowControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "these product files have it: libs/ProductLookAlike.h"
+)
+
 # No product file has the name of the start-up switch CC_CLOUD_GL_CACHE (#211): the application does not read it.
 # The check reads the source text only. The control reads the same look-alike product file
 add_test( NAME TestNoCloudCacheStartUpSwitch

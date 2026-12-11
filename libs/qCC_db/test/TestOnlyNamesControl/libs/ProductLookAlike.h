@@ -11,6 +11,10 @@ struct ccGLCacheTestAccess
 {
 };
 
+struct ccGLWindowTestAccess
+{
+};
+
 inline const char* RemovedStartUpSwitch()
 {
 	return "CC_CLOUD_GL_CACHE";
