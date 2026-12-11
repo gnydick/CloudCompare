@@ -26,6 +26,32 @@ add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
 
+# Auto-pick of the pivot after a 3D view leaves its parent window, as the exclusive full screen does (#81)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is shown on the screen: the test needs real paints.
+add_executable( TestWindowLeavesParent
+    TestWindowLeavesParent.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowLeavesParent PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowLeavesParent
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowLeavesParent
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowLeavesParent COMMAND TestWindowLeavesParent )
+# windows on the screen: never in parallel with another test
+set_tests_properties( TestWindowLeavesParent PROPERTIES RUN_SERIAL TRUE )
+
 # Measures and console line of the LOD frame-rate test (#65); no GL
 add_executable( TestLODFrameRateResult
     TestLODFrameRateResult.cpp

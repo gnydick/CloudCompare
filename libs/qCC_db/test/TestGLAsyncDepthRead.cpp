@@ -324,6 +324,48 @@ namespace
 		}
 		return faults.join("; ");
 	}
+	//! Draws the quad in a new framebuffer of the current context, reads its depth with 'read', and waits for the value
+	/** \return empty when the read gives the depth of the quad with no GL error; else what went wrong
+	 **/
+	QString ReadQuadDepthFault(QOpenGLFunctions_2_1* gl, ccGLAsyncDepthRead& read)
+	{
+		auto fbo = MakeFbo(gl);
+		if (!fbo)
+		{
+			return "no framebuffer";
+		}
+		DrawQuad(gl);
+		if (gl->glGetError() != GL_NO_ERROR)
+		{
+			return "GL error before the read (the test, not the class)";
+		}
+		if (!read.start(gl, ReadX, ReadY, nullptr))
+		{
+			return "start failed";
+		}
+		GLfloat       depth = -1.0f;
+		QElapsedTimer timer;
+		timer.start();
+		bool ready = false;
+		while (!ready && timer.elapsed() < PollTimeoutMs)
+		{
+			ready = read.poll(gl, depth, nullptr);
+		}
+		const GLenum error = gl->glGetError();
+		if (error != GL_NO_ERROR)
+		{
+			return QString("GL error 0x%1").arg(error, 0, 16);
+		}
+		if (!ready)
+		{
+			return "the read never became ready";
+		}
+		if (qAbs(depth - QuadDepth) >= 1.0e-6f)
+		{
+			return QString("depth = %1").arg(depth);
+		}
+		return {};
+	}
 } // namespace
 
 class TestGLAsyncDepthRead : public QObject
@@ -655,6 +697,71 @@ class TestGLAsyncDepthRead : public QObject
 		gl->glDeleteQueries(1, &callerQuery);
 		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
 		read.releaseGL(gl);
+	}
+
+	//! The context of the GL objects ends with no releaseGL (a context that is created again, #81):
+	//! a read in the next context gives the depth, with GL objects of that context
+	void contextEndThenReadInNewContext()
+	{
+		GLTestHarnessPair pair;
+		if (!pair.createFirst())
+			CC_GL_SKIP();
+		ccGLAsyncDepthRead read;
+		// positive control: with no end of the context, the checks pass (twice: the second read uses the objects again)
+		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
+		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
+		// a request is pending when the context ends
+		QVERIFY(read.start(pair.first->gl(), ReadX, ReadY, nullptr));
+
+		// the context ends first: the subject of the test (the GL objects of 'read' end with it)
+		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+
+		QVERIFY(pair.createSecond(GLTestHarnessPair::Sharing::NotShared));
+		QOpenGLFunctions_2_1* gl = pair.second->gl();
+		QCOMPARE(ReadQuadDepthFault(gl, read), QString());
+		read.releaseGL(gl);
+		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
+	}
+
+	//! GL objects of a live context are not used in another context: no request there, and no GL call with their names
+	void otherLiveContextGivesNoRequest()
+	{
+		GLTestHarnessPair pair;
+		if (!pair.createFirst())
+			CC_GL_SKIP();
+		ccGLAsyncDepthRead read;
+		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
+		const int firstBuffers = GLTestHarness::LiveBufferObjectCount();
+		QVERIFY(firstBuffers > 0);
+
+		QVERIFY(pair.createSecond(GLTestHarnessPair::Sharing::NotShared));
+		QOpenGLFunctions_2_1* gl2 = pair.second->gl();
+		{
+			auto fbo = MakeFbo(gl2);
+			QVERIFY(fbo);
+			DrawQuad(gl2);
+			const int secondBuffers = GLTestHarness::LiveBufferObjectCount();
+			QVERIFY(!read.start(gl2, ReadX, ReadY, nullptr));
+			QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
+			GLfloat depth = -1.0f;
+			QVERIFY(!read.poll(gl2, depth, nullptr));
+			QCOMPARE(depth, -1.0f);
+			// a release in the wrong context deletes nothing of it, and keeps the objects of the first context
+			read.releaseGL(gl2);
+			QCOMPARE(static_cast<int>(gl2->glGetError()), GL_NO_ERROR);
+			QCOMPARE(GLTestHarness::LiveBufferObjectCount(), secondBuffers);
+		}
+
+		// the first context still has its objects: the read works there, and the release deletes them
+		pair.first->makeCurrent();
+		QOpenGLFunctions_2_1* gl1 = pair.first->gl();
+		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers);
+		QCOMPARE(ReadQuadDepthFault(gl1, read), QString());
+		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers);
+		read.releaseGL(gl1);
+		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers - 1);
+		QCOMPARE(static_cast<int>(gl1->glGetError()), GL_NO_ERROR);
 	}
 };
 
