@@ -23,6 +23,10 @@
 #include <ccGuiParameters.h>
 #include <ccLODFrameRateTest.h>
 
+// CCFbo
+#include <ccGlFilter.h>
+#include <ccShader.h>
+
 // qCC_db
 #include <ccGLDrawStats.h>
 #include <ccPointCloud.h>
@@ -95,6 +99,64 @@ namespace
 		}
 	};
 
+	//! A GL filter that changes nothing: the picture of the scene is its result
+	class PassThroughFilter : public ccGlFilter
+	{
+	  public:
+		PassThroughFilter()
+		    : ccGlFilter("pass-through filter of the test")
+		{
+		}
+
+		ccGlFilter* clone() const override
+		{
+			return new PassThroughFilter;
+		}
+
+		bool init(unsigned, unsigned, const QString&, QString&, bool, std::function<void()>&) override
+		{
+			setValid(true);
+			return true;
+		}
+
+		void shade(unsigned, unsigned texColor, ViewportParameters&) override
+		{
+			m_texture = texColor;
+		}
+
+		unsigned getTexture() override
+		{
+			return m_texture;
+		}
+
+	  private:
+		unsigned m_texture = 0;
+	};
+
+	//! The kinds of change of the scene that come from outside the 3D view (#94)
+	enum class SceneChange
+	{
+		ObjectDisabled,   //!< the check box of the DB tree
+		ObjectNotVisible, //!< the property 'Visible'
+		ObjectSelected,   //!< a click in the DB tree
+		ObjectAdded,      //!< a new object in the view
+		LODBoxOff,        //!< the property 'Use LOD Rendering' of a cloud
+		ColorsToggled,    //!< the property 'Colors'
+		SFToggled,        //!< the property 'Scalar field'
+		NormalsToggled,   //!< the property 'Normals'
+		NameShown,        //!< the property 'Show name (in 3D)'
+		GLTransformation, //!< a temporary transformation of an object (a tool of the main window)
+		TempColor,        //!< a temporary colour of an object (a tool of the main window)
+		NoDisplay,        //!< the object leaves the view
+		LightPosition,    //!< the position of the custom light
+		DisplaySetting,   //!< a display setting
+		Shader,           //!< a shader of the view
+		GLFilter,         //!< a GL filter of the view
+		SunLight,         //!< the sun light
+		CustomLight,      //!< the custom light
+		Resize            //!< the size of the view
+	};
+
 	//! The view of the tests: a ccGLWindow that records its paints while an LOD frame-rate test runs
 	class TestWindow : public ccGLWindow
 	{
@@ -112,6 +174,27 @@ namespace
 		explicit TestWindow(QSurfaceFormat* format)
 		    : ccGLWindow(format, nullptr, true)
 		{
+		}
+
+		bool hasShader() const
+		{
+			return m_activeShader != nullptr;
+		}
+
+		//! Auto-pick requests that the paints started, in all (also with no test)
+		std::uint64_t pickRequestsStarted = 0;
+		//! The poll of the auto-pick is held; the paint of the test with this frame number frees it, then polls (-1: none)
+		int freeAutoPickPollAtFrame = -1;
+
+		void holdAutoPickPoll(bool state)
+		{
+			holdAutoPickPollForTest(state);
+		}
+
+		//! The messages that the view shows
+		int messageCount() const
+		{
+			return static_cast<int>(m_messagesToDisplay.size());
 		}
 
 		static TestWindow* Create()
@@ -222,8 +305,14 @@ namespace
 				return;
 			}
 			const bool running = (m_lodFrameRateTest != nullptr);
-			Frame      frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), m_viewportParams.getPivotPoint(), {}};
+			if (running && freeAutoPickPollAtFrame == static_cast<int>(frames.size()))
+			{
+				freeAutoPickPollAtFrame = -1;
+				holdAutoPickPollForTest(false);
+			}
+			Frame frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), m_viewportParams.getPivotPoint(), {}};
 			ccGLWindow::paintGL();
+			pickRequestsStarted += lastDrawStats().pickRequestsStarted;
 			if (running)
 			{
 				frame.stats = lastDrawStats();
@@ -937,6 +1026,266 @@ class TestWindowLODFrameRate : public QObject
 		// positive control: the view moved its pivot during the test (the turned view has another point at its centre)
 		QVERIFY(!m_win->frames.empty());
 		QVERIFY2((pivotAfter - m_win->frames.front().pivot).norm() > 0.1, "the view did not move its pivot: the test proves nothing");
+		QVERIFY2(m_win->lastResult()->outcome() == Outcome::FullPicture, qPrintable(m_win->lastResult()->toLogLine()));
+	}
+
+	//! A change of the scene that does not come from the test cancels it (#94, owner 2026-12-10)
+	/** The DB tree, the display settings, a shader, a light and the size of the view change the picture with no event
+	    of the 3D view, and with no change of the view parameters. The measures of such a picture are not the measures
+	    of the test.
+	**/
+	void lodTestCancelsOnSceneChangeFromOutside_data()
+	{
+		QTest::addColumn<int>("change");
+		QTest::newRow("object disabled") << static_cast<int>(SceneChange::ObjectDisabled);
+		QTest::newRow("object not visible") << static_cast<int>(SceneChange::ObjectNotVisible);
+		QTest::newRow("object selected") << static_cast<int>(SceneChange::ObjectSelected);
+		QTest::newRow("object added") << static_cast<int>(SceneChange::ObjectAdded);
+		QTest::newRow("LOD box off") << static_cast<int>(SceneChange::LODBoxOff);
+		QTest::newRow("colors toggled") << static_cast<int>(SceneChange::ColorsToggled);
+		QTest::newRow("scalar field toggled") << static_cast<int>(SceneChange::SFToggled);
+		QTest::newRow("normals toggled") << static_cast<int>(SceneChange::NormalsToggled);
+		QTest::newRow("name shown") << static_cast<int>(SceneChange::NameShown);
+		QTest::newRow("GL transformation") << static_cast<int>(SceneChange::GLTransformation);
+		QTest::newRow("temporary colour") << static_cast<int>(SceneChange::TempColor);
+		QTest::newRow("no display") << static_cast<int>(SceneChange::NoDisplay);
+		QTest::newRow("light position") << static_cast<int>(SceneChange::LightPosition);
+		QTest::newRow("display setting") << static_cast<int>(SceneChange::DisplaySetting);
+		QTest::newRow("shader") << static_cast<int>(SceneChange::Shader);
+		QTest::newRow("GL filter") << static_cast<int>(SceneChange::GLFilter);
+		QTest::newRow("sun light") << static_cast<int>(SceneChange::SunLight);
+		QTest::newRow("custom light") << static_cast<int>(SceneChange::CustomLight);
+		QTest::newRow("resize") << static_cast<int>(SceneChange::Resize);
+	}
+
+	void lodTestCancelsOnSceneChangeFromOutside()
+	{
+		QFETCH(int, change);
+		const SceneChange kind = static_cast<SceneChange>(change);
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		const ccGLMatrixd             startMat = m_win->getBaseViewMat();
+		std::unique_ptr<ccPointCloud> added    = GridCloud("addedCloud", 10, 2);
+		QVERIFY(added);
+		const bool       sunLight    = m_win->sunLightEnabled();
+		const bool       customLight = m_win->customLightEnabled();
+		const bool       colors      = m_cloud->colorsShown();
+		const bool       sf          = m_cloud->sfShown();
+		const bool       normals     = m_cloud->normalsShown();
+		const CCVector3f lightPos    = m_win->getCustomLightPosition();
+
+		// the clock of the test stands still: the moving phase does not end by itself
+		SteppedClock time;
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		m_win->startTest(60000, StillTimeoutMs, time.clock());
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return m_win->frames.size() >= 3; },
+		                        WaitMs));
+		// positive control: with no change from outside, the test runs on
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+
+		// the change: methods of the objects and of the view, no event of the view
+		switch (kind)
+		{
+		case SceneChange::ObjectDisabled:
+			m_cloud->setEnabled(false);
+			break;
+		case SceneChange::ObjectNotVisible:
+			m_cloud->setVisible(false);
+			break;
+		case SceneChange::ObjectSelected:
+			m_cloud->setSelected(true);
+			break;
+		case SceneChange::ObjectAdded:
+			m_win->addToOwnDB(added.get());
+			break;
+		case SceneChange::LODBoxOff:
+			m_cloud->setLODRendering(false);
+			break;
+		case SceneChange::ColorsToggled:
+			m_cloud->showColors(!colors);
+			break;
+		case SceneChange::SFToggled:
+			m_cloud->showSF(!sf);
+			break;
+		case SceneChange::NormalsToggled:
+			m_cloud->showNormals(!normals);
+			break;
+		case SceneChange::NameShown:
+			m_cloud->showNameIn3D(true);
+			break;
+		case SceneChange::GLTransformation:
+			m_cloud->enableGLTransformation(true);
+			break;
+		case SceneChange::TempColor:
+			m_cloud->enableTempColor(true);
+			break;
+		case SceneChange::NoDisplay:
+			m_cloud->setDisplay(nullptr);
+			break;
+		case SceneChange::LightPosition:
+			m_win->setCustomLightPosition(lightPos + CCVector3f(1, 0, 0));
+			break;
+		case SceneChange::DisplaySetting:
+		{
+			ccGui::ParamStruct params = m_win->getDisplayParameters();
+			params.drawRoundedPoints  = !params.drawRoundedPoints;
+			m_win->setDisplayParameters(params, true);
+			break;
+		}
+		case SceneChange::Shader:
+		{
+			// a program that draws the colours as they are
+			m_win->doMakeCurrent();
+			ccShader* shader = new ccShader;
+			if (shader->addShaderFromSourceCode(QOpenGLShader::Vertex, "void main() { gl_Position = ftransform(); gl_FrontColor = gl_Color; }")
+			    && shader->addShaderFromSourceCode(QOpenGLShader::Fragment, "void main() { gl_FragColor = gl_Color; }")
+			    && shader->link())
+			{
+				m_win->setShader(shader);
+			}
+			else
+			{
+				delete shader;
+			}
+			break;
+		}
+		case SceneChange::GLFilter:
+			m_win->setGlFilter(new PassThroughFilter);
+			break;
+		case SceneChange::SunLight:
+			m_win->setSunLight(!sunLight);
+			break;
+		case SceneChange::CustomLight:
+			m_win->setCustomLight(!customLight);
+			break;
+		case SceneChange::Resize:
+			m_win->resize(ViewWidth + 40, ViewHeight);
+			break;
+		}
+		const bool    changeTaken = (kind != SceneChange::Shader || m_win->hasShader()) && (kind != SceneChange::GLFilter || m_win->getGlFilter() != nullptr);
+		const bool    ended       = QTest::qWaitFor([this]()
+                                           { return !m_win->isLODFrameRateTestInProgress(); },
+                                           2000);
+		const QString line        = (ended && m_win->lastResult()) ? m_win->lastResult()->toLogLine() : QString();
+		const bool    matrixBack  = SameMatrix(m_win->getBaseViewMat(), startMat);
+
+		// the other tests need the scene of the start, with no test
+		if (!ended)
+		{
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		m_win->doMakeCurrent();
+		m_cloud->setEnabled(true);
+		m_cloud->setVisible(true);
+		m_cloud->setSelected(false);
+		m_cloud->setLODRendering(true);
+		m_cloud->showColors(colors);
+		m_cloud->showSF(sf);
+		m_cloud->showNormals(normals);
+		m_cloud->showNameIn3D(false);
+		m_cloud->enableGLTransformation(false);
+		m_cloud->enableTempColor(false);
+		m_cloud->setDisplay(m_win);
+		m_win->setCustomLightPosition(lightPos);
+		if (kind == SceneChange::ObjectAdded)
+		{
+			m_win->removeFromOwnDB(added.get());
+		}
+		m_win->setLODParameters(true);
+		m_win->setShader(nullptr);
+		m_win->setGlFilter(nullptr);
+		m_win->setSunLight(sunLight);
+		m_win->setCustomLight(customLight);
+		m_win->resize(ViewWidth, ViewHeight);
+		m_win->redraw();
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return m_win->QWidget::width() == ViewWidth; },
+		                        WaitMs));
+
+		QVERIFY2(changeTaken, "the view did not take the change: the test proves nothing");
+		QVERIFY2(ended, "the test still runs after a change of the scene from outside");
+		QVERIFY2(line.startsWith("LOD test: cancelled (scene change from outside the 3D view); moving median "), qPrintable(line));
+		QVERIFY2(matrixBack, "the start matrix is not back");
+		QVERIFY(!m_win->mouseMovedState());
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! The changes of the view itself during a test cancel nothing: the test reaches the full picture (#94)
+	/** The positive control of the checks of the view parameters and of the scene. During the test:
+	    - the view turns, and its LOD cycle runs several passes (the cache switch is off);
+	    - a paint polls a pending request of the auto-pick (the request of a paint before the test);
+	    - a message of the view ends, and a paint removes it.
+	    The pivot that the auto-pick moves in a paint of the test: lodTestRunsWithAutoPickPivot.
+	**/
+	void lodTestRunsWithTheChangesOfTheViewItself()
+	{
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		constexpr std::int64_t Moving    = 2500;
+		constexpr int          PollFrame = 3;
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
+
+		// a request of the auto-pick that is pending at the start of the test: its poll is held
+		m_win->holdAutoPickPoll(true);
+		const std::uint64_t requestsBefore = m_win->pickRequestsStarted;
+		m_win->setAutoPickPivotAtCenter(true);
+		const bool pending = QTest::qWaitFor([this, requestsBefore]()
+		                                     { return m_win->pickRequestsStarted > requestsBefore; },
+		                                     WaitMs);
+
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		// a message that ends in the moving phase (1 s)
+		m_win->displayNewMessage("message of the test", ccGLWindowInterface::LOWER_LEFT_MESSAGE, false, 1);
+		m_win->freeAutoPickPollAtFrame = PollFrame;
+		m_win->startTest(Moving, StillTimeoutMs);
+		const bool started = m_win->isLODFrameRateTestInProgress();
+		// the messages of the test: at its start (with its own message), and just before its end
+		const int  messagesAtStart     = m_win->messageCount();
+		int        messagesAtEnd       = messagesAtStart;
+		const bool ended               = QTest::qWaitFor([this, &messagesAtEnd]()
+                                           {
+			                                             if (m_win->isLODFrameRateTestInProgress())
+			                                             {
+				                                             messagesAtEnd = m_win->messageCount();
+				                                             return false;
+			                                             }
+			                                             return true; },
+                                           static_cast<int>(Moving + StillTimeoutMs) + WaitMs);
+		m_win->freeAutoPickPollAtFrame = -1;
+		m_win->holdAutoPickPoll(false);
+		m_win->setAutoPickPivotAtCenter(false);
+		if (!ended)
+		{
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		QVERIFY(pending);
+		QVERIFY(started);
+		QVERIFY(ended);
+		QVERIFY(static_cast<int>(m_win->frames.size()) > PollFrame);
+		qInfo("lodTestRunsWithTheChangesOfTheViewItself: poll of %lld ns in frame %d, messages %d -> %d; %s",
+		      static_cast<long long>(m_win->frames[PollFrame].stats.pickPollNs),
+		      PollFrame,
+		      messagesAtStart,
+		      messagesAtEnd,
+		      qPrintable(m_win->lastResult()->toLogLine()));
+
+		// the view made its own changes during the test
+		QCOMPARE(m_win->frames[PollFrame].phase, Phase::Moving);
+		QVERIFY2(m_win->frames[PollFrame].stats.pickPollNs > 0, "no poll of the auto-pick in the test: the test proves nothing for it");
+		QVERIFY2(messagesAtEnd < messagesAtStart, "no message ended during the test: the test proves nothing for it");
+		QVERIFY(m_win->lastResult()->stillPasses >= 2);
 		QVERIFY2(m_win->lastResult()->outcome() == Outcome::FullPicture, qPrintable(m_win->lastResult()->toLogLine()));
 	}
 

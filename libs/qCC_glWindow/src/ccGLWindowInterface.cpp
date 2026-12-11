@@ -5443,6 +5443,57 @@ ccLODFrameRateTestSceneFacts ccGLWindowInterface::lodFrameRateTestSceneFacts() c
 	return facts;
 }
 
+//! Adds the display state of an object and of its children to a scene (lodFrameRateTestScene)
+static void AddObjectToScene(ccStateSnapshot& scene, const ccHObject& object)
+{
+	scene.add(object.getUniqueID());
+	scene.add(object.isEnabled());
+	scene.add(object.isVisible());
+	scene.add(object.isSelected());
+	scene.add(object.getDisplay());
+	scene.add(object.colorsShown());
+	scene.add(object.sfShown());
+	scene.add(object.normalsShown());
+	scene.add(object.nameShownIn3D());
+	scene.add(object.isGLTransEnabled());
+	scene.add(object.isColorOverridden());
+	if (object.isA(CC_TYPES::POINT_CLOUD))
+	{
+		scene.add(static_cast<const ccPointCloud&>(object).useLODRendering());
+	}
+
+	const unsigned childCount = object.getChildrenNumber();
+	scene.add(childCount);
+	for (unsigned i = 0; i < childCount; ++i)
+	{
+		AddObjectToScene(scene, *object.getChild(i));
+	}
+}
+
+ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
+{
+	ccStateSnapshot scene;
+	scene.add(m_glViewport);
+	// every display setting (the bytes of the structure: a new setting is in the copy with no change here)
+	scene.add(getDisplayParameters());
+	scene.add(m_activeShader);
+	scene.add(m_activeGLFilter);
+	scene.add(m_sunLightEnabled);
+	scene.add(m_customLightEnabled);
+	scene.add(m_customLightPos);
+
+	for (const ccHObject* root : {m_globalDBRoot, m_winDBRoot})
+	{
+		scene.add(root != nullptr);
+		if (root)
+		{
+			AddObjectToScene(scene, *root);
+		}
+	}
+
+	return scene;
+}
+
 QString ccGLWindowInterface::lodFrameRateTestRefusal() const
 {
 	const auto           checked = ccLODFrameRateTestScene::Check(lodFrameRateTestSceneFacts());
@@ -5459,7 +5510,7 @@ void ccGLWindowInterface::startLODFrameRateTest(std::int64_t movingMs, std::int6
 		return;
 	}
 
-	m_lodFrameRateTest.reset(new ccLODFrameRateTest(std::move(std::get<ccLODFrameRateTestScene>(checked)), movingMs, stillTimeoutMs, m_viewportParams, m_mouseMoved, std::move(clock)));
+	m_lodFrameRateTest.reset(new ccLODFrameRateTest(std::move(std::get<ccLODFrameRateTestScene>(checked)), movingMs, stillTimeoutMs, m_viewportParams, lodFrameRateTestScene(), m_mouseMoved, std::move(clock)));
 
 	// every frame of the moving phase is a moving frame: the state that a drag of the mouse sets
 	m_mouseMoved = true;
@@ -5481,7 +5532,7 @@ void ccGLWindowInterface::onLODFrameRateTestTimerTurn()
 {
 	if (m_lodFrameRateTest)
 	{
-		doLODFrameRateTestStep(m_lodFrameRateTest->onTimerTurn(asWidget()->isVisible(), m_viewportParams), false);
+		doLODFrameRateTestStep(m_lodFrameRateTest->onTimerTurn(asWidget()->isVisible(), m_viewportParams, lodFrameRateTestScene()), false);
 	}
 }
 
@@ -5489,7 +5540,7 @@ void ccGLWindowInterface::updateLODFrameRateTest(bool lodPassPainted, bool fullP
 {
 	if (m_lodFrameRateTest)
 	{
-		doLODFrameRateTestStep(m_lodFrameRateTest->onPaint(m_viewportParams, lodPassPainted, fullPicture), true);
+		doLODFrameRateTestStep(m_lodFrameRateTest->onPaint(m_viewportParams, lodFrameRateTestScene(), lodPassPainted, fullPicture), true);
 	}
 }
 
@@ -5535,6 +5586,10 @@ void ccGLWindowInterface::doLODFrameRateTestStep(ccLODFrameRateTest::Step step, 
 
 	case ccLODFrameRateTest::Step::EndViewChange:
 		endLODFrameRateTest(ccLODFrameRateTest::Stop::ViewChange, insidePaint);
+		break;
+
+	case ccLODFrameRateTest::Step::EndSceneChange:
+		endLODFrameRateTest(ccLODFrameRateTest::Stop::SceneChange, insidePaint);
 		break;
 	}
 }

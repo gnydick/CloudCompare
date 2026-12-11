@@ -16,6 +16,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraPose.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraSensor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccChangeStamp.h
+		${CMAKE_CURRENT_LIST_DIR}/ccStateSnapshot.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCircle.h
 		${CMAKE_CURRENT_LIST_DIR}/ccChunk.h
 		${CMAKE_CURRENT_LIST_DIR}/ccClipBox.h

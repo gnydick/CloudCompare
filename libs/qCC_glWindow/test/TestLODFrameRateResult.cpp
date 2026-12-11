@@ -70,6 +70,17 @@ namespace
 		return refusal ? *refusal : QString();
 	}
 
+	//! The scene of the view of the tests (no value: the tests of the scene add theirs)
+	const ccStateSnapshot Scene;
+
+	//! Another scene
+	ccStateSnapshot OtherScene()
+	{
+		ccStateSnapshot scene;
+		scene.add(1);
+		return scene;
+	}
+
 	//! A scene that passed the check
 	ccLODFrameRateTestScene GoodScene()
 	{
@@ -110,18 +121,18 @@ class TestLODFrameRateResult : public QObject
 	void phasesGoForward()
 	{
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 0, 60000, view, false);
+		ccLODFrameRateTest         test(GoodScene(), 0, 60000, view, Scene, false);
 		QCOMPARE(test.phase(), Phase::Moving);
-		QCOMPARE(test.onPaint(view, false, false), Step::StartStill); // a 0 ms moving phase is over at its first frame
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill); // a 0 ms moving phase is over at its first frame
 		QCOMPARE(test.phase(), Phase::Still);
-		QCOMPARE(test.onPaint(view, true, false), Step::Nothing);
-		QCOMPARE(test.onPaint(view, true, false), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
 		// a paint with no LOD pass does not count
-		QCOMPARE(test.onPaint(view, false, true), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, false, true), Step::Nothing);
 		QCOMPARE(test.stopped(Stop::TestEnd).end, End::StillTimeLimit);
-		QCOMPARE(test.onPaint(view, true, true), Step::EndOfTest);
+		QCOMPARE(test.onPaint(view, Scene, true, true), Step::EndOfTest);
 		QCOMPARE(test.phase(), Phase::Finished);
-		QCOMPARE(test.onPaint(view, true, false), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
 
 		const ccLODFrameRateTestResult r = test.stopped(Stop::TestEnd);
 		QCOMPARE(r.end, End::FullPicture);
@@ -135,9 +146,9 @@ class TestLODFrameRateResult : public QObject
 	void movingPhaseLastsItsDuration()
 	{
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, true);
-		QCOMPARE(test.onPaint(view, false, false), Step::TurnView);
-		QCOMPARE(test.onPaint(view, true, true), Step::TurnView); // an LOD pass of the moving phase is a moving frame
+		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, Scene, true);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::TurnView);
+		QCOMPARE(test.onPaint(view, Scene, true, true), Step::TurnView); // an LOD pass of the moving phase is a moving frame
 		QCOMPARE(test.phase(), Phase::Moving);
 		QVERIFY(test.mouseMovedToRestore());
 
@@ -153,15 +164,15 @@ class TestLODFrameRateResult : public QObject
 	{
 		SteppedClock               time;
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, false, time.clock());
+		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, Scene, false, time.clock());
 		time.stepMs(4);
-		QCOMPARE(test.onPaint(view, false, false), Step::TurnView);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::TurnView);
 		time.stepMs(5);
-		QCOMPARE(test.onPaint(view, false, false), Step::TurnView); // 9 ms
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::TurnView); // 9 ms
 		time.stepMs(1);
-		QCOMPARE(test.onPaint(view, false, false), Step::StartStill); // 10 ms
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill); // 10 ms
 		time.stepMs(7);
-		QCOMPARE(test.onPaint(view, true, true), Step::EndOfTest);
+		QCOMPARE(test.onPaint(view, Scene, true, true), Step::EndOfTest);
 
 		const ccLODFrameRateTestResult r = test.stopped(Stop::TestEnd);
 		QCOMPARE(r.moving.count(), std::size_t(3));
@@ -177,17 +188,17 @@ class TestLODFrameRateResult : public QObject
 	{
 		SteppedClock               time;
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, false, time.clock());
+		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, Scene, false, time.clock());
 		// positive control: the moving phase
-		QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
 
 		time.stepMs(10);
-		QCOMPARE(test.onPaint(view, false, false), Step::StartStill);
-		QCOMPARE(test.onTimerTurn(true, view), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::Nothing);
 
-		QCOMPARE(test.onPaint(view, true, true), Step::EndOfTest);
+		QCOMPARE(test.onPaint(view, Scene, true, true), Step::EndOfTest);
 		QCOMPARE(test.phase(), Phase::Finished);
-		QCOMPARE(test.onTimerTurn(true, view), Step::Nothing);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::Nothing);
 	}
 
 	//! No paint ends the moving phase: a turn of the timer ends it at its time limit, twice its duration (#94)
@@ -195,14 +206,14 @@ class TestLODFrameRateResult : public QObject
 	{
 		SteppedClock               time;
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, false, time.clock());
-		QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
+		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, Scene, false, time.clock());
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
 		time.stepMs(10); // the duration: a paint ends the phase here, a turn of the timer does not
-		QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
 		time.stepMs(9);
-		QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
 		time.stepMs(1); // 20 ms
-		QCOMPARE(test.onTimerTurn(true, view), Step::EndOfTest);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::EndOfTest);
 
 		const ccLODFrameRateTestResult r = test.stopped(Stop::TestEnd);
 		QCOMPARE(r.outcome(), Outcome::Incomplete);
@@ -215,11 +226,11 @@ class TestLODFrameRateResult : public QObject
 	{
 		SteppedClock               time;
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, false, time.clock());
+		ccLODFrameRateTest         test(GoodScene(), 10, 60000, view, Scene, false, time.clock());
 		time.stepMs(10);
-		QCOMPARE(test.onPaint(view, false, false), Step::StartStill);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
 		time.stepMs(1000);
-		QCOMPARE(test.onTimerTurn(true, view), Step::Nothing);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::Nothing);
 		QCOMPARE(test.stopped(Stop::TestEnd).outcome(), Outcome::Incomplete);
 		QVERIFY(test.stopped(Stop::TestEnd).toLogLine().contains("; still: incomplete after "));
 	}
@@ -228,10 +239,10 @@ class TestLODFrameRateResult : public QObject
 	void hiddenViewEndsTheMovingPhase()
 	{
 		const ccViewportParameters view;
-		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, false);
+		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, Scene, false);
 		// positive control: a shown view
-		QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
-		QCOMPARE(test.onTimerTurn(false, view), Step::EndViewHidden);
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
+		QCOMPARE(test.onTimerTurn(false, view, Scene), Step::EndViewHidden);
 		QCOMPARE(test.stopped(Stop::ViewHidden).toLogLine(), QString("LOD test: cancelled (the view is not visible); moving median 0.000 p90 0.000 frames 0"));
 		QCOMPARE(test.stopped(Stop::ViewHidden).outcome(), Outcome::Cancelled);
 	}
@@ -245,31 +256,80 @@ class TestLODFrameRateResult : public QObject
 
 		// the moving phase, at a turn of the timer
 		{
-			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, false);
-			QCOMPARE(test.onTimerTurn(true, view), Step::RequestMovingFrame);
-			QCOMPARE(test.onTimerTurn(true, zoomed), Step::EndViewChange);
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
+			QCOMPARE(test.onTimerTurn(true, zoomed, Scene), Step::EndViewChange);
 			// the end is asked once
-			QCOMPARE(test.onTimerTurn(true, zoomed), Step::Nothing);
-			QCOMPARE(test.onPaint(zoomed, false, false), Step::Nothing);
+			QCOMPARE(test.onTimerTurn(true, zoomed, Scene), Step::Nothing);
+			QCOMPARE(test.onPaint(zoomed, Scene, false, false), Step::Nothing);
 			QCOMPARE(test.stopped(Stop::ViewChange).toLogLine(), QString("LOD test: cancelled (view change from outside the 3D view); moving median 0.000 p90 0.000 frames 0"));
 			QCOMPARE(test.stopped(Stop::ViewChange).outcome(), Outcome::Cancelled);
 		}
 		// the moving phase, at a paint
 		{
-			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, false);
-			QCOMPARE(test.onPaint(view, false, false), Step::TurnView);
-			QCOMPARE(test.onPaint(zoomed, false, false), Step::EndViewChange);
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QCOMPARE(test.onPaint(view, Scene, false, false), Step::TurnView);
+			QCOMPARE(test.onPaint(zoomed, Scene, false, false), Step::EndViewChange);
 			// the paint of a changed view is no moving frame
 			QCOMPARE(test.stopped(Stop::ViewChange).moving.count(), std::size_t(1));
 		}
 		// the still phase, at a paint
 		{
-			ccLODFrameRateTest test(GoodScene(), 0, 60000, view, false);
-			QCOMPARE(test.onPaint(view, false, false), Step::StartStill);
-			QCOMPARE(test.onPaint(view, true, false), Step::Nothing);
-			QCOMPARE(test.onPaint(zoomed, true, true), Step::EndViewChange);
+			ccLODFrameRateTest test(GoodScene(), 0, 60000, view, Scene, false);
+			QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
+			QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
+			QCOMPARE(test.onPaint(zoomed, Scene, true, true), Step::EndViewChange);
 			QCOMPARE(test.phase(), Phase::Still);
 			QCOMPARE(test.stopped(Stop::ViewChange).stillPasses, 1u);
+		}
+	}
+
+	//! Another scene than the one of the start ends the test, in each phase, at a paint or at a turn of the timer (#94)
+	void sceneChangeFromOutsideEndsTheTest()
+	{
+		const ccViewportParameters view;
+		const ccStateSnapshot      other = OtherScene();
+
+		// the moving phase, at a turn of the timer
+		{
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QCOMPARE(test.onTimerTurn(true, view, Scene), Step::RequestMovingFrame);
+			QCOMPARE(test.onTimerTurn(true, view, other), Step::EndSceneChange);
+			// the end is asked once
+			QCOMPARE(test.onTimerTurn(true, view, other), Step::Nothing);
+			QCOMPARE(test.onPaint(view, other, false, false), Step::Nothing);
+			QCOMPARE(test.stopped(Stop::SceneChange).toLogLine(), QString("LOD test: cancelled (scene change from outside the 3D view); moving median 0.000 p90 0.000 frames 0"));
+			QCOMPARE(test.stopped(Stop::SceneChange).outcome(), Outcome::Cancelled);
+		}
+		// the moving phase, at a paint
+		{
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QCOMPARE(test.onPaint(view, Scene, false, false), Step::TurnView);
+			QCOMPARE(test.onPaint(view, other, false, false), Step::EndSceneChange);
+			// the paint of a changed scene is no moving frame
+			QCOMPARE(test.stopped(Stop::SceneChange).moving.count(), std::size_t(1));
+		}
+		// the still phase, at a paint
+		{
+			ccLODFrameRateTest test(GoodScene(), 0, 60000, view, Scene, false);
+			QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
+			QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
+			QCOMPARE(test.onPaint(view, other, true, true), Step::EndSceneChange);
+			QCOMPARE(test.phase(), Phase::Still);
+			QCOMPARE(test.stopped(Stop::SceneChange).stillPasses, 1u);
+		}
+		// the scene of the start is the one to keep, also when it has values
+		{
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, other, false);
+			QCOMPARE(test.onTimerTurn(true, view, OtherScene()), Step::RequestMovingFrame);
+			QCOMPARE(test.onTimerTurn(true, view, Scene), Step::EndSceneChange);
+		}
+		// both changed: the view parameters give the cause
+		{
+			ccViewportParameters zoomed = view;
+			zoomed.setCameraCenter(CCVector3d(0, 0, 5), true);
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QCOMPARE(test.onTimerTurn(true, zoomed, other), Step::EndViewChange);
 		}
 	}
 
@@ -292,8 +352,8 @@ class TestLODFrameRateResult : public QObject
 		changed[11].setFocalDistance(7.0);
 		for (std::size_t i = 0; i < changed.size(); ++i)
 		{
-			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, false);
-			QVERIFY2(test.onTimerTurn(true, changed[i]) == Step::EndViewChange, qPrintable(QString("parameter %1").arg(i)));
+			ccLODFrameRateTest test(GoodScene(), 60000, 60000, view, Scene, false);
+			QVERIFY2(test.onTimerTurn(true, changed[i], Scene) == Step::EndViewChange, qPrintable(QString("parameter %1").arg(i)));
 		}
 	}
 
@@ -301,25 +361,25 @@ class TestLODFrameRateResult : public QObject
 	void changesOfTheViewItselfDoNotEndTheTest()
 	{
 		const ccViewportParameters view; // its clipping depths are 'not a number': no depth set
-		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, false);
+		ccLODFrameRateTest         test(GoodScene(), 60000, 60000, view, Scene, false);
 
 		// the near and far planes: the paint computes them from the scene
 		ccViewportParameters painted = view;
 		painted.zNear                = 0.25;
 		painted.zFar                 = 400.0;
-		QCOMPARE(test.onPaint(painted, false, false), Step::TurnView);
+		QCOMPARE(test.onPaint(painted, Scene, false, false), Step::TurnView);
 
 		// the turn of the view, told to the test
 		ccViewportParameters turned = painted;
 		turned.viewMat.setTranslation(CCVector3d(0, 3, 0));
 		test.viewSetByView(turned);
-		QCOMPARE(test.onTimerTurn(true, turned), Step::RequestMovingFrame);
-		QCOMPARE(test.onPaint(turned, false, false), Step::TurnView);
+		QCOMPARE(test.onTimerTurn(true, turned, Scene), Step::RequestMovingFrame);
+		QCOMPARE(test.onPaint(turned, Scene, false, false), Step::TurnView);
 
 		// positive control: the same turn, not told
 		ccViewportParameters turnedAgain = turned;
 		turnedAgain.viewMat.setTranslation(CCVector3d(0, 6, 0));
-		QCOMPARE(test.onPaint(turnedAgain, false, false), Step::EndViewChange);
+		QCOMPARE(test.onPaint(turnedAgain, Scene, false, false), Step::EndViewChange);
 	}
 
 	//! The end gives the start matrix back only when the matrix of the view is the one that the test left (#94)
@@ -327,7 +387,7 @@ class TestLODFrameRateResult : public QObject
 	{
 		ccViewportParameters start;
 		start.viewMat.setTranslation(CCVector3d(1, 1, 1));
-		ccLODFrameRateTest test(GoodScene(), 60000, 60000, start, false);
+		ccLODFrameRateTest test(GoodScene(), 60000, 60000, start, Scene, false);
 
 		ccViewportParameters turned = start;
 		turned.viewMat.setTranslation(CCVector3d(0, 3, 0));

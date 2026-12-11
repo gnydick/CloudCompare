@@ -21,6 +21,7 @@
 // qCC_db
 #include <ccDurationSummary.h>
 #include <ccGLMatrix.h>
+#include <ccStateSnapshot.h>
 #include <ccViewportParameters.h>
 
 // Qt
@@ -96,6 +97,7 @@ struct CCGLWINDOW_LIB_API ccLODFrameRateTestResult
 		MovingTimeLimit, //!< no paint ended the moving phase before its time limit (the view paints no frame)
 		UserInput,       //!< user input stopped the test
 		ViewChange,      //!< the view parameters changed, and not by the test (a command from outside the 3D view)
+		SceneChange,     //!< the scene of the view changed (an object, a display setting, a shader, a light, the size)
 		ViewHidden       //!< the view was not visible in the moving phase
 	};
 
@@ -146,10 +148,11 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	//! Why the view stops the test
 	enum class Stop
 	{
-		TestEnd,    //!< the test asked for its end (the step EndOfTest), or the time limit of the still phase came
-		UserInput,  //!< user input
-		ViewChange, //!< the test saw view parameters that it did not leave (the step EndViewChange)
-		ViewHidden  //!< the test saw that the view is not visible (the step EndViewHidden)
+		TestEnd,     //!< the test asked for its end (the step EndOfTest), or the time limit of the still phase came
+		UserInput,   //!< user input
+		ViewChange,  //!< the test saw view parameters that it did not leave (the step EndViewChange)
+		SceneChange, //!< the test saw another scene than the one of its start (the step EndSceneChange)
+		ViewHidden   //!< the test saw that the view is not visible (the step EndViewHidden)
 	};
 
 	//! What the view does after an event
@@ -161,7 +164,8 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 		StartStill,         //!< the view stops now: the still phase started
 		EndOfTest,          //!< stop the test (Stop::TestEnd)
 		EndViewHidden,      //!< stop the test (Stop::ViewHidden)
-		EndViewChange       //!< stop the test (Stop::ViewChange)
+		EndViewChange,      //!< stop the test (Stop::ViewChange)
+		EndSceneChange      //!< stop the test (Stop::SceneChange)
 	};
 
 	//! A clock: a time in ns that never goes back
@@ -172,10 +176,11 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	    \param movingMs duration of the moving phase
 	    \param stillTimeoutMs time limit of the still phase
 	    \param view the view parameters at the start (its matrix comes back at the end)
+	    \param sceneAtStart the scene of the view at the start: what the view shows, and how (not the view parameters)
 	    \param mouseMoved the 'mouse moved' state to restore at the end
 	    \param clock the clock of the test (none: the clock of the system)
 	**/
-	ccLODFrameRateTest(ccLODFrameRateTestScene&& scene, std::int64_t movingMs, std::int64_t stillTimeoutMs, const ccViewportParameters& view, bool mouseMoved, Clock clock = {});
+	ccLODFrameRateTest(ccLODFrameRateTestScene&& scene, std::int64_t movingMs, std::int64_t stillTimeoutMs, const ccViewportParameters& view, const ccStateSnapshot& sceneAtStart, bool mouseMoved, Clock clock = {});
 
 	Phase phase() const
 	{
@@ -215,20 +220,22 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	static constexpr std::int64_t MovingTimeLimitFactor = 2;
 
 	//! A turn of the timer of the moving phase
-	/** It ends the test when the view is not visible, when its parameters changed from outside, or at the time limit
-	    of the moving phase.
+	/** It ends the test when the view is not visible, when its parameters or its scene changed from outside,
+	    or at the time limit of the moving phase.
 	    \param viewShown whether the view is visible
 	    \param view the view parameters now
+	    \param scene the scene of the view now
 	**/
-	Step onTimerTurn(bool viewShown, const ccViewportParameters& view);
+	Step onTimerTurn(bool viewShown, const ccViewportParameters& view, const ccStateSnapshot& scene);
 
 	//! A paint ended now
-	/** It ends the test when the view parameters changed from outside.
+	/** It ends the test when the view parameters or the scene changed from outside.
 	    \param view the view parameters now
+	    \param scene the scene of the view now
 	    \param lodPassPainted whether the paint drew an LOD pass
 	    \param fullPicture whether the LOD cycle reported the full picture in this paint
 	**/
-	Step onPaint(const ccViewportParameters& view, bool lodPassPainted, bool fullPicture);
+	Step onPaint(const ccViewportParameters& view, const ccStateSnapshot& scene, bool lodPassPainted, bool fullPicture);
 
 	//! The result of the test that the view stops now
 	/** Stop::TestEnd: full picture when the still phase finished (the measures of its end), else the time limit
@@ -242,10 +249,12 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	ccGLMatrixd  m_startViewMat;
 	//! The view parameters as the test left them
 	ccViewportParameters m_view;
-	bool                 m_mouseMoved;
-	Clock                m_clock;
-	std::int64_t         m_startNs;
-	Phase                m_phase = Phase::Moving;
+	//! The scene of the view at the start of the test
+	ccStateSnapshot m_scene;
+	bool            m_mouseMoved;
+	Clock           m_clock;
+	std::int64_t    m_startNs;
+	Phase           m_phase = Phase::Moving;
 	//! The test asked for its end with a cause (a later event asks for nothing)
 	bool                      m_endAsked       = false;
 	std::int64_t              m_lastFrameEndNs = 0;
@@ -257,8 +266,8 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	//! Time since the start of the test (ns)
 	std::int64_t nowNs() const;
 
-	//! The check of each event: the view parameters are the ones that the test left
-	/** \return false when they are not: the event then answers Step::EndViewChange
+	//! The check of each event: the view parameters are the ones that the test left, and the scene is the one of the start
+	/** \return the step that ends the test when they are not (Step::Nothing: no change)
 	 **/
-	bool viewStillOurs(const ccViewportParameters& view);
+	Step changeFromOutside(const ccViewportParameters& view, const ccStateSnapshot& scene);
 };

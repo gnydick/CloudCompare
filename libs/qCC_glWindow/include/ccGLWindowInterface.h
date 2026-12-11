@@ -879,7 +879,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	/** The still phase ends when the LOD cycle reports the full picture, or after 60 s (incomplete).
 	    It uses the view of the user as it is. It restores the view matrix at the end.
 	    It ends before that (#94): cancelled on user input, on a change of the view parameters that is not its own
-	    (a command from outside the 3D view), and when the view is hidden in the moving phase; incomplete when the view
+	    (a command from outside the 3D view), on a change of the scene (an object or its display properties,
+	    a display setting, a shader, a GL filter, a light, the size of the view), and when the view is hidden
+	    in the moving phase; incomplete when the view
 	    paints no frame for twice the time of the moving phase.
 	    It does not start (one console line, no change of the view) when ccLODFrameRateTestScene::Check refuses the scene:
 	    no displayed cloud above the LOD minimum draws LOD, the LOD structure of one of them is not ready or is broken,
@@ -1474,6 +1476,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! The facts of this view for the check of the LOD frame-rate test (the one place that reads them)
 	ccLODFrameRateTestSceneFacts lodFrameRateTestSceneFacts() const;
+
+	//! The scene of this view for the LOD frame-rate test: what the view shows, and how (the one place that reads it)
+	/** Not the view parameters (the test has them apart). A change of one of these values during a test is a change
+	    from outside: the view changes none of them by itself.
+	**/
+	ccStateSnapshot lodFrameRateTestScene() const;
 
 	//! A turn of the timer of the moving phase of the LOD frame-rate test
 	void onLODFrameRateTestTimerTurn();

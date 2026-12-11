@@ -126,6 +126,7 @@ ccLODFrameRateTestResult::Outcome ccLODFrameRateTestResult::outcome() const
 		return Outcome::Incomplete;
 	case End::UserInput:
 	case End::ViewChange:
+	case End::SceneChange:
 	case End::ViewHidden:
 		return Outcome::Cancelled;
 	}
@@ -149,17 +150,20 @@ QString ccLODFrameRateTestResult::toLogLine() const
 		return cancelled.arg("user input");
 	case End::ViewChange:
 		return cancelled.arg("view change from outside the 3D view");
+	case End::SceneChange:
+		return cancelled.arg("scene change from outside the 3D view");
 	case End::ViewHidden:
 		return cancelled.arg("the view is not visible");
 	}
 	return {};
 }
 
-ccLODFrameRateTest::ccLODFrameRateTest(ccLODFrameRateTestScene&&, std::int64_t movingMs, std::int64_t stillTimeoutMs, const ccViewportParameters& view, bool mouseMoved, Clock clock)
+ccLODFrameRateTest::ccLODFrameRateTest(ccLODFrameRateTestScene&&, std::int64_t movingMs, std::int64_t stillTimeoutMs, const ccViewportParameters& view, const ccStateSnapshot& scene, bool mouseMoved, Clock clock)
     : m_movingMs(movingMs)
     , m_stillTimeoutMs(stillTimeoutMs)
     , m_startViewMat(view.viewMat)
     , m_view(view)
+    , m_scene(scene)
     , m_mouseMoved(mouseMoved)
     , m_clock(clock ? std::move(clock) : SystemClock())
     , m_startNs(m_clock())
@@ -198,17 +202,22 @@ std::optional<ccGLMatrixd> ccLODFrameRateTest::viewMatToRestore(const ccViewport
 	return m_startViewMat;
 }
 
-bool ccLODFrameRateTest::viewStillOurs(const ccViewportParameters& view)
+ccLODFrameRateTest::Step ccLODFrameRateTest::changeFromOutside(const ccViewportParameters& view, const ccStateSnapshot& scene)
 {
-	if (viewIsAsLeft(view))
+	if (!viewIsAsLeft(view))
 	{
-		return true;
+		m_endAsked = true;
+		return Step::EndViewChange;
 	}
-	m_endAsked = true;
-	return false;
+	if (scene != m_scene)
+	{
+		m_endAsked = true;
+		return Step::EndSceneChange;
+	}
+	return Step::Nothing;
 }
 
-ccLODFrameRateTest::Step ccLODFrameRateTest::onTimerTurn(bool viewShown, const ccViewportParameters& view)
+ccLODFrameRateTest::Step ccLODFrameRateTest::onTimerTurn(bool viewShown, const ccViewportParameters& view, const ccStateSnapshot& scene)
 {
 	if (m_endAsked)
 	{
@@ -224,9 +233,9 @@ ccLODFrameRateTest::Step ccLODFrameRateTest::onTimerTurn(bool viewShown, const c
 		// a hidden view paints no frame: no paint ends the phase
 		return Step::EndViewHidden;
 	}
-	if (!viewStillOurs(view))
+	if (const Step end = changeFromOutside(view, scene); end != Step::Nothing)
 	{
-		return Step::EndViewChange;
+		return end;
 	}
 	if (nowNs() >= MovingTimeLimitFactor * m_movingMs * 1000000)
 	{
@@ -236,16 +245,16 @@ ccLODFrameRateTest::Step ccLODFrameRateTest::onTimerTurn(bool viewShown, const c
 	return Step::RequestMovingFrame;
 }
 
-ccLODFrameRateTest::Step ccLODFrameRateTest::onPaint(const ccViewportParameters& view, bool lodPassPainted, bool fullPicture)
+ccLODFrameRateTest::Step ccLODFrameRateTest::onPaint(const ccViewportParameters& view, const ccStateSnapshot& scene, bool lodPassPainted, bool fullPicture)
 {
 	if (m_endAsked || m_phase == Phase::Finished)
 	{
 		return Step::Nothing;
 	}
-	if (!viewStillOurs(view))
+	if (const Step end = changeFromOutside(view, scene); end != Step::Nothing)
 	{
 		// the paint of a view that changed is no measure of the test
-		return Step::EndViewChange;
+		return end;
 	}
 
 	switch (m_phase)
@@ -307,6 +316,9 @@ ccLODFrameRateTestResult ccLODFrameRateTest::stopped(Stop cause) const
 		break;
 	case Stop::ViewChange:
 		r.end = ccLODFrameRateTestResult::End::ViewChange;
+		break;
+	case Stop::SceneChange:
+		r.end = ccLODFrameRateTestResult::End::SceneChange;
 		break;
 	case Stop::ViewHidden:
 		r.end = ccLODFrameRateTestResult::End::ViewHidden;
