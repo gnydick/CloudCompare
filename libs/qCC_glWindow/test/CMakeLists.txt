@@ -29,6 +29,7 @@ set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
 # Measures and console line of the LOD frame-rate test (#65); no GL
 add_executable( TestLODFrameRateResult
     TestLODFrameRateResult.cpp
+    SteppedClock.h
 )
 
 set_target_properties( TestLODFrameRateResult PROPERTIES AUTOMOC ON )
@@ -46,6 +47,7 @@ add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowLODFrameRate
     TestWindowLODFrameRate.cpp
+    SteppedClock.h
     WindowTestHelpers.h
 )
 

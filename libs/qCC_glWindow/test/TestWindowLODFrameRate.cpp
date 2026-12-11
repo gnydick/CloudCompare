@@ -17,6 +17,7 @@
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 
 // qCC_glWindow
+#include <ccGLUtils.h>
 #include <ccGLWindow.h>
 #include <ccGLWindowInterface.h>
 #include <ccGuiParameters.h>
@@ -25,6 +26,7 @@
 // qCC_db
 #include <ccGLDrawStats.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudLOD.h>
 
 // qCC_db tests
 #include <GLCacheTestAccess.h>
@@ -32,13 +34,16 @@
 #include <ViewFitHelpers.h>
 
 // Local
+#include "SteppedClock.h"
 #include "WindowTestHelpers.h"
 
 // Qt
 #include <QTemporaryDir>
 #include <QTest>
+#include <QTimer>
 
 // System
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -64,6 +69,32 @@ namespace
 		return GridCloud("lodTestCloud", 250, 32);
 	}
 
+	//! A cloud whose LOD structure a test can mark as broken: the state after a build that failed (no memory)
+	class BreakableCloud : public ccPointCloud
+	{
+	  public:
+		using ccPointCloud::ccPointCloud;
+
+		//! \return whether the cloud had a structure to mark
+		bool breakLOD()
+		{
+			// the state setter of the structure is protected: a derived class may name it
+			struct Access : ccPointCloudLOD
+			{
+				static void Break(ccPointCloudLOD& lod)
+				{
+					(lod.*(&Access::setState))(ccPointCloudLOD::BROKEN);
+				}
+			};
+			if (!m_lod)
+			{
+				return false;
+			}
+			Access::Break(*m_lod);
+			return m_lod->isBroken();
+		}
+	};
+
 	//! The view of the tests: a ccGLWindow that records its paints while an LOD frame-rate test runs
 	class TestWindow : public ccGLWindow
 	{
@@ -74,6 +105,7 @@ namespace
 			Phase         phase;      //!< phase of the test during the paint
 			bool          mouseMoved; //!< 'mouse moved' state during the paint
 			ccGLMatrixd   viewMat;    //!< view matrix of the paint
+			CCVector3d    pivot;      //!< pivot of the view at the start of the paint
 			ccGLDrawStats stats;      //!< draw statistics of the paint
 		};
 
@@ -88,11 +120,55 @@ namespace
 			return new TestWindow(&format);
 		}
 
-		std::vector<Frame> frames;
-
-		void startTest(std::int64_t movingMs, std::int64_t stillTimeoutMs)
+		//! One redraw request while a test runs
+		struct Redraw
 		{
-			startLODFrameRateTest(movingMs, stillTimeoutMs);
+			Phase phase;     //!< phase of the test at the request
+			bool  fromTimer; //!< the request comes from a turn of a QTimer (the timer of the moving phase)
+		};
+
+		std::vector<Frame> frames;
+		//! The redraw requests while a test runs
+		std::vector<Redraw> redraws;
+		//! Redraw requests in all (also with no test)
+		int redrawRequests = 0;
+		//! The paints do nothing (the test of a view that the system does not paint)
+		bool dropPaints = false;
+		//! Called once, before the next queued call (QEvent::MetaCall) reaches the view; then cleared
+		std::function<void()> beforeNextQueuedCall;
+		//! Queued calls in a row that each made exactly one redraw request from the timer (reset by another queued call)
+		int timerTurnsInARow = 0;
+
+		void startTest(std::int64_t movingMs, std::int64_t stillTimeoutMs, ccLODFrameRateTest::Clock clock = {})
+		{
+			startLODFrameRateTest(movingMs, stillTimeoutMs, std::move(clock));
+		}
+
+		//! The phase of the test that runs (none: no test)
+		std::optional<Phase> phaseNow() const
+		{
+			return m_lodFrameRateTest ? std::optional<Phase>(m_lodFrameRateTest->phase()) : std::nullopt;
+		}
+
+		int redrawsFromTimer(Phase phase) const
+		{
+			int count = 0;
+			for (const Redraw& redraw : redraws)
+			{
+				count += (redraw.phase == phase && redraw.fromTimer) ? 1 : 0;
+			}
+			return count;
+		}
+
+		void redraw(bool only2D = false, bool resetLOD = true) override
+		{
+			++redrawRequests;
+			if (m_lodFrameRateTest)
+			{
+				// a slot that a QTimer calls: the timer is the sender (also for a queued call)
+				redraws.push_back({m_lodFrameRateTest->phase(), qobject_cast<QTimer*>(sender()) != nullptr});
+			}
+			ccGLWindow::redraw(only2D, resetLOD);
 		}
 
 		QString refusal() const
@@ -111,19 +187,42 @@ namespace
 		}
 
 		//! Display parameters of this view only: LOD for small clouds, and "decimate clouds on move"
-		void setLODParameters(bool decimateCloudOnMove)
+		void setLODParameters(bool decimateCloudOnMove, unsigned minLODCloudSize = MinLODCloudSize)
 		{
 			ccGui::ParamStruct params  = ccGui::Parameters();
-			params.minLoDCloudSize     = MinLODCloudSize;
+			params.minLoDCloudSize     = minLODCloudSize;
 			params.decimateCloudOnMove = decimateCloudOnMove;
 			setDisplayParameters(params, true);
 		}
 
 	  protected:
+		bool event(QEvent* evt) override
+		{
+			if (evt->type() != QEvent::MetaCall)
+			{
+				return ccGLWindow::event(evt);
+			}
+			if (beforeNextQueuedCall)
+			{
+				const std::function<void()> hook = std::move(beforeNextQueuedCall);
+				beforeNextQueuedCall             = nullptr;
+				hook();
+			}
+			const std::size_t redrawsBefore = redraws.size();
+			const bool        result        = ccGLWindow::event(evt);
+			const bool        oneTimerTurn  = (redraws.size() == redrawsBefore + 1 && redraws.back().fromTimer);
+			timerTurnsInARow                = oneTimerTurn ? timerTurnsInARow + 1 : 0;
+			return result;
+		}
+
 		void paintGL() override
 		{
+			if (dropPaints)
+			{
+				return;
+			}
 			const bool running = (m_lodFrameRateTest != nullptr);
-			Frame      frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), {}};
+			Frame      frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), m_viewportParams.getPivotPoint(), {}};
 			ccGLWindow::paintGL();
 			if (running)
 			{
@@ -320,6 +419,120 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
 	}
 
+	//! No displayed cloud above the LOD minimum has "Use LOD Rendering" on: no start (the result would not be an LOD result) (#94)
+	void lodTestRefusesWhenNoCloudUsesLOD()
+	{
+		QVERIFY(m_win);
+		QVERIFY(m_cloud->useLODRendering());
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+
+		m_cloud->setLODRendering(false);
+		const ccGLMatrixd viewMat = m_win->getBaseViewMat();
+		const QString     refusal = m_win->refusal();
+		m_win->startTest(MovingMs, StillTimeoutMs);
+		const bool started = m_win->isLODFrameRateTestInProgress();
+		if (started)
+		{
+			// the other tests need a view with no test
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		m_cloud->setLODRendering(true);
+
+		QVERIFY2(refusal.contains("Use LOD Rendering"), qPrintable("refusal: '" + refusal + "'"));
+		QVERIFY(!started);
+		QVERIFY(SameMatrix(m_win->getBaseViewMat(), viewMat));
+
+		// positive control: the box on again
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! No displayed cloud above the LOD minimum: no cloud draws LOD, so no start (#94, owner 2026-12-10)
+	void lodTestRefusesWithNoCloudAboveLODMinimum()
+	{
+		QVERIFY(m_win);
+		// the cloud of the tests is the only one, and it is at the minimum, not above it
+		m_win->setLODParameters(true, m_cloud->size());
+		const ccGLMatrixd viewMat = m_win->getBaseViewMat();
+		const QString     refusal = m_win->refusal();
+		m_win->startTest(MovingMs, StillTimeoutMs);
+		const bool started = m_win->isLODFrameRateTestInProgress();
+		if (started)
+		{
+			// the other tests need a view with no test
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+
+		QVERIFY2(refusal.contains("more points than the LOD minimum"), qPrintable("refusal: '" + refusal + "'"));
+		QVERIFY(!started);
+		QVERIFY(SameMatrix(m_win->getBaseViewMat(), viewMat));
+
+		// positive control: one point less in the minimum, and the same cloud is above it
+		m_win->setLODParameters(true, m_cloud->size() - 1);
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! A cloud with "Use LOD Rendering" off draws no LOD: its missing LOD structure stops no test (#94)
+	/** The draw never builds the structure of such a cloud: the old message waited for a console line that never comes.
+	 **/
+	void lodTestSkipsCloudWithLODRenderingOff()
+	{
+		QVERIFY(m_win);
+		std::unique_ptr<ccPointCloud> other = GridCloud("cloudWithLODOff", 50, 10);
+		QVERIFY(other);
+		QVERIFY(other->size() > MinLODCloudSize);
+		other->setLODRendering(false);
+		m_win->addToOwnDB(other.get());
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		QVERIFY(!other->hasUsableLOD());
+
+		const QString refusal = m_win->refusal();
+
+		// positive control: with its box on, the same cloud stops the test (its structure is not ready)
+		other->setLODRendering(true);
+		const QString refusalWithBoxOn = m_win->refusal();
+
+		m_win->doMakeCurrent();
+		m_win->removeFromOwnDB(other.get());
+
+		QVERIFY2(refusal.isEmpty(), qPrintable(refusal));
+		QVERIFY2(refusalWithBoxOn.contains("'cloudWithLODOff' has no ready LOD structure"), qPrintable(refusalWithBoxOn));
+	}
+
+	//! A broken LOD structure: no start, and a message that does not ask to wait (the structure never becomes ready) (#94)
+	void lodTestRefusesWithBrokenLOD()
+	{
+		QVERIFY(m_win);
+		std::unique_ptr<BreakableCloud> broken = GridCloud<BreakableCloud>("cloudWithBrokenLOD", 50, 10);
+		QVERIFY(broken);
+		m_win->addToOwnDB(broken.get());
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		const bool    ready             = WaitForLOD(*m_win, *broken, WaitMs);
+		const QString refusalWhileReady = m_win->refusal();
+		const bool    marked            = ready && broken->breakLOD();
+		const QString refusal           = m_win->refusal();
+		m_win->startTest(MovingMs, StillTimeoutMs);
+		const bool started = m_win->isLODFrameRateTestInProgress();
+
+		m_win->doMakeCurrent();
+		m_win->removeFromOwnDB(broken.get());
+
+		QVERIFY(ready);
+		// positive control: the same cloud stops no test while its structure is ready
+		QVERIFY2(refusalWhileReady.isEmpty(), qPrintable(refusalWhileReady));
+		QVERIFY(marked);
+		QVERIFY2(refusal.contains("'cloudWithBrokenLOD'") && refusal.contains("broken"), qPrintable(refusal));
+		QVERIFY2(!refusal.contains("wait"), qPrintable(refusal));
+		QVERIFY(!started);
+	}
+
 	//! Every frame of the moving phase is a moving frame: the 'mouse moved' state, and level 0 in the statistics
 	/** The cloud is cached: level 0 of a moving frame is a stride-decimated draw of its GPU cache, not an LOD pass (#65).
 	 **/
@@ -380,7 +593,7 @@ class TestWindowLODFrameRate : public QObject
 		{
 			const ccLODFrameRateTestResult result = *m_win->lastResult();
 			qInfo("lodTestReachesFullPicture (cached): %s", qPrintable(result.toLogLine()));
-			QCOMPARE(result.outcome, Outcome::FullPicture);
+			QCOMPARE(result.outcome(), Outcome::FullPicture);
 			QVERIFY(result.reachedStill);
 			QVERIFY2(result.stillPasses == 1, qPrintable(result.toLogLine()));
 			QVERIFY(result.stillNs > 0);
@@ -399,7 +612,7 @@ class TestWindowLODFrameRate : public QObject
 		}
 		const ccLODFrameRateTestResult result = *m_win->lastResult();
 		qInfo("lodTestReachesFullPicture (cache off): %s", qPrintable(result.toLogLine()));
-		QCOMPARE(result.outcome, Outcome::FullPicture);
+		QCOMPARE(result.outcome(), Outcome::FullPicture);
 		QVERIFY(result.reachedStill);
 		QVERIFY2(result.stillPasses >= 2, qPrintable(result.toLogLine()));
 		QVERIFY(result.stillNs > 0);
@@ -420,7 +633,7 @@ class TestWindowLODFrameRate : public QObject
 			const QString why = runTest(1);
 			QVERIFY2(why.isEmpty(), qPrintable(why));
 		}
-		QCOMPARE(m_win->lastResult()->outcome, Outcome::Incomplete);
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Incomplete);
 		QVERIFY(m_win->lastResult()->toLogLine().contains("; still: incomplete after "));
 	}
 
@@ -458,6 +671,275 @@ class TestWindowLODFrameRate : public QObject
 		}
 	}
 
+	//! A turn of the timer that was queued before the end of the moving phase makes no redraw in the still phase (#94)
+	/** A redraw restarts the LOD cycle at level 0: the still phase would measure a cycle that started twice.
+	    The test makes the case: at a turn of the timer that waits in the queue, the moving phase ends (the clock of the
+	    test steps over its duration, and the view paints now), then the turn reaches the view.
+	**/
+	void lodTestTimerTurnOfStillPhaseMakesNoRedraw()
+	{
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		constexpr int          TurnsInARow = 20;
+		constexpr std::int64_t Moving      = 1000;
+		SteppedClock           time;
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		m_win->timerTurnsInARow = 0;
+		m_win->startTest(Moving, StillTimeoutMs, time.clock());
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+
+		// positive control: the redraw requests of the moving phase come from the timer, one for each queued call
+		// (the next queued call is then a turn of the timer too)
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return m_win->timerTurnsInARow >= TurnsInARow; },
+		                        WaitMs));
+		QCOMPARE(m_win->phaseNow(), std::optional<Phase>(Phase::Moving));
+		QVERIFY(m_win->redrawsFromTimer(Phase::Moving) >= TurnsInARow);
+
+		std::optional<Phase> phaseAtTurn;
+		bool                 hookRan = false;
+		m_win->beforeNextQueuedCall  = [&]()
+		{
+			time.stepMs(Moving);
+			// a paint now, not at the next turn of the event loop (QOpenGLWidget::grabFramebuffer calls paintGL)
+			m_win->grabFramebuffer();
+			phaseAtTurn = m_win->phaseNow();
+			hookRan     = true;
+		};
+		QVERIFY(QTest::qWaitFor([&hookRan]()
+		                        { return hookRan; },
+		                        WaitMs));
+		const bool ended            = QTest::qWaitFor([this]()
+                                           { return !m_win->isLODFrameRateTestInProgress(); },
+                                           static_cast<int>(StillTimeoutMs) + WaitMs);
+		m_win->beforeNextQueuedCall = nullptr;
+		QVERIFY(ended);
+
+		// the case was made: the queued turn reached the view in the still phase
+		QCOMPARE(phaseAtTurn, std::optional<Phase>(Phase::Still));
+		QCOMPARE(m_win->redrawsFromTimer(Phase::Still), 0);
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::FullPicture);
+	}
+
+	//! A view that is hidden in the moving phase ends its test: cancelled, with no turn of the timer after it (#94)
+	/** A hidden view paints no frame, so no paint ends the moving phase. The timer ran for ever, and the other views
+	    refused the test.
+	**/
+	void lodTestEndsWhenViewIsHidden()
+	{
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		const ccGLMatrixd viewMat = m_win->getBaseViewMat();
+		// the clock of the test stands still: the time limit of the moving phase ends nothing here
+		SteppedClock time;
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		m_win->startTest(60000, StillTimeoutMs, time.clock());
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+		// positive control of the count below: the turns of the timer are redraw requests
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return m_win->frames.size() >= 3 && m_win->redrawsFromTimer(Phase::Moving) >= 3; },
+		                        WaitMs));
+
+		m_win->hide();
+		const int  redrawsAtHide = m_win->redrawRequests;
+		const bool ended         = QTest::qWaitFor([this]()
+                                           { return !m_win->isLODFrameRateTestInProgress(); },
+                                           2000);
+		const int  redrawsAtEnd  = m_win->redrawRequests;
+		// more turns of the event loop: a timer that still runs shows here
+		QTest::qWait(200);
+		const int redrawsLater = m_win->redrawRequests;
+
+		// the other tests need a shown view with no test
+		if (!ended)
+		{
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(*m_win, WaitMs);
+		QVERIFY(shown);
+		QVERIFY2(shown->keyboardFocusFault().isEmpty(), qPrintable(shown->keyboardFocusFault()));
+
+		QVERIFY2(ended, qPrintable(QString("the test still runs; %1 redraw requests since the view is hidden").arg(redrawsAtEnd - redrawsAtHide)));
+		// one redraw request: the end of the test asks for the picture of the restored view
+		QCOMPARE(redrawsAtEnd - redrawsAtHide, 1);
+		QCOMPARE(redrawsLater, redrawsAtEnd);
+		QVERIFY(m_win->lastResult());
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Cancelled);
+		QVERIFY2(m_win->lastResult()->toLogLine().startsWith("LOD test: cancelled (the view is not visible); moving median "), qPrintable(m_win->lastResult()->toLogLine()));
+		QVERIFY(SameMatrix(m_win->getBaseViewMat(), viewMat));
+		QVERIFY(!m_win->mouseMovedState());
+		// the timer is free: the view can start a test again
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! A shown view that paints no frame: the moving phase ends at its time limit (twice its duration), incomplete (#94)
+	/** The behaviour is a time limit, so the test is about time: it steps the clock of the LOD test, and waits for nothing.
+	    The view of the test is on the screen, and its paints do nothing (a minimized window is such a view).
+	**/
+	void lodTestMovingPhaseEndsAtItsTimeLimit()
+	{
+		QVERIFY(m_win);
+		constexpr std::int64_t Moving = 1000;
+		constexpr int          Turns  = 50;
+		SteppedClock           time;
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		m_win->dropPaints = true;
+		m_win->startTest(Moving, StillTimeoutMs, time.clock());
+		const bool started = m_win->isLODFrameRateTestInProgress();
+
+		// the turns of the timer come, and the time does not pass: no end
+		const auto turnsFrom = [this](int from)
+		{
+			return QTest::qWaitFor([this, from]()
+			                       { return m_win->redrawsFromTimer(Phase::Moving) >= from + Turns; },
+			                       WaitMs);
+		};
+		const bool turnsAtStart = started && turnsFrom(0);
+		const bool runsAtStart  = m_win->isLODFrameRateTestInProgress();
+		// 1 ms before the limit (2 x 1000 ms): no end
+		time.stepMs(2 * Moving - 1);
+		const bool turnsBeforeLimit = started && turnsFrom(m_win->redrawsFromTimer(Phase::Moving));
+		const bool runsBeforeLimit  = m_win->isLODFrameRateTestInProgress();
+		// the limit
+		time.stepMs(1);
+		const bool ended        = QTest::qWaitFor([this]()
+                                           { return !m_win->isLODFrameRateTestInProgress(); },
+                                           2000);
+		const int  redrawsAtEnd = m_win->redrawRequests;
+		// more turns of the event loop: a timer that still runs shows here
+		QTest::qWait(200);
+		const int redrawsLater = m_win->redrawRequests;
+
+		// the other tests need a view that paints, with no test
+		m_win->dropPaints = false;
+		if (!ended)
+		{
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		m_win->redraw();
+
+		QVERIFY(started);
+		// positive controls: the timer turns (the count sees a timer that runs), and time alone ends the phase
+		QVERIFY(turnsAtStart);
+		QVERIFY(runsAtStart);
+		QVERIFY(turnsBeforeLimit);
+		QVERIFY(runsBeforeLimit);
+		QVERIFY2(ended, "the test still runs after the time limit of its moving phase");
+		QCOMPARE(redrawsLater, redrawsAtEnd);
+		QVERIFY(m_win->lastResult());
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Incomplete);
+		QVERIFY(!m_win->lastResult()->reachedStill);
+		QCOMPARE(m_win->lastResult()->moving.count(), std::size_t(0));
+		QVERIFY2(m_win->lastResult()->toLogLine().startsWith("LOD test: incomplete (the view painted no frame to end the moving phase); moving median "), qPrintable(m_win->lastResult()->toLogLine()));
+		QVERIFY(!m_win->mouseMovedState());
+		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! A change of the view parameters that does not come from the test cancels it (#94)
+	/** A command of the main window (a shortcut, a menu) changes the view with no event of the 3D view.
+	    The measures of a view that changed are not the measures of the test.
+	    A new view matrix stays (the command of the user wins). Another change: the start matrix comes back.
+	**/
+	void lodTestCancelsOnViewChangeFromOutside_data()
+	{
+		QTest::addColumn<bool>("changeMatrix");
+		QTest::newRow("view orientation") << true;
+		QTest::newRow("camera position") << false;
+	}
+
+	void lodTestCancelsOnViewChangeFromOutside()
+	{
+		QFETCH(bool, changeMatrix);
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		const ccGLMatrixd startMat = m_win->getBaseViewMat();
+		// the clock of the test stands still: the moving phase does not end by itself
+		SteppedClock time;
+		m_win->frames.clear();
+		m_win->redraws.clear();
+		m_win->startTest(60000, StillTimeoutMs, time.clock());
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return m_win->frames.size() >= 3; },
+		                        WaitMs));
+		// positive control: with no change from outside, the test runs on (the turns of the view are its own changes)
+		QVERIFY(m_win->isLODFrameRateTestInProgress());
+		QVERIFY(!SameMatrix(m_win->getBaseViewMat(), startMat));
+
+		// the command of a main-window shortcut: a method of the view, no event
+		const CCVector3d cameraBefore = m_win->getViewportParameters().getCameraCenter();
+		if (changeMatrix)
+		{
+			m_win->setView(CC_FRONT_VIEW);
+		}
+		else
+		{
+			m_win->setCameraPos(cameraBefore + CCVector3d(1, 0, 0));
+		}
+		const ccGLMatrixd matAfterCommand = m_win->getBaseViewMat();
+		const bool        ended           = QTest::qWaitFor([this]()
+                                           { return !m_win->isLODFrameRateTestInProgress(); },
+                                           2000);
+		if (!ended)
+		{
+			// the other tests need a view with no test
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+
+		QVERIFY2(ended, "the test still runs after a change of the view from outside");
+		QVERIFY(m_win->lastResult());
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Cancelled);
+		QVERIFY2(m_win->lastResult()->toLogLine().startsWith("LOD test: cancelled (view change from outside the 3D view); moving median "), qPrintable(m_win->lastResult()->toLogLine()));
+		QVERIFY(!m_win->mouseMovedState());
+		if (changeMatrix)
+		{
+			QVERIFY(!SameMatrix(matAfterCommand, startMat));
+			QVERIFY2(SameMatrix(m_win->getBaseViewMat(), matAfterCommand), "the end of the test replaced the view matrix of the command");
+		}
+		else
+		{
+			QVERIFY2(SameMatrix(m_win->getBaseViewMat(), startMat), "the start matrix is not back");
+			QCOMPARE((m_win->getViewportParameters().getCameraCenter() - (cameraBefore + CCVector3d(1, 0, 0))).norm(), 0.0);
+		}
+	}
+
+	//! The pivot that the view picks by itself in the still phase is no change from outside: the test reaches its end (#94)
+	/** "Auto-pick rotation center" is on in the application. The view then moves its pivot (and its camera centre)
+	    at the paint of the full picture of the still view. The pick of the test reads the depth in that paint
+	    (the application does so in stereo mode, and with CC_ASYNC_AUTOPICK=0).
+	**/
+	void lodTestRunsWithAutoPickPivot()
+	{
+		QVERIFY(m_win);
+		m_win->setAutoPickPivotAtCenter(true);
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		const QString why = runTest();
+		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		m_win->setAutoPickPivotAtCenter(false);
+		const CCVector3d pivotAfter = m_win->getViewportParameters().getPivotPoint();
+
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+		// positive control: the view moved its pivot during the test (the turned view has another point at its centre)
+		QVERIFY(!m_win->frames.empty());
+		QVERIFY2((pivotAfter - m_win->frames.front().pivot).norm() > 0.1, "the view did not move its pivot: the test proves nothing");
+		QVERIFY2(m_win->lastResult()->outcome() == Outcome::FullPicture, qPrintable(m_win->lastResult()->toLogLine()));
+	}
+
 	//! User input cancels the test; the view comes back
 	void lodTestCancelsOnInput()
 	{
@@ -479,7 +961,7 @@ class TestWindowLODFrameRate : public QObject
 		QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
 
 		QVERIFY(m_win->lastResult());
-		QCOMPARE(m_win->lastResult()->outcome, Outcome::Cancelled);
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Cancelled);
 		QVERIFY(m_win->lastResult()->toLogLine().startsWith("LOD test: cancelled"));
 		QVERIFY(SameMatrix(m_win->getBaseViewMat(), viewMat));
 		QVERIFY(!m_win->mouseMovedState());

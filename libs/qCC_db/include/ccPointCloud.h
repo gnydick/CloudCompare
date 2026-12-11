@@ -1244,6 +1244,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Returns if the cloud has a valuable LOD
 	bool hasUsableLOD() const;
 
+	//! Returns if the build of the LOD structure failed (the structure never becomes usable)
+	bool hasBrokenLOD() const;
+
 	//! Getter for the m_useLODRendering member
 	bool useLODRendering() const;
 
