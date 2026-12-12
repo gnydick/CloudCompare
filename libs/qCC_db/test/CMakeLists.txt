@@ -1833,6 +1833,8 @@ add_executable( TestCloudBudget
     CloudFixtures.h
     FixtureDraws.h
     StubDisplay.h
+    TestControl.h
+    UnusedKindLookAlike.h
 )
 
 set_target_properties( TestCloudBudget PROPERTIES AUTOMOC ON )
@@ -1845,6 +1847,19 @@ target_link_libraries( TestCloudBudget
 )
 
 add_test( NAME TestCloudBudget COMMAND TestCloudBudget )
+
+# Controls (#274, for #271): a cache look-alike that gives the residency no unused kind (UnusedKindLookAlike.h) in the
+# place of the cloud whose colors no draw uses. As the more important cloud it keeps those colors and the other cloud
+# goes; as the less important cloud it goes whole, with the positions that its draws use. One control per fact.
+cc_add_control_test( TestCloudBudgetKeptColorsControl TestCloudBudget unusedColorsGiveRoomFirst
+    cache-keeps-unused-kinds "the colors that no draw uses keep 1200000 bytes after the budget needed their room"
+    DATA_TAG limit-more-important )
+cc_add_control_test( TestCloudBudgetOtherCloudControl TestCloudBudget unusedColorsGiveRoomFirst
+    cache-keeps-unused-kinds "the other cloud keeps 0 bytes, not 4800000 .it gave way before the unused colors."
+    DATA_TAG asker-more-important )
+cc_add_control_test( TestCloudBudgetWholeCloudControl TestCloudBudget unusedColorsGiveRoomFirst
+    cache-keeps-unused-kinds "the cloud with the unused colors keeps 0 bytes of positions, not 3600000 .a buffer that its draws use went."
+    DATA_TAG limit-less-important )
 
 # Whole-cloud position buffer above 4 GiB (runs only with CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudLargeBuffer
