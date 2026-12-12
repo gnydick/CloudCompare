@@ -105,13 +105,14 @@ int main(int argc, char** argv)
 
 	// Start-up switches (environment variables, read once here, before the main window exists).
 	// Value 0 turns a change off. Every task that adds a switch adds its line to this list.
-	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line ("[DrawStats]") in the console
+	//   CC_DIAG_CLOUD_DRAW_STATS=1  per-paint draw statistics line in a file, never in the console (#275);
+	//                               the console gets one line at the start, with the name of the file
+	//   CC_DIAG_CLOUD_DRAW_STATS_FILE=<file>  the file of those lines (its folder must exist); default:
+	//                               CloudCompare_DrawStats_<process id>.log in the temporary folder of the user
 	//   CC_ASYNC_AUTOPICK=0         auto-pick of the pivot reads the depth synchronously (as before #73)
 	//   CC_CLOUD_CULLING=0          cached cloud draws send every block, also those outside the view (as before #69)
-	if (qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS") == QLatin1String("1"))
-	{
-		ccGLDrawStats::SetEnabled(true);
-	}
+	const ccGLDrawStatsSink::StartUp drawStatsStartUp = ccGLDrawStatsSink::OpenFromSwitch(qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS"),
+	                                                                                      qEnvironmentVariable("CC_DIAG_CLOUD_DRAW_STATS_FILE"));
 	if (qEnvironmentVariable("CC_ASYNC_AUTOPICK") == QLatin1String("0"))
 	{
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
@@ -187,6 +188,16 @@ int main(int argc, char** argv)
 	ccApplication::InitOpenGL();
 
 	ccApplication app(argc, argv, commandLine);
+
+	// the one console line of the draw statistics: where the per-paint lines go (nothing when the switch is off)
+	if (drawStatsStartUp.open)
+	{
+		ccLog::Print(QString("Draw statistics: one line per paint goes to the file %1").arg(QDir::toNativeSeparators(drawStatsStartUp.path)));
+	}
+	else if (drawStatsStartUp.asked)
+	{
+		ccLog::Warning(QString("Draw statistics: the file %1 does not open; the statistics stay off").arg(QDir::toNativeSeparators(drawStatsStartUp.path)));
+	}
 
 	if (!commandLine)
 	{

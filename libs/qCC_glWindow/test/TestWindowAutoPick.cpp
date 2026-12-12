@@ -627,7 +627,7 @@ class TestWindowAutoPick : public QObject
 		// the view is shown on the screen (real paints and buffer swaps): it needs a desktop (#79)
 		CC_NEED_DESKTOP(desktop);
 
-		ccGLDrawStats::SetEnabled(true);
+		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
 
 		m_view.reset(new View);
 		m_view->setScene(Scene::CenterHit);
@@ -658,7 +658,7 @@ class TestWindowAutoPick : public QObject
 	void cleanupTestCase()
 	{
 		m_view.reset();
-		ccGLDrawStats::SetEnabled(false);
+		ccGLDrawStatsSink::Close();
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
 	}
 

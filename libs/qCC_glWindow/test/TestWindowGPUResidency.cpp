@@ -181,7 +181,7 @@ class TestWindowGPUResidency : public QObject
 		}
 		CC_NEED_DESKTOP(desktop);
 		m_desktop = desktop;
-		ccGLDrawStats::SetEnabled(true);
+		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
 		m_savedParams = ccGui::Parameters();
 	}
 
@@ -193,7 +193,7 @@ class TestWindowGPUResidency : public QObject
 
 	void cleanupTestCase()
 	{
-		ccGLDrawStats::SetEnabled(false);
+		ccGLDrawStatsSink::Close();
 	}
 
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)

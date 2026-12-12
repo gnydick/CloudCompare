@@ -1099,6 +1099,131 @@ target_link_libraries( TestCloudDrawStats
 
 add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
 
+# The sink of the per-paint draw statistics lines: a file with buffered writes, or a memory ring for the tests (#275); no GL
+add_executable( TestDrawStatsSink
+    TestDrawStatsSink.cpp
+)
+
+set_target_properties( TestDrawStatsSink PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestDrawStatsSink
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestDrawStatsSink COMMAND TestDrawStatsSink )
+
+# A per-paint statistics line has no route to the log of the application (#275): the statistics module does not name
+# ccLog, and no other product file has the mark of a line. The check reads the source text only
+# (CheckDrawStatsLineRoute.cmake).
+# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
+# read them):
+# - logInModule: a module that gives its line to the log, as the paint did before #275;
+# - markElsewhere: a paint that makes a line of its own for the log;
+# - twoMakers: a module with a second maker of a line;
+# - noModule: a tree with no module, so the check shows that it fails when it reads another code than the one it was
+#   written for
+add_test( NAME TestDrawStatsLineHasNoRouteToTheLog
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckDrawStatsLineRoute.cmake
+)
+
+set( CC_DRAW_STATS_ROUTE_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestDrawStatsLineHasNoRouteToTheLogControl" )
+set( CC_DRAW_STATS_LOOK_HEADER "struct ccGLDrawStats\n{\n};\n" )
+set( CC_DRAW_STATS_LOOK_SOURCE "void Write()\n{\n\tline += \"[DrawStats] paint=\";\n}\n" )
+foreach( control logInModule markElsewhere twoMakers )
+    file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/${control}/libs/qCC_db/include/ccGLDrawStats.h" "${CC_DRAW_STATS_LOOK_HEADER}" )
+endforeach()
+file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/logInModule/libs/qCC_db/src/ccGLDrawStats.cpp"
+    "${CC_DRAW_STATS_LOOK_SOURCE}void Paint()\n{\n\tccLog::Print(line);\n}\n" )
+file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/markElsewhere/libs/qCC_db/src/ccGLDrawStats.cpp" "${CC_DRAW_STATS_LOOK_SOURCE}" )
+file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/markElsewhere/libs/look/src/LookAlikePaint.cpp"
+    "void Paint()\n{\n\tccLog::Print(QString(\"[DrawStats] pointsSent=%1\").arg(stats.pointsSent));\n}\n" )
+file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/twoMakers/libs/qCC_db/src/ccGLDrawStats.cpp"
+    "${CC_DRAW_STATS_LOOK_SOURCE}QString Text()\n{\n\treturn \"[DrawStats]\";\n}\n" )
+file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/noModule/libs/look/src/LookAlikePaint.cpp" "void Paint()\n{\n}\n" )
+
+foreach( control logInModule markElsewhere twoMakers noModule )
+    add_test( NAME TestDrawStatsLineHasNoRouteToTheLogControl_${control}
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/${control}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckDrawStatsLineRoute.cmake
+    )
+endforeach()
+
+# (cmake breaks the long line of the message at a space)
+set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_logInModule PROPERTIES
+    PASS_REGULAR_EXPRESSION "names[ \r\n]+the[ \r\n]+log[ \r\n]+.ccLog.[ \r\n]+in[ \r\n]+libs/qCC_db/src/ccGLDrawStats.cpp"
+)
+set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_markElsewhere PROPERTIES
+    PASS_REGULAR_EXPRESSION "have[ \r\n]+its[ \r\n]+mark:[ \r\n]+libs/look/src/LookAlikePaint.cpp"
+)
+set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_twoMakers PROPERTIES
+    PASS_REGULAR_EXPRESSION "2[ \r\n]+times,[ \r\n]+not[ \r\n]+one[ \r\n]+time"
+)
+set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_noModule PROPERTIES
+    PASS_REGULAR_EXPRESSION "of[ \r\n]+the[ \r\n]+statistics[ \r\n]+module[ \r\n]+is[ \r\n]+not[ \r\n]+there"
+)
+
+# The memory sink of the statistics lines, and the read of its lines, stay in test code (#275): no product file has
+# their names, but the two files of the module. So no product code can read a line back and give it to the log.
+# The control reads the look-alike product file of the tests of this kind
+add_test( NAME TestOnlyNamesDrawStatsMemory
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        "-DNAME=OpenMemory|MemoryLines"
+        -DALLOWED=libs/qCC_db/include/ccGLDrawStats.h,libs/qCC_db/src/ccGLDrawStats.cpp
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+add_test( NAME TestOnlyNamesDrawStatsMemoryControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_CURRENT_SOURCE_DIR}/TestOnlyNamesControl
+        "-DNAME=OpenMemory|MemoryLines"
+        -DALLOWED=libs/qCC_db/include/ccGLDrawStats.h,libs/qCC_db/src/ccGLDrawStats.cpp
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestOnlyNames.cmake
+)
+
+# (cmake breaks the line of the message at a space that depends on the length of the name)
+set_tests_properties( TestOnlyNamesDrawStatsMemoryControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "product[ \r\n]+files[ \r\n]+have[ \r\n]+it:[ \r\n]+libs/ProductLookAlike.h"
+)
+
+# A record of draw statistics has no text form, and the statistics have no switch apart from the sink (#275):
+# DrawStatsLineProbe.cpp has the routes of a paint that asks the record for the text of its line (the text went to
+# the log), and of a caller that turns the statistics on with no sink, and the compiler must refuse each. The 'Kept'
+# target gives the record to the sink: the compiler must accept it, so a refusal comes from the route only. The
+# control asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
+function( cc_add_draw_stats_probe_test name target route expect pattern )
+    if( NOT TARGET ${target} )
+        add_library( ${target} OBJECT EXCLUDE_FROM_ALL DrawStatsLineProbe.cpp )
+        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
+        target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+    endif()
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DPROBE=${target}
+            -DEXPECT=${expect}
+            "-DPATTERN=${pattern}"
+            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
+            -P ${CC_CHECK_COMPILE_REFUSED}
+    )
+    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+cc_add_draw_stats_probe_test( TestDrawStatsRecordToTheSinkCompiles DrawStatsLineProbeKept 0 accepted "accepted" )
+cc_add_draw_stats_probe_test( TestDrawStatsLineTextRefused DrawStatsLineProbeText 1 refused
+    ".toLogLine.: is not a member of .ccGLDrawStats.|has no member named .toLogLine.|no member named .toLogLine." )
+cc_add_draw_stats_probe_test( TestDrawStatsSwitchWithNoSinkRefused DrawStatsLineProbeSwitch 2 refused
+    ".SetEnabled.: is not a member of .ccGLDrawStats.|has no member named .SetEnabled.|no member named .SetEnabled." )
+cc_add_draw_stats_probe_test( TestDrawStatsLineRefusalControl DrawStatsLineProbeKept 0 refused "a diagnostic that the compiler never prints" )
+set_tests_properties( TestDrawStatsLineRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
 # Cached draw of the octree display: each mode from GPU buffers, with the picture of the old path (#176; needs an OpenGL 2.1 compatibility context)
 add_executable( TestOctreeCachedDraw
     TestOctreeCachedDraw.cpp

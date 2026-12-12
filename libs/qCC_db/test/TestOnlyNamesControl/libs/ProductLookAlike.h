@@ -19,3 +19,10 @@ inline const char* RemovedStartUpSwitch()
 {
 	return "CC_CLOUD_GL_CACHE";
 }
+
+// a product code that reads the lines of the draw statistics back from the memory sink of the tests (#275)
+inline void DrawStatsMemoryRoute()
+{
+	ccGLDrawStatsSink::OpenMemory(1);
+	ccGLDrawStatsSink::MemoryLines();
+}

@@ -486,6 +486,37 @@ target_link_libraries( TestWindowPivotSymbol
 
 add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )
 
+# The per-paint draw statistics line of a 3D view goes to the statistics sink, never to the log (#275)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowDrawStatsSink
+    TestWindowDrawStatsSink.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowDrawStatsSink PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowDrawStatsSink
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowDrawStatsSink
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowDrawStatsSink COMMAND TestWindowDrawStatsSink )
+
+# Controls (#274, for #275): a paint that gives its statistics line to the log, as before #275, is seen by the count of
+# the lines of the log; paints with no sink are seen by the count of the lines of the sink
+cc_add_control_test( TestWindowDrawStatsSinkLineThroughTheLogControl TestWindowDrawStatsSink statisticsLinesGoToTheSinkOnly
+    statistics-line-through-the-log "the log got 25 statistics lines from 25 paints" )
+cc_add_control_test( TestWindowDrawStatsSinkNoSinkControl TestWindowDrawStatsSink statisticsLinesGoToTheSinkOnly
+    paint-with-no-sink "the sink got 0 lines from 25 paints" )
+
 # The "Refresh GPU cache" command reaches the GPU caches of the objects of every DB, of the views and of the process helpers (#33)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.

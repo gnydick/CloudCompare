@@ -451,7 +451,7 @@ class TestWindowLeavesParent : public QObject
 		}
 		CC_NEED_DESKTOP(desktop);
 
-		ccGLDrawStats::SetEnabled(true);
+		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
 		m_view.reset(new HostedView(desktop));
 		m_view->setScene();
 		QVERIFY2(m_view->showHostAndPaint(), "No 3D paint of the view");
@@ -460,7 +460,7 @@ class TestWindowLeavesParent : public QObject
 	void cleanupTestCase()
 	{
 		m_view.reset();
-		ccGLDrawStats::SetEnabled(false);
+		ccGLDrawStatsSink::Close();
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
 	}
 

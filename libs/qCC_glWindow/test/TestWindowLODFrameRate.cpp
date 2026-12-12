@@ -443,7 +443,7 @@ class TestWindowLODFrameRate : public QObject
 		// the view is shown on the screen: it needs a desktop (#79)
 		CC_NEED_DESKTOP(desktop);
 
-		ccGLDrawStats::SetEnabled(true);
+		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
 
 		m_win = TestWindow::Create();
 		m_win->setWindowFlag(Qt::FramelessWindowHint, true);
@@ -489,7 +489,7 @@ class TestWindowLODFrameRate : public QObject
 			delete m_win;
 			m_win = nullptr;
 		}
-		ccGLDrawStats::SetEnabled(false);
+		ccGLDrawStatsSink::Close();
 	}
 
 	//! The view never has the keyboard focus of the desktop, so a key that the person at the computer types cannot cancel a test (#222)

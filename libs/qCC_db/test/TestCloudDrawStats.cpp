@@ -332,53 +332,15 @@ class TestCloudDrawStats : public QObject
 		QCOMPARE(s.lodLevel, std::uint32_t(0));
 	}
 
-	//! One name=value per field of the list, and nothing else
-	void toLogLineHasEveryField()
-	{
-		const QString line = ccGLDrawStats{}.toLogLine();
-		int           fields = 0;
-#define CC_CHECK_IN_LINE(type, name) \
-	++fields; \
-	QVERIFY2(line.contains(QStringLiteral(" " #name "=0")), #name);
-		CC_GL_DRAW_STATS_FIELDS(CC_CHECK_IN_LINE)
-#undef CC_CHECK_IN_LINE
-		QCOMPARE(line.count('='), fields);
-		QVERIFY(line.contains(" lodPasses=0"));
-		QVERIFY(line.contains(" lodLevel=0"));
-	}
-
-	void toLogLinePrintsZeros()
-	{
-		const QString line = ccGLDrawStats{}.toLogLine();
-		QVERIFY(line.startsWith("[DrawStats]"));
-		QVERIFY(line.contains("pickReadsNotReady=0"));
-		QVERIFY(line.contains("lodDrawNs=0"));
-	}
-
-	void toLogLinePrintsValues()
-	{
-		// positive control: the line follows the fields, it is not a constant
-		ccGLDrawStats s;
-		s.pointsSent = 12345;
-		s.lodDrawNs  = -7;
-		const QString line = s.toLogLine();
-		QVERIFY(line.contains("pointsSent=12345"));
-		QVERIFY(line.contains("lodDrawNs=-7"));
-		QVERIFY(!line.contains("pointsSent=0"));
-	}
-
 	void drawContextHasNoStatsByDefault()
 	{
 		const ccGLDrawContext context;
 		QVERIFY(context.drawStats == nullptr);
 	}
 
+	//! The switch is off by default (its two states, and the lines: TestDrawStatsSink)
 	void switchDefaultsOff()
 	{
-		QVERIFY(!ccGLDrawStats::IsEnabled());
-		ccGLDrawStats::SetEnabled(true);
-		QVERIFY(ccGLDrawStats::IsEnabled());
-		ccGLDrawStats::SetEnabled(false);
 		QVERIFY(!ccGLDrawStats::IsEnabled());
 	}
 };
