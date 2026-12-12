@@ -511,11 +511,13 @@ void ccOctreeGLCache::releaseBuffers()
 	releaseAllBut(0);
 }
 
-bool ccOctreeGLCache::conclude(DrawEnd end)
+bool ccOctreeGLCache::conclude(DrawEnd end, QOpenGLFunctions_2_1* gl, const ccGLDisplayListTakeover& takeover)
 {
 	switch (end)
 	{
 	case DrawEnd::Drawn:
+		// the cached path took over: the display list of the old path goes in the same step (#272)
+		takeover.drawn(gl);
 		return true;
 	case DrawEnd::Settled:
 		return false;
@@ -844,19 +846,19 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	return true;
 }
 
-bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats)
+bool ccOctreeGLCache::drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover)
 {
-	return conclude(wire(gl, level, intersector, intersectorStamp, stats));
+	return conclude(wire(gl, level, intersector, intersectorStamp, stats), gl, takeover);
 }
 
-bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats)
+bool ccOctreeGLCache::drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover)
 {
-	return conclude(points(gl, level, color, withNormals, stats));
+	return conclude(points(gl, level, color, withNormals, stats), gl, takeover);
 }
 
-bool ccOctreeGLCache::drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats)
+bool ccOctreeGLCache::drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover)
 {
-	return conclude(cubes(context, gl, level, color, lit, stats));
+	return conclude(cubes(context, gl, level, color, lit, stats), gl, takeover);
 }
 
 ccOctreeGLCache::DrawEnd ccOctreeGLCache::wire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats)

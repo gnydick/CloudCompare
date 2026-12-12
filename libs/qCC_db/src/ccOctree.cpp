@@ -45,8 +45,6 @@ ccOctree::ccOctree(ccGenericPointCloud* aCloud)
     , m_theAssociatedCloudAsGPC(aCloud)
     , m_displayedLevel(1)
     , m_displayMode(WIRE)
-    , m_glListID(0)
-    , m_glListDrawCalls(0)
     , m_lastDrawPath(DrawPath::None)
     , m_frustumIntersector(nullptr)
 {
@@ -85,21 +83,16 @@ void ccOctree::clear()
 	// warn the others that the octree organization is going to change
 	Q_EMIT updated();
 
-	QOpenGLContext* context = QOpenGLContext::currentContext();
+	QOpenGLFunctions_2_1* glFunc  = nullptr;
+	QOpenGLContext*       context = QOpenGLContext::currentContext();
 	if (context)
 	{
 		// get the set of OpenGL functions (version 2.1)
-		auto* glFunc = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context);
+		glFunc = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context);
 		assert(glFunc != nullptr);
-
-		if (glFunc && glFunc->glIsList(m_glListID))
-		{
-			glFunc->glDeleteLists(m_glListID, 1);
-		}
 	}
-
-	m_glListID = 0;
-	m_glListKey.reset();
+	// with no current context: GL keeps the list, and the octree forgets it
+	m_glList.free(glFunc);
 
 	if (m_glCache)
 	{
@@ -296,7 +289,7 @@ std::optional<ccOctree::DisplayListKey> ccOctree::readDisplayListKey(const ccOct
 	return key;
 }
 
-bool ccOctree::drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, ccOctreeGLCache& cache, const ccOctreeCellPaint& paint)
+bool ccOctree::drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, ccOctreeGLCache& cache, const ccOctreeCellPaint& paint, const ccGLDisplayListTakeover& takeover)
 {
 	// the box of the old path shows the colors of the cells (RGB or SF) as its colors, and is lit when the normals are shown
 	const bool colored = (paint.color() != ccOctreeCellColor::None);
@@ -321,7 +314,7 @@ bool ccOctree::drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1
 		glFunc->glEnable(GL_BLEND);
 	}
 
-	const bool drawn = cache.drawCubes(context.qGLContext, glFunc, m_displayedLevel, paint.color(), lit, context.drawStats);
+	const bool drawn = cache.drawCubes(context.qGLContext, glFunc, m_displayedLevel, paint.color(), lit, context.drawStats, takeover);
 
 	glFunc->glPopAttrib(); // GL_LIGHTING_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT
 	return drawn;
@@ -425,6 +418,10 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 	// the GPU buffers of the display (#176); nullptr: the old path (glBegin and display list) draws
 	ccOctreeGLCache* cache  = glCacheForDraw(context);
 	bool             cached = false;
+	// a shown draw that the cache makes takes the place of the display list of the old path: the cache frees the list
+	// in the same step (#272). An entity picking draw is not the picture of the list (the shown draw can be on the old
+	// path while the picking draw is cached, #244): the list stays
+	const ccGLDisplayListTakeover takeover = pickingColor ? ccGLDisplayListTakeover::OfNoList() : ccGLDisplayListTakeover::Of(m_glList);
 
 	if (m_displayMode == WIRE)
 	{
@@ -434,7 +431,7 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 		// an entity picking draw reads no intersector: with none, both paths draw every cell in the current color (#230)
 		const ccOctreeFrustumIntersector* intersector = pickingColor ? nullptr : m_frustumIntersector;
 
-		cached = cache && cache->drawWire(glFunc, m_displayedLevel, intersector, m_frustumStamp.current(), context.drawStats);
+		cached = cache && cache->drawWire(glFunc, m_displayedLevel, intersector, m_frustumStamp.current(), context.drawStats, takeover);
 		if (!cached)
 		{
 			// this display mode is too heavy to be stored as a GL list
@@ -490,11 +487,11 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 					glFunc->glEnable(GL_RESCALE_NORMAL);
 					ApplyCloudMaterial(glFunc);
 				}
-				cached = cache->drawPoints(glFunc, m_displayedLevel, paint.color(), paint.lit(), context.drawStats);
+				cached = cache->drawPoints(glFunc, m_displayedLevel, paint.color(), paint.lit(), context.drawStats, takeover);
 			}
 			else if (m_displayMode == MEAN_CUBES)
 			{
-				cached = drawCubesFromCache(context, glFunc, *cache, paint);
+				cached = drawCubesFromCache(context, glFunc, *cache, paint, takeover);
 			}
 		}
 
@@ -508,24 +505,10 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 			}
 			else
 			{
-				// shall we recompile the GL list? (a cloud with no change stamp: at each draw)
-				const std::optional<DisplayListKey> key = readDisplayListKey(paint);
-				if (!key || !m_glListKey || !(*m_glListKey == *key))
-				{
-					if (m_glListID == 0)
-					{
-						m_glListID = glFunc->glGenLists(1);
-					}
-					glFunc->glNewList(m_glListID, GL_COMPILE);
-					m_glListDrawCalls = drawCellsOnOldPath(context, glFunc, paint);
-					glFunc->glEndList();
-					m_glListKey = key;
-					++m_glListBuildCount;
-				}
-
-				glFunc->glCallList(m_glListID);
+				// the GL list is compiled again when its key differs (a cloud with no change stamp: at each draw);
 				// the pairs that the list replays
-				drawCalls = m_glListDrawCalls;
+				drawCalls = m_glList.call(glFunc, readDisplayListKey(paint), [&]()
+				                          { return drawCellsOnOldPath(context, glFunc, paint); });
 			}
 			if (context.drawStats)
 			{

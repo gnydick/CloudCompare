@@ -45,6 +45,8 @@
 #include <QTest>
 
 // System
+#include <algorithm>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -264,6 +266,27 @@ namespace
 			cloud->setCurrentScalarField(0);
 		}
 		return cloud;
+	}
+	//! The names of the GL display lists of the current context, among the first 4096 names (read from GL: glIsList)
+	std::vector<GLuint> LiveDisplayLists(QOpenGLFunctions_2_1* gl)
+	{
+		std::vector<GLuint> names;
+		for (GLuint name = 1; name <= 4096; ++name)
+		{
+			if (gl->glIsList(name))
+			{
+				names.push_back(name);
+			}
+		}
+		return names;
+	}
+
+	//! The display lists of 'now' that 'before' does not hold
+	std::vector<GLuint> NewDisplayLists(const std::vector<GLuint>& before, const std::vector<GLuint>& now)
+	{
+		std::vector<GLuint> made;
+		std::set_difference(now.begin(), now.end(), before.begin(), before.end(), std::back_inserter(made));
+		return made;
 	}
 } // namespace
 
@@ -1660,6 +1683,150 @@ class TestOctreeCachedDraw : public QObject
 			octree.reset();
 			QCOMPARE(ccGLBufferSlot::LiveBufferCount(), before);
 		}
+	}
+	// --- The display list of the old path goes when the cached path takes over (#272) ---
+
+	void cachedDrawFreesTheDisplayListOfTheOldPath_data()
+	{
+		QTest::addColumn<ccOctree::DisplayMode>("listMode");
+		QTest::addColumn<ccOctree::DisplayMode>("takeoverMode");
+		QTest::newRow("MEAN_POINTS") << ccOctree::MEAN_POINTS << ccOctree::MEAN_POINTS;
+		QTest::newRow("MEAN_CUBES") << ccOctree::MEAN_CUBES << ccOctree::MEAN_CUBES;
+		// the old path keeps the list of the other modes while it draws WIRE; the cached path draws WIRE too
+		QTest::newRow("MEAN_POINTS, then WIRE") << ccOctree::MEAN_POINTS << ccOctree::WIRE;
+	}
+	//! A shown draw of the cached path frees the display list that the old path compiled: GL holds the list no more
+	/** The list is read from GL (glIsList), not from the octree.
+	    Control (TestOctreeCachedDrawNoTakeoverControl): the second draw is on the old path too, which keeps its list. **/
+	void cachedDrawFreesTheDisplayListOfTheOldPath()
+	{
+		QFETCH(ccOctree::DisplayMode, listMode);
+		QFETCH(ccOctree::DisplayMode, takeoverMode);
+
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, listMode);
+		QVERIFY(octree);
+
+		h.makeCurrent();
+		const std::vector<GLuint> before = LiveDisplayLists(h.gl());
+
+		// the old path compiles its list
+		const Shot old = Draw(h, octree, false);
+		QCOMPARE(old.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(octree->glListBuildCount(), 1u);
+		h.makeCurrent();
+		const std::vector<GLuint> made = NewDisplayLists(before, LiveDisplayLists(h.gl()));
+		// positive control: GL holds exactly one new list
+		QCOMPARE(made.size(), std::size_t(1));
+		const GLuint list = made.front();
+
+		// the cached path takes over
+		octree->setDisplayMode(takeoverMode);
+		if (TestControl::Is("no-takeover"))
+		{
+			QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
+		}
+		else
+		{
+			QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		}
+		h.makeCurrent();
+		QVERIFY2(!h.gl()->glIsList(list), "the display list of the old path is still a GL list after the draw that followed it");
+		QCOMPARE(LiveDisplayLists(h.gl()), before);
+
+		// the old path again: it compiles a new list (no replay of the freed one), with the picture of before
+		octree->setDisplayMode(listMode);
+		const Shot oldAgain = Draw(h, octree, false);
+		QCOMPARE(oldAgain.path, ccOctree::DrawPath::OldPath);
+		QCOMPARE(octree->glListBuildCount(), 2u);
+		QVERIFY(GLTestHarness::DrawnFraction(oldAgain.image) > 0.0);
+		QCOMPARE(DifferingPixels(oldAgain.image, old.image), 0);
+		h.makeCurrent();
+		QCOMPARE(NewDisplayLists(before, LiveDisplayLists(h.gl())).size(), std::size_t(1));
+
+		// and the cached path frees that one too
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		h.makeCurrent();
+		QCOMPARE(LiveDisplayLists(h.gl()), before);
+	}
+
+	//! An entity picking draw of the cached path keeps the display list: the list is the picture of the shown draw,
+	//! and the shown draw can be on the old path while the picking draw is cached (a budget that refuses, #244)
+	/** Control (TestOctreeCachedDrawPickingIsShownControl): a shown cached draw in the place of the picking draw. **/
+	void cachedPickingDrawKeepsTheDisplayList()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, ccOctree::MEAN_POINTS);
+		QVERIFY(octree);
+
+		h.makeCurrent();
+		const std::vector<GLuint> before = LiveDisplayLists(h.gl());
+		const Shot                old    = Draw(h, octree, false);
+		QCOMPARE(old.path, ccOctree::DrawPath::OldPath);
+		h.makeCurrent();
+		const std::vector<GLuint> made = NewDisplayLists(before, LiveDisplayLists(h.gl()));
+		QCOMPARE(made.size(), std::size_t(1));
+		const GLuint list = made.front();
+
+		if (!TestControl::Is("picking-draw-is-shown"))
+		{
+			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
+		}
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		h.makeCurrent();
+		QVERIFY2(h.gl()->glIsList(list), "the draw of the cached path freed the display list of the shown draw");
+
+		// the shown draw of the old path replays its list: no new compilation
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		const Shot oldAgain = Draw(h, octree, false);
+		QCOMPARE(octree->glListBuildCount(), 1u);
+		QCOMPARE(DifferingPixels(oldAgain.image, old.image), 0);
+	}
+
+	//! clear() frees the display list in the current context, as upstream
+	/** Control (TestOctreeCachedDrawClearWithNoContextControl): clear() with no current context, which leaves the
+	    list in GL (as upstream). **/
+	void clearFreesTheDisplayListInItsContext()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Colors);
+		ccOctree::Shared octree = MakeOctree(*cloud, 4, ccOctree::MEAN_POINTS);
+		QVERIFY(octree);
+
+		h.makeCurrent();
+		const std::vector<GLuint> before = LiveDisplayLists(h.gl());
+		QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
+		h.makeCurrent();
+		const std::vector<GLuint> made = NewDisplayLists(before, LiveDisplayLists(h.gl()));
+		QCOMPARE(made.size(), std::size_t(1));
+
+		if (TestControl::Is("clear-with-no-context"))
+		{
+			h.doneCurrent();
+		}
+		octree->clear();
+		h.makeCurrent();
+		QVERIFY2(!h.gl()->glIsList(made.front()), "the display list is still a GL list after clear()");
 	}
 };
 

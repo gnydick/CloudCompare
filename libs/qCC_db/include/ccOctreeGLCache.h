@@ -20,6 +20,7 @@
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
 #include "ccGLCacheList.h"
+#include "ccGLDisplayList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
 #include "ccOctreeDisplayStamps.h"
@@ -82,6 +83,8 @@ enum class ccOctreeBufferKind
     of the cubes then stay fresh, with their bytes in the reservation, so the later draws build nothing while no source
     changes, and neither does an entity picking draw (#252). Each end of a draw goes through conclude(): the caller
     releases nothing after a draw.
+    Each draw takes the display list of the old path that it takes the place of (ccGLDisplayListTakeover): a draw
+    that is made frees that list in conclude() (#272), so the takeover and the release of the list are one step.
 
     Each draw needs a current GL context, on its thread, and leaves the GL_ARRAY_BUFFER binding, the client array
     state and the program binding as it found them (0, disabled, none).
@@ -116,14 +119,14 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	    \param intersectorStamp a value that differs after each change of the result of the intersector (read with it only)
 	    \return false when nothing was drawn (see the class)
 	**/
-	bool drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats);
+	bool drawWire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover);
 
 	//! Draws one point per cell of 'level' (its center of gravity), in one glDrawArrays call, with the fixed pipeline
 	/** \param color None: the current GL color; else one color per cell (the color array)
 	    \param withNormals one normal per cell (the caller sets the light)
 	    \return false when nothing was drawn (see the class)
 	**/
-	bool drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats);
+	bool drawPoints(QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool withNormals, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover);
 
 	//! Draws one cube per cell of 'level', in one instanced call, with the cube program
 	/** The program gives the colors of the fixed pipeline for the GL state of the call: the lights, the light model
@@ -133,7 +136,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	    \param lit one normal per cell, and the light equation of the fixed pipeline
 	    \return false when nothing was drawn (see the class)
 	**/
-	bool drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats);
+	bool drawCubes(QOpenGLContext* context, QOpenGLFunctions_2_1* gl, int level, ccOctreeCellColor color, bool lit, ccGLDrawStats* stats, const ccGLDisplayListTakeover& takeover);
 
 	//! Releases every buffer and the program, clears the failed mark and the memory of the warnings. No GL call.
 	void release();
@@ -169,9 +172,10 @@ class QCC_DB_LIB_API ccOctreeGLCache
 		Settled,     //!< nothing drawn: 'prepare' or 'fail' left the buffers as the class says (the budget, the failed mark, a failed build, a cell with no SF color)
 		NoCachedForm //!< nothing drawn, for a reason that 'prepare' does not see: no buffer stays
 	};
-	//! The one end of every public draw: releases every buffer for NoCachedForm
+	//! The one end of every public draw: releases every buffer for NoCachedForm, and frees the display list of
+	//! 'takeover' for Drawn (in the current context of 'gl')
 	/** \return whether the draw calls were made **/
-	bool conclude(DrawEnd end);
+	bool conclude(DrawEnd end, QOpenGLFunctions_2_1* gl, const ccGLDisplayListTakeover& takeover);
 	//! The body of drawWire
 	DrawEnd wire(QOpenGLFunctions_2_1* gl, int level, const ccOctreeFrustumIntersector* intersector, std::uint64_t intersectorStamp, ccGLDrawStats* stats);
 	//! The body of drawPoints

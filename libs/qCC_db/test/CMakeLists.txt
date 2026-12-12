@@ -1274,6 +1274,16 @@ cc_add_control_test( TestOctreeCachedDrawReleaseMissesTheOctreeControl TestOctre
 # Control (#273): a release whose owners include the octree frees its buffers ("Reset all VBOs" must not)
 cc_add_control_test( TestOctreeCachedDrawResetReachesTheOctreeControl TestOctreeCachedDraw resetAllVBOsLeavesTheBuffersOfTheOctree
     reset-reaches-the-octree "freed [0-9]+ bytes of a cloud that holds only the buffers of its octree" )
+# Control (#272): an old-path draw in the place of the takeover keeps the display list
+cc_add_control_test( TestOctreeCachedDrawNoTakeoverControl TestOctreeCachedDraw cachedDrawFreesTheDisplayListOfTheOldPath
+    no-takeover "the display list of the old path is still a GL list after the draw that followed it"
+    DATA_TAG MEAN_POINTS )
+# Control (#272): a shown cached draw in the place of the entity picking draw frees the display list
+cc_add_control_test( TestOctreeCachedDrawPickingIsShownControl TestOctreeCachedDraw cachedPickingDrawKeepsTheDisplayList
+    picking-draw-is-shown "the draw of the cached path freed the display list of the shown draw" )
+# Control (#272): clear() with no current context leaves the display list in GL (as upstream)
+cc_add_control_test( TestOctreeCachedDrawClearWithNoContextControl TestOctreeCachedDraw clearFreesTheDisplayListInItsContext
+    clear-with-no-context "the display list is still a GL list after clear" )
 
 # Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshDrawStats
@@ -1490,6 +1500,25 @@ cc_add_compile_check_test( TestVBOStateReadCompiles VBOStateProbe0 accepted )
 cc_add_compile_check_test( TestVBOStateWriteWithNoStoreRefused VBOStateProbe1 refused "${CC_NO_STATE_WRITE_PATTERN}" )
 cc_add_compile_check_test( TestVBOStateRefusalControl VBOStateProbe0 refused "${CC_NO_STATE_WRITE_PATTERN}" )
 set_tests_properties( TestVBOStateRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# Compile checks of the takeover of the display list of an octree (#272): a draw of ccOctreeGLCache with no
+# ccGLDisplayListTakeover does not compile, and the name of a display list is private (DisplayListTakeoverProbe.cpp).
+# MSVC C2660: the function does not take that many arguments; C2248: no access to a private member. The control asks
+# for a refusal of the code that compiles, so it shows that the check can fail.
+foreach( case 0 1 2 )
+    add_library( DisplayListTakeoverProbe${case} OBJECT EXCLUDE_FROM_ALL DisplayListTakeoverProbe.cpp )
+    target_compile_definitions( DisplayListTakeoverProbe${case} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( DisplayListTakeoverProbe${case} PRIVATE QCC_DB_LIB )
+endforeach()
+set( CC_NO_TAKEOVER_PATTERN "C2660|too few arguments|no matching function" )
+set( CC_PRIVATE_LIST_NAME_PATTERN "C2248|is private|private member" )
+cc_add_compile_check_test( TestDisplayListTakeoverNamedCompiles DisplayListTakeoverProbe0 accepted )
+cc_add_compile_check_test( TestDisplayListTakeoverLeftOutRefused DisplayListTakeoverProbe1 refused "${CC_NO_TAKEOVER_PATTERN}" )
+cc_add_compile_check_test( TestDisplayListNameByHandRefused DisplayListTakeoverProbe2 refused "${CC_PRIVATE_LIST_NAME_PATTERN}" )
+cc_add_compile_check_test( TestDisplayListTakeoverRefusalControl DisplayListTakeoverProbe0 refused "${CC_NO_TAKEOVER_PATTERN}" )
+set_tests_properties( TestDisplayListTakeoverRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
