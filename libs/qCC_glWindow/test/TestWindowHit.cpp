@@ -26,7 +26,12 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <TestControl.h>
 #include <TestWindowFocus.h>
+
+// tests of this folder
+#include "GLWindowTestAccess.h"
+#include "WindowTestHelpers.h"
 
 // Qt
 #include <QCursor>
@@ -46,6 +51,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <utility>
 
 namespace
 {
@@ -53,17 +59,6 @@ namespace
 	constexpr double CameraDistance = 40.0;
 	//! Half size of the plane
 	constexpr double PlaneHalfSize = 5.0;
-
-	QString GLString(GLenum name)
-	{
-		QOpenGLContext* context = QOpenGLContext::currentContext();
-		if (!context)
-		{
-			return {};
-		}
-		const GLubyte* text = context->functions()->glGetString(name);
-		return text ? QString::fromLatin1(reinterpret_cast<const char*>(text)) : QString("(null)");
-	}
 
 	//! The view of the tests: a ccGLWindow, plus access to protected states that no public function gives
 	/** It is built as ccGLWindow::Create builds its window (same surface format).
@@ -117,6 +112,18 @@ namespace
 		void releaseGL()
 		{
 			uninitializeGL();
+		}
+
+		//! Whether an auto-pick request of the view waits for its depth
+		bool requestPending() const
+		{
+			return autoPickRequestPending();
+		}
+
+		//! While held, the polls of the view leave its request pending, as when the GPU is behind
+		void holdAutoPickPoll(bool state)
+		{
+			ccGLWindowTestAccess::HoldAutoPickPoll(*this, state);
 		}
 	};
 
@@ -221,6 +228,59 @@ namespace
 			return QTest::qWaitFor([this, count]()
 			                       { return m_spy->count() > count; },
 			                       10000);
+		}
+
+		//! An auto-pick of the view that has started: the auto-pick is on, and one paint of the view ran its pick
+		/** Only startAutoPick makes an object, and only pivotAtEndOf gives the pivot of the pick: the object is
+		    the way of a test to the pivot of an auto-pick.
+		**/
+		class StartedAutoPick
+		{
+		  public:
+			StartedAutoPick(StartedAutoPick&&)            = default;
+			StartedAutoPick& operator=(StartedAutoPick&&) = default;
+
+		  private:
+			friend class View;
+			StartedAutoPick() = default;
+		};
+
+		//! Turns the auto-pick on and paints once: the pick of that paint asks the GPU for the depth at the view centre
+		/** eturn no object when no paint came
+		 **/
+		[[nodiscard]] std::optional<StartedAutoPick> startAutoPick()
+		{
+			win->setAutoPickPivotAtCenter(true);
+			if (!paint())
+			{
+				win->setAutoPickPivotAtCenter(false);
+				return std::nullopt;
+			}
+			return StartedAutoPick();
+		}
+
+		//! The pivot of the view at the end of a started auto-pick. It turns the auto-pick off.
+		/** The pick asks the GPU for the depth, and the view takes the answer at a later poll (a paint or its poll
+		    timer). The GPU answers when it can: under the load of other programs, later than the next paint (#263).
+		    The function waits for the end of the request, with no paint, then reads the pivot.
+		    eturn no value when the request did not end in the wait, or a paint came in it
+		**/
+		[[nodiscard]] std::optional<CCVector3d> pivotAtEndOf(StartedAutoPick&&)
+		{
+			// control (TestWindowHitPivotReadBeforeTheEndControl): the read of before #263, with no wait for the end
+			const bool ended = TestControl::Is("pivot-read-before-the-end")
+			                   || WaitWithoutPaint(
+			                       *widget,
+			                       *m_spy,
+			                       [this]()
+			                       { return !win->requestPending(); },
+			                       10000);
+			win->setAutoPickPivotAtCenter(false);
+			if (!ended)
+			{
+				return std::nullopt;
+			}
+			return win->getViewportParameters().getPivotPoint();
 		}
 
 		//! Takes the plane out of the scene (the scene is then empty), or puts it back
@@ -762,9 +822,20 @@ class TestWindowHit : public QObject
 		QVERIFY(view.hitTo(CCVector3d(0, 0, 0), hit));
 	}
 
+	void autoPickPivotStillReadsTheDepth_data()
+	{
+		QTest::addColumn<bool>("paintBeforeTheEnd");
+		QTest::newRow("no paint before the end of the read") << false;
+		QTest::newRow("the GPU is behind over a paint") << true;
+	}
+
 	//! The pick of the pivot at the view center reads its depth through the same FBO rule (getGLDepth)
+	/** The GPU gives the depth when it has it, and a paint in between does not end the read (#263): the test takes
+	    the pivot at the end of the request (View::pivotAtEndOf), never after a count of paints.
+	**/
 	void autoPickPivotStillReadsTheDepth()
 	{
+		QFETCH(bool, paintBeforeTheEnd);
 		SHOW_VIEW(view, true);
 
 		// a pivot behind the plane
@@ -774,13 +845,24 @@ class TestWindowHit : public QObject
 		QVERIFY(view.paint());
 		QCOMPARE(view.win->getViewportParameters().getPivotPoint().z, -5.0);
 
-		view.win->setAutoPickPivotAtCenter(true);
-		// two paints: the pick can read the depth of the frame before (PBO)
-		QVERIFY(view.paint());
-		QVERIFY(view.paint());
-		const CCVector3d pivot = view.win->getViewportParameters().getPivotPoint();
-		view.win->setAutoPickPivotAtCenter(false);
-		QVERIFY2(std::abs(pivot.z) < 1e-3, qPrintable(QString("z = %1").arg(pivot.z, 0, 'g', 10)));
+		// the GPU is behind: the polls of the view leave the request pending, over one more paint
+		view.win->holdAutoPickPoll(paintBeforeTheEnd);
+		std::optional<View::StartedAutoPick> pick              = view.startAutoPick();
+		const bool                           painted           = (!paintBeforeTheEnd || view.paint());
+		const bool                           pendingAfterPaint = view.win->requestPending();
+		// the GPU has the depth now
+		view.win->holdAutoPickPoll(false);
+		const std::optional<CCVector3d> pivot = pick ? view.pivotAtEndOf(std::move(*pick)) : std::nullopt;
+
+		QVERIFY2(pick, "no paint with the auto-pick");
+		QVERIFY(painted);
+		if (paintBeforeTheEnd)
+		{
+			// positive control: the request of the first paint was pending after the second one
+			QVERIFY2(pendingAfterPaint, "the request was not pending after the paint: the row proves nothing");
+		}
+		QVERIFY2(pivot, "the auto-pick request did not end");
+		QVERIFY2(std::abs(pivot->z) < 1e-3, qPrintable(QString("z = %1").arg(pivot->z, 0, 'g', 10)));
 
 		// the pick left the FBO binding as it was: the hit test still reads the frame
 		CCVector3d hit;

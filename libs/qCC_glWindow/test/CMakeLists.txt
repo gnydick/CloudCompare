@@ -297,6 +297,8 @@ add_test( NAME TestPaintedFrameHit COMMAND TestPaintedFrameHit )
 # The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
 add_executable( TestWindowHit
     TestWindowHit.cpp
+    GLWindowTestAccess.h
+    WindowTestHelpers.h
 )
 
 set_target_properties( TestWindowHit PROPERTIES AUTOMOC ON )
@@ -314,6 +316,11 @@ target_link_libraries( TestWindowHit
 )
 
 add_test( NAME TestWindowHit COMMAND TestWindowHit )
+
+# Control (#274, for #263): a read of the pivot with no wait for the end of the auto-pick request, as the test did
+# before #263, gets the old pivot when the GPU is behind over a paint
+cc_add_control_test( TestWindowHitPivotReadBeforeTheEndControl TestWindowHit autoPickPivotStillReadsTheDepth
+    pivot-read-before-the-end "z = -5" DATA_TAG "the GPU is behind over a paint" )
 
 # The sphere of the pivot symbol draws from GPU buffers; the display list is its backup (#210)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)

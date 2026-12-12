@@ -446,13 +446,12 @@ namespace
 		 **/
 		bool waitRequestEndsWithoutPaint()
 		{
-			const qsizetype count = m_spy->count();
-			widget->setUpdatesEnabled(false);
-			const bool ended = QTest::qWaitFor([this]()
-			                                   { return !win->requestPending(); },
-			                                   WaitMs);
-			widget->setUpdatesEnabled(true);
-			return ended && m_spy->count() == count;
+			return WaitWithoutPaint(
+			    *widget,
+			    *m_spy,
+			    [this]()
+			    { return !win->requestPending(); },
+			    WaitMs);
 		}
 
 		CCVector3d pivot() const
