@@ -668,9 +668,10 @@ void TestMeshBufferLife::deleteDrawnMeshAfterContextDestroyed()
 	// the context dies first (as for a static primitive at the end of the process)
 	GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
-	// the mesh still holds its buffer objects
-	QCOMPARE(IndexState(*grid.mesh).buffers, 1u);
-	QCOMPARE(VertexState(*grid.mesh).buffers, 2u);
+	// the end of the share group released the stores of the mesh: it holds no buffer object of the ended context (#262)
+	QCOMPARE(IndexState(*grid.mesh).buffers, 0u);
+	QCOMPARE(IndexState(*grid.sub).buffers, 0u);
+	QCOMPARE(VertexState(*grid.mesh).buffers, 0u);
 
 	// a display change and the deletion need no context, and make none current
 	StubDisplay displayA;
@@ -678,7 +679,7 @@ void TestMeshBufferLife::deleteDrawnMeshAfterContextDestroyed()
 	grid.sub->setDisplay(&displayA);
 	grid.sub->setDisplay(&displayB);
 	QCOMPARE(IndexState(*grid.sub).buffers, 0u);
-	QCOMPARE(VertexState(*grid.mesh).buffers, 2u);
+	QCOMPARE(VertexState(*grid.mesh).buffers, 0u);
 	grid.sub.reset();
 	grid.mesh.reset();
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);

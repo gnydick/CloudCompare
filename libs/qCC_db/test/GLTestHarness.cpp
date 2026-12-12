@@ -20,6 +20,8 @@
 #include <ccColorScale.h>
 #include <ccColorScalesManager.h>
 #include <ccGLBufferSlot.h>
+#include <ccGLCacheList.h>
+#include <ccGLProcessObjects.h>
 #include <ccGenericMesh.h>
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
@@ -38,6 +40,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace
@@ -137,6 +141,17 @@ namespace
 	}
 } // namespace
 
+namespace
+{
+	//! The objects that the harnesses of each live share group drew (the entities given to a render, and their children)
+	/** The last harness of a group checks them all: also those that a harness of the group that ended before drew. **/
+	std::unordered_map<const QOpenGLContextGroup*, std::vector<ccGLCacheList::Owner>>& DrawnOwnersOfGroups()
+	{
+		static std::unordered_map<const QOpenGLContextGroup*, std::vector<ccGLCacheList::Owner>> s_owners;
+		return s_owners;
+	}
+} // namespace
+
 GLTestHarness::GLTestHarness()
     : m_ownBufferObjects(0)
     , m_ownTextureObjects(0)
@@ -151,29 +166,85 @@ GLTestHarness::GLTestHarness()
 
 GLTestHarness::~GLTestHarness()
 {
-	// the static GL resources of qCC_db belong to this context (or to its share group)
-	if (releaseProcessStatics())
+	// the end of the last context of a share group is the end of its buffers
+	const bool lastOfGroup = (m_context && m_context->shareGroup()->shares().size() == 1);
+	// read before any release: the names of this context can be large when a store held buffers
+	const bool     countedLive = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
+	const unsigned lastName    = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
+
+	// the objects that the harnesses of the group drew: the list ends with the group
+	std::vector<ccGLCacheList::Owner> drawnOwners;
+	if (lastOfGroup)
 	{
-		m_fbo.reset();
-
-		// the buffer objects die with the last context of their share group: what GL still has then is of a test object
-		// (every name is read only when qCC_db counts a live buffer: that reading is slow)
-		const bool     lastOfGroup  = (m_context->shareGroup()->shares().size() == 1);
-		const bool     countedLive  = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
-		const unsigned lastName     = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
-		const int      left         = lastOfGroup ? CountBufferObjects(lastName) - m_ownBufferObjects : 0;
-		// the same for the texture objects (#245): the one of the framebuffer is gone, those of qCC_db are released
-		const int      texturesLeft = lastOfGroup ? CountTextureObjects(TextureNameScanLimit) - m_ownTextureObjects : 0;
-		m_context->doneCurrent();
-
-		if (left > 0 && !m_contextEndsFirst)
+		const auto it = DrawnOwnersOfGroups().find(m_context->shareGroup());
+		if (it != DrawnOwnersOfGroups().end())
 		{
-			ReportObjectsLeft(left, "buffer");
+			drawnOwners = std::move(it->second);
+			DrawnOwnersOfGroups().erase(it);
 		}
-		if (texturesLeft > 0 && !m_contextEndsFirst)
-		{
-			ReportObjectsLeft(texturesLeft, "texture");
-		}
+	}
+
+	if (!m_context || !m_surface || !m_context->makeCurrent(m_surface.get()))
+	{
+		return;
+	}
+
+	// an object that a harness of this group drew and that still holds GPU bytes at the end of its share group: the test (or
+	// the product code that it ran) did not destroy it. The release of its stores says so, with its bytes (#179).
+	// The stores that qCC_db keeps for the process (the normal symbol of a plane) are of objects that no test gave
+	// to 'render': they do not count here, and the end of the context releases them (#262)
+	std::size_t bytesOfDrawnObjects = 0;
+	if (lastOfGroup && !m_contextEndsFirst)
+	{
+		bytesOfDrawnObjects = ccGLCacheList::ReleaseOwnedBy(drawnOwners);
+	}
+
+	static_cast<void>(releaseStatics());
+	m_fbo.reset();
+	m_context->doneCurrent();
+
+	// The GL objects die with the last context of their share group. The list of the GPU stores releases the stores
+	// of the group when that context ends (QOpenGLContext::aboutToBeDestroyed); this connection is made after the
+	// one of the list, so it runs after it: what GL still has then is no object of qCC_db, so it is of the test
+	// (every name is read only when qCC_db counted a live buffer: that reading is slow)
+	int left         = 0;
+	int texturesLeft = 0;
+	if (lastOfGroup)
+	{
+		QOpenGLContext*    context = m_context.get();
+		QOffscreenSurface* surface = m_surface.get();
+		const int          ownBufferObjects  = m_ownBufferObjects;
+		const int          ownTextureObjects = m_ownTextureObjects;
+		QObject::connect(
+		    context, &QOpenGLContext::aboutToBeDestroyed, context, [&left, &texturesLeft, context, surface, lastName, ownBufferObjects, ownTextureObjects]()
+		    {
+			    // making the context current also deletes the buffers that were released with no current context
+			    if (context->makeCurrent(surface))
+			    {
+				    left = CountBufferObjects(lastName) - ownBufferObjects;
+				    // the same for the texture objects (#245): the one of the framebuffer is gone, those of qCC_db are released
+				    texturesLeft = CountTextureObjects(TextureNameScanLimit) - ownTextureObjects;
+				    context->doneCurrent();
+			    } },
+		    Qt::DirectConnection);
+	}
+	m_context.reset();
+
+	if (m_contextEndsFirst)
+	{
+		return;
+	}
+	if (bytesOfDrawnObjects > 0)
+	{
+		ReportLeftAtEnd(QByteArray::number(static_cast<qulonglong>(bytesOfDrawnObjects)) + " byte(s) of GPU stores of objects that a harness of the share group drew are held at the end of the group");
+	}
+	if (left > 0)
+	{
+		ReportLeftAtEnd(QByteArray::number(left) + " GL buffer object(s) of test objects outlive the context of the harness (the names 1 to " + QByteArray::number(lastName) + " were read)");
+	}
+	if (texturesLeft > 0)
+	{
+		ReportLeftAtEnd(QByteArray::number(texturesLeft) + " GL texture object(s) of test objects outlive the context of the harness (the names 1 to " + QByteArray::number(TextureNameScanLimit) + " were read)");
 	}
 }
 
@@ -186,15 +257,14 @@ void GLTestHarness::DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarnes
 	}
 }
 
-void GLTestHarness::ReportObjectsLeft(int count, const char* kind)
+void GLTestHarness::ReportLeftAtEnd(const QByteArray& found)
 {
-	const QByteArray what = QByteArray::number(count) + " GL " + kind + " object(s) of test objects outlive the context of the harness: "
-	                                                                    "destroy the objects first, or, when that order is the subject of the test, "
-	                                                                    "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
+	const QByteArray what = found + ": destroy the objects first, or, when that order is the subject of the test, "
+	                                "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
 	if (QTest::currentTestFunction())
 	{
 		// a failure of the running test (a verification, so a self-test can expect it: QEXPECT_FAIL)
-		QTest::qVerify(false, "no GL buffer or texture object is left at the end of the harness", what.constData(), __FILE__, __LINE__);
+		QTest::qVerify(false, "no GL object of the test is left at the end of the harness", what.constData(), __FILE__, __LINE__);
 	}
 	else
 	{
@@ -203,23 +273,33 @@ void GLTestHarness::ReportObjectsLeft(int count, const char* kind)
 	}
 }
 
-bool GLTestHarness::releaseProcessStatics()
+bool GLTestHarness::releaseStatics()
 {
 	if (!m_context || !m_surface || !m_context->makeCurrent(m_surface.get()))
 	{
 		return false;
 	}
 
-	ccMaterial::ReleaseTextures();
-	// programs, the normal LUT texture and the per-frame VBOs of the meshes
-	ccGenericMesh::ReleaseOpenGLRessources();
-	// the per-frame VBOs of the clouds, and the DrawNormals program (and its failure flag): the next harness
-	// builds them in its own context
-	ccPointCloud::ReleaseOpenGLRessources();
+	// the function of the product: this file names no part of it (CheckGLContextEndRelease.cmake)
+	ccGLProcessObjects::Release();
 	// the texture of each scale of the manager: the application has no such call, its contexts are one share group
 	// that lives as long as the scales (#245)
 	ReleaseColorScaleTextures();
 	return true;
+}
+
+void GLTestHarness::recordDrawn(const ccHObject& entity)
+{
+	std::vector<ccGLCacheList::Owner>& drawn = DrawnOwnersOfGroups()[m_context->shareGroup()];
+	const ccGLCacheList::Owner         owner(&entity);
+	if (std::find(drawn.begin(), drawn.end(), owner) == drawn.end())
+	{
+		drawn.push_back(owner);
+	}
+	for (unsigned i = 0; i < entity.getChildrenNumber(); ++i)
+	{
+		recordDrawn(*entity.getChild(i));
+	}
 }
 
 QString GLTestHarness::NoContextLack(const QString& detail /*=QString()*/)
@@ -389,7 +469,7 @@ bool GLTestHarnessPair::createSecond(Sharing sharing)
 			return false;
 		}
 	}
-	else if (first && !first->releaseProcessStatics())
+	else if (first && !first->releaseStatics())
 	{
 		// the statics of the first group would stay, and a draw in the second group would use them
 		return false;
@@ -469,6 +549,9 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 	{
 		return {};
 	}
+
+	// the end of the harness asks these objects for the GPU bytes that they still hold
+	recordDrawn(entity);
 
 	makeCurrent();
 	if (!m_fbo->bind())

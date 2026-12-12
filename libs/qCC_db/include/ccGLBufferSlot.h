@@ -205,10 +205,12 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);
 
 	//! The GL buffer of a slot: the one place that creates and destroys it, so LiveBufferCount follows each creation and end
+	/** The same place marks the buffer in its share group (ccGLCacheList::BufferMark): the end of that group
+	    releases the store of the slot (#262). **/
 	class QCC_DB_LIB_API CountedBuffer
 	{
 	  public:
-		CountedBuffer() = default;
+		explicit CountedBuffer(ccGLCacheList::Seat seat);
 		~CountedBuffer();
 
 		CountedBuffer(const CountedBuffer&)            = delete;
@@ -236,6 +238,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		QOpenGLBuffer m_buffer;
 		//! Whether m_buffer is in LiveBufferCount (set by a successful create, cleared by destroy)
 		bool m_counted = false;
+		//! The buffer in its share group, for the store of the slot (set and cleared as m_counted)
+		ccGLCacheList::BufferMark m_mark;
 	};
 
 	CountedBuffer m_buffer;
@@ -276,6 +280,8 @@ std::array<Slot, Count> ccGLMakeSlots(ccGLCacheList::Seat seat);
     Other code holds its buffers in ccGLBufferSlot. The base class is private: no code can copy the handle of the
     buffer into a QOpenGLBuffer that is outside a store. The functions of QOpenGLBuffer that the VBOs call are here.
     destroy() needs no current context (QOpenGLBuffer queues the buffer in its share group).
+    create() and destroy() mark the buffer in its share group (ccGLCacheList::BufferMark): the end of that group
+    releases the store of the buffer (#262).
 **/
 class ccGLListedBuffer : private QOpenGLBuffer
 {
@@ -283,22 +289,41 @@ class ccGLListedBuffer : private QOpenGLBuffer
 	//! \param seat the seat of the store that holds the buffer
 	ccGLListedBuffer(ccGLCacheList::Seat seat, QOpenGLBuffer::Type type)
 	    : QOpenGLBuffer(type)
+	    , m_mark(seat)
 	{
-		static_cast<void>(seat);
 	}
 
 	ccGLListedBuffer(const ccGLListedBuffer&)            = delete;
 	ccGLListedBuffer& operator=(const ccGLListedBuffer&) = delete;
 
+	//! QOpenGLBuffer::create, in the current context
+	bool create()
+	{
+		const bool created = QOpenGLBuffer::create();
+		if (created)
+		{
+			m_mark.built();
+		}
+		return created;
+	}
+	//! QOpenGLBuffer::destroy
+	void destroy()
+	{
+		QOpenGLBuffer::destroy();
+		m_mark.ended();
+	}
+
 	using QOpenGLBuffer::allocate;
 	using QOpenGLBuffer::bind;
-	using QOpenGLBuffer::create;
-	using QOpenGLBuffer::destroy;
 	using QOpenGLBuffer::isCreated;
 	using QOpenGLBuffer::release;
 	using QOpenGLBuffer::setUsagePattern;
 	using QOpenGLBuffer::size;
 	using QOpenGLBuffer::write;
+
+  private:
+	//! The buffer in its share group, for its store (declared after the base: it ends before the QOpenGLBuffer)
+	ccGLCacheList::BufferMark m_mark;
 };
 
 //! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)

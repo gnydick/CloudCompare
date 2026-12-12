@@ -145,6 +145,11 @@ std::uint64_t ccGLBufferSlot::SlicedUploadCount()
 	return s_slicedUploads.load(std::memory_order_relaxed);
 }
 
+ccGLBufferSlot::CountedBuffer::CountedBuffer(ccGLCacheList::Seat seat)
+    : m_mark(seat)
+{
+}
+
 ccGLBufferSlot::CountedBuffer::~CountedBuffer()
 {
 	// the QOpenGLBuffer member frees the GL buffer (see ~ccGLBufferSlot)
@@ -163,6 +168,7 @@ bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
 		return false;
 	}
 	m_counted = true;
+	m_mark.built();
 	s_liveBuffers.fetch_add(1, std::memory_order_relaxed);
 	s_createdBuffers.fetch_add(1, std::memory_order_relaxed);
 	return true;
@@ -171,6 +177,7 @@ bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
 void ccGLBufferSlot::CountedBuffer::destroy()
 {
 	m_buffer.destroy();
+	m_mark.ended();
 	if (m_counted)
 	{
 		m_counted = false;
@@ -183,9 +190,9 @@ ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat seat)
 {
 }
 
-// the seat is a proof only: it has no value to keep
-ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat, EntryLimit limit)
-    : m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
+ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat seat, EntryLimit limit)
+    : m_buffer(seat)
+    , m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
     , m_shareGroup(nullptr)
     , m_stamps{}
     , m_empty(false)

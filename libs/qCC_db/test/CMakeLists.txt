@@ -165,6 +165,9 @@ cc_add_control_test( TestGLCacheListDeadEntryControl TestGLCacheList entriesJoin
     list-keeps-dead-entries "a release ran for an entry that left the list" )
 # Control (#273): a look-alike of ccGLCacheList::Listed whose entry is built before its store is in the list while
 # the store is not whole, and the check must see it
+# Control (#274, for #262): the owner of one entity, taken two times, is one owner
+cc_add_control_test( TestGLCacheListOwnerOfSameObjectControl TestGLCacheList ownerOfAnEntityAtTheAddressOfAGoneOneIsNew
+    owner-of-the-same-object "an entity made at the address of a gone one has the owner of the gone one" )
 cc_add_control_test( TestGLCacheListStoreJoinsFirstControl TestGLCacheList storeIsInTheListOnlyWhileItIsWhole
     store-joins-first "the store was in the list before the end of its construction" )
 
@@ -811,6 +814,116 @@ cc_add_control_test( TestGLHarnessTeardownCountControl TestGLHarnessTeardown buf
 cc_add_control_test( TestGLHarnessTeardownFatalRouteControl TestGLHarnessTeardown harnessEndWithNoRunningTestStopsTheProgram
     probe-leaves-no-object "the program did not stop at the end of the harness" )
 
+# Controls (#274, for #262):
+# - a share group that does not end keeps the buffers of its stores, and those of the normal symbol of a plane;
+# - a first context that is the last of its group takes the buffer of its store at its end;
+# - a release of the statics that also releases the stores takes the buffers of a store, and no release leaves the statics;
+# - a test that destroys its mesh, or deletes its GL buffer, before its harness gets no failure from the harness
+#   (the check under QEXPECT_FAIL passes: XPASS)
+cc_add_control_test( TestGLShareGroupEndContextLivesControl TestGLHarnessTeardown shareGroupEndReleasesItsStoresWithNoCall
+    context-does-not-end "the store keeps [0-9]+ bytes after the end of its share group" )
+cc_add_control_test( TestGLShareGroupEndOtherGroupControl TestGLHarnessTeardown shareGroupEndsWithItsLastContext
+    second-context-does-not-share "the store lost its buffer while a context of its share group lives" )
+cc_add_control_test( TestGLHarnessTeardownSymbolKeptControl TestGLHarnessTeardown planeNormalSymbolLeavesNoBufferWhenTheContextEnds
+    context-does-not-end "the normal symbol of a plane keeps [0-9]+ GL buffer[(]s[)] after the end of its context" )
+cc_add_control_test( TestGLProcessReleaseTakesTheStoresControl TestGLHarnessTeardown processReleaseFreesTheStaticsAndLeavesTheStores
+    release-with-the-stores "the release of the statics took buffers of a GPU store" )
+cc_add_control_test( TestGLProcessReleaseNotRunControl TestGLHarnessTeardown processReleaseFreesTheStaticsAndLeavesTheStores
+    no-release "[0-9]+ GL buffer object[(]s[)] of the statics are left after their release" )
+cc_add_control_test( TestGLHarnessTeardownMeshGoesFirstControl TestGLHarnessTeardown harnessEndFailsATestWhoseObjectOutlivesTheContext
+    test-destroys-its-mesh-first "returned TRUE unexpectedly. [(]takes the expectation when the harness end reported no failure" XPASS )
+cc_add_control_test( TestGLHarnessTeardownBufferDeletedControl TestGLHarnessTeardown harnessEndFailsATestWhoseGLBufferOutlivesTheContext
+    test-deletes-its-buffer "returned TRUE unexpectedly. [(]takes the expectation when the harness end reported no failure" XPASS )
+cc_add_control_test( TestGLHarnessTeardownGroupMeshGoesFirstControl TestGLHarnessTeardown lastHarnessOfAShareGroupChecksTheObjectsOfEachHarness
+    test-destroys-its-mesh-first "returned TRUE unexpectedly. [(]takes the expectation when the harness end reported no failure" XPASS )
+
+# A control takes an unexpected pass (an XPASS line of QTest) as its failure only when it says so (XPASS): the same
+# run with no such word must be refused by CheckTestFailsAt.cmake, as a failure with another message
+cc_add_control_test( TestCheckTestFailsAtRefusesAnXPassByDefault TestGLHarnessTeardown harnessEndFailsATestWhoseObjectOutlivesTheContext
+    test-destroys-its-mesh-first "returned TRUE unexpectedly. [(]takes the expectation when the harness end reported no failure"
+    SCRIPT_TEXT "failed,[ \r\n]+but[ \r\n]+not[ \r\n]+with[ \r\n]+the[ \r\n]+expected[ \r\n]+message" )
+
+# The statics of qCC_db that hold GL objects have one release, ccGLProcessObjects::Release (#262, for #179): the
+# application quit and the GL test harness call it, and no file names a part of it. The check reads the source text
+# only (CheckGLContextEndRelease.cmake, with what it does not read).
+# The controls read look-alike trees, made in the build folder (in the source tree, the check itself would read them).
+# Each tree has the files of the check as they must be, with one fault:
+# - appHandList, harnessHandList: the application quit, and the harness, with the three releases by name (as before #262);
+# - otherFile, otherFileShaders: another product file that names one release of the statics, and one that names a
+#   release that the three functions call;
+# - appWithNoCall: an application quit with the name of the one release in a comment only;
+# - ownerWithTwoParts: an owner that does not call one of the three releases;
+# - noOwner, noDefinition: a tree with no owner, and one with no definition of a release, so the check shows that it
+#   fails when it reads another code than the one it was written for
+add_test( NAME TestGLContextEndHasOneRelease
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLContextEndRelease.cmake
+)
+
+set( CC_GL_CONTEXT_END_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestGLContextEndHasOneReleaseControl" )
+set( CC_GL_CONTEXT_END_HAND_LIST "\tccMaterial::ReleaseTextures();\n\tccGenericMesh::ReleaseOpenGLRessources();\n\tccPointCloud::ReleaseOpenGLRessources();\n" )
+set( CC_GL_CONTEXT_END_CONTROLS appHandList harnessHandList otherFile otherFileShaders appWithNoCall ownerWithTwoParts noOwner noDefinition )
+# Writes the files of the check, as they must be, in the tree of one control
+function( cc_write_context_end_tree control )
+    set( root "${CC_GL_CONTEXT_END_CONTROL_DIR}/${control}" )
+    file( REMOVE_RECURSE "${root}" )
+    file( WRITE "${root}/libs/qCC_db/src/ccGLProcessObjects.cpp"
+        "void ccGLProcessObjects::Release()\n{\n${CC_GL_CONTEXT_END_HAND_LIST}}\n" )
+    file( WRITE "${root}/libs/qCC_db/src/ccMaterial.cpp" "void ccMaterial::ReleaseTextures()\n{\n}\n" )
+    file( WRITE "${root}/libs/qCC_db/src/ccGenericMesh.cpp"
+        "void ccGenericMesh::ReleaseOpenGLRessources()\n{\n\tccGLSL::ReleaseOpenGLRessources();\n}\n" )
+    file( WRITE "${root}/libs/qCC_db/src/ccPointCloud.cpp"
+        "void ccPointCloud::ReleaseShaders()\n{\n}\nvoid ccPointCloud::ReleaseOpenGLRessources()\n{\n\tccPointCloud::ReleaseShaders();\n\tccGLSL::ReleaseOpenGLRessources();\n}\n" )
+    file( WRITE "${root}/libs/qCC_db/src/ccGLSLHelper.cpp" "void ccGLSL::ReleaseOpenGLRessources()\n{\n}\n" )
+    file( WRITE "${root}/libs/CCAppCommon/src/ccApplicationBase.cpp"
+        "void LookAlikeQuit()\n{\n\tconnect(this, &ccApplicationBase::aboutToQuit, &ccGLProcessObjects::Release);\n}\n" )
+    file( WRITE "${root}/libs/qCC_db/test/GLTestHarness.cpp"
+        "void LookAlikeEnd()\n{\n\tccGLProcessObjects::Release();\n}\n" )
+endfunction()
+
+foreach( control IN LISTS CC_GL_CONTEXT_END_CONTROLS )
+    cc_write_context_end_tree( ${control} )
+endforeach()
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/appHandList/libs/CCAppCommon/src/ccApplicationBase.cpp"
+    "void LookAlikeQuit()\n{\n${CC_GL_CONTEXT_END_HAND_LIST}}\n" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/harnessHandList/libs/qCC_db/test/GLTestHarness.cpp"
+    "void LookAlikeEnd()\n{\n${CC_GL_CONTEXT_END_HAND_LIST}}\n" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/otherFile/libs/look/src/LookAlikeView.cpp"
+    "void LookAlikeView::close()\n{\n\tccPointCloud::ReleaseOpenGLRessources();\n}\n" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/otherFileShaders/libs/look/src/LookAlikeView.cpp"
+    "void LookAlikeView::close()\n{\n\tccPointCloud::ReleaseShaders();\n}\n" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/appWithNoCall/libs/CCAppCommon/src/ccApplicationBase.cpp"
+    "void LookAlikeQuit()\n{\n\t// ccGLProcessObjects::Release();\n}\n" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/ownerWithTwoParts/libs/qCC_db/src/ccGLProcessObjects.cpp"
+    "void ccGLProcessObjects::Release()\n{\n\tccGenericMesh::ReleaseOpenGLRessources();\n\tccPointCloud::ReleaseOpenGLRessources();\n}\n" )
+file( REMOVE "${CC_GL_CONTEXT_END_CONTROL_DIR}/noOwner/libs/qCC_db/src/ccGLProcessObjects.cpp" )
+file( WRITE "${CC_GL_CONTEXT_END_CONTROL_DIR}/noDefinition/libs/qCC_db/src/ccMaterial.cpp" "void LookAlike()\n{\n}\n" )
+
+foreach( control IN LISTS CC_GL_CONTEXT_END_CONTROLS )
+    add_test( NAME TestGLContextEndHasOneReleaseControl_${control}
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CC_GL_CONTEXT_END_CONTROL_DIR}/${control}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLContextEndRelease.cmake
+    )
+endforeach()
+
+# (cmake breaks the long line of the message at a space)
+set_tests_properties( TestGLContextEndHasOneReleaseControl_appHandList PROPERTIES
+    PASS_REGULAR_EXPRESSION "on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/CCAppCommon/src/ccApplicationBase.cpp" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_harnessHandList PROPERTIES
+    PASS_REGULAR_EXPRESSION "on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/qCC_db/test/GLTestHarness.cpp" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_otherFile TestGLContextEndHasOneReleaseControl_otherFileShaders PROPERTIES
+    PASS_REGULAR_EXPRESSION "on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/src/LookAlikeView.cpp" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_appWithNoCall PROPERTIES
+    PASS_REGULAR_EXPRESSION "libs/CCAppCommon/src/ccApplicationBase.cpp[ \r\n]+releases[ \r\n]+the[ \r\n]+statics.*no[ \r\n]+call[ \r\n]+of[ \r\n]+ccGLProcessObjects::Release" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_ownerWithTwoParts PROPERTIES
+    PASS_REGULAR_EXPRESSION "calls[ \r\n]+ccMaterial::ReleaseTextures[ \r\n]+0[ \r\n]+times" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_noOwner PROPERTIES
+    PASS_REGULAR_EXPRESSION "no[ \r\n]+owner[ \r\n]+libs/qCC_db/src/ccGLProcessObjects.cpp" )
+set_tests_properties( TestGLContextEndHasOneReleaseControl_noDefinition PROPERTIES
+    PASS_REGULAR_EXPRESSION "allowed[ \r\n]+line[ \r\n]+is[ \r\n]+not[ \r\n]+there[ \r\n]+one[ \r\n]+time" )
+
 # CC_GL_SKIP gives the answer of the lack to a function that has none (#79): the function ends at the macro after a
 # refusal that is not of GLTestHarness::create, and must fail on a machine that must have all. A macro that only
 # returns gives a function that passes, which CheckTestFailsAt.cmake refuses.
@@ -1419,6 +1532,9 @@ cc_add_control_test( TestCloudCachedDrawHandListControl TestCloudCachedDraw rese
 # Control (#273): with no "Reset all VBOs", the failed state of the VBOs of a cloud stays
 cc_add_control_test( TestCloudCachedDrawResetNotRunControl TestCloudCachedDraw resetAllVBOsEndsTheFailedStateOfTheVBOs
     reset-not-run "the failed state of the VBOs stays after .Reset all VBOs.: the cloud holds 0 VBO bytes after the next draw" )
+# Control (#274, for #262): a share group that does not end keeps the chunk VBOs of its cloud
+cc_add_control_test( TestCloudCachedDrawContextLivesControl TestCloudCachedDraw contextEndFreesTheVBOsOfTheOldPath
+    context-does-not-end "the cloud keeps [0-9]+ VBO bytes after the end of its share group" )
 
 # A result of the release of the GPU memory of clouds cannot be dropped (#269): the size that "Reset all VBOs" reports
 # is the result of the release. Each probe target is FreedBytesResultProbe.cpp with one dropped result, built with the

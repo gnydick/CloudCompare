@@ -28,6 +28,7 @@
 #include <ccPersistentSettings.h>
 
 // qCC_db
+#include <ccGLProcessObjects.h>
 #include <ccGenericMesh.h>
 #include <ccLog.h>
 #include <ccMaterial.h>
@@ -136,10 +137,9 @@ ccApplicationBase::ccApplicationBase(int& argc, char** argv, bool isCommandLine,
 	ccTranslationManager::Get().registerTranslatorFile(QStringLiteral("CloudCompare"), m_translationPath);
 	ccTranslationManager::Get().loadTranslations();
 
-	connect(this, &ccApplicationBase::aboutToQuit, [=]()
-	        { ccMaterial::ReleaseTextures();
-	          ccGenericMesh::ReleaseOpenGLRessources();
-	          ccPointCloud::ReleaseOpenGLRessources(); });
+	// the one release of the statics of qCC_db, as upstream (#262). The GPU stores of the fork need no call here:
+	// the end of their share group releases them (ccGLCacheList)
+	connect(this, &ccApplicationBase::aboutToQuit, &ccGLProcessObjects::Release);
 }
 
 QString ccApplicationBase::versionLongStr(bool includeOS) const
