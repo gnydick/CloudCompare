@@ -1,7 +1,8 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
-# the code of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268)
-cc_dropped_result_is_error_from_here( QccDbTest )
+# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268),
+# and ctest shows the QTest text of each test of the folder (#27)
+cc_fork_test_folder( QccDbTest )
 
 # the controls of the tests (#274): cc_add_control_test
 include( ${CMAKE_CURRENT_SOURCE_DIR}/ControlTests.cmake )
@@ -28,7 +29,6 @@ function( cc_add_skip_probe_test name function expected )
             -DTEST_PROGRAM=$<TARGET_FILE:ControlSkipProbe>
             -DFUNCTION=${function}
             "-DMESSAGE=a message that the probe never prints"
-            -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/${name}.txt
             -P ${CC_CHECK_TEST_FAILS_AT}
     )
     set_tests_properties( ${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}" )

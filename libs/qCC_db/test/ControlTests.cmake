@@ -24,7 +24,6 @@ function( cc_add_control_test name program function control message )
             -DFUNCTION=${function}
             "-DMESSAGE=${message}"
             "-DDATA_TAG=${ARG_DATA_TAG}"
-            -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/${name}.txt
             -P ${CC_CHECK_TEST_FAILS_AT}
     )
     set_tests_properties( ${name} PROPERTIES

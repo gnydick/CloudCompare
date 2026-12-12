@@ -6,13 +6,13 @@
 #   after the call gets the error: a new target needs no other line. With BUILD_TESTING, the call also makes two probe
 #   targets and two tests (TestDroppedResultRefused_<id>, TestDroppedResultKeptCompiles_<id>): the probes have no flag
 #   of their own, so the tests show that the folder gives the error to its targets.
+#   A part of cc_fork_test_folder (cmake/ForkTestFolder.cmake): a CMakeLists.txt calls that function, not this one.
 # cc_dropped_result_is_error_for( <target>... )
-#   For a target of the fork in a folder with upstream targets above and below it.
+#   For a target of the fork in a folder with upstream targets above and below it. A CMakeLists.txt calls it: such a
+#   folder is no test folder of the fork, so cc_fork_test_folder does not fit there.
 # cc_add_compile_check_test( <test> <target> <refused|accepted> )
 #   A test that builds <target> and checks what the compiler does with it (libs/qCC_db/test/CheckCompileRefused.cmake).
 #   No build makes such a target (EXCLUDE_FROM_ALL). The tests build in the build folder: one at a time (RESOURCE_LOCK).
-# Test CMakeListsMakeDroppedResultAnError (cmake/tests/CheckDroppedResultFolders.cmake) names each CMakeLists.txt
-# that makes Qt tests with no call of the first function.
 
 if( MSVC )
     set( CC_DROPPED_RESULT_AS_ERROR /we4834 )
@@ -68,29 +68,4 @@ if( BUILD_TESTING )
     cc_dropped_result_is_error_for( DroppedResultProbe_ForTarget_Drop DroppedResultProbe_ForTarget_Kept )
     cc_add_compile_check_test( TestDroppedResultRefused_ForTarget DroppedResultProbe_ForTarget_Drop refused )
     cc_add_compile_check_test( TestDroppedResultKeptCompiles_ForTarget DroppedResultProbe_ForTarget_Kept accepted )
-
-    # Each CMakeLists.txt that makes Qt tests calls cc_dropped_result_is_error_from_here, the upstream ones excepted.
-    # The control reads a look-alike with no call, so it shows that the check can fail.
-    # The look-alike is made in the build folder: in the source tree, the check itself would read it.
-    # The upstream tests: no file of the fork is on this list
-    add_test( NAME CMakeListsMakeDroppedResultAnError
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CMAKE_SOURCE_DIR}
-            -DUPSTREAM=libs/qCC_io/test/CMakeLists.txt,qCC/test/CMakeLists.txt,plugins/core/IO/qE57IO/test/CMakeLists.txt,plugins/core/IO/qLASIO/test/CMakeLists.txt
-            -P ${CMAKE_CURRENT_LIST_DIR}/tests/CheckDroppedResultFolders.cmake
-    )
-
-    set( CC_DROPPED_RESULT_CONTROL_DIR "${CMAKE_BINARY_DIR}/CMakeListsMakeDroppedResultAnErrorControl" )
-    file( WRITE "${CC_DROPPED_RESULT_CONTROL_DIR}/libs/look/test/CMakeLists.txt"
-        "add_executable( TestLookAlike TestLookAlike.cpp )\ntarget_link_libraries( TestLookAlike PRIVATE Qt6::Test )\n# cc_dropped_result_is_error_from_here( LookAlike )\n" )
-    add_test( NAME CMakeListsMakeDroppedResultAnErrorControl
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CC_DROPPED_RESULT_CONTROL_DIR}
-            -DUPSTREAM=none
-            -P ${CMAKE_CURRENT_LIST_DIR}/tests/CheckDroppedResultFolders.cmake
-    )
-    # (cmake breaks the long line of the message before the file name)
-    set_tests_properties( CMakeListsMakeDroppedResultAnErrorControl PROPERTIES
-        PASS_REGULAR_EXPRESSION "cc_dropped_result_is_error_from_here:[ \r\n]+libs/look/test/CMakeLists.txt"
-    )
 endif()

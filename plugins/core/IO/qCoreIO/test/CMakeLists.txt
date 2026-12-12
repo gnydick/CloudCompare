@@ -39,9 +39,16 @@ target_link_libraries( TestCoreIOFilters
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
 
-# the code of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268)
+# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268),
+# and ctest shows the QTest text of each test of the folder (#27)
 # (the two targets above the line have upstream code)
-cc_dropped_result_is_error_from_here( QCoreIOTest )
+cc_fork_test_folder( QCoreIOTest )
+
+# the upstream test above the call keeps the upstream output: it has no switch of cc_fork_test_folder (#27)
+cc_add_qtest_switch_check( TestCoreIOFiltersKeepsUpstreamOutput TestCoreIOFilters )
+set_tests_properties( TestCoreIOFiltersKeepsUpstreamOutput PROPERTIES
+    PASS_REGULAR_EXPRESSION "the[ \r\n]+test[ \r\n]+'TestCoreIOFilters'[ \r\n]+has[ \r\n]+no[ \r\n]+QT_FORCE_STDERR_LOGGING=1"
+)
 
 # Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
 add_executable( BenchObjLoad

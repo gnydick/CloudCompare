@@ -1,8 +1,9 @@
 # Runs one function of a QTest program, and fails when the function does not fail with the expected message.
 # Run: cmake -DTEST_PROGRAM=<program> -DFUNCTION=<test function> -DMESSAGE=<regex of the failure message>
-#      -DOUT_FILE=<file for the QTest text> [-DDATA_TAG=<data row>] -P CheckTestFailsAt.cmake
-# The QTest text goes to OUT_FILE (-o): ctest does not get the text that these programs print (#27).
-# The environment of the run is the one of the caller (a control sets its switch with the ENVIRONMENT test property).
+#      [-DDATA_TAG=<data row>] -P CheckTestFailsAt.cmake
+# The script reads the QTest text that the program prints. The environment of the run is the one of the caller: a
+# control sets its switch with the ENVIRONMENT test property, and the folder of the test gives the switch that makes
+# QTest print with no console window (#27, cmake/QTestDetail.cmake). A run by hand: set QT_FORCE_STDERR_LOGGING=1.
 # DATA_TAG: one data row of the function (letters, digits and spaces only: it is a part of a regex). The run is that
 # row only, and the failure must be the one of that row.
 # A test that is skipped (QSKIP: a GL test on a machine with no GL context, in the function or in initTestCase) did
@@ -10,11 +11,9 @@
 # ctest skip a test with that text (SKIP_REGULAR_EXPRESSION).
 # The function that adds such a test: cc_add_control_test (ControlTests.cmake).
 
-if( NOT TEST_PROGRAM OR NOT FUNCTION OR NOT MESSAGE OR NOT OUT_FILE )
-    message( FATAL_ERROR "CheckTestFailsAt: TEST_PROGRAM, FUNCTION, MESSAGE and OUT_FILE are necessary" )
+if( NOT TEST_PROGRAM OR NOT FUNCTION OR NOT MESSAGE )
+    message( FATAL_ERROR "CheckTestFailsAt: TEST_PROGRAM, FUNCTION and MESSAGE are necessary" )
 endif()
-
-file( REMOVE "${OUT_FILE}" )
 
 set( run "${FUNCTION}" )
 if( DATA_TAG )
@@ -22,14 +21,10 @@ if( DATA_TAG )
 endif()
 
 execute_process(
-    COMMAND "${TEST_PROGRAM}" "${run}" -o "${OUT_FILE},txt"
+    COMMAND "${TEST_PROGRAM}" "${run}"
+    OUTPUT_VARIABLE text
     RESULT_VARIABLE result
 )
-
-set( text "" )
-if( EXISTS "${OUT_FILE}" )
-    file( READ "${OUT_FILE}" text )
-endif()
 
 if( result EQUAL 0 )
     if( text MATCHES "PASS   : [^\n]*::${FUNCTION}[(]${DATA_TAG}[)]" )
