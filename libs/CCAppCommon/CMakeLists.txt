@@ -56,6 +56,10 @@ if( BUILD_TESTING )
 
 	find_package( Qt6 REQUIRED COMPONENTS Test )
 
+	# the code of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268)
+	# (the library of this folder is above the line: it has upstream code)
+	cc_dropped_result_is_error_from_here( CCAppCommonTest )
+
 	# Display settings dialog: the GPU memory budget for clouds (#71)
 	# (the text of the automatic value needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 	add_executable( TestDisplaySettingsDlg

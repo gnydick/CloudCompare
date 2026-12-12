@@ -306,11 +306,22 @@ class TestWindowGPUResidency : public QObject
 		// room for the larger one and half the smaller one: only one of the two is resident
 		ccGui::ParamStruct params  = ccGui::Parameters();
 		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
+		if (qgetenv("CC_TEST_SETTLE_WAIT_CONTROL") == "1")
+		{
+			// control of the wait below (#268, test TestWindowGPUResidencySettleWaitControl): room for both objects,
+			// so 'b' never leaves and the wait must fail the test
+			params.cloudGPUBudgetBytes = others + bytesA + bytesB;
+		}
 		ccGui::Set(params);
 		QVERIFY(view.paintNow() > 0);
-		QTest::qWaitFor([&]()
-		                { return residency.bytesOf(b.getUniqueID()) == 0 && residency.bytesOf(a.getUniqueID()) == bytesA; },
-		                WaitMs);
+		const bool firstResidency = QTest::qWaitFor([&]()
+		                                            { return residency.bytesOf(b.getUniqueID()) == 0 && residency.bytesOf(a.getUniqueID()) == bytesA; },
+		                                            WaitMs);
+		QVERIFY2(firstResidency, qPrintable(QString("the first residency did not come in %1 ms: 'a' holds %2 of %3, 'b' holds %4")
+		                                        .arg(WaitMs)
+		                                        .arg(residency.bytesOf(a.getUniqueID()))
+		                                        .arg(bytesA)
+		                                        .arg(residency.bytesOf(b.getUniqueID()))));
 		QTest::qWait(100);
 		QVERIFY2(residency.bytesOf(a.getUniqueID()) == bytesA && residency.bytesOf(b.getUniqueID()) == 0,
 		         "positive control: 'a' is resident, 'b' is not");

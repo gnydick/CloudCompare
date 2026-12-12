@@ -86,6 +86,7 @@ endif()
 include( CMakeInclude )
 include( Install )
 include( InstallPluginRuntimeDlls )
+include( DroppedResultAsError )
 
 # Windows: folders of the third-party DLLs that the applications and their plugins load.
 # The install copies them next to each application (InstallRuntimeDlls). Empty: no copy.

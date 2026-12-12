@@ -1,5 +1,8 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# the code of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268)
+cc_dropped_result_is_error_from_here( GLWindowTest )
+
 # Auto-pick of the pivot through the asynchronous depth read of a 3D view (#73)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
@@ -170,6 +173,50 @@ target_link_libraries( TestWindowGPUResidency
 add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
+
+# Control of the first wait of the "priority change" cases (#268): with room for both objects the waited residency never
+# comes, and the test must fail at the wait, with the message of the wait. A wait with a dropped result does not.
+add_test( NAME TestWindowGPUResidencySettleWaitControl
+    COMMAND ${CMAKE_COMMAND}
+        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
+        -DFUNCTION=priorityChangeSettlesWithoutInput
+        "-DMESSAGE=the first residency did not come in [0-9]+ ms"
+        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestWindowGPUResidencySettleWaitControl.txt
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
+)
+set_tests_properties( TestWindowGPUResidencySettleWaitControl PROPERTIES
+    ENVIRONMENT "CC_TEST_SETTLE_WAIT_CONTROL=1"
+    RUN_SERIAL TRUE
+)
+
+# Controls of CheckTestFailsAt.cmake: it refuses a function that passes, and a failure with another message
+# (cmake breaks the line of the message at a space that depends on the length of the names)
+add_test( NAME TestCheckTestFailsAtPassControl
+    COMMAND ${CMAKE_COMMAND}
+        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
+        -DFUNCTION=priorityChangeSettlesWithoutInput
+        "-DMESSAGE=the first residency did not come in [0-9]+ ms"
+        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestCheckTestFailsAtPassControl.txt
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
+)
+set_tests_properties( TestCheckTestFailsAtPassControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail"
+    RUN_SERIAL TRUE
+)
+
+add_test( NAME TestCheckTestFailsAtMessageControl
+    COMMAND ${CMAKE_COMMAND}
+        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
+        -DFUNCTION=priorityChangeSettlesWithoutInput
+        "-DMESSAGE=a message that the test never prints"
+        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestCheckTestFailsAtMessageControl.txt
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
+)
+set_tests_properties( TestCheckTestFailsAtMessageControl PROPERTIES
+    ENVIRONMENT "CC_TEST_SETTLE_WAIT_CONTROL=1"
+    PASS_REGULAR_EXPRESSION "failed,[ \r\n]+but[ \r\n]+not[ \r\n]+with[ \r\n]+the[ \r\n]+expected[ \r\n]+message"
+    RUN_SERIAL TRUE
+)
 
 # View volume from the projection matrix, and the fov and focal conversions (no GL context)
 add_executable( TestViewVolume

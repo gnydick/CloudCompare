@@ -1,5 +1,8 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# the code of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268)
+cc_dropped_result_is_error_from_here( CCAppCommon3DMouseTest )
+
 # 3D mouse back-end setting: offered values, setting text, settings reader and log helper (no SDK, no GL)
 add_executable( Test3DMouseSetting
     Test3DMouseSetting.cpp

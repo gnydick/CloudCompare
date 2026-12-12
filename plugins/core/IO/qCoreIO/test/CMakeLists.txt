@@ -39,6 +39,10 @@ target_link_libraries( TestCoreIOFilters
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
 
+# the code of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268)
+# (the two targets above the line have upstream code)
+cc_dropped_result_is_error_from_here( QCoreIOTest )
+
 # Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
 add_executable( BenchObjLoad
     ${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
