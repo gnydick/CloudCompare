@@ -279,7 +279,6 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
     , m_initialized(false)
     , m_trihedronGLList(GL_INVALID_LIST_ID)
     , m_pivotGLList(GL_INVALID_LIST_ID)
-    , m_pivotSphereGLList(GL_INVALID_LIST_ID)
     , m_projectiveViewportCenterOffset(0.0, 0.0)
     , m_lastMousePos(-1.0, -1.0)
     , m_validModelviewMatrix(false)
@@ -8091,17 +8090,17 @@ void ccGLWindowInterface::drawPivotSphere(ccSphere& sphere, bool intoDisplayList
 
 void ccGLWindowInterface::releasePivotSymbol(ccQOpenGLFunctions* glFunc)
 {
-	for (GLuint* list : {&m_pivotGLList, &m_pivotSphereGLList})
+	if (m_pivotGLList != GL_INVALID_LIST_ID)
 	{
-		if (*list != GL_INVALID_LIST_ID)
+		if (glFunc)
 		{
-			if (glFunc)
-			{
-				glFunc->glDeleteLists(*list, 1);
-			}
-			*list = GL_INVALID_LIST_ID;
+			glFunc->glDeleteLists(m_pivotGLList, 1);
 		}
+		m_pivotGLList = GL_INVALID_LIST_ID;
 	}
+
+	// the list of the sphere is of the context that made it: it is deleted there only (#276)
+	m_pivotSphereList.free();
 
 	// the GPU buffers of the sphere go with it
 	m_pivotSphere.reset();
@@ -8147,14 +8146,6 @@ void ccGLWindowInterface::drawPivot()
 	{
 		// the display list draws: the sphere holds no GPU buffer
 		m_pivotSphere.reset();
-
-		if (m_pivotSphereGLList == GL_INVALID_LIST_ID)
-		{
-			m_pivotSphereGLList = glFunc->glGenLists(1);
-			glFunc->glNewList(m_pivotSphereGLList, GL_COMPILE);
-			drawPivotSphere(*MakePivotSphere(symbolRadius), true);
-			glFunc->glEndList();
-		}
 	}
 
 	if (m_pivotGLList == GL_INVALID_LIST_ID)
@@ -8217,7 +8208,9 @@ void ccGLWindowInterface::drawPivot()
 	}
 	else
 	{
-		glFunc->glCallList(m_pivotSphereGLList);
+		// the list is compiled at its first call in the context of the view (ccGLContextDisplayList)
+		static_cast<void>(m_pivotSphereList.call([this, symbolRadius]()
+		                                         { drawPivotSphere(*MakePivotSphere(symbolRadius), true); }));
 	}
 	glFunc->glCallList(m_pivotGLList);
 	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT

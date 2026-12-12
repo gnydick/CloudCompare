@@ -23,6 +23,7 @@
 // qCC_db
 #include <ccBBox.h>
 #include <ccGLAsyncPointRead.h>
+#include <ccGLContextDisplayList.h>
 #include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
@@ -1225,7 +1226,7 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Releases the GL objects of the pivot symbol: its display lists and the GPU buffers of its sphere
 	/** The next draw of the symbol builds them again. Call it with the GL context of the view current.
-	    \param glFunc the GL functions (nullptr: the display lists are forgotten, not deleted)
+	    \param glFunc the GL functions (nullptr: the display list of the circles is forgotten, not deleted)
 	**/
 	void releasePivotSymbol(ccQOpenGLFunctions* glFunc);
 
@@ -1546,8 +1547,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Pivot symbol GL list: the sphere, drawn with glBegin (#210)
 	/** The backup of m_pivotSphere: it draws when "Use VBOs" is off or the mesh GPU caches are off.
 	    It has the fixed-function look; the GPU cache draw has the look of the mesh shader (owner ruling of 2026-12-03).
+	    The list is of the GL context that made it: the type gives no way to its name in another context (#276).
 	 **/
-	GLuint m_pivotSphereGLList;
+	ccGLContextDisplayList m_pivotSphereList;
 	//! Sphere of the pivot symbol, while it draws from its mesh GPU cache (null while the display list draws; #210)
 	/** Its radius depends on the size of the view: releasePivotSymbol deletes it with the display lists.
 	 **/

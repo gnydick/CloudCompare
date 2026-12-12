@@ -486,6 +486,81 @@ target_link_libraries( TestWindowPivotSymbol
 
 add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )
 
+# The GL names that the fork added to a 3D view, after the end of the OpenGL context of the view (#276)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowContextEnd
+    TestWindowContextEnd.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowContextEnd PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowContextEnd
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowContextEnd
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowContextEnd COMMAND TestWindowContextEnd )
+
+# Controls (#274, for #276):
+# - a look-alike view that holds the name of its sphere list as a bare number (the view code of before #276) deletes
+#   the list of another owner in its second context;
+cc_add_control_test( TestWindowContextEndBareNameControl TestWindowContextEnd sphereListOfAnEndedContextIsNotUsedAgain
+    view-with-a-bare-list-name "The view deleted a display list that it did not make" )
+# - one more list in the context of the view fails the count of the lists that the release leaves
+cc_add_control_test( TestWindowContextEndListLeftControl TestWindowContextEnd sphereListIsDeletedInItsContext
+    list-left-in-the-context "1 display list.s. left in the context of the view after the release of its GL state" )
+
+# The fork holds no GL name of the 3D view as a bare number (#276); no GL.
+# The test reads the text of the product files of the view (libs/qCC_glWindow/include and src)
+add_executable( TestViewGLNames
+    TestViewGLNames.cpp
+)
+
+set_target_properties( TestViewGLNames PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestViewGLNames
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_compile_definitions( TestViewGLNames
+    PRIVATE
+        CC_GL_WINDOW_DIR="${CMAKE_SOURCE_DIR}/libs/qCC_glWindow"
+)
+
+target_link_libraries( TestViewGLNames
+    PRIVATE
+        Qt6::Test
+)
+
+add_test( NAME TestViewGLNames COMMAND TestViewGLNames )
+
+# Controls (#274, for #276), each on a copy of the files of the view with one fault:
+# - a bare GLuint member in the header of the view;
+cc_add_control_test( TestViewGLNamesBareMemberControl TestViewGLNames forkHoldsNoBareGLNameInTheView
+    bare-member "GL name.s. of the 3D view that no type binds to a context .*include/ccGLWindowInterface.h:[0-9]+: GLuint m_queryOfTheFork;" )
+# - a GL call that makes a name, in a new source file of the view;
+cc_add_control_test( TestViewGLNamesNewFileControl TestViewGLNames forkHoldsNoBareGLNameInTheView
+    gl-call-in-a-new-file "GL name.s. of the 3D view that no type binds to a context .*src/ccForkHelper.cpp:3: gl->glGenQueries.1, &id.;" )
+# - a second line with the text of an upstream line;
+cc_add_control_test( TestViewGLNamesSecondUseControl TestViewGLNames forkHoldsNoBareGLNameInTheView
+    second-use-of-an-upstream-line "GL name.s. of the 3D view that no type binds to a context .*src/ccGLWindowInterface.cpp:[0-9]+: glFunc->glCallList.m_pivotGLList.;" )
+# - an entry of the list of the upstream names with no line in the view;
+cc_add_control_test( TestViewGLNamesUnusedEntryControl TestViewGLNames forkHoldsNoBareGLNameInTheView
+    entry-with-no-line "has an entry that the view does not have:.*include/ccGLWindowInterface.h: GLuint m_trihedronGLList;" )
+# - a sample text with one more GL name than the expected lines fails the test of the scan
+cc_add_control_test( TestViewGLNamesScanControl TestViewGLNames scanGivesTheLinesThatNameAGLObject
+    sample-with-one-more-name "the scan of the sample gives other lines than its GL names: .*7: GLsync m_count;" )
+
 # The per-paint draw statistics line of a 3D view goes to the statistics sink, never to the log (#275)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.

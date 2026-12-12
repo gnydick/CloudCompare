@@ -1463,6 +1463,44 @@ cc_add_control_test( TestGLContextBoundNoContextControl TestGLContextBound noCur
 cc_add_control_test( TestGLContextBoundOtherContextControl TestGLContextBound otherLiveContextGetsNoValue
     holder-without-context-check "the value of a context was given in another context" DATA_TAG "not shared" )
 
+# A display list that belongs to one OpenGL context: ccGLContextDisplayList (#276)
+# (needs an OpenGL 2.1 compatibility context)
+add_executable( TestGLContextDisplayList
+    TestGLContextDisplayList.cpp
+    DisplayListNames.h
+)
+
+set_target_properties( TestGLContextDisplayList PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLContextDisplayList
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLContextDisplayList COMMAND TestGLContextDisplayList )
+
+# Controls (#274, for #276): each test of the list runs on a look-alike with the fault that it names.
+# A bare list name (the view code of before #276) replays and deletes the list of another owner in the next context,
+# sends no picture in another live context, sends a picture with no context, and leaves its list at its end
+cc_add_control_test( TestGLContextDisplayListStaleNameReplayedControl TestGLContextDisplayList nameOfAnEndedContextIsNotReplayed
+    bare-list-name "the list of another owner was replayed: it has the name of the list of the ended context" )
+cc_add_control_test( TestGLContextDisplayListStaleNameDeletedControl TestGLContextDisplayList nameOfAnEndedContextIsNotDeleted
+    bare-list-name "a list of another owner was deleted: it has the name of the list of the ended context" )
+cc_add_control_test( TestGLContextDisplayListOtherContextControl TestGLContextDisplayList otherLiveContextGetsThePictureWithNoList
+    bare-list-name "the picture was not sent in another context than the one of the list" DATA_TAG "not shared" )
+cc_add_control_test( TestGLContextDisplayListNoContextControl TestGLContextDisplayList noCurrentContextSendsNoPicture
+    bare-list-name "the picture was sent with no current context" )
+cc_add_control_test( TestGLContextDisplayListNoReleaseAtEndControl TestGLContextDisplayList endOfTheObjectDeletesItsListInItsContext
+    bare-list-name "the list is still in GL after the end of its owner" )
+# a release that drops the name with no delete leaves the list in GL
+cc_add_control_test( TestGLContextDisplayListKeptAtFreeControl TestGLContextDisplayList freeDeletesTheListInItsContext
+    list-kept-at-free "the list is still in GL after its release" )
+# a list that compiles at each call is not replayed
+cc_add_control_test( TestGLContextDisplayListCompiledEachCallControl TestGLContextDisplayList listIsCompiledOnceAndReplayedInItsContext
+    list-compiled-at-each-call "the list was compiled again in its context" )
+
 # Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudGLCache
     TestCloudGLCache.cpp
@@ -1693,6 +1731,21 @@ cc_add_compile_check_test( TestDisplayListTakeoverLeftOutRefused DisplayListTake
 cc_add_compile_check_test( TestDisplayListNameByHandRefused DisplayListTakeoverProbe2 refused "${CC_PRIVATE_LIST_NAME_PATTERN}" )
 cc_add_compile_check_test( TestDisplayListTakeoverRefusalControl DisplayListTakeoverProbe0 refused "${CC_NO_TAKEOVER_PATTERN}" )
 set_tests_properties( TestDisplayListTakeoverRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# Compile checks of the display list of one context (#276): the name of the list of a ccGLContextDisplayList is
+# private (ContextDisplayListProbe.cpp). MSVC C2248: no access to a private member. The control asks for a refusal
+# of the code that compiles, so it shows that the check can fail.
+foreach( case 0 1 )
+    add_library( ContextDisplayListProbe${case} OBJECT EXCLUDE_FROM_ALL ContextDisplayListProbe.cpp )
+    target_compile_definitions( ContextDisplayListProbe${case} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( ContextDisplayListProbe${case} PRIVATE QCC_DB_LIB )
+endforeach()
+cc_add_compile_check_test( TestContextDisplayListCallCompiles ContextDisplayListProbe0 accepted )
+cc_add_compile_check_test( TestContextDisplayListNameByHandRefused ContextDisplayListProbe1 refused "${CC_PRIVATE_LIST_NAME_PATTERN}" )
+cc_add_compile_check_test( TestContextDisplayListRefusalControl ContextDisplayListProbe0 refused "${CC_PRIVATE_LIST_NAME_PATTERN}" )
+set_tests_properties( TestContextDisplayListRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
