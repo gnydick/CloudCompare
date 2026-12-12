@@ -288,11 +288,11 @@ namespace
 // ---------------------------------------------------------------------------
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
-ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(ccGLCacheList::Seat seat, std::uint64_t ownerId)
+ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(ccGLCacheList::Seat seat, const ccGLResidencyKey& key)
     : m_slots(ccGLMakeSlots<ccGLBufferSlot, SlotCount>(seat))
     , m_spare(seat)
     , m_use(ccGLProcessMemoryResidency())
-    , m_reservation(ccGLProcessMemoryResidency(), ownerId)
+    , m_reservation(ccGLProcessMemoryResidency(), key)
 {
 	// B-3: the kinds that no draw uses give their room first (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setUnused([this](bool ownAsk) { return unusedBytes(ownAsk); }, [this](bool ownAsk) { trimUnused(ownAsk); });
@@ -621,7 +621,7 @@ struct ccMeshVertexCache::Sources
 
 ccMeshVertexCache::ccMeshVertexCache(ccGLCacheList::Seat seat, ccMesh& owner)
     : m_owner(owner)
-    , m_core(seat, owner.getUniqueID())
+    , m_core(seat, owner.glResidencyKey())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
@@ -684,11 +684,6 @@ void ccMeshVertexCache::releaseAll()
 	m_core.releaseAll();
 }
 
-void ccMeshVertexCache::setOwnerId(std::uint64_t ownerId)
-{
-	m_core.reservation().setOwnerId(ownerId);
-}
-
 void ccMeshVertexCache::markDrawn(std::int64_t rank, bool selected)
 {
 	m_core.reservation().markDrawn(rank, selected);
@@ -701,7 +696,7 @@ bool ccMeshVertexCache::evictIfRequested()
 		return false;
 	}
 	// what the family held, before this release
-	const std::uint64_t familyBytes = ccGLProcessMemoryResidency().bytesOf(m_owner.getUniqueID());
+	const std::uint64_t familyBytes = ccGLProcessMemoryResidency().bytesOf(m_owner.glResidencyKey());
 	// all or none: every buffer goes (the release drops the request)
 	releaseAll();
 	noteFamilyReleased(familyBytes);
@@ -872,8 +867,8 @@ ccMeshCachePrepare ccMeshVertexCache::reserveForDraw(ccMeshIndexCache& indexes, 
 	ccGLMemoryReservation& indexHolder  = indexes.m_core.reservation();
 
 	// read before the reserve: what the family holds, and the growth of this draw
-	const std::uint64_t ownerId    = m_owner.getUniqueID();
-	const std::uint64_t familyHeld = ccGLProcessMemoryResidency().bytesOf(ownerId);
+	const ccGLResidencyKey& familyKey  = m_owner.glResidencyKey();
+	const std::uint64_t     familyHeld = ccGLProcessMemoryResidency().bytesOf(familyKey);
 	const std::uint64_t growth     = (vertexPeak > vertexHolder.bytes() ? vertexPeak - vertexHolder.bytes() : 0)
 	                             + (indexPeak > indexHolder.bytes() ? indexPeak - indexHolder.bytes() : 0);
 
@@ -886,7 +881,7 @@ ccMeshCachePrepare ccMeshVertexCache::reserveForDraw(ccMeshIndexCache& indexes, 
 	}
 
 	// all or none: every cache of the family gives back its bytes now; nothing is built in this frame
-	ccGLProcessMemoryResidency().evictOwnerNow(ownerId);
+	ccGLProcessMemoryResidency().evictOwnerNow(familyKey);
 	if (result == ccGLReserveResult::Refused)
 	{
 		m_budgetMark = std::max(m_budgetMark, familyHeld + growth);
@@ -945,7 +940,7 @@ void ccMeshVertexCache::releaseFamily(ccMeshIndexCache& indexes)
 	indexes.m_core.releaseSlots();
 	// the other holders of the family; their release callbacks raise the budget mark, which a failed build must not do
 	const std::uint64_t budgetMark = m_budgetMark;
-	ccGLProcessMemoryResidency().evictOwnerNow(m_owner.getUniqueID());
+	ccGLProcessMemoryResidency().evictOwnerNow(m_owner.glResidencyKey());
 	m_budgetMark = budgetMark;
 }
 
@@ -1060,7 +1055,7 @@ struct ccMeshIndexCache::Sources
 
 ccMeshIndexCache::ccMeshIndexCache(ccGLCacheList::Seat seat, ccGenericMesh& owner)
     : m_owner(owner)
-    , m_core(seat, owner.getUniqueID())
+    , m_core(seat, owner.glResidencyKey())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call)
 	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
@@ -1433,9 +1428,9 @@ void ccMeshIndexCache::releaseAll()
 	m_movingTables = SequenceTables();
 }
 
-void ccMeshIndexCache::setOwnerId(std::uint64_t ownerId)
+void ccMeshIndexCache::joinFamily(const ccGLResidencyKey& familyKey)
 {
-	m_core.reservation().setOwnerId(ownerId);
+	m_core.reservation().setKey(familyKey);
 }
 
 void ccMeshIndexCache::markDrawn(std::int64_t rank, bool selected)
@@ -1453,7 +1448,7 @@ bool ccMeshIndexCache::evictIfRequested()
 	const ccSubMesh*    sub         = dynamic_cast<const ccSubMesh*>(&m_owner);
 	const ccMesh*       familyMesh  = sub ? sub->getAssociatedMesh() : dynamic_cast<const ccMesh*>(&m_owner);
 	ccMeshVertexCache*  vertexCache = familyMesh ? familyMesh->existingVertexCache() : nullptr;
-	const std::uint64_t familyBytes = familyMesh ? ccGLProcessMemoryResidency().bytesOf(familyMesh->getUniqueID()) : 0;
+	const std::uint64_t familyBytes = familyMesh ? ccGLProcessMemoryResidency().bytesOf(familyMesh->glResidencyKey()) : 0;
 	// all or none: every buffer and the kept list go (the release drops the request)
 	releaseAll();
 	if (vertexCache)

@@ -472,7 +472,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	const Frame still = Draw(h, *grid.mesh);
 	CC_CHECK_CACHED_FRAME(h, still);
 	ccGLMemoryResidency& residency   = ccGLProcessMemoryResidency();
-	const std::uint64_t  familyBytes = residency.bytesOf(grid.mesh->getUniqueID());
+	const std::uint64_t  familyBytes = residency.bytesOf(grid.mesh->glResidencyKey());
 	QVERIFY(familyBytes > 0);
 
 	// no room left: the family holds its bytes, the Moving kinds have none
@@ -486,7 +486,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	QCOMPARE(moving.stats.trianglesSent, std::uint64_t(Count));
 	QCOMPARE(DifferingPixels(moving.image, still.image), 0);
 	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
-	QCOMPARE(residency.bytesOf(grid.mesh->getUniqueID()), familyBytes);
+	QCOMPARE(residency.bytesOf(grid.mesh->glResidencyKey()), familyBytes);
 
 	// with room again, the next moving frame sends the Moving sequence (the control: this test sees a Moving draw)
 	residency.budget().setLimit(budgetScope.limit);
@@ -498,7 +498,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	CC_CHECK_CACHED_FRAME(h, roomy);
 	QCOMPARE(roomy.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, Limit)));
 	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
-	QVERIFY(residency.bytesOf(grid.mesh->getUniqueID()) > familyBytes);
+	QVERIFY(residency.bytesOf(grid.mesh->glResidencyKey()) > familyBytes);
 }
 
 //! "Decimate meshes on move" off: a moving frame draws every triangle
@@ -889,8 +889,8 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	QVERIFY(rgbaBytes > 0);
 	// the rebuild of the colors needs rgbaBytes more (its old copy lives until the new one is built): the Moving kinds hold that
 	QVERIFY(movingBytes >= rgbaBytes);
-	const std::uint64_t meshBytes  = residency.bytesOf(m.getUniqueID());
-	const std::uint64_t otherBytes = residency.bytesOf(o.getUniqueID());
+	const std::uint64_t meshBytes  = residency.bytesOf(m.glResidencyKey());
+	const std::uint64_t otherBytes = residency.bytesOf(o.glResidencyKey());
 	QVERIFY(otherBytes > 0);
 	const unsigned rgbaBuilds = m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount();
 
@@ -902,8 +902,8 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	CC_CHECK_CACHED_FRAME(h, rebuilt[1]);
 	QCOMPARE(m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount(), rgbaBuilds + 1);
 	QCOMPARE(MovingBytes(m), std::uint64_t(0));
-	QCOMPARE(residency.bytesOf(m.getUniqueID()), meshBytes - movingBytes);
-	QCOMPARE(residency.bytesOf(o.getUniqueID()), otherBytes);
+	QCOMPARE(residency.bytesOf(m.glResidencyKey()), meshBytes - movingBytes);
+	QCOMPARE(residency.bytesOf(o.glResidencyKey()), otherBytes);
 	QCOMPARE(DifferingPixels(rebuilt[0].image, first[0].image), 0);
 	QVERIFY(residency.budget().inUse() <= residency.budget().limit());
 }

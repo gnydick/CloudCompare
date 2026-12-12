@@ -90,7 +90,7 @@ enum class ccOctreeBufferKind
     state and the program binding as it found them (0, disabled, none).
     The destructor and release() need no current context: the buffers are freed only through ccGLBufferSlot.
     GPU memory budget (owner ruling 2026-12-03, "part of the cloud"): the cache holds a reservation of
-    ccGLProcessMemoryResidency() with the owner ID and the rank of the cloud, so its bytes are in the row of the cloud and
+    ccGLProcessMemoryResidency() with the key (ccHObject::glResidencyKey) and the rank of the cloud, so its bytes are in the row of the cloud and
     it is evicted with the cloud (a whole object). Outside a draw it holds exactly byteCount() bytes. A draw that builds
     reserves first the bytes at the peak of its builds. Refused: nothing is built, and the failed mark is set (one log
     line) until the reservation can fit the bytes. The asked buffers that are fresh stay: their bytes are in the
@@ -213,7 +213,7 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	ccPointCloud& m_cloud;
 	std::array<ccGLBufferSlot, static_cast<std::size_t>(ccOctreeBufferKind::Count)> m_slots;
 	ccGLCacheFailureState m_failure;
-	//! The bytes of the buffers in the budget, with the owner ID and the rank of the cloud (given back by releaseAllBut and by the destructor)
+	//! The bytes of the buffers in the budget, with the key and the rank of the cloud (given back by releaseAllBut and by the destructor)
 	ccGLMemoryReservation m_reservation;
 	//! Bytes that clear a mark of the budget when the reservation can fit them (0: no mark of the budget)
 	std::uint64_t m_refusedBytes = 0;

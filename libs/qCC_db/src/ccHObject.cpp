@@ -43,6 +43,7 @@
 #include "../include/ccSphere.h"
 #include "../include/ccSubMesh.h"
 #include "../include/ccTorus.h"
+#include "../include/ccGLMemoryResidency.h"
 
 // Qt
 #include <QIcon>
@@ -56,6 +57,7 @@ ccHObject::ccHObject(const QString& name, unsigned uniqueID /*=ccUniqueIDGenerat
     , m_parent(nullptr)
     , m_selectionBehavior(SELECTION_AA_BBOX)
     , m_isDeleting(false)
+    , m_glResidencyKey(ccGLMemoryResidency::NewKey())
 {
 	setVisible(false);
 	lockVisibility(true);
@@ -70,6 +72,7 @@ ccHObject::ccHObject(const ccHObject& object)
     , m_selectionBehavior(object.m_selectionBehavior)
     , m_glTransHistory(object.m_glTransHistory)
     , m_isDeleting(false)
+    , m_glResidencyKey(ccGLMemoryResidency::NewKey()) // a copy is another object of the residency: a new key
 {
 }
 

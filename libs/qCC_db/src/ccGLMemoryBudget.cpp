@@ -85,9 +85,14 @@ void ccGLMemoryBudget::takeAboveLimit(std::uint64_t bytes)
 	m_inUse += (bytes < free ? bytes : free);
 }
 
-ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId)
+ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency)
+    : ccGLMemoryReservation(residency, ccGLMemoryResidency::NewKey())
+{
+}
+
+ccGLMemoryReservation::ccGLMemoryReservation(ccGLMemoryResidency& residency, const ccGLResidencyKey& key)
     : m_residency(residency)
-    , m_ownerId(ownerId)
+    , m_ownerId(key.id())
 {
 	// no registration here (#112 Ruling 18): an object made on a worker thread and never drawn touches no list
 }
@@ -110,10 +115,10 @@ ccGLMemoryReservation::~ccGLMemoryReservation()
 	}
 }
 
-void ccGLMemoryReservation::setOwnerId(std::uint64_t ownerId)
+void ccGLMemoryReservation::setKey(const ccGLResidencyKey& key)
 {
 	// the owner index and the rank index of the residency follow the owner (a holder in no list: the ID only)
-	m_residency.setOwnerOf(*this, ownerId);
+	m_residency.setOwnerOf(*this, key.id());
 }
 
 void ccGLMemoryReservation::registerOnce()

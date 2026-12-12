@@ -683,8 +683,9 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	}
 
 	// the GPU memory budget (#112): a ccMesh and its sub-meshes are one object (owner ruling "Part of parent").
-	// Every cache of the family uses the unique ID and the rank of the ccMesh; the IDs follow the mesh (setUniqueID)
-	// before the rank reads them. The draw first (rank and selected flag), then an eviction request is served here.
+	// Every cache of the family is a holder of the key of the ccMesh (ccHObject::glResidencyKey, #267: not its unique
+	// ID, which other meshes can have too), with the rank of the ccMesh. The index cache of a sub-mesh joins that key
+	// here, before the rank reads the holders. The draw first (rank and selected flag), then an eviction request is served here.
 	ccMesh* const familyMesh = parentMesh ? parentMesh : dynamic_cast<ccMesh*>(this);
 	if (!familyMesh)
 	{
@@ -692,9 +693,8 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		assert(false);
 		return false;
 	}
-	const std::uint64_t familyId = familyMesh->getUniqueID();
-	vertexCache->setOwnerId(familyId);
-	indexes->setOwnerId(familyId);
+	const ccGLResidencyKey& familyKey = familyMesh->glResidencyKey();
+	indexes->joinFamily(familyKey);
 	ccGLMemoryResidency& residency      = ccGLProcessMemoryResidency();
 	const std::int64_t   familyRank     = ccGLRankOf(*familyMesh, residency);
 	const bool           familySelected = FamilySelected(*familyMesh);
@@ -714,7 +714,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	if (vertexEvicted || indexEvicted)
 	{
 		// the other caches of the family (the index caches of the other meshes of the family) go now too
-		residency.evictOwnerNow(familyId);
+		residency.evictOwnerNow(familyKey);
 		return false;
 	}
 	// a family that the budget refused builds nothing until its bytes can fit

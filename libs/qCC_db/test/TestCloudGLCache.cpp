@@ -940,7 +940,7 @@ void TestCloudGLCache::unusedNormalKindGivesRoom()
 
 	// a less important holder asks for the bytes of the normals with no room: the normals go, the positions stay
 	const std::uint64_t   normalBytes = PointCount * BytesPerEntry(Kind::NormalIndex);
-	ccGLMemoryReservation other(residency, cloud->getUniqueID() + 1000000);
+	ccGLMemoryReservation other(residency); // another object: a key of its own
 	residency.budget().setLimit(residency.budget().inUse());
 	residency.beginFrame(View);
 	other.markDrawn(9, false);

@@ -428,7 +428,7 @@ ccOctreeGLCache::ccOctreeGLCache(ccGLCacheList::Seat seat, ccOctree& octree, ccP
     : m_octree(octree)
     , m_cloud(cloud)
     , m_slots(ccGLMakeSlots<ccGLBufferSlot, static_cast<std::size_t>(ccOctreeBufferKind::Count)>(seat))
-    , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
+    , m_reservation(ccGLProcessMemoryResidency(), cloud.glResidencyKey())
 {
 	// the cloud is evicted: the buffers of its octree go with it (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setOnEvict([this]() { evictIfRequested(); });
@@ -642,8 +642,8 @@ bool ccOctreeGLCache::prepare(QOpenGLFunctions_2_1* gl, const Sources& s, unsign
 	assert(gl && (kindBits & ~modeBits) == 0);
 	const ccGLBindingReset bindingReset(gl);
 
-	// the draw of the cloud's object, first: the owner ID and the rank of the cloud (its buffers are part of the cloud)
-	m_reservation.setOwnerId(m_cloud.getUniqueID());
+	// the draw of the cloud's object, first: the rank of the cloud (its buffers are part of the cloud: the reservation
+	// is a holder of the key of the cloud)
 	m_reservation.markDrawn(ccGLRankOf(m_cloud, ccGLProcessMemoryResidency()), m_cloud.isSelected());
 	evictIfRequested();
 

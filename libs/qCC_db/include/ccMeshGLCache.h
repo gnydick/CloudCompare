@@ -222,9 +222,9 @@ class ccMeshCacheCore
   public:
 	using Values = ccGLCacheFailureState::Values;
 
-	//! A core with no buffer, a holder of ccGLProcessMemoryResidency() for the object 'ownerId' (it registers at its first draw)
+	//! A core with no buffer, a holder of ccGLProcessMemoryResidency() for the object of 'key' (it registers at its first draw)
 	/** \param seat the seat of the cache that holds the core: its slots are slots of that store **/
-	ccMeshCacheCore(ccGLCacheList::Seat seat, std::uint64_t ownerId);
+	ccMeshCacheCore(ccGLCacheList::Seat seat, const ccGLResidencyKey& key);
 
 	//! The bytes of the built slots in the budget
 	ccGLMemoryReservation& reservation()
@@ -318,7 +318,7 @@ class ccMeshCacheCore
     The destructor and releaseAll() need no current context and never make one current.
 
     GPU memory budget (#112): the bytes of the buffers are a holder of ccGLProcessMemoryResidency() (see ccMeshCacheCore).
-    A ccMesh and its sub-meshes are one object: every cache of the family uses the unique ID and the rank of the ccMesh.
+    A ccMesh and its sub-meshes are one object: every cache of the family is a holder of the key of the ccMesh (ccHObject::glResidencyKey, #267), with its rank.
     A draw reserves once for the object (reserveForDraw), before any build. The vertex cache (one per family)
     keeps the budget mark of the family: after a Refused reserve the family asks again only when its bytes can fit.
 
@@ -359,8 +359,6 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	//! Releases every buffer. Also clears the failed mark.
 	void releaseAll();
 
-	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh (see ccGLMemoryReservation::setOwnerId)
-	void setOwnerId(std::uint64_t ownerId);
 	//! Stores a draw in the residency: the rank of the ccMesh (smaller = more important) and the selected flag
 	/** A draw of the mesh or of one of its sub-meshes calls it before evictIfRequested() and 'prepare'. **/
 	void markDrawn(std::int64_t rank, bool selected);
@@ -473,7 +471,7 @@ class QCC_DB_LIB_API ccMeshVertexCache
     and the N that it was built from. A ccMesh holds all four, also TrianglesExpandedMoving.
 
     The same rules as ccMeshVertexCache hold for the GL context and for the life of the owner.
-    GPU memory budget (#112): the holder belongs to the family of the owner: the unique ID and the rank of the ccMesh.
+    GPU memory budget (#112): the holder belongs to the family of the owner: the key (ccHObject::glResidencyKey) and the rank of the ccMesh.
 **/
 class QCC_DB_LIB_API ccMeshIndexCache
 {
@@ -577,8 +575,9 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	//! Releases every buffer, the kept list, the Moving list, the run tables and the box tables. Also clears the failed mark.
 	void releaseAll();
 
-	//! Sets the owner ID of the reservation: the current unique ID of the ccMesh of the family
-	void setOwnerId(std::uint64_t ownerId);
+	//! The reservation joins the object of the ccMesh of the family: its key (ccHObject::glResidencyKey, #267)
+	/** A draw calls it: the mesh of a sub-mesh can change. The index cache of a ccMesh has that key from its construction. **/
+	void joinFamily(const ccGLResidencyKey& familyKey);
 	//! Stores a draw in the residency: the rank of the ccMesh of the family (smaller = more important) and the selected flag
 	/** A draw of the owner calls it before evictIfRequested() and 'prepare'. **/
 	void markDrawn(std::int64_t rank, bool selected);

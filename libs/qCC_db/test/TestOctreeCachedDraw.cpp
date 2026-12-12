@@ -517,30 +517,30 @@ class TestOctreeCachedDraw : public QObject
 		constexpr int        level     = 4;
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 		const std::uint64_t  inUse     = residency.budget().inUse();
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 
 		ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
 		QVERIFY(octree);
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		// the bytes of the wire buffer, from the structure: 24 vertices of 3 floats per cell
 		const std::uint64_t wireBytes = std::uint64_t(octree->getCellNumber(level)) * 24 * 3 * sizeof(float);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 		QCOMPARE(residency.budget().inUse(), inUse + wireBytes);
 
 		// another mode: the bytes of the wire buffer go, those of the points come (3 floats per cell)
 		octree->setDisplayMode(ccOctree::MEAN_POINTS);
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(octree->getCellNumber(level)) * 3 * sizeof(float));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(octree->getCellNumber(level)) * 3 * sizeof(float));
 
 		// the old path takes over, then the octree ends: no byte stays
 		octree->setDisplayMode(ccOctree::WIRE);
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 		octree.reset();
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(residency.budget().inUse(), inUse);
 	}
 
@@ -570,7 +570,7 @@ class TestOctreeCachedDraw : public QObject
 			QCOMPARE(refused.path, ccOctree::DrawPath::OldPath);
 			QCOMPARE(DifferingPixels(refused.image, reference.image), 0);
 			QCOMPARE(refused.stats.bytesBufferBuilds, std::uint64_t(0));
-			QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+			QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		}
 		QCOMPARE(octree->glBufferBuildCount(), 0u);
 
@@ -579,7 +579,7 @@ class TestOctreeCachedDraw : public QObject
 		const Shot fits = Draw(h, octree, true);
 		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
 		QCOMPARE(DifferingPixels(fits.image, reference.image), 0);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 	}
 
 	void evictedWithItsCloud()
@@ -598,19 +598,19 @@ class TestOctreeCachedDraw : public QObject
 		QVERIFY(octree);
 		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+		QVERIFY(residency.bytesOf(cloud->glResidencyKey()) > 0);
 		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
 		const unsigned builds = octree->glBufferBuildCount();
 
 		// the residency evicts the cloud (a whole object): the buffers of its octree go with it
-		residency.evictOwnerNow(cloud->getUniqueID());
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		residency.evictOwnerNow(cloud->glResidencyKey());
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 
 		// the room is still there: the next draw builds again
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		QVERIFY(octree->glBufferBuildCount() > builds);
-		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+		QVERIFY(residency.bytesOf(cloud->glResidencyKey()) > 0);
 	}
 
 	// --- "Refresh GPU cache": the buffers of the octree go with every other GPU store of the process (#273) ---
@@ -637,7 +637,7 @@ class TestOctreeCachedDraw : public QObject
 		// positive control: the octree holds the bytes of the wire buffer (24 vertices of 3 floats per cell), in a GL buffer
 		const std::uint64_t wireBytes = std::uint64_t(octree->getCellNumber(level)) * 24 * 3 * sizeof(float);
 		QVERIFY(wireBytes > 0);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
 		const unsigned builds = octree->glBufferBuildCount();
 
@@ -650,14 +650,14 @@ class TestOctreeCachedDraw : public QObject
 		{
 			ccGLCacheList::ReleaseAll();
 		}
-		const std::uint64_t bytesLeft = residency.bytesOf(cloud->getUniqueID());
+		const std::uint64_t bytesLeft = residency.bytesOf(cloud->glResidencyKey());
 		QVERIFY2(bytesLeft == 0, qPrintable(QString("the octree keeps %1 GPU bytes after the release").arg(bytesLeft)));
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 
 		// the next draw builds the buffer again: the size reports are those of before the command
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		QVERIFY(octree->glBufferBuildCount() > builds);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 	}
 
 	//! "Reset all VBOs" keeps its upstream scope (the clouds of the tree): the buffers of the octree of a cloud stay
@@ -683,7 +683,7 @@ class TestOctreeCachedDraw : public QObject
 		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		// positive control: the octree holds the bytes of the wire buffer, in a GL buffer
-		const std::uint64_t wireBytes = residency.bytesOf(cloud->getUniqueID());
+		const std::uint64_t wireBytes = residency.bytesOf(cloud->glResidencyKey());
 		QVERIFY(wireBytes > 0);
 		const std::uint64_t liveWithTheOctree = ccGLBufferSlot::LiveBufferCount();
 		QVERIFY(liveWithTheOctree > live);
@@ -701,7 +701,7 @@ class TestOctreeCachedDraw : public QObject
 			reported += cloud->releaseGPUMemory().bytes();
 		}
 		QVERIFY2(reported == 0, qPrintable(QString("\"Reset all VBOs\" freed %1 bytes of a cloud that holds only the buffers of its octree").arg(reported)));
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveWithTheOctree);
 
 		// the next draw uses the buffer that stayed
@@ -1151,7 +1151,7 @@ class TestOctreeCachedDraw : public QObject
 			Click c;
 			ApplyLook(*cloud, h.context(), Look::Colors);
 			c.shownPath              = Draw(h, octree, true).path;
-			c.bytesAfterShown        = residency.bytesOf(cloud->getUniqueID());
+			c.bytesAfterShown        = residency.bytesOf(cloud->glResidencyKey());
 			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
 			c.pickingPath            = Draw(h, octree, true).path;
 			c.builds                 = octree->glBufferBuildCount();
@@ -1188,7 +1188,7 @@ class TestOctreeCachedDraw : public QObject
 			QCOMPARE(first.shownPath, ccOctree::DrawPath::Cached);
 			QCOMPARE(first.pickingPath, ccOctree::DrawPath::Cached);
 			QVERIFY(first.builds > 0);
-			QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes + colorBytes);
+			QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), pickingBytes + colorBytes);
 			for (int i = 1; i < Clicks; ++i)
 			{
 				const Click next = click(octree);
@@ -1196,7 +1196,7 @@ class TestOctreeCachedDraw : public QObject
 				QCOMPARE(next.builds, first.builds);
 			}
 		}
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 
 		// room for the buffers of a picking draw only: the shown paint is refused (the old path draws it)
 		residency.budget().setLimit(residency.budget().inUse() + pickingBytes);
@@ -1209,7 +1209,7 @@ class TestOctreeCachedDraw : public QObject
 		// the picking draw fits: it builds its buffers (the counter sees a build under this budget)
 		QCOMPARE(first.pickingPath, ccOctree::DrawPath::Cached);
 		QVERIFY(first.builds > 0);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), pickingBytes);
 		const std::uint64_t inUse = residency.budget().inUse();
 		for (int i = 1; i < Clicks; ++i)
 		{
@@ -1221,7 +1221,7 @@ class TestOctreeCachedDraw : public QObject
 			// the budget rules hold: the refused shown paint holds the buffers of the picking draw and no other, and
 			// their bytes stay in the budget
 			QCOMPARE(next.bytesAfterShown, pickingBytes);
-			QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes);
+			QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), pickingBytes);
 			QCOMPARE(residency.budget().inUse(), inUse);
 		}
 
@@ -1231,7 +1231,7 @@ class TestOctreeCachedDraw : public QObject
 		const Shot fits = Draw(h, octree, true);
 		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
 		QCOMPARE(fits.stats.bytesBufferBuilds, colorBytes);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), pickingBytes + colorBytes);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), pickingBytes + colorBytes);
 	}
 
 	void aRefusedDrawReleasesItsStaleBuffers()
@@ -1256,7 +1256,7 @@ class TestOctreeCachedDraw : public QObject
 			return std::uint64_t(octree->getCellNumber(static_cast<unsigned char>(level))) * 24 * 3 * sizeof(float);
 		};
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes(3));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes(3));
 
 		// room for the buffer of level 4 alone, not beside the buffer of level 3 (the old copy lives until the new one is built)
 		residency.budget().setLimit(inUse + wireBytes(4));
@@ -1264,12 +1264,12 @@ class TestOctreeCachedDraw : public QObject
 		const Shot refused = Draw(h, octree, true);
 		QCOMPARE(refused.path, ccOctree::DrawPath::OldPath);
 		QCOMPARE(refused.stats.bytesBufferBuilds, std::uint64_t(0));
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(residency.budget().inUse(), inUse);
 
 		const Shot fits = Draw(h, octree, true);
 		QCOMPARE(fits.path, ccOctree::DrawPath::Cached);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes(4));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes(4));
 	}
 
 	void aDrawWithNoCachedFormHoldsNoBuffer()
@@ -1295,14 +1295,14 @@ class TestOctreeCachedDraw : public QObject
 		QVERIFY(octree);
 		// positive control: the cached draw holds buffers, and the observers see them
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+		QVERIFY(residency.bytesOf(cloud->glResidencyKey()) > 0);
 		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
 
 		ccGLInstancing::TestHooks::forceUnsupported = true;
 		const Shot oldPath                          = Draw(h, octree, true);
 		ccGLInstancing::TestHooks::forceUnsupported = false;
 		QCOMPARE(oldPath.path, ccOctree::DrawPath::OldPath);
-		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 	}
 
@@ -1352,7 +1352,7 @@ class TestOctreeCachedDraw : public QObject
 			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
 			c.pickingPath            = Draw(h, octree, true).path;
 			c.builds                 = octree->glBufferBuildCount();
-			c.bytes                  = residency.bytesOf(cloud->getUniqueID());
+			c.bytes                  = residency.bytesOf(cloud->glResidencyKey());
 			return c;
 		};
 		ApplyLook(*cloud, h.context(), look);

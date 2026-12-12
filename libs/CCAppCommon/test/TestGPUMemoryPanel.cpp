@@ -136,7 +136,7 @@ class TestGPUMemoryPanel : public QObject
 	//! A holder of 'object' with the given bytes and rank
 	ccGLMemoryReservation& hold(ccHObject* object, std::uint64_t bytes, std::int64_t rank)
 	{
-		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->getUniqueID()));
+		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->glResidencyKey()));
 		ccGLMemoryReservation& holder = *m_holders.back();
 		holder.markDrawn(rank, false);
 		if (bytes && !holder.resize(bytes))
@@ -429,7 +429,7 @@ class TestGPUMemoryPanel : public QObject
 	void pinnedHolderHasNoRow()
 	{
 		ccHObject* object = newObject("T");
-		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->getUniqueID()));
+		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->glResidencyKey()));
 		ccGLMemoryReservation& pinned = *m_holders.back();
 		pinned.setPinned(true);
 		QCOMPARE(pinned.reserveFor(10 * MiB), ccGLReserveResult::Taken);

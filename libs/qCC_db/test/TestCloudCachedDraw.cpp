@@ -938,7 +938,7 @@ void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
 	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
 	// positive control: the cloud holds its VBOs, and the budget counts them
 	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
-	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(ResetCloudBytes));
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(ResetCloudBytes));
 	const unsigned releases = cloud->vboReleaseCount();
 
 	h.doneCurrent();
@@ -951,14 +951,14 @@ void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
 		ccGLCacheList::ReleaseAll();
 	}
 	QVERIFY2(cloud->vboSize() == 0, qPrintable(QString("the cloud keeps %1 VBO bytes after the release").arg(cloud->vboSize())));
-	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
 
 	// the next draw builds the VBOs again: the same picture, the same sizes
 	QCOMPARE(DifferingPixels(Render(h, *cloud, false), first), 0);
 	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
 	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
-	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(ResetCloudBytes));
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(ResetCloudBytes));
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;

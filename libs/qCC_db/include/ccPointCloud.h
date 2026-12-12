@@ -1280,7 +1280,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	vboSet m_vboManager;
 
 	//! The bytes of the VBOs (m_vboManager) in the GPU memory budget (#112): always vboSize() outside updateVBOs
-	/** A holder of the process residency for this cloud (ownerId = getUniqueID()), beside the one of m_glCache.
+	/** A holder of the process residency for this cloud (its key: glResidencyKey()), beside the one of m_glCache.
 	    The cache and the VBOs never both hold buffers. A refused cloud holds no VBO and draws from RAM.
 	**/
 	ccGLMemoryReservation m_vboReservation;

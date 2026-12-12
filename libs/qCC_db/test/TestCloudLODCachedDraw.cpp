@@ -535,7 +535,7 @@ void TestCloudLODCachedDraw::stillLevel0DrawsWholeCache()
 	QVERIFY(!h.context().higherLODLevelsAvailable);
 	// the cache holds the bytes; the cache and the VBOs never both hold buffers
 	QVERIFY(cloud.glCache().byteCount() > 0);
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.getUniqueID()), static_cast<std::uint64_t>(cloud.glCache().byteCount()));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.glResidencyKey()), static_cast<std::uint64_t>(cloud.glCache().byteCount()));
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
 	// the same picture as the full draw of the old path
 	QCOMPARE(DifferingPixels(image, full), 0);
@@ -574,7 +574,7 @@ void TestCloudLODCachedDraw::stillLevel0RefusedIsIndexPass()
 	QCOMPARE(refused.bytesBufferBuilds, std::uint64_t(0));
 	QCOMPARE(cloud.glCache().byteCount(), std::size_t(0));
 	QCOMPARE(cloud.vboSize(), std::size_t(0));
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(cloud.glResidencyKey()), std::uint64_t(0));
 
 	// the same picture as today's still LOD pass (the cache switch off)
 	ccGLDrawStats old;
@@ -1052,8 +1052,8 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelStaysShown()
 	         "the flags of the frame are not 'more points' (from 'cached') and 'higher level' (from 'refused')");
 	const std::size_t cachedHeld = cached.glCache().byteCount();
 	QVERIFY(cachedHeld > 0);
-	QVERIFY(residency.shownOf(cached.getUniqueID()));
-	QVERIFY(residency.shownOf(refused.getUniqueID()));
+	QVERIFY(residency.shownOf(cached.glResidencyKey()));
+	QVERIFY(residency.shownOf(refused.glResidencyKey()));
 
 	// paint 2: level 1 of the same cycle: 'cached' draws nothing, 'refused' its LOD pass
 	paints.begin();
@@ -1063,8 +1063,8 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelStaysShown()
 	QCOMPARE(cached.lastDrawPath(), DrawPath::Cached);
 	QVERIFY(level1.lodPasses >= 1);
 	QVERIFY2(!settleAfterLevel1, "the paint asks for a settle paint: the residency took the cached cloud for hidden");
-	QVERIFY2(residency.shownOf(cached.getUniqueID()), "the cached cloud is hidden for the residency in a paint that shows it");
-	QVERIFY(residency.shownOf(refused.getUniqueID()));
+	QVERIFY2(residency.shownOf(cached.glResidencyKey()), "the cached cloud is hidden for the residency in a paint that shows it");
+	QVERIFY(residency.shownOf(refused.glResidencyKey()));
 	QCOMPARE(cached.glCache().byteCount(), cachedHeld);
 
 	// positive control: a paint of the view that does not draw 'cached' (really hidden) while 'refused' draws without
@@ -1073,7 +1073,7 @@ void TestCloudLODCachedDraw::movingCachedHigherLevelStaysShown()
 	ccGLDrawStats alone;
 	QVERIFY(!Level0Frame(h, refused, true, true, alone).isNull());
 	const bool settleWhenHidden = paints.end();
-	QVERIFY(!residency.shownOf(cached.getUniqueID()));
+	QVERIFY(!residency.shownOf(cached.glResidencyKey()));
 	QVERIFY(settleWhenHidden);
 }
 
@@ -1102,7 +1102,7 @@ void TestCloudLODCachedDraw::higherLevelWithoutPointsStaysShown()
 	QCOMPARE(cloud.lastDrawPath(), DrawPath::Old);
 	QVERIFY(level0.lodPasses >= 1);
 	QVERIFY(level0.pointsSent > 0);
-	QVERIFY(residency.shownOf(cloud.getUniqueID()));
+	QVERIFY(residency.shownOf(cloud.glResidencyKey()));
 
 	// paint 2: level 1: no point left, the cloud draws nothing
 	paints.begin();
@@ -1110,12 +1110,12 @@ void TestCloudLODCachedDraw::higherLevelWithoutPointsStaysShown()
 	QVERIFY(!HigherLevelFrame(h, cloud, 1, level1).isNull());
 	paints.end();
 	QCOMPARE(level1.pointsSent, std::uint64_t(0));
-	QVERIFY2(residency.shownOf(cloud.getUniqueID()), "the cloud is hidden for the residency in a paint that shows it");
+	QVERIFY2(residency.shownOf(cloud.glResidencyKey()), "the cloud is hidden for the residency in a paint that shows it");
 
 	// positive control: a paint of the view with no draw of the cloud hides it
 	paints.begin();
 	paints.end();
-	QVERIFY(!residency.shownOf(cloud.getUniqueID()));
+	QVERIFY(!residency.shownOf(cloud.glResidencyKey()));
 }
 
 //! #215 (owner 2026-12-06: "keep going while any cloud has more"): the LOD cycle stays at its level while any cloud of

@@ -17,6 +17,7 @@
 // ##########################################################################
 
 // Local
+#include "ccGLResidencyKey.h"
 #include "qCC_db.h"
 
 // System
@@ -185,8 +186,12 @@ struct ccGLOptionalOutcome
 class QCC_DB_LIB_API ccGLMemoryReservation
 {
   public:
-	//! A reservation of 0 bytes for the object 'ownerId', of 'residency' (it registers at its first use)
-	explicit ccGLMemoryReservation(ccGLMemoryResidency& residency, std::uint64_t ownerId);
+	//! A reservation of 0 bytes of 'residency', for an object of its own: the residency gives it a new key (#267)
+	/** For a holder with no object that has a key. It registers at its first use. **/
+	explicit ccGLMemoryReservation(ccGLMemoryResidency& residency);
+	//! A reservation of 0 bytes of 'residency', for the object of 'key': it joins the holders of that key, on purpose
+	/** Only the key itself is taken: no number and no name of a key (see ccGLResidencyKey). It registers at its first use. **/
+	ccGLMemoryReservation(ccGLMemoryResidency& residency, const ccGLResidencyKey& key);
 	//! When registered: deregisters, then gives back bytes(). Else nothing.
 	~ccGLMemoryReservation();
 
@@ -199,11 +204,15 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	[[nodiscard]] bool resize(std::uint64_t bytes);
 
-	//! Sets the object that the holder belongs to (its current unique ID)
-	/** The ID of an object can change (ccObject::setUniqueID). The owner calls it at each draw, before it asks for
-	    its rank (ccGLRankOf reads the owner IDs of the holders through ccGLMemoryResidency::rankTakenByOther).
-	**/
-	void setOwnerId(std::uint64_t ownerId);
+	//! The holder joins the object of 'key' (and leaves its object of before)
+	/** For a holder whose object can change: the index cache of a sub-mesh follows the mesh of the sub-mesh. **/
+	void setKey(const ccGLResidencyKey& key);
+
+	//! The name of the key of the object of the holder
+	ccGLResidencyKey::Id key() const
+	{
+		return m_ownerId;
+	}
 
 	//! Stores the rank (smaller = more important) and the selected flag of a draw; the residency notes the rank
 	/** It also makes the object of the holder shown, and stores the view and the frame of the draw
@@ -211,7 +220,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	void markDrawn(std::int64_t rank, bool selected);
 
-	//! Whether the object of the holder is shown (ccGLMemoryResidency::shownOf its owner ID); false before the first use
+	//! Whether the object of the holder is shown (ccGLMemoryResidency::shownOf its key); false before the first use
 	bool shown() const;
 
 	//! Holds 'bytes' through the rank rule of the residency
@@ -241,7 +250,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	};
 
 	//! One reserve for several holders of one object (#112: one object reserves once per draw)
-	/** The holders share the residency and the owner ID. The growth of all of them (each ask above its bytes())
+	/** The holders share the residency and the key. The growth of all of them (each ask above its bytes())
 	    goes through the rank rule once, as the reserveFor of the first holder.
 	    A growth that does not fit the room first releases the unused kinds of the object (B-3): each ask drops the bytes
 	    that its holder gave back (an ask counts the bytes that stay, as reserveFor).
@@ -447,7 +456,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	ccGLMemoryResidency&  m_residency;
 	// the fields that the lists of the residency read (ccGLOrderField): written through the residency only
 	// (setOwnerOf, setBytesOf, markDrawn, setRankOf, endFrame, clearDrawStateOf, setUnusedBytesOf)
-	ccGLOrderField<std::uint64_t> m_ownerId;
+	ccGLOrderField<ccGLResidencyKey::Id> m_ownerId; //!< the name of the key of its object (key())
 	ccGLOrderField<std::uint64_t> m_bytes{0};
 	ccGLOrderField<std::int64_t>  m_rank{INT64_MAX}; //!< ccGLMemoryResidency::RankUnset before the first markDrawn
 	ccGLOrderField<bool>          m_ranked{false};   //!< a markDrawn gave the rank
@@ -465,7 +474,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! the request was made only because the object was hidden (B-2 fix round 1, I-2): a draw of the object later in
 	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequestLocked), under the residency mutex
 	bool                       m_namedForHidden = false;
-	std::vector<std::uint64_t> m_hiddenNamers; //!< the owner IDs of the askers that named it for hidden (their claims end too)
+	std::vector<ccGLResidencyKey::Id> m_hiddenNamers; //!< the keys of the askers that named it for hidden (their claims end too)
 	bool                  m_trimRequested  = false; //!< B-3: give back the unused kinds (written under the residency mutex)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	bool                  m_pinned         = false; //!< see setPinned: a registered pinned holder is in no list (listed())

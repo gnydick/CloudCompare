@@ -544,11 +544,11 @@ namespace
 	};
 
 	//! Whether the residency asks a holder of the object to give back its bytes
-	bool EvictRequested(std::uint64_t ownerId)
+	bool EvictRequested(ccGLResidencyKey::Id key)
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == ownerId && row.evictRequested)
+			if (row.key == key && row.evictRequested)
 			{
 				return true;
 			}
@@ -1793,7 +1793,7 @@ void TestMeshMaterialDraw::textureFillingBudgetSendsCloudToRam()
 	const QImage textured    = UncachedPicture(h, *grid.mesh);
 	QVERIFY(GLTestHarness::DrawnFraction(textured) > 0.1);
 	QCOMPARE(TextureDB().textureBytes(), FixtureTextureBytes);
-	QVERIFY(EvictRequested(c.cloud->getUniqueID()));
+	QVERIFY(EvictRequested(c.cloud->glResidencyKey()));
 	residency.endFrame();
 	residency.releaseRequested(); // the end of the paint: the cloud gives back its buffers
 	QVERIFY(!c.onGpu());

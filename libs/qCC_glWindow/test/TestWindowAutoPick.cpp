@@ -737,7 +737,7 @@ class TestWindowAutoPick : public QObject
 		int                     released = 0;
 		{
 			// no rank: the least important holder of the process
-			ccGLMemoryReservation holder(residency, std::numeric_limits<std::uint64_t>::max());
+			ccGLMemoryReservation holder(residency);
 			residency.budget().setLimit(scene + 2 * MiB);
 			QVERIFY(holder.resize(MiB));
 			holder.setOnEvict(

@@ -386,7 +386,7 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
     , m_currentDisplayedScalarField(nullptr)
     , m_currentDisplayedScalarFieldIndex(-1)
     , m_visibilityCheckEnabled(false)
-    , m_vboReservation(ccGLProcessMemoryResidency(), getUniqueID())
+    , m_vboReservation(ccGLProcessMemoryResidency(), glResidencyKey())
     , m_lod(nullptr)
     , m_fwfData(nullptr)
     , m_useLODRendering(true)
@@ -4066,13 +4066,8 @@ class ccPointCloud::ResidencyShownMark
 	{
 		if (!m_rank)
 		{
-			// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
-			// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
-			m_cloud.m_vboReservation.setOwnerId(m_cloud.getUniqueID());
-			if (m_cloud.m_glCache)
-			{
-				m_cloud.m_glCache->setOwnerId(m_cloud.getUniqueID());
-			}
+			// the holders of the cloud have the key of the cloud from their construction (ccHObject::glResidencyKey, #267):
+			// a change of the unique ID (setUniqueID) changes nothing for the residency
 			m_rank = ccGLRankOf(m_cloud, ccGLProcessMemoryResidency());
 		}
 		return *m_rank;

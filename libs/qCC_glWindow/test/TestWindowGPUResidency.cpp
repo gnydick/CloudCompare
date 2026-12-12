@@ -249,7 +249,7 @@ class TestWindowGPUResidency : public QObject
 
 		// L alone, with the fallback budget: the bytes of one cloud
 		QVERIFY(a.paintNow() > 0);
-		const std::uint64_t cloudBytes = residency.bytesOf(low->getUniqueID());
+		const std::uint64_t cloudBytes = residency.bytesOf(low->glResidencyKey());
 		QVERIFY2(cloudBytes > 0, "positive control: L is not on the cached path");
 		const std::uint64_t others = residency.budget().inUse() - cloudBytes;
 
@@ -267,8 +267,8 @@ class TestWindowGPUResidency : public QObject
 		{
 			QVERIFY(a.paintNow() > 0);
 			const std::uint64_t builds   = a.win->lastDrawStats().bytesBufferBuilds;
-			const std::uint64_t highHeld = residency.bytesOf(high->getUniqueID());
-			const std::uint64_t lowHeld  = residency.bytesOf(low->getUniqueID());
+			const std::uint64_t highHeld = residency.bytesOf(high->glResidencyKey());
+			const std::uint64_t lowHeld  = residency.bytesOf(low->glResidencyKey());
 			const QString       state    = QString("paint %1 of A: H holds %2, L holds %3, built %4 (one cloud: %5)").arg(round + 1).arg(highHeld).arg(lowHeld).arg(builds).arg(cloudBytes);
 			qInfo("%s", qPrintable(state));
 			QVERIFY2(residency.budget().inUse() <= residency.budget().limit(), qPrintable(state));
@@ -310,8 +310,8 @@ class TestWindowGPUResidency : public QObject
 		// both resident with the fallback budget: the bytes of each
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(100); // any paint that the view asks for
-		const std::uint64_t bytesA = residency.bytesOf(a.getUniqueID());
-		const std::uint64_t bytesB = residency.bytesOf(b.getUniqueID());
+		const std::uint64_t bytesA = residency.bytesOf(a.glResidencyKey());
+		const std::uint64_t bytesB = residency.bytesOf(b.glResidencyKey());
 		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
 		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
 
@@ -327,15 +327,15 @@ class TestWindowGPUResidency : public QObject
 		ccGui::Set(params);
 		QVERIFY(view.paintNow() > 0);
 		const bool firstResidency = QTest::qWaitFor([&]()
-		                                            { return residency.bytesOf(b.getUniqueID()) == 0 && residency.bytesOf(a.getUniqueID()) == bytesA; },
+		                                            { return residency.bytesOf(b.glResidencyKey()) == 0 && residency.bytesOf(a.glResidencyKey()) == bytesA; },
 		                                            WaitMs);
 		QVERIFY2(firstResidency, qPrintable(QString("the first residency did not come in %1 ms: 'a' holds %2 of %3, 'b' holds %4")
 		                                        .arg(WaitMs)
-		                                        .arg(residency.bytesOf(a.getUniqueID()))
+		                                        .arg(residency.bytesOf(a.glResidencyKey()))
 		                                        .arg(bytesA)
-		                                        .arg(residency.bytesOf(b.getUniqueID()))));
+		                                        .arg(residency.bytesOf(b.glResidencyKey()))));
 		QTest::qWait(100);
-		QVERIFY2(residency.bytesOf(a.getUniqueID()) == bytesA && residency.bytesOf(b.getUniqueID()) == 0,
+		QVERIFY2(residency.bytesOf(a.glResidencyKey()) == bytesA && residency.bytesOf(b.glResidencyKey()) == 0,
 		         "positive control: 'a' is resident, 'b' is not");
 
 		constexpr int       Changes = 5;
@@ -353,8 +353,8 @@ class TestWindowGPUResidency : public QObject
 			timer.start();
 			view.win->redraw(); // the one paint that the change asks for (MainWindow::redrawAll)
 			const bool reached = QTest::qWaitFor([&]()
-			                                     { return residency.bytesOf(raised.getUniqueID()) == raisedBytes
-				                                          && residency.bytesOf(lowered.getUniqueID()) == 0; },
+			                                     { return residency.bytesOf(raised.glResidencyKey()) == raisedBytes
+				                                          && residency.bytesOf(lowered.glResidencyKey()) == 0; },
 			                                     WaitMs);
 			const qint64 ms = timer.elapsed();
 			// then the view stops
@@ -363,10 +363,10 @@ class TestWindowGPUResidency : public QObject
 			                          .arg(label)
 			                          .arg(change + 1)
 			                          .arg(raised.getName())
-			                          .arg(residency.bytesOf(raised.getUniqueID()))
+			                          .arg(residency.bytesOf(raised.glResidencyKey()))
 			                          .arg(raisedBytes)
 			                          .arg(lowered.getName())
-			                          .arg(residency.bytesOf(lowered.getUniqueID()))
+			                          .arg(residency.bytesOf(lowered.glResidencyKey()))
 			                          .arg(ms)
 			                          .arg(view.paints() - before);
 			qInfo("%s", qPrintable(state));
@@ -461,8 +461,8 @@ class TestWindowGPUResidency : public QObject
 		// both resident with the fallback budget: the bytes of each
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(100);
-		const std::uint64_t bytesA = residency.bytesOf(a->getUniqueID());
-		const std::uint64_t bytesB = residency.bytesOf(b->getUniqueID());
+		const std::uint64_t bytesA = residency.bytesOf(a->glResidencyKey());
+		const std::uint64_t bytesB = residency.bytesOf(b->glResidencyKey());
 		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
 		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
 
@@ -473,31 +473,31 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(view.paintNow() > 0);
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(200);
-		QVERIFY2(residency.bytesOf(a->getUniqueID()) == bytesA && residency.bytesOf(b->getUniqueID()) == 0,
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(b->glResidencyKey()) == 0,
 		         "positive control: 'a' is resident, 'b' is not");
 		// positive control: with 'a' shown, more paints change nothing
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(200);
-		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out while 'a' is shown");
+		QVERIFY2(residency.bytesOf(b->glResidencyKey()) == 0, "positive control: 'b' stays out while 'a' is shown");
 		for (int paint = 0; paint < paintsBeforeHide; ++paint)
 		{
 			QVERIFY(view.paintNow() > 0);
 		}
 		QTest::qWait(100);
-		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out after the paints before the hide");
+		QVERIFY2(residency.bytesOf(b->glResidencyKey()) == 0, "positive control: 'b' stays out after the paints before the hide");
 
 		a->setVisible(false);
 		const qsizetype before = view.paints();
 		view.win->redraw(); // the one paint that the hide asks for
 		const bool reached = QTest::qWaitFor([&]()
-		                                     { return residency.bytesOf(b->getUniqueID()) == bytesB && residency.bytesOf(a->getUniqueID()) == 0; },
+		                                     { return residency.bytesOf(b->glResidencyKey()) == bytesB && residency.bytesOf(a->glResidencyKey()) == 0; },
 		                                     WaitMs);
 		QTest::qWait(200); // then the view stops
 		const QString state = QString("%1 paints before the hide: 'b' holds %2 of %3, hidden 'a' holds %4; %5 paints")
 		                          .arg(paintsBeforeHide)
-		                          .arg(residency.bytesOf(b->getUniqueID()))
+		                          .arg(residency.bytesOf(b->glResidencyKey()))
 		                          .arg(bytesB)
-		                          .arg(residency.bytesOf(a->getUniqueID()))
+		                          .arg(residency.bytesOf(a->glResidencyKey()))
 		                          .arg(view.paints() - before);
 		qInfo("%s", qPrintable(state));
 		QVERIFY2(reached, qPrintable("no final residency without input: " + state));

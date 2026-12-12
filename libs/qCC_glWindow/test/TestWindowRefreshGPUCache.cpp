@@ -514,7 +514,7 @@ class TestWindowRefreshGPUCache : public QObject
 		const int           built      = allocations;
 		const int           planeBuilt = static_cast<int>(Total(RebuildCounts(plane)));
 		const std::uint64_t held       = BytesInUse() - before;
-		const std::uint64_t planeBytes = residency.bytesOf(plane.getUniqueID());
+		const std::uint64_t planeBytes = residency.bytesOf(plane.glResidencyKey());
 		// positive control: the helper holds GPU buffers of its own (the bytes and the builds that are not those of the plane)
 		QVERIFY(planeBytes > 0);
 		QVERIFY2(held > planeBytes, "the arrow of the normal holds no GPU buffer");

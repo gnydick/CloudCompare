@@ -175,7 +175,7 @@ namespace
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == cloud.getUniqueID() && row.evictRequested)
+			if (row.key == cloud.glResidencyKey() && row.evictRequested)
 			{
 				return true;
 			}
@@ -1251,7 +1251,7 @@ void TestCloudBudget::hiddenTargetReleasesAtOnce()
 
 	// the end of the paint (the window calls it with its context current): A gives back every byte at once
 	ccGLProcessMemoryResidency().releaseRequested();
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(a.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(a.cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(a.cloud->glCache().byteCount(), std::size_t(0));
 	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
 	QVERIFY(!EvictRequested(*a.cloud));
@@ -1324,7 +1324,7 @@ void TestCloudBudget::changedUniqueIDKeepsRank()
 	int holders = 0;
 	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 	{
-		if (row.ownerId == a.cloud->getUniqueID())
+		if (row.key == a.cloud->glResidencyKey())
 		{
 			QCOMPARE(row.rank, std::int64_t(rank.toLongLong()));
 			++holders;
@@ -1344,7 +1344,7 @@ void TestCloudBudget::changedUniqueIDKeepsRank()
 	holders = 0;
 	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 	{
-		if (row.ownerId == a.cloud->getUniqueID())
+		if (row.key == a.cloud->glResidencyKey())
 		{
 			++holders;
 		}
@@ -1363,8 +1363,8 @@ void TestCloudBudget::colorOverrideDrawIsNoFastPath()
 	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const auto StateOf = [](ccPointCloud& cloud)
 	{
-		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
-		const auto                                                    it     = owners.find(cloud.getUniqueID());
+		const std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
+		const auto                                                    it     = owners.find(cloud.glResidencyKey());
 		return ccGLResidencyStateOf(cloud, it != owners.end() ? &it->second : nullptr, true);
 	};
 
@@ -1392,7 +1392,7 @@ void TestCloudBudget::colorOverrideDrawIsNoFastPath()
 	NewFrame();
 	QVERIFY(Draw(h, overridden, stats));
 	QCOMPARE(overridden.cloud->vboSize(), std::size_t(0));
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(overridden.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(overridden.cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(StateOf(*overridden.cloud), ccGLResidencyState::RamNoFastPath);
 	h.context().display = nullptr;
 }

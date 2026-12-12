@@ -628,6 +628,13 @@ target_link_libraries( TestMeshCachedDraw
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
 
+# Controls (#274, for #267): a mesh and its sub-mesh in the place of the two meshes with the unique ID 0. They are one
+# object of the residency on purpose, so they have the fault that the tests name: one record for two meshes.
+cc_add_control_test( TestMeshCachedDrawOneRecordControl TestMeshCachedDraw meshesWithUniqueIDZeroHaveTheirOwnResidencyRecords
+    meshes-of-one-family "two meshes that hold GPU bytes are not two objects of the residency" )
+cc_add_control_test( TestMeshCachedDrawSharedReleaseControl TestMeshCachedDraw slowDrawOfAMeshWithUniqueIDZeroKeepsTheBuffersOfTheOther
+    meshes-of-one-family "the slow draw of one mesh released the buffers of another mesh" )
+
 # Normals drawn as lines: on the vertices of a cached mesh, and from the GPU buffers of a cloud (#63; needs an OpenGL 2.1 compatibility context)
 add_executable( TestNormalLines
     TestNormalLines.cpp
@@ -1487,6 +1494,57 @@ set_tests_properties( TestSlotSeatRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
+# The GPU memory residency finds its objects by a key of its own type (#267): only the residency makes a key
+# (ccGLMemoryResidency::NewKey), each key is new, and a key has no copy. A number, or a unique ID, is no key: a holder,
+# a read and a release by a number do not compile. Each probe target is ResidencyKeyProbe.cpp with one piece of code:
+# no build makes these targets, each test builds its own. Case 0 (the allowed uses) must compile, so a refusal comes
+# from the fault of a case only. The control asks for a refusal of case 11: case 1 with a look-alike of the holder of
+# before #267 (ResidencyKeyLookAlike.h), which takes a number. The compiler accepts it, so the check can fail.
+function( cc_add_residency_key_probe target case )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL ResidencyKeyProbe.cpp ResidencyKeyLookAlike.h )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+endfunction()
+
+cc_add_residency_key_probe( ResidencyKeyProbeAllowedUses 0 )
+cc_add_residency_key_probe( ResidencyKeyProbeHolderByNumber 1 )
+cc_add_residency_key_probe( ResidencyKeyProbeHolderByUniqueID 2 )
+cc_add_residency_key_probe( ResidencyKeyProbeReadByNumber 3 )
+cc_add_residency_key_probe( ResidencyKeyProbeReleaseByUniqueID 4 )
+cc_add_residency_key_probe( ResidencyKeyProbeRankByUniqueID 5 )
+cc_add_residency_key_probe( ResidencyKeyProbeKeyByHand 6 )
+cc_add_residency_key_probe( ResidencyKeyProbeKeyFromNumber 7 )
+cc_add_residency_key_probe( ResidencyKeyProbeNameFromNumber 8 )
+cc_add_residency_key_probe( ResidencyKeyProbeKeyCopy 9 )
+cc_add_residency_key_probe( ResidencyKeyProbeHolderByName 10 )
+cc_add_residency_key_probe( ResidencyKeyProbeHolderOfBefore267 11 )
+
+# the diagnostics: no function takes a number in the place of a key (MSVC C2664: no conversion of the argument;
+# C2665: no overload takes these arguments); the constructors of a key and of its name are private (C2248); a key has
+# no copy (C2280: a deleted function)
+set( CC_NUMBER_IS_NO_KEY_PATTERN "C2664|C2665|no matching (function|constructor)|cannot convert|no known conversion" )
+set( CC_PRIVATE_KEY_PATTERN "C2248|is private|private within" )
+set( CC_NO_KEY_COPY_PATTERN "C2280|deleted function|deleted constructor" )
+# a key has no constructor for other code: none with no argument (C2512), and the one of the residency is private
+set( CC_NO_KEY_BY_HAND_PATTERN "C2512|no default constructor|no matching (function|constructor)|${CC_PRIVATE_KEY_PATTERN}" )
+
+cc_add_compile_check_test( TestResidencyKeyAllowedUsesCompile ResidencyKeyProbeAllowedUses accepted )
+cc_add_compile_check_test( TestResidencyKeyHolderByNumberRefused ResidencyKeyProbeHolderByNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyHolderByUniqueIDRefused ResidencyKeyProbeHolderByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyReadByNumberRefused ResidencyKeyProbeReadByNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyReleaseByUniqueIDRefused ResidencyKeyProbeReleaseByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyRankByUniqueIDRefused ResidencyKeyProbeRankByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyKeyByHandRefused ResidencyKeyProbeKeyByHand refused "${CC_NO_KEY_BY_HAND_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyKeyFromNumberRefused ResidencyKeyProbeKeyFromNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}|${CC_PRIVATE_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyNameFromNumberRefused ResidencyKeyProbeNameFromNumber refused "${CC_PRIVATE_KEY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyKeyCopyRefused ResidencyKeyProbeKeyCopy refused "${CC_NO_KEY_COPY_PATTERN}" )
+cc_add_compile_check_test( TestResidencyKeyHolderByNameRefused ResidencyKeyProbeHolderByName refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+
+cc_add_compile_check_test( TestResidencyKeyRefusalControl ResidencyKeyProbeHolderOfBefore267 refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
+set_tests_properties( TestResidencyKeyRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
 # The state of the VBOs of a cloud leaves NEW only with the VBO store of the cloud (#273): a write of the state with
 # no store does not compile (VBOStateProbe.cpp). MSVC C2679: no assignment takes the state value. The control asks
 # for a refusal of case 0, which only reads the state.
@@ -1846,6 +1904,8 @@ set_tests_properties( TestMaterialSetParse PROPERTIES ENVIRONMENT "QT_QPA_PLATFO
 # Holder list of the GPU memory budget: eviction by priority level, then least recently drawn (#112; no GL)
 add_executable( TestGLMemoryResidency
     TestGLMemoryResidency.cpp
+    ResidencyTestKeys.h
+    TestControl.h
 )
 
 set_target_properties( TestGLMemoryResidency PROPERTIES AUTOMOC ON )
@@ -1857,6 +1917,13 @@ target_link_libraries( TestGLMemoryResidency
 )
 
 add_test( NAME TestGLMemoryResidency COMMAND TestGLMemoryResidency )
+
+# Controls (#274, for #267): two holders made with one key, and one object under two names. Each look-alike is one
+# object of the residency, so it has the fault that its test names: one key for two.
+cc_add_control_test( TestGLMemoryResidencyOneKeyControl TestGLMemoryResidency holdersWithTheirOwnKeysAreTwoObjects
+    holders-of-one-key "two holders with no key of an object have one key" )
+cc_add_control_test( TestGLMemoryResidencyOneObjectControl TestGLMemoryResidency objectsWithOneUniqueIDHaveTheirOwnKeys
+    objects-are-one "two objects with one unique ID have one key of the residency" )
 
 # Place of an object in the GPU priority list: metadata 'gpuRank', saved in a BIN file (#112; no GL)
 add_executable( TestGLObjectPriority

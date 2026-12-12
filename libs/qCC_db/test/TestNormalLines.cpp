@@ -927,7 +927,7 @@ class TestNormalLines : public QObject
 		constexpr std::uintptr_t View        = 1;
 		ccGLMemoryResidency&     residency   = ccGLProcessMemoryResidency();
 		const std::uint64_t      vectorBytes = static_cast<std::uint64_t>(CloudCount) * sizeof(CCVector3);
-		ccGLMemoryReservation    other(residency, cloud.getUniqueID() + 1000000);
+		ccGLMemoryReservation    other(residency); // another object: a key of its own
 		ccGLReserveResult        asked = ccGLReserveResult::Refused;
 		{
 			const BudgetLimit limit(residency.budget().inUse());

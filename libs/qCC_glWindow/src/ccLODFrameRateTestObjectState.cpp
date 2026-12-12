@@ -68,7 +68,8 @@
 	READ(m_selectionBehavior, scene.add(object.getSelectionBehavior()))                                            \
 	SKIP(m_dependencies, "the links for the deletion and the update of objects: no draw reads them")               \
 	SKIP(m_glTransHistory, "the record of the transformations that were applied: no draw reads it")                \
-	SKIP(m_isDeleting, "set in the destructor only")
+	SKIP(m_isDeleting, "set in the destructor only")                                                               \
+	SKIP(m_glResidencyKey, "the key of the object in the GPU memory residency: it never changes, and it changes no picture")
 
 #define CC_LOD_SCENE_MEMBERS_OF_ccShiftedObject(READ, SKIP)                                              \
 	SKIP(m_globalShift, "the coordinates of the files and of the user interface: no draw reads it")      \

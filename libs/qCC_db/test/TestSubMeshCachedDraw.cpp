@@ -715,7 +715,7 @@ void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Fallback); // positive control: the sub-mesh is not
 	const unsigned parentBuilds = Total(VertexRebuildCounts(*grid.mesh)) + Total(IndexRebuildCounts(*grid.mesh));
 	QVERIFY(parentBuilds > 0u);
-	const std::uint64_t parentBytes = residency.bytesOf(grid.mesh->getUniqueID());
+	const std::uint64_t parentBytes = residency.bytesOf(grid.mesh->glResidencyKey());
 	QVERIFY(parentBytes > 0);
 
 	for (int paint = 0; paint < 10; ++paint)
@@ -728,7 +728,7 @@ void TestSubMeshCachedDraw::slowSubMeshKeepsParentResident()
 		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
 	}
 	QCOMPARE(Total(VertexRebuildCounts(*grid.mesh)) + Total(IndexRebuildCounts(*grid.mesh)), parentBuilds);
-	QCOMPARE(residency.bytesOf(grid.mesh->getUniqueID()), parentBytes);
+	QCOMPARE(residency.bytesOf(grid.mesh->glResidencyKey()), parentBytes);
 	QCOMPARE(Total(IndexRebuildCounts(sub)), 0u);
 }
 
@@ -1024,7 +1024,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	QCOMPARE(sub.lastDrawPath(), DrawPath::Cached);
 	const std::uint64_t familyBytes = budget.inUse() - base;
 	QVERIFY(sub.indexCache().reservedBytes() > 0);
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), familyBytes);
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), familyBytes);
 
 	// the cloud asks for one byte more than the room: any one cache of the family would cover it
 	const std::uint64_t cloudBytes = static_cast<std::uint64_t>(CloudCount) * (sizeof(CCVector3) + 4);
@@ -1036,7 +1036,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	int named = 0;
 	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 	{
-		if (row.ownerId == grid.mesh->getUniqueID())
+		if (row.key == grid.mesh->glResidencyKey())
 		{
 			QVERIFY(row.evictRequested);
 			++named;
@@ -1045,7 +1045,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	QCOMPARE(named, 3);
 	// the end of the paint: the whole family gives back its bytes
 	ccGLProcessMemoryResidency().releaseRequested();
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(budget.inUse(), base);
 
 	// the next frame: the cloud builds; the family stays out
@@ -1054,7 +1054,7 @@ void TestSubMeshCachedDraw::familyEvictedAsOne()
 	QCOMPARE(static_cast<std::uint64_t>(cloud->glCache().byteCount()), cloudBytes);
 	QVERIFY(!RenderWithViewRule(h, sub).isNull());
 	QCOMPARE(sub.lastDrawPath(), DrawPath::PerFrameShader);
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 	QVERIFY(budget.inUse() <= budget.limit());
 
 	h.context().display = nullptr;

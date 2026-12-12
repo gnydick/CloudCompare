@@ -310,7 +310,7 @@ class ccGLHolderList
 	// The writes of the order fields of a holder: the only ones (see ccGLOrderField). A holder in no list is written
 	// as it is: no index reads it
 
-	void setOwner(ccGLMemoryReservation& holder, std::uint64_t ownerId)
+	void setOwner(ccGLMemoryReservation& holder, ccGLResidencyKey::Id ownerId)
 	{
 		const auto write = [&]() { holder.m_ownerId.m_value = ownerId; };
 		apply(holder, write);
@@ -398,7 +398,7 @@ class ccGLHolderList
 	}
 
 	//! The registered holders of the owner (empty when none), in the order they entered the owner index
-	const std::vector<ccGLMemoryReservation*>& holdersOf(std::uint64_t ownerId) const
+	const std::vector<ccGLMemoryReservation*>& holdersOf(ccGLResidencyKey::Id ownerId) const
 	{
 		static const std::vector<ccGLMemoryReservation*> None;
 		const auto                                       byOwner = m_ownerHolders.find(ownerId);
@@ -406,7 +406,7 @@ class ccGLHolderList
 	}
 
 	//! Whether the object is shown: the draw of one of its registered holders still counts
-	bool shownOf(std::uint64_t ownerId) const
+	bool shownOf(ccGLResidencyKey::Id ownerId) const
 	{
 		for (const ccGLMemoryReservation* h : holdersOf(ownerId))
 		{
@@ -426,8 +426,8 @@ class ccGLHolderList
 		return OrderKey{shownOf(holder.m_ownerId) ? 0 : 1, (m_focusSelection && holder.m_selected) ? 0 : 1, holder.m_rank};
 	}
 
-	//! Whether a ranked registered holder of another owner, with a smaller owner ID, has the rank
-	bool rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
+	//! Whether a ranked registered holder of another owner, with an earlier key, has the rank
+	bool rankTakenByOther(std::int64_t rank, ccGLResidencyKey::Id ownerId) const
 	{
 		// the owners of the rank, the smallest ID first
 		const auto byRank = m_rankOwners.find(rank);
@@ -514,7 +514,7 @@ class ccGLHolderList
 	}
 
 	//! rekey for every registered holder of the owner (the shown state is of the object)
-	void rekeyOwner(std::uint64_t ownerId)
+	void rekeyOwner(ccGLResidencyKey::Id ownerId)
 	{
 		for (const ccGLMemoryReservation* h : holdersOf(ownerId))
 		{
@@ -533,7 +533,7 @@ class ccGLHolderList
 	void apply(ccGLMemoryReservation& holder, Write write)
 	{
 		// the indexes read the entries, the owner index and the rank index, never the fields: so the write comes first
-		const std::uint64_t owner     = holder.m_ownerId;
+		const ccGLResidencyKey::Id owner = holder.m_ownerId;
 		const bool          ranked    = holder.m_ranked;
 		const std::int64_t  rank      = holder.m_rank;
 		const bool          shown     = holder.m_shownByDraw;
@@ -541,7 +541,7 @@ class ccGLHolderList
 		const bool          hasBytes  = holder.m_bytes > 0;
 		const bool          hasUnused = static_cast<bool>(holder.m_unusedBytes.get());
 		write();
-		const std::uint64_t ownerNow    = holder.m_ownerId;
+		const ccGLResidencyKey::Id ownerNow = holder.m_ownerId;
 		const bool          rankChanged = ranked != holder.m_ranked || rank != holder.m_rank;
 		if (owner == ownerNow && !rankChanged && shown == holder.m_shownByDraw && selected == holder.m_selected
 		    && hasBytes == (holder.m_bytes > 0) && hasUnused == static_cast<bool>(holder.m_unusedBytes.get()))
@@ -587,12 +587,12 @@ class ccGLHolderList
 		}
 	}
 
-	void ownerAdd(ccGLMemoryReservation* holder, std::uint64_t ownerId)
+	void ownerAdd(ccGLMemoryReservation* holder, ccGLResidencyKey::Id ownerId)
 	{
 		m_ownerHolders[ownerId].push_back(holder);
 	}
 
-	void ownerRemove(ccGLMemoryReservation* holder, std::uint64_t ownerId)
+	void ownerRemove(ccGLMemoryReservation* holder, ccGLResidencyKey::Id ownerId)
 	{
 		const auto byOwner = m_ownerHolders.find(ownerId);
 		if (byOwner == m_ownerHolders.end())
@@ -614,12 +614,12 @@ class ccGLHolderList
 		}
 	}
 
-	void rankAdd(std::int64_t rank, std::uint64_t ownerId)
+	void rankAdd(std::int64_t rank, ccGLResidencyKey::Id ownerId)
 	{
 		++m_rankOwners[rank][ownerId];
 	}
 
-	void rankRemove(std::int64_t rank, std::uint64_t ownerId)
+	void rankRemove(std::int64_t rank, ccGLResidencyKey::Id ownerId)
 	{
 		const auto byRank = m_rankOwners.find(rank);
 		if (byRank == m_rankOwners.end())
@@ -650,13 +650,13 @@ class ccGLHolderList
 	//! the holders of m_set in the order of registration, with empty slots (null): Entry::slot is the place of a holder
 	std::vector<ccGLMemoryReservation*> m_slots;
 	std::size_t                         m_emptySlots = 0; //!< the empty slots of m_slots
-	//! owner ID -> its registered holders: exactly the holders of m_set with that owner ID (#116)
+	//! key -> its registered holders: exactly the holders of m_set with that key (#116)
 	/** So a read for one owner (bytesOf, setRankOf, evictOwnerNow, a whole-object target) costs the holders of that
 	    owner, not a scan of every holder.
 	**/
-	std::unordered_map<std::uint64_t, std::vector<ccGLMemoryReservation*>> m_ownerHolders;
-	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
-	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
+	std::unordered_map<ccGLResidencyKey::Id, std::vector<ccGLMemoryReservation*>> m_ownerHolders;
+	//! rank -> (key -> number of its ranked registered holders with that rank); the earliest key first
+	std::unordered_map<std::int64_t, std::map<ccGLResidencyKey::Id, std::uint32_t>> m_rankOwners;
 	std::uint64_t m_lastSeq        = 0; //!< the last sequence number given (add)
 	bool          m_focusSelection = false;
 };
@@ -737,7 +737,7 @@ bool ccGLMemoryResidency::endFrame()
 	m_frameOpen = false;
 	// the paint of frame m_frame (view m_view) ends: the draw of a holder of that view that did not draw in it stops
 	// counting. The draw of a view that never paints again stops counting after ClaimExpiryFrames
-	std::vector<std::uint64_t> ended; // the owners of the draws that stop counting here
+	std::vector<ccGLResidencyKey::Id> ended; // the owners of the draws that stop counting here
 	for (ccGLMemoryReservation* h : m_list->registered())
 	{
 		if (h->m_shownByDraw
@@ -751,7 +751,7 @@ bool ccGLMemoryResidency::endFrame()
 
 	// an object that holds bytes became hidden: one more paint of the view lets a refused asker of the view name it
 	bool hiddenWithBytes = false;
-	for (const std::uint64_t ownerId : ended)
+	for (const ccGLResidencyKey::Id ownerId : ended)
 	{
 		if (hiddenWithBytes)
 		{
@@ -783,7 +783,7 @@ bool ccGLMemoryResidency::endFrame()
 	return false;
 }
 
-bool ccGLMemoryResidency::shownOf(std::uint64_t ownerId) const
+bool ccGLMemoryResidency::shownOf(ccGLResidencyKey::Id ownerId) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	return m_list->shownOf(ownerId);
@@ -801,7 +801,7 @@ void ccGLMemoryResidency::remove(ccGLMemoryReservation* holder)
 	m_list->remove(holder);
 }
 
-void ccGLMemoryResidency::setOwnerOf(ccGLMemoryReservation& holder, std::uint64_t ownerId)
+void ccGLMemoryResidency::setOwnerOf(ccGLMemoryReservation& holder, ccGLResidencyKey::Id ownerId)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	if (holder.m_ownerId == ownerId)
@@ -867,7 +867,7 @@ bool ccGLMemoryResidency::dropEvictRequestOf(ccGLMemoryReservation& holder)
 	return requested;
 }
 
-void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, const std::uint64_t* hiddenNamer)
+void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, const ccGLResidencyKey::Id* hiddenNamer)
 {
 	if (!hiddenNamer)
 	{
@@ -886,7 +886,7 @@ void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, cons
 void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	const std::uint64_t         namer = asker.m_ownerId;
+	const ccGLResidencyKey::Id namer = asker.m_ownerId;
 	for (const Target& t : targets)
 	{
 		if (!m_list->contains(t.holder))
@@ -910,9 +910,9 @@ void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const 
 	}
 }
 
-void ccGLMemoryResidency::endHiddenNamingLocked(std::uint64_t ownerId)
+void ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
 {
-	std::vector<std::uint64_t> namers;
+	std::vector<ccGLResidencyKey::Id> namers;
 	for (ccGLMemoryReservation* h : m_list->holdersOf(ownerId))
 	{
 		if (h->m_evictRequested && h->m_namedForHidden)
@@ -921,7 +921,7 @@ void ccGLMemoryResidency::endHiddenNamingLocked(std::uint64_t ownerId)
 			h->dropEvictRequestLocked();
 		}
 	}
-	for (const std::uint64_t namer : namers)
+	for (const ccGLResidencyKey::Id namer : namers)
 	{
 		for (ccGLMemoryReservation* h : m_list->holdersOf(namer))
 		{
@@ -972,7 +972,7 @@ std::int64_t ccGLMemoryResidency::topRank() const
 	return m_smallestRank > INT64_MIN ? m_smallestRank - 1 : INT64_MIN;
 }
 
-ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::setRankOf(std::uint64_t ownerId, std::int64_t rank)
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::setRankOf(ccGLResidencyKey::Id ownerId, std::int64_t rank)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	OwnerLoopWork               work;
@@ -988,7 +988,7 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::setRankOf(std::uint64_t 
 	return work;
 }
 
-bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const
+bool ccGLMemoryResidency::rankTakenByOther(std::int64_t rank, ccGLResidencyKey::Id ownerId) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	return m_list->rankTakenByOther(rank, ownerId);
@@ -1100,7 +1100,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 
 	// then whole objects: for an asker of a larger key, never its own; for the limit every object. Every holder of the
 	// object that holds bytes is named; its unused bytes are counted above. The walk stops at the object that covers
-	std::unordered_set<std::uint64_t> namedOwners;
+	std::unordered_set<ccGLResidencyKey::Id> namedOwners;
 	for (auto it = whole.begin(); forLimit ? (it != whole.end() && it->key.hasBytes) : (it != wholeEnd); ++it)
 	{
 		++plan.visited;
@@ -1171,7 +1171,7 @@ std::uint64_t ccGLMemoryResidency::unusedOfLocked(const ccGLMemoryReservation& h
 	return unused < holder.m_bytes ? unused : holder.m_bytes;
 }
 
-std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(std::uint64_t ownerId)
+std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(ccGLResidencyKey::Id ownerId)
 {
 	// a copy: the callbacks run with the mutex free (each one resizes its reservation)
 	std::vector<ccGLMemoryReservation*> holders;
@@ -1252,12 +1252,12 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimit()
 	return plan.objects;
 }
 
-std::uint64_t ccGLMemoryResidency::bytesOf(std::uint64_t ownerId) const
+std::uint64_t ccGLMemoryResidency::bytesOf(ccGLResidencyKey::Id ownerId) const
 {
 	return readBytesOf(ownerId).bytes;
 }
 
-ccGLMemoryResidency::OwnerBytesRead ccGLMemoryResidency::readBytesOf(std::uint64_t ownerId) const
+ccGLMemoryResidency::OwnerBytesRead ccGLMemoryResidency::readBytesOf(ccGLResidencyKey::Id ownerId) const
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	OwnerBytesRead              read;
@@ -1270,7 +1270,7 @@ ccGLMemoryResidency::OwnerBytesRead ccGLMemoryResidency::readBytesOf(std::uint64
 	return read;
 }
 
-ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::evictOwnerNow(std::uint64_t ownerId)
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::evictOwnerNow(ccGLResidencyKey::Id ownerId)
 {
 	// a copy: a callback may destroy reservations (each one leaves the holder list). The callbacks run with the mutex free
 	std::vector<ccGLMemoryReservation*> targets;
@@ -1368,16 +1368,16 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	return rows;
 }
 
-std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> ccGLMemoryResidency::owners() const
+std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> ccGLMemoryResidency::owners() const
 {
-	std::map<std::uint64_t, OwnerInfo>     out;
-	std::map<std::uint64_t, std::uint64_t> latest; // owner ID -> stamp of its latest outcome event
+	std::map<ccGLResidencyKey::Id, OwnerInfo>     out;
+	std::map<ccGLResidencyKey::Id, std::uint64_t> latest; // key -> stamp of its latest outcome event
 	for (const HolderInfo& info : snapshot())
 	{
-		OwnerInfo& owner = out[info.ownerId];
+		OwnerInfo& owner = out[info.key];
 		owner.bytes += info.bytes;
 		owner.rank = std::min(owner.rank, info.rank);
-		std::uint64_t& stamp = latest[info.ownerId];
+		std::uint64_t& stamp = latest[info.key];
 		if (info.outcomeStamp > stamp)
 		{
 			stamp         = info.outcomeStamp;
@@ -1514,6 +1514,13 @@ unsigned ccGLKindUse::usedKinds(bool ownAsk) const
 		read(r);
 	}
 	return used;
+}
+
+ccGLResidencyKey ccGLMemoryResidency::NewKey()
+{
+	// one counter for the process, so a key is new in every residency. The first number is 1; 2^64 keys never come
+	static std::atomic<std::uint64_t> s_lastKey{0};
+	return ccGLResidencyKey(s_lastKey.fetch_add(1, std::memory_order_relaxed) + 1);
 }
 
 ccGLMemoryResidency& ccGLProcessMemoryResidency()

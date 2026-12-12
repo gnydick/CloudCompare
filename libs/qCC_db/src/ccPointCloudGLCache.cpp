@@ -266,7 +266,7 @@ ccPointCloudGLCache::ccPointCloudGLCache(ccGLCacheList::Seat seat, ccPointCloud&
     : m_cloud(cloud)
     , m_slots(ccGLMakeSlots<ccGLSplitDrawBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)>(seat))
     , m_use(ccGLProcessMemoryResidency())
-    , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
+    , m_reservation(ccGLProcessMemoryResidency(), cloud.glResidencyKey())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setOnEvict([this]() { evictIfRequested(); });
