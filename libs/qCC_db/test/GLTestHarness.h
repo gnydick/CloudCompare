@@ -23,6 +23,7 @@
 #include <ccMesh.h>
 
 // Local
+#include "TestMachine.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -81,11 +82,19 @@ class GLTestHarness
 	//! Creates the surface, the context and the framebuffer. The context is current on return.
 	/** \param shareWith optional context to share GL objects with
 	    It prints the GL_VENDOR, GL_RENDERER and GL_VERSION strings (qInfo).
-	    When the environment variable CC_TEST_REQUIRE_GL is "1", a software renderer is refused.
+	    On a machine that must have all (TestMachine::MustHaveAll: CC_TEST_REQUIRE_GL is "1"), a software renderer
+	    is refused.
 	    It gives the shader folder (ShaderDir) to qCC_db: ccPointCloud::SetShaderPath.
+	    With no usable context, it gives the answer of the running test function (TestMachine::Lacks, #79): the
+	    function is skipped with the text of the lack, or fails on a machine that must have all. The caller then
+	    returns from the test function: if (!h.create()) CC_GL_SKIP();
 	    \return false when no 2.1 compatibility context exists, or when the renderer is refused
 	**/
-	bool create(QOpenGLContext* shareWith = nullptr);
+	[[nodiscard]] bool create(QOpenGLContext* shareWith = nullptr);
+
+	//! The text of the lack of a machine with no usable OpenGL context: 'detail' says which part is missing
+	/** The text names the missing desktop too, when the machine has none (TestMachine::NoDesktopReason). **/
+	static QString NoContextLack(const QString& detail = QString());
 
 	//! The shader folder of the source tree of this build (qCC/shaders; set by CMake: CC_TEST_SHADER_DIR)
 	static QString ShaderDir();
@@ -251,31 +260,27 @@ struct GLTestHarnessPair
 	//! Creates the first harness. Its context is current on return.
 	/** \return false when GLTestHarness::create fails (the caller skips: CC_GL_SKIP)
 	 **/
-	bool createFirst();
+	[[nodiscard]] bool createFirst();
 
 	//! Creates the second harness. Its context is current on return.
 	/** With Sharing::NotShared and a first harness, it first releases the statics of qCC_db in the first group.
 	    \return false when GLTestHarness::create fails, with Sharing::Shared and no first harness,
 	            or with Sharing::NotShared when the first context cannot be made current
 	**/
-	bool createSecond(Sharing sharing);
+	[[nodiscard]] bool createSecond(Sharing sharing);
 };
 
-//! Skips a GL test when no GL context exists
-/** Fails the test instead when the environment variable CC_TEST_REQUIRE_GL is "1".
+//! Ends a GL test function when no GL context exists
+/** GLTestHarness::create gave the answer of the function already (TestMachine: a skip, or a failure when the
+    environment variable CC_TEST_REQUIRE_GL is "1"). A function with no answer yet gets it here, so a use after
+    another refusal (GLTestHarnessPair::createSecond) is no silent pass.
     Use: if (!h.create()) CC_GL_SKIP();
 **/
 #define CC_GL_SKIP() \
 	do \
 	{ \
-		if (qgetenv("CC_TEST_REQUIRE_GL") == "1") \
-		{ \
-			QFAIL("No OpenGL 2.1 compatibility context, and CC_TEST_REQUIRE_GL is 1"); \
-		} \
-		else \
-		{ \
-			QSKIP("No OpenGL 2.1 compatibility context"); \
-		} \
+		TestMachine::Lacks(GLTestHarness::NoContextLack(), __FILE__, __LINE__); \
+		return; \
 	} while (false)
 
 //! Display modes of a mesh

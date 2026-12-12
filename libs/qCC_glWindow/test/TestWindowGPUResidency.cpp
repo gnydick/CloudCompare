@@ -15,7 +15,8 @@
 
 // The frame of the GPU memory residency is one paint of one view (#112 final review I2, Ruling 16):
 // two views that paint in turn do not let the draw order pick the winner, and a stereo paint is one frame.
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 // The views are shown on the screen: the test needs real paints.
 
 // qCC_glWindow
@@ -107,9 +108,9 @@ namespace
 			m_objects.push_back(object);
 		}
 
-		bool showAndPaint()
+		bool showAndPaint(const TestDesktop& desktop)
 		{
-			shown = ShownTestWindow::OnScreen(*win, WaitMs);
+			shown = ShownTestWindow::OnScreen(desktop, *win, WaitMs);
 			if (!shown)
 			{
 				return false;
@@ -158,6 +159,14 @@ class TestWindowGPUResidency : public QObject
   private:
 	QTemporaryDir      m_settingsDir;
 	ccGui::ParamStruct m_savedParams;
+	//! The proof of a desktop, of initTestCase: the views are shown on the screen (#79)
+	std::optional<TestDesktop> m_desktop;
+
+	//! The proof of a desktop. No test function runs when initTestCase is skipped; with no proof, the call throws.
+	const TestDesktop& desktop() const
+	{
+		return m_desktop.value();
+	}
 
   private Q_SLOTS:
 	void initTestCase()
@@ -170,6 +179,8 @@ class TestWindowGPUResidency : public QObject
 		{
 			CC_GL_SKIP();
 		}
+		CC_NEED_DESKTOP(desktop);
+		m_desktop = desktop;
 		ccGLDrawStats::SetEnabled(true);
 		m_savedParams = ccGui::Parameters();
 	}
@@ -189,7 +200,7 @@ class TestWindowGPUResidency : public QObject
 	void viewTakesNoKeyboardFocus()
 	{
 		View view(0);
-		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		const QString why = view.shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
@@ -205,7 +216,7 @@ class TestWindowGPUResidency : public QObject
 		{
 			View view(0);
 			view.add(cloud.get());
-			QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+			QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
 			QVERIFY(view.paintNow() > 0);
@@ -229,8 +240,8 @@ class TestWindowGPUResidency : public QObject
 		View a(0);
 		View b(ViewWidth + 10); // no object: its paints only count as frames
 		a.add(low.get());       // drawn first
-		QVERIFY2(a.showAndPaint(), "No 3D paint of view A");
-		QVERIFY2(b.showAndPaint(), "No 3D paint of view B");
+		QVERIFY2(a.showAndPaint(desktop()), "No 3D paint of view A");
+		QVERIFY2(b.showAndPaint(desktop()), "No 3D paint of view B");
 		{
 			const QString why = FitPerspective(*a.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
@@ -285,7 +296,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(&a);
 		view.add(&b);
-		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -440,7 +451,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(a.get());
 		view.add(b);
-		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -515,7 +526,7 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(cloud);
 		View view(0);
 		view.add(cloud.get());
-		QVERIFY2(view.showAndPaint(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));

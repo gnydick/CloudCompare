@@ -278,6 +278,7 @@ class TestGLHarnessTeardown : public QObject
 
 	void bufferObjectCountFollowsEachBuffer();
 	void bufferObjectCountNeedsACurrentContext();
+	void refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro();
 	void noBufferObjectIsLeftWhenTheContextEnds();
 	void unsharedSecondHarnessStartsWithNoStaticOfTheFirstGroup();
 	void harnessEndFailsATestWhoseObjectOutlivesTheContext();
@@ -359,6 +360,56 @@ void TestGLHarnessTeardown::bufferObjectCountNeedsACurrentContext()
 	}
 	const int count = GLTestHarness::LiveBufferObjectCount();
 	QVERIFY2(count == -1, qPrintable(QString("the count with no current context is not -1: %1").arg(count)));
+}
+
+// Look-alikes of CC_GL_SKIP for the controls of the test below (test code): each one has a fault that the test names
+//! It returns, and gives no answer: a function that ends there is a silent pass
+#define CC_LOOK_ALIKE_SKIP_THAT_ONLY_RETURNS() return
+//! It gives the answer, and does not return: the function goes on with no GL context
+#define CC_LOOK_ALIKE_SKIP_THAT_DOES_NOT_RETURN() TestMachine::Lacks(GLTestHarness::NoContextLack(), __FILE__, __LINE__)
+
+//! A refusal that is not of GLTestHarness::create gives no answer to QTest; CC_GL_SKIP gives it, and ends the function (#79)
+/** A shared second harness with no first one is refused before any context: 'create' is not called, so the function
+    has no skip and no failure yet. A function that ends at CC_GL_SKIP after such a refusal must not be a silent pass.
+    A plain run checks the refusal only, and returns: the macro would skip the function, or fail it.
+    TestGLSkipMacroGivesTheAnswer runs the function with the name "ends-at-the-skip-macro" and CC_TEST_REQUIRE_GL=1:
+    the function then ends at the macro, and must fail with the text of the lack.
+    Unchecked by that test: a second failure after the first (CheckTestFailsAt.cmake reads one failure). The tests
+    '<program>WithoutDesktopFailsWhenRequired' refuse a failure with another text in the programs that use the macro.
+    Controls, each with a look-alike of the macro:
+    - TestGLSkipMacroOnlyReturnsControl ("ends-at-a-macro-that-only-returns"): the function passes, and
+      CheckTestFailsAt.cmake refuses a function that passes;
+    - TestGLSkipMacroDoesNotReturnControl ("ends-at-a-macro-that-does-not-return"): the function goes on, and fails
+      at the last line.
+    No GL context is necessary.
+**/
+void TestGLHarnessTeardown::refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro()
+{
+	GLTestHarnessPair pair;
+	const bool        created = pair.createSecond(GLTestHarnessPair::Sharing::Shared);
+	QVERIFY(!created);
+	QVERIFY2(!QTest::currentTestResolved(), "the refusal gave an answer: the function ends at the skip macro with an answer of 'create'");
+
+	const bool atTheMacro       = TestControl::Is("ends-at-the-skip-macro");
+	const bool atOneThatReturns = TestControl::Is("ends-at-a-macro-that-only-returns");
+	const bool atOneThatGoesOn  = TestControl::Is("ends-at-a-macro-that-does-not-return");
+	if (!atTheMacro && !atOneThatReturns && !atOneThatGoesOn)
+	{
+		return;
+	}
+	if (atTheMacro)
+	{
+		CC_GL_SKIP();
+	}
+	if (atOneThatReturns)
+	{
+		CC_LOOK_ALIKE_SKIP_THAT_ONLY_RETURNS();
+	}
+	if (atOneThatGoesOn)
+	{
+		CC_LOOK_ALIKE_SKIP_THAT_DOES_NOT_RETURN();
+	}
+	QFAIL("the function went on past the skip macro");
 }
 
 //! With no running test (a bench program), the end of a harness with a GL buffer left stops the program (qFatal)

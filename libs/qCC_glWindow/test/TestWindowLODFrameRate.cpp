@@ -14,7 +14,8 @@
 // ##########################################################################
 
 // LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 
 // qCC_glWindow
 #include <ccGLUtils.h>
@@ -406,6 +407,8 @@ class TestWindowLODFrameRate : public QObject
 			}
 			harnessRenderer = GLString(GL_RENDERER);
 		}
+		// the view is shown on the screen: it needs a desktop (#79)
+		CC_NEED_DESKTOP(desktop);
 
 		ccGLDrawStats::SetEnabled(true);
 
@@ -421,7 +424,7 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		QVERIFY(ShownTestWindow::OnScreen(*m_win, WaitMs));
+		QVERIFY(ShownTestWindow::OnScreen(desktop, *m_win, WaitMs));
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);
 
@@ -825,6 +828,7 @@ class TestWindowLODFrameRate : public QObject
 	**/
 	void lodTestEndsWhenViewIsHidden()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QVERIFY(m_win);
 		{
 			const QString why = FitViewToObjects(*m_win);
@@ -858,7 +862,7 @@ class TestWindowLODFrameRate : public QObject
 			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
 			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
 		}
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(*m_win, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, *m_win, WaitMs);
 		QVERIFY(shown);
 		QVERIFY2(shown->keyboardFocusFault().isEmpty(), qPrintable(shown->keyboardFocusFault()));
 

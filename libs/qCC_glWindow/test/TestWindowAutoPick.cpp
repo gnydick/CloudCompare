@@ -14,7 +14,8 @@
 // ##########################################################################
 
 // Auto-pick of the pivot at the view centre, through the asynchronous depth read (#73)
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 
 // qCC_glWindow
 #include <ccGLWindow.h>
@@ -391,9 +392,9 @@ namespace
 		}
 
 		//! Shows the view on the screen and waits for its first 3D paint
-		bool showAndPaint()
+		bool showAndPaint(const TestDesktop& desktop)
 		{
-			shown = ShownTestWindow::OnScreen(*widget, WaitMs);
+			shown = ShownTestWindow::OnScreen(desktop, *widget, WaitMs);
 			if (!shown)
 			{
 				return false;
@@ -619,12 +620,14 @@ class TestWindowAutoPick : public QObject
 			}
 			harnessRenderer = GLString(GL_RENDERER);
 		}
+		// the view is shown on the screen (real paints and buffer swaps): it needs a desktop (#79)
+		CC_NEED_DESKTOP(desktop);
 
 		ccGLDrawStats::SetEnabled(true);
 
 		m_view.reset(new View);
 		m_view->setScene(Scene::CenterHit);
-		QVERIFY2(m_view->showAndPaint(), "No 3D paint of the view");
+		QVERIFY2(m_view->showAndPaint(desktop), "No 3D paint of the view");
 		m_view->win->doMakeCurrent();
 		const QString viewRenderer = GLString(GL_RENDERER);
 		qInfo("TestWindowAutoPick: view GL_RENDERER = '%s', GL_VERSION = '%s', GL size = %d x %d, main FBO = %d",

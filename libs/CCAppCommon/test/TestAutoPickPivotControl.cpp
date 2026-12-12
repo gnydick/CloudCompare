@@ -252,8 +252,9 @@ class TestAutoPickPivotControl : public QObject
 	//! The shown tool bar never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void toolBarTakesNoKeyboardFocus()
 	{
+		CC_NEED_DESKTOP(desktop);
 		Bar bar({true, Mode::Always});
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, bar.toolBar, WaitMs);
 		QVERIFY(shown);
 		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
@@ -269,6 +270,7 @@ class TestAutoPickPivotControl : public QObject
 	//! Owner: "the icon opens a menu and always opens a menu. there is no other UI mechanic"
 	void pressOnTheButtonOnlyOpensTheMenu()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QFETCH(bool, on);
 		const State start{on, Mode::Always};
 		Bar         bar(start);
@@ -280,7 +282,7 @@ class TestAutoPickPivotControl : public QObject
 		const std::unique_ptr<WatchedTestPopup> menuWatch = WatchedTestPopup::OffScreen(*bar.control->menu());
 		QVERIFY(menuWatch);
 
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, bar.toolBar, WaitMs);
 		QVERIFY(shown);
 
 		// the middle of the button: not the place of the arrow of a split button
@@ -308,6 +310,7 @@ class TestAutoPickPivotControl : public QObject
 	//! control is a plain button: the press toggles the auto-pick, and the menu of the control is never shown.
 	void pressOnAButtonWithoutTheMenuOpensNoMenu()
 	{
+		CC_NEED_DESKTOP(desktop);
 		const State start{true, Mode::Always};
 		Bar         bar(start, ButtonMenu::No);
 		QVERIFY(bar.button);
@@ -315,7 +318,7 @@ class TestAutoPickPivotControl : public QObject
 
 		const std::unique_ptr<WatchedTestPopup> menuWatch = WatchedTestPopup::OffScreen(*bar.control->menu());
 		QVERIFY(menuWatch);
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(bar.toolBar, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, bar.toolBar, WaitMs);
 		QVERIFY(shown);
 
 		QTest::mouseClick(bar.button, Qt::LeftButton);

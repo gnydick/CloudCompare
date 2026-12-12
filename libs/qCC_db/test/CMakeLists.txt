@@ -7,6 +7,9 @@ cc_fork_test_folder( QccDbTest )
 # the controls of the tests (#274): cc_add_control_test
 include( ${CMAKE_CURRENT_SOURCE_DIR}/ControlTests.cmake )
 
+# the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
+include( ${CMAKE_CURRENT_SOURCE_DIR}/NoDesktopTests.cmake )
+
 # The tests of CheckTestFailsAt.cmake for a test that is skipped (a GL test with no GL context): the control of a
 # skipped test is skipped too, and it is no failure. ControlSkipProbe is a QTest program with a skipped function.
 # These three tests read the text of the script, so they do not go through cc_add_control_test: that function makes
@@ -38,6 +41,44 @@ cc_add_skip_probe_test( TestCheckTestFailsAtSkippedFunction skipped "${CC_CONTRO
 cc_add_skip_probe_test( TestCheckTestFailsAtSkippedProgram passes "${CC_CONTROL_SKIPPED_TEXT}" )
 set_tests_properties( TestCheckTestFailsAtSkippedProgram PROPERTIES ENVIRONMENT "CC_SKIP_PROBE_INIT=1" )
 cc_add_skip_probe_test( TestCheckTestFailsAtPassedFunction passes "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
+
+# What a test needs of the machine that runs it, and the one answer of a test whose machine lacks it (#79; no GL)
+add_executable( TestTestMachine
+    TestTestMachine.cpp
+    TestMachine.h
+)
+
+set_target_properties( TestTestMachine PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestTestMachine
+    PRIVATE
+        Qt6::Gui
+        Qt6::Test
+)
+
+add_test( NAME TestTestMachine COMMAND TestTestMachine )
+# with no desktop, the functions that ask for a desktop are skipped with the text of the lack
+cc_add_no_desktop_tests( TestTestMachine )
+
+# The controls of CheckTestWithoutDesktop.cmake (#79): the script must refuse a look-alike that does not give the
+# answer of TestMachine. ControlSkipProbe is skipped with another text, and has no failure. The probe of the QTest
+# detail (cmake/QTestDetail.cmake) fails with another text.
+# (cmake breaks the line of a message at a space)
+function( cc_add_no_desktop_check_control name program required refusal )
+    cc_add_no_desktop_check( ${name} ${program} ${required} )
+    set_tests_properties( ${name} PROPERTIES PASS_REGULAR_EXPRESSION "${refusal}" )
+endfunction()
+
+cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopOtherSkipControl ControlSkipProbe 0
+    "was[ \r\n]+not[ \r\n]+skipped[ \r\n]+with[ \r\n]+the[ \r\n]+answer" )
+cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopFailureControl QTestDetailProbe_QccDbTest 0
+    "fails,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+skip" )
+cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopNoFailureControl ControlSkipProbe 1
+    "did[ \r\n]+not[ \r\n]+fail[ \r\n]+with[ \r\n]+the[ \r\n]+answer" )
+cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopOtherFailureControl QTestDetailProbe_QccDbTest 1
+    "has[ \r\n]+a[ \r\n]+failure[ \r\n]+with[ \r\n]+another[ \r\n]+text" )
+set_property( TEST TestCheckTestWithoutDesktopFailureControl TestCheckTestWithoutDesktopOtherFailureControl
+    APPEND PROPERTY ENVIRONMENT "CC_QTEST_DETAIL_PROBE=fail" )
 
 # Smoke test
 add_executable( TestQccDbSmoke
@@ -328,6 +369,8 @@ set_tests_properties( TestNoCloudCacheStartUpSwitchControl PROPERTIES
 )
 
 # The one type of a shown test window, with the keyboard focus rule (#255; plain widgets, no GL)
+# The functions that show a window on the screen need a desktop: they are skipped with the text of the lack on a
+# machine with none (CC_TEST_REQUIRE_GL=1: they fail there. #79, TestMachine.h)
 add_executable( TestShownTestWindow
     TestShownTestWindow.cpp
     TestWindowFocus.h
@@ -342,6 +385,8 @@ target_link_libraries( TestShownTestWindow
 )
 
 add_test( NAME TestShownTestWindow COMMAND TestShownTestWindow )
+# with no desktop, the functions that show a window on the screen are skipped (#79)
+cc_add_no_desktop_tests( TestShownTestWindow )
 
 # A test shows a window through ShownTestWindow only (#255): no other test file calls QWidget::show.
 # The control reads a look-alike test file that calls it, so it shows that the check can fail
@@ -367,6 +412,68 @@ add_test( NAME TestWindowShowRouteControl
 
 set_tests_properties( TestWindowShowRouteControl PROPERTIES
     PASS_REGULAR_EXPRESSION "these test files call it:[ \r\n]+libs/look/test/TestLookAlike.cpp"
+)
+
+# CC_TEST_REQUIRE_GL has one reader, TestMachine::MustHaveAll (#79): no other C++ file has the name of the variable
+# as a text of its own. TestTestMachine.cpp sets the variable for the test of that reader.
+# The control reads a look-alike test file that reads the variable, so it shows that the check can fail.
+# The look-alike is made in the build folder: in the source tree, the check itself would read it.
+add_test( NAME TestRequireGLHasOneReader
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -DALLOWED=libs/qCC_db/test/TestMachine.h,libs/qCC_db/test/TestTestMachine.cpp
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckRequireGLReader.cmake
+)
+
+set( CC_REQUIRE_GL_READER_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestRequireGLHasOneReaderControl" )
+file( WRITE "${CC_REQUIRE_GL_READER_CONTROL_DIR}/libs/look/test/TestLookAlike.cpp"
+    "#include <QtGlobal>\nbool LookAlikeMustHaveAll()\n{\n\treturn qgetenv( \"CC_TEST_REQUIRE_GL\" ) == \"1\";\n}\n" )
+
+add_test( NAME TestRequireGLHasOneReaderControl
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CC_REQUIRE_GL_READER_CONTROL_DIR}
+        -DALLOWED=libs/qCC_db/test/TestMachine.h,libs/qCC_db/test/TestTestMachine.cpp
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckRequireGLReader.cmake
+)
+
+# (cmake breaks the long line of the message before the file name)
+set_tests_properties( TestRequireGLHasOneReaderControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "these files have it:[ \r\n]+libs/look/test/TestLookAlike.cpp"
+)
+
+# A test shows a window on the screen with the proof of a desktop only, and reads the result of GLTestHarness::create
+# (#79): TestDesktopProbe.cpp has the routes with no proof, with a proof of its own, and with the result dropped, and
+# the compiler must refuse each. The 'Kept' target has the route of a test: the compiler must accept it, so a refusal
+# comes from the route only. The control asks for a refusal of the 'Kept' target, so it shows that the check can fail.
+# No build makes these targets.
+function( cc_add_desktop_probe_test name target route expect pattern )
+    if( NOT TARGET ${target} )
+        add_library( ${target} OBJECT EXCLUDE_FROM_ALL TestDesktopProbe.cpp )
+        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
+        target_link_libraries( ${target} PRIVATE GLTestHarness Qt6::Widgets Qt6::Test )
+    endif()
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DPROBE=${target}
+            -DEXPECT=${expect}
+            "-DPATTERN=${pattern}"
+            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
+            -P ${CC_CHECK_COMPILE_REFUSED}
+    )
+    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+cc_add_desktop_probe_test( TestDesktopProofKeptCompiles TestDesktopProbeKept 0 accepted "accepted" )
+cc_add_desktop_probe_test( TestWindowOnScreenWithNoDesktopProofRefused TestDesktopProbeNoProof 1 refused
+    "OnScreen.: function does not take 2 arguments|no matching function for call to .ShownTestWindow::OnScreen|too few arguments" )
+cc_add_desktop_probe_test( TestDesktopProofOfATestRefused TestDesktopProbeOwnProof 2 refused
+    "TestDesktop::TestDesktop.: cannot access private member|TestDesktop::TestDesktop.* is private" )
+cc_add_desktop_probe_test( TestGLHarnessCreateResultDroppedRefused TestDesktopProbeDroppedCreate 3 refused
+    "${CC_DROPPED_RESULT_PATTERN}" )
+cc_add_desktop_probe_test( TestDesktopProofRefusalControl TestDesktopProbeKept 0 refused "a diagnostic that the compiler never prints" )
+set_tests_properties( TestDesktopProofRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
 # CPU fills and source checks of the mesh buffers
@@ -437,6 +544,8 @@ target_link_libraries( TestMeshDrawPaths
 )
 
 add_test( NAME TestMeshDrawPaths COMMAND TestMeshDrawPaths )
+# with no desktop and so no GL context, the functions are skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestMeshDrawPaths )
 
 # Display-flag evaluation of a mesh (no GL context; the harness library gives the display modes)
 add_executable( TestMeshDisplayFlags
@@ -669,6 +778,24 @@ cc_add_control_test( TestGLHarnessTeardownCountControl TestGLHarnessTeardown buf
     count-with-a-current-context "the count with no current context is not -1" )
 cc_add_control_test( TestGLHarnessTeardownFatalRouteControl TestGLHarnessTeardown harnessEndWithNoRunningTestStopsTheProgram
     probe-leaves-no-object "the program did not stop at the end of the harness" )
+
+# CC_GL_SKIP gives the answer of the lack to a function that has none (#79): the function ends at the macro after a
+# refusal that is not of GLTestHarness::create, and must fail on a machine that must have all. A macro that only
+# returns gives a function that passes, which CheckTestFailsAt.cmake refuses.
+cc_add_control_test( TestGLSkipMacroGivesTheAnswer TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
+    ends-at-the-skip-macro "No OpenGL 2[.]1 compatibility context[^\n]*, and CC_TEST_REQUIRE_GL is 1" )
+set_property( TEST TestGLSkipMacroGivesTheAnswer APPEND PROPERTY ENVIRONMENT "CC_TEST_REQUIRE_GL=1" )
+
+# Controls of TestGLSkipMacroGivesTheAnswer (#274, for #79): the function ends at a look-alike of the macro (test code).
+# A look-alike that only returns gives no answer: the function passes, and CheckTestFailsAt.cmake must refuse it.
+# A look-alike that gives the answer and does not return lets the function go on: its own check must fail.
+cc_add_control_test( TestGLSkipMacroOnlyReturnsControl TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
+    ends-at-a-macro-that-only-returns "No OpenGL 2[.]1 compatibility context[^\n]*, and CC_TEST_REQUIRE_GL is 1"
+    SCRIPT_TEXT "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
+cc_add_control_test( TestGLSkipMacroDoesNotReturnControl TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
+    ends-at-a-macro-that-does-not-return "the function went on past the skip macro" )
+set_property( TEST TestGLSkipMacroOnlyReturnsControl TestGLSkipMacroDoesNotReturnControl
+    APPEND PROPERTY ENVIRONMENT "CC_TEST_REQUIRE_GL=1" )
 
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw

@@ -20,7 +20,8 @@
 // Each LOD cycle of the view has its own identity, shared by the frames of its levels (#215).
 // Kept as upstream on purpose, and pinned: after a double-click drag the closed-hand cursor and the pivot of "show on
 // move" stay until the next click (#106).
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 
 // qCC_glWindow
 #include <ccGLWindow.h>
@@ -294,6 +295,8 @@ class TestWindowCloudLOD : public QObject
 			}
 			harnessRenderer = GLString(GL_RENDERER);
 		}
+		// the view is shown on the screen: it needs a desktop (#79)
+		CC_NEED_DESKTOP(desktop);
 
 		ccGLDrawStats::SetEnabled(true);
 
@@ -308,7 +311,7 @@ class TestWindowCloudLOD : public QObject
 		QVERIFY(m_cloud);
 		m_win->addToOwnDB(m_cloud.get());
 
-		m_shown = ShownTestWindow::OnScreen(*m_win, WaitMs);
+		m_shown = ShownTestWindow::OnScreen(desktop, *m_win, WaitMs);
 		QVERIFY(m_shown);
 		m_win->doMakeCurrent();
 		QCOMPARE(GLString(GL_RENDERER), harnessRenderer);

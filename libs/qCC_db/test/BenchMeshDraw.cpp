@@ -1716,8 +1716,9 @@ int main(int argc, char** argv)
 	if (!h.create())
 	{
 		// "(skip)": ctest skips a smoke run on this line (SKIP_REGULAR_EXPRESSION), except when GL is required
-		const bool required = (qgetenv("CC_TEST_REQUIRE_GL") == "1");
-		std::fprintf(stderr, "BenchMeshDraw: no OpenGL 2.1 compatibility context%s\n", required ? ", and CC_TEST_REQUIRE_GL is 1" : " (skip)");
+		// the text of the answer comes from TestMachine, as the answer of a test (#79)
+		const TestMachine::Answer answer = TestMachine::AnswerFor(QStringLiteral("no OpenGL 2.1 compatibility context"), TestMachine::MustHaveAll());
+		std::fprintf(stderr, "BenchMeshDraw: %s%s\n", answer.text.constData(), answer.fails ? "" : " (skip)");
 		return 1;
 	}
 	{

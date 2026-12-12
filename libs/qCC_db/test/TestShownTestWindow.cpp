@@ -157,12 +157,13 @@ class TestShownTestWindow : public QObject
 	//! The route to a window on the screen: the window is there, with the two no-focus settings, and it has no keyboard focus
 	void onScreenWindowTakesNoKeyboardFocus()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QWidget window;
 		window.setWindowFlag(Qt::FramelessWindowHint, true);
 		window.resize(120, 80);
 		window.move(0, 0);
 
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(window, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, window, WaitMs);
 		QVERIFY(shown);
 		QVERIFY(window.isVisible());
 		QVERIFY(window.windowHandle() && window.windowHandle()->isExposed());
@@ -195,12 +196,13 @@ class TestShownTestWindow : public QObject
 	//! A window on the screen takes no mouse input of the desktop: a click of the person goes to the window below it (#255)
 	void onScreenWindowTakesNoOutsideMouseInput()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QWidget window;
 		window.setWindowFlag(Qt::FramelessWindowHint, true);
 		window.resize(120, 80);
 		window.move(0, 0);
 
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(window, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, window, WaitMs);
 		QVERIFY(shown);
 		QVERIFY(window.windowFlags().testFlag(Qt::WindowTransparentForInput));
 		// the other settings stay
@@ -225,11 +227,12 @@ class TestShownTestWindow : public QObject
 	//! The mouse events that a test sends (QTest, QApplication::sendEvent) reach a window on the screen
 	void testMouseEventsReachTheWindow()
 	{
+		CC_NEED_DESKTOP(desktop);
 		MouseCounter window;
 		window.setWindowFlag(Qt::FramelessWindowHint, true);
 		window.resize(120, 80);
 		window.move(0, 0);
-		QVERIFY(ShownTestWindow::OnScreen(window, WaitMs));
+		QVERIFY(ShownTestWindow::OnScreen(desktop, window, WaitMs));
 
 		const QPoint pos(60, 40);
 		QTest::mousePress(&window, Qt::LeftButton, Qt::NoModifier, pos);
@@ -254,9 +257,10 @@ class TestShownTestWindow : public QObject
 	//! The rule is a rule of top-level windows: a widget inside another one gets no object of the type, and is not shown
 	void childWidgetIsRefused()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QWidget  parent;
 		QWidget* child = new QWidget(&parent);
-		QVERIFY(!ShownTestWindow::OnScreen(*child, WaitMs));
+		QVERIFY(!ShownTestWindow::OnScreen(desktop, *child, WaitMs));
 		QVERIFY(!ShownTestWindow::OffScreen(*child));
 		QVERIFY(!parent.isVisible());
 		QVERIFY(!child->isVisible());
@@ -265,12 +269,13 @@ class TestShownTestWindow : public QObject
 	//! A window that is shown already was shown by another route: it gets no object of the type
 	void shownWindowIsRefused()
 	{
+		CC_NEED_DESKTOP(desktop);
 		QWidget window;
 		window.resize(120, 80);
 		QVERIFY(ShownTestWindow::OffScreen(window));
 		QVERIFY(window.isVisible());
 		QVERIFY(!ShownTestWindow::OffScreen(window));
-		QVERIFY(!ShownTestWindow::OnScreen(window, WaitMs));
+		QVERIFY(!ShownTestWindow::OnScreen(desktop, window, WaitMs));
 	}
 
 	//! Control: the check of the rule can fail. Each fault has its reason; only a shown window without the focus has none

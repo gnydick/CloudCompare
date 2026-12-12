@@ -21,11 +21,18 @@
 // Mouse input rule (#255): a test window on the screen takes no mouse input of the desktop either. A click of the
 // person goes to the window below the test window.
 // ShownTestWindow is the one route of a test to a shown window, and the one place of the check of the focus rule.
+// Desktop rule (#79): a window on the screen needs a desktop. ShownTestWindow::OnScreen takes the proof of one
+// (TestDesktop, TestMachine.h): a test function gets it with CC_NEED_DESKTOP, and on a machine with no desktop the
+// function is skipped there with the text of the lack (it fails with CC_TEST_REQUIRE_GL=1). A window that is not on
+// the screen (ShownTestWindow::OffScreen, WatchedTestPopup) needs no desktop.
 // A popup that the tested code shows by itself (the menu of a button) is a window of the test too (#257):
 // WatchedTestPopup keeps it off the screen, and counts its shows at the Show event.
 // The test TestWindowShowRoute (CheckTestWindowShow.cmake) reads the test files for a call of QWidget::show by
 // another route. It is a check of the source text: its file says what it does not read.
 // Qt only: a test of any library can include this file.
+
+// Local (TestDesktop)
+#include "TestMachine.h"
 
 // Qt
 #include <QEvent>
@@ -56,10 +63,13 @@ class ShownTestWindow final
 	    window (QTest, QApplication::sendEvent) do not need the focus, and do not come from the system:
 	    Qt::WindowTransparentForInput stops the mouse input of the desktop only (on Windows, the styles
 	    WS_EX_LAYERED and WS_EX_TRANSPARENT of the system window).
+	    \param desktop the proof that the machine has a desktop (CC_NEED_DESKTOP, #79): with no desktop, the window
+	        would not have the focus behaviour of a window on a screen, and the test has no call to make here
 	    \return no object when the window is refused, or is not on the screen after 'waitMs'
 	**/
-	[[nodiscard]] static std::optional<ShownTestWindow> OnScreen(QWidget& window, int waitMs)
+	[[nodiscard]] static std::optional<ShownTestWindow> OnScreen(const TestDesktop& desktop, QWidget& window, int waitMs)
 	{
+		Q_UNUSED(desktop);
 		if (!MayShow(window))
 		{
 			return std::nullopt;

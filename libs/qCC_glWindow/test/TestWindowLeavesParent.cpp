@@ -14,7 +14,8 @@
 // ##########################################################################
 
 // Auto-pick of the pivot after a 3D view leaves its parent window, as the exclusive full screen does (#81)
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 // The view is shown on the screen: the test needs real paints.
 //
 // The exclusive full screen of the view (ccGLWindowInterface::toggleExclusiveFullScreen) takes the view out of its
@@ -222,7 +223,9 @@ namespace
 		std::optional<ShownTestWindow> shownHost;
 		std::optional<ShownTestWindow> shownView;
 
-		HostedView()
+		//! \param desktop the proof of a desktop: the parent window and the view are shown on the screen (#79)
+		explicit HostedView(const TestDesktop& desktop)
+		    : m_desktop(desktop)
 		{
 			host.reset(new QWidget);
 			host->setWindowFlag(Qt::FramelessWindowHint, true);
@@ -282,7 +285,7 @@ namespace
 		//! Shows the parent window on the screen and waits for the first 3D paint of the view
 		bool showHostAndPaint()
 		{
-			shownHost = ShownTestWindow::OnScreen(*host, WaitMs);
+			shownHost = ShownTestWindow::OnScreen(m_desktop, *host, WaitMs);
 			return shownHost && waitPaintAfter(0);
 		}
 
@@ -297,7 +300,7 @@ namespace
 			win->setWindowFlag(Qt::FramelessWindowHint, true);
 			win->resize(AloneWidth, AloneHeight);
 			win->move(0, 0);
-			shownView = ShownTestWindow::OnScreen(*win, WaitMs);
+			shownView = ShownTestWindow::OnScreen(m_desktop, *win, WaitMs);
 			return shownView && waitPaintAfter(count);
 		}
 
@@ -343,6 +346,8 @@ namespace
 		}
 
 		std::vector<std::unique_ptr<ccPlane>> m_planes;
+		//! The proof of a desktop
+		TestDesktop m_desktop;
 		std::unique_ptr<QSignalSpy>           m_spy;
 	};
 
@@ -444,9 +449,10 @@ class TestWindowLeavesParent : public QObject
 				CC_GL_SKIP();
 			}
 		}
+		CC_NEED_DESKTOP(desktop);
 
 		ccGLDrawStats::SetEnabled(true);
-		m_view.reset(new HostedView);
+		m_view.reset(new HostedView(desktop));
 		m_view->setScene();
 		QVERIFY2(m_view->showHostAndPaint(), "No 3D paint of the view");
 	}

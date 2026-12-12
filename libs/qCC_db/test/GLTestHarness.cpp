@@ -222,6 +222,30 @@ bool GLTestHarness::releaseProcessStatics()
 	return true;
 }
 
+QString GLTestHarness::NoContextLack(const QString& detail /*=QString()*/)
+{
+	QString lack = QStringLiteral("No OpenGL 2.1 compatibility context");
+	if (!detail.isEmpty())
+	{
+		lack += QStringLiteral(": ") + detail;
+	}
+	const QString noDesktop = TestMachine::NoDesktopReason();
+	if (!noDesktop.isEmpty())
+	{
+		lack += QStringLiteral(" (") + noDesktop + QStringLiteral(")");
+	}
+	return lack;
+}
+
+//! The answer of the running test function for a machine with no usable OpenGL context (#79)
+/** \return false: the result of GLTestHarness::create
+ **/
+static bool NoContext(const QString& detail = QString())
+{
+	TestMachine::Lacks(GLTestHarness::NoContextLack(detail), __FILE__, __LINE__);
+	return false;
+}
+
 bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 {
 	if (m_gl)
@@ -246,7 +270,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	}
 	if (!context->create())
 	{
-		return false;
+		return NoContext();
 	}
 
 	auto surface = std::make_unique<QOffscreenSurface>();
@@ -254,7 +278,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	surface->create();
 	if (!surface->isValid() || !context->makeCurrent(surface.get()))
 	{
-		return false;
+		return NoContext(QStringLiteral("the context cannot be made current on an offscreen surface"));
 	}
 
 	QOpenGLFunctions_2_1* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context.get());
@@ -262,7 +286,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	{
 		// no compatibility profile
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("the context has no compatibility profile"));
 	}
 
 	// which implementation draws (the images of two implementations are not comparable)
@@ -274,11 +298,10 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	const QString renderer = glString(GL_RENDERER);
 	qInfo("GLTestHarness: GL_VENDOR = '%s', GL_RENDERER = '%s', GL_VERSION = '%s'",
 	      qPrintable(glString(GL_VENDOR)), qPrintable(renderer), qPrintable(glString(GL_VERSION)));
-	if (qgetenv("CC_TEST_REQUIRE_GL") == "1" && IsSoftwareRenderer(renderer))
+	if (TestMachine::MustHaveAll() && IsSoftwareRenderer(renderer))
 	{
-		qCritical("GLTestHarness: CC_TEST_REQUIRE_GL is 1 and GL_RENDERER '%s' is a software renderer", qPrintable(renderer));
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("GL_RENDERER '%1' is a software renderer").arg(renderer));
 	}
 
 	// before the framebuffer, whose texture ends in the destructor before the count of the end
@@ -294,7 +317,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	{
 		fbo.reset();
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("the context has no framebuffer object"));
 	}
 	fbo->release();
 

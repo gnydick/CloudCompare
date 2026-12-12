@@ -7,8 +7,12 @@ cc_fork_test_folder( GLWindowTest )
 # the controls of the tests (#274): cc_add_control_test, and CheckTestFailsAt.cmake (CC_CHECK_TEST_FAILS_AT)
 include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/ControlTests.cmake )
 
+# the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
+include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/NoDesktopTests.cmake )
+
 # Auto-pick of the pivot through the asynchronous depth read of a 3D view (#73)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowAutoPick
     TestWindowAutoPick.cpp
@@ -31,6 +35,8 @@ target_link_libraries( TestWindowAutoPick
 )
 
 add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowAutoPick )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
 
@@ -72,7 +78,8 @@ set_tests_properties( TestAutoPickAsyncPassRefusalControl PROPERTIES
 )
 
 # Auto-pick of the pivot after a 3D view leaves its parent window, as the exclusive full screen does (#81)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints.
 add_executable( TestWindowLeavesParent
     TestWindowLeavesParent.cpp
@@ -94,6 +101,8 @@ target_link_libraries( TestWindowLeavesParent
 )
 
 add_test( NAME TestWindowLeavesParent COMMAND TestWindowLeavesParent )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowLeavesParent )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowLeavesParent PROPERTIES RUN_SERIAL TRUE )
 
@@ -126,7 +135,8 @@ cc_add_control_test( TestLODFrameRateResultSameSceneControl TestLODFrameRateResu
     scene-with-the-same-values "another scene did not end the test" )
 
 # LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowLODFrameRate
     TestWindowLODFrameRate.cpp
@@ -150,6 +160,8 @@ target_link_libraries( TestWindowLODFrameRate
 )
 
 add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowLODFrameRate )
 # frame times and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
 
@@ -181,7 +193,8 @@ target_link_libraries( TestCloudBudgetSetting
 add_test( NAME TestCloudBudgetSetting COMMAND TestCloudBudgetSetting )
 
 # Level 0 of a cached cloud while the camera moves, and the frame after it stops (#65)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and mouse events.
 add_executable( TestWindowCloudLOD
     TestWindowCloudLOD.cpp
@@ -203,11 +216,14 @@ target_link_libraries( TestWindowCloudLOD
 )
 
 add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowCloudLOD )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )
 
 # The frame of the GPU memory residency is one paint of one view: two views in turn, and stereo (#112)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The views are shown on the screen: the test needs real paints.
 add_executable( TestWindowGPUResidency
     TestWindowGPUResidency.cpp
@@ -229,6 +245,8 @@ target_link_libraries( TestWindowGPUResidency
 )
 
 add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 

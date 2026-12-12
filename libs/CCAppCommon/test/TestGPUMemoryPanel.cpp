@@ -319,13 +319,14 @@ class TestGPUMemoryPanel : public QObject
 
 	void refreshKeepsScroll()
 	{
+		CC_NEED_DESKTOP(desktop);
 		for (int i = 0; i < 60; ++i)
 		{
 			hold(newObject(QString("o%1").arg(i)), MiB, i + 1);
 		}
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		QVERIFY(ShownTestWindow::OnScreen(panel, WaitMs));
+		QVERIFY(ShownTestWindow::OnScreen(desktop, panel, WaitMs));
 		QTreeWidget* tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
 		QScrollBar*  scroll = tree->verticalScrollBar();
 		QVERIFY(scroll->maximum() > 10);
@@ -340,9 +341,10 @@ class TestGPUMemoryPanel : public QObject
 	//! The shown panel never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
 	void panelTakesNoKeyboardFocus()
 	{
+		CC_NEED_DESKTOP(desktop);
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(panel, WaitMs);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, panel, WaitMs);
 		QVERIFY(shown);
 		const QString why = shown->keyboardFocusFault();
 		QVERIFY2(why.isEmpty(), qPrintable(why));
