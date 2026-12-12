@@ -166,6 +166,7 @@ namespace
 	static_assert(MovingIndexKinds == (ccMeshBufferBit(Kind::TrianglesIndexedMoving) | ccMeshBufferBit(Kind::TrianglesExpandedMoving)
 	                                   | ccMeshBufferBit(Kind::WireIndexedMoving) | ccMeshBufferBit(Kind::WireExpandedMoving)),
 	              "four Moving kinds");
+	static_assert(MovingIndexKinds == ccMeshOptionalKindBits, "the optional kinds are the Moving kinds (B5)");
 
 	//! Reads the displayed SF of a cloud, and the stamps of the SF and of the color scale that a fill reads
 	/** The one reader of the displayed SF for both caches. The cloud keeps the SF alive during a 'prepare' call.
@@ -187,7 +188,6 @@ namespace
 	constexpr int NoMeshCode      = -2;
 	constexpr int KindNotHeldCode = -3;
 	constexpr int UnmapCode       = -4;
-	constexpr int NoMovingLimit   = -5;
 
 	const char* KindName(Kind kind)
 	{
@@ -452,7 +452,19 @@ ccMeshCachePrepare ccMeshCacheCore<First, SlotCount>::buildStale(const ccGeneric
 	m_use.noteAsk(kindBits); // B-3: asked now, before the reserve
 	std::array<Plan, SlotCount> plans{};
 	const std::uint64_t         peakBytes = planAll(kindBits, plan, plans);
-	if (peakBytes > m_reservation.bytes())
+	if (peakBytes > m_reservation.bytes() && (kindBits & ccMeshOptionalKindBits) != 0)
+	{
+		// B5 (#168): an ask with an optional kind takes the room only. It names no eviction target and makes no claim.
+		// A draw holds the peak before (ccMeshIndexCache::reserveOptional): this ask is for a hold whose bytes went back
+		if (!m_reservation.reserveOptional(peakBytes))
+		{
+			// no build now, and no buffer either (all or none). No mark and no log line
+			releaseSlots();
+			return ccMeshCachePrepare::BudgetRefused;
+		}
+		m_refusalLogged = false;
+	}
+	else if (peakBytes > m_reservation.bytes())
 	{
 		switch (m_reservation.reserveFor(peakBytes))
 		{
@@ -1582,16 +1594,8 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 		return ccMeshCachePrepare::SourceCheckFailed;
 	}
 
-	// a Moving kind needs the limit that gives its N
+	// a Moving kind comes from a hold (#168): its inputs have the limit that gives N (reserveOptional gives no hold without)
 	const bool withMoving = (kindBits & MovingIndexKinds) != 0;
-	if (withMoving && !inputs.moving.any())
-	{
-		if (m_core.warningIsDue(NoMovingLimit, Values{kindBits, 0, 0, 0, 0, 0}))
-		{
-			warning = Warning(m_owner, "a buffer of the triangles drawn while moving was asked with no limit");
-		}
-		return ccMeshCachePrepare::SourceCheckFailed;
-	}
 
 	// index ranges and, for the kinds that read the kept list, the sources of the filters, before any fill or upload
 	// (O(1) while no stamp changes). The Moving kinds read it when their source is Kept
@@ -1630,9 +1634,10 @@ ccMeshCachePrepare ccMeshIndexCache::checks(const Sources& s, unsigned kindBits,
 	return ccMeshCachePrepare::Ready;
 }
 
-ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::peakBytes(ccMeshRequiredKinds kinds, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning)
 {
 	warning.clear();
+	const unsigned           kindBits = kinds.bits();
 	const Sources            s       = readSources();
 	const ccMeshCachePrepare checked = checks(s, kindBits, inputs, warning);
 	if (checked != ccMeshCachePrepare::Ready)
@@ -1645,28 +1650,45 @@ ccMeshCachePrepare ccMeshIndexCache::peakBytes(unsigned kindBits, const ccMeshSe
 	return ccMeshCachePrepare::Ready;
 }
 
-bool ccMeshIndexCache::reserveOptional(unsigned kindBits, const ccMeshSequenceInputs& inputs)
+std::optional<ccMeshOptionalHold> ccMeshIndexCache::reserveOptional(ccMeshRequiredKinds required, ccMeshOptionalKinds optional, const ccMeshSequenceInputs& inputs)
 {
-	const Sources s = readSources();
+	const unsigned kindBits = required.bits() | optional.bits();
+	const Sources  s        = readSources();
 	// the Moving list first, out of 'checks': a list that cannot be made leaves the optional kinds out, with no failed mark
-	// (an optional kind never sends the mesh to the per-frame path)
+	// (an optional kind never sends the mesh to the per-frame path). No Moving limit: no list
 	if ((kindBits & MovingIndexKinds) && !resolveSequence(s, ccMeshSequence::Moving, inputs).valid)
 	{
-		return false;
+		return std::nullopt;
 	}
 	// the checks of the draw's own kinds passed before (peakBytes): a failed check here says nothing new
 	QString                  warning;
 	const ccMeshCachePrepare checked = checks(s, kindBits, inputs, warning);
 	if (checked != ccMeshCachePrepare::Ready)
 	{
-		return false;
+		return std::nullopt;
 	}
 	const std::uint64_t peak = m_core.peakBytes(kindBits, [this, &s](Kind kind) { return s.plan(kind, m_kept, m_moving); });
 	// the room only: no eviction target, no claim (B5)
-	return m_core.reservation().reserveOptional(std::max(peak, m_core.reservation().bytes()));
+	if (!m_core.reservation().reserveOptional(std::max(peak, m_core.reservation().bytes())))
+	{
+		return std::nullopt;
+	}
+	// the one place that makes a hold (#168)
+	return ccMeshOptionalHold(kindBits, inputs);
 }
 
-ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning)
+ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, ccMeshRequiredKinds kinds, const ccMeshSequenceInputs& inputs, QString& warning)
+{
+	return prepareKinds(gl, kinds.bits(), inputs, warning);
+}
+
+ccMeshCachePrepare ccMeshIndexCache::prepare(QOpenGLFunctions_2_1* gl, ccMeshOptionalHold&& hold, QString& warning)
+{
+	// the kinds and the inputs of the reserve. The core chooses the ask from the kinds: the room only
+	return prepareKinds(gl, hold.m_kindBits, hold.m_inputs, warning);
+}
+
+ccMeshCachePrepare ccMeshIndexCache::prepareKinds(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning)
 {
 	warning.clear();
 	assert(gl);

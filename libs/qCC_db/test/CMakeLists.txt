@@ -611,6 +611,12 @@ add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
 # Control (#274, for #130): a buffer with another usage hint among the buffers of the caches
 cc_add_control_test( TestMeshGLCacheUsageControl TestMeshGLCache buffersUseTheCacheUsage
     buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
+# Controls (#168): an ask for the bytes of a Moving buffer with the ask of before #168, which can evict: in the place
+# of the ask of the draw, and of the build of a hold whose bytes went back
+cc_add_control_test( TestMeshGLCacheOptionalAskControl TestMeshGLCache optionalKindAskTakesNoByteOfAnotherObject
+    optional-ask-that-evicts "an ask for an optional buffer took the bytes of another object" )
+cc_add_control_test( TestMeshGLCacheStaleHoldControl TestMeshGLCache optionalKindAskTakesNoByteOfAnotherObject
+    stale-hold-build-that-evicts "the build of an optional buffer took the bytes of another object" )
 
 # Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCachedDraw
@@ -1696,6 +1702,61 @@ cc_add_compile_check_test( TestResidencyKeyHolderByNameRefused ResidencyKeyProbe
 
 cc_add_compile_check_test( TestResidencyKeyRefusalControl ResidencyKeyProbeHolderOfBefore267 refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
 set_tests_properties( TestResidencyKeyRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# A buffer of an optional kind of the mesh index cache (a Moving kind, B5 of #118) takes the room only (#168): the
+# 'prepare' and the peak that can evict take ccMeshRequiredKinds, which no number and no Moving kind makes. The Moving
+# kinds are built only from a ccMeshOptionalHold, which only ccMeshIndexCache::reserveOptional makes. Each probe target
+# is OptionalKindProbe.cpp with one piece of code: no build makes these targets, each test builds its own. Case 0 (the
+# allowed uses) must compile, so a refusal comes from the fault of a case only. The control asks for a refusal of case
+# 12: case 1 with a look-alike of the index cache of before #168 (OptionalKindLookAlike.h), whose 'prepare' takes a
+# mask. The compiler accepts it, so the check can fail.
+function( cc_add_optional_kind_probe target case )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL OptionalKindProbe.cpp OptionalKindLookAlike.h )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+endfunction()
+
+cc_add_optional_kind_probe( OptionalKindProbeAllowedUses 0 )
+cc_add_optional_kind_probe( OptionalKindProbePrepareByMask 1 )
+cc_add_optional_kind_probe( OptionalKindProbeRequiredByName 2 )
+cc_add_optional_kind_probe( OptionalKindProbeRequiredFromNumber 3 )
+cc_add_optional_kind_probe( OptionalKindProbePeakByMask 4 )
+cc_add_optional_kind_probe( OptionalKindProbeOptionalAsRequired 5 )
+cc_add_optional_kind_probe( OptionalKindProbeOptionalJoinsRequired 6 )
+cc_add_optional_kind_probe( OptionalKindProbeRequiredOfMovingSequence 7 )
+cc_add_optional_kind_probe( OptionalKindProbeStillSequenceByHand 8 )
+cc_add_optional_kind_probe( OptionalKindProbeHoldByHand 9 )
+cc_add_optional_kind_probe( OptionalKindProbeHoldCopy 10 )
+cc_add_optional_kind_probe( OptionalKindProbeHoldNotGivenAway 11 )
+cc_add_optional_kind_probe( OptionalKindProbePrepareOfBefore168 12 )
+
+# the diagnostics: no function takes a mask, the optional kinds, the Moving sequence or a kept hold in the place of
+# its parameter (MSVC C2664: no conversion of the argument; C2665: no overload takes these arguments); a Moving kind
+# by name fails the static_assert of ccMeshRequiredKinds::Of; the constructors from a number are private (C2248);
+# no operator joins the optional kinds to the required ones (C2676, C2678, C2679); a hold has no copy (C2280)
+set( CC_NO_REQUIRED_KINDS_PATTERN "C2664|C2665|no matching (member )?function|cannot convert|no known conversion" )
+set( CC_OPTIONAL_KIND_BY_NAME_PATTERN "an optional kind is not a required kind" )
+set( CC_PRIVATE_KINDS_PATTERN "C2248|is private|private within" )
+set( CC_NO_KINDS_JOIN_PATTERN "C2676|C2678|C2679|no match for .operator|invalid operands" )
+set( CC_NO_HOLD_COPY_PATTERN "C2280|deleted function|deleted constructor" )
+
+cc_add_compile_check_test( TestOptionalKindAllowedUsesCompile OptionalKindProbeAllowedUses accepted )
+cc_add_compile_check_test( TestOptionalKindPrepareByMaskRefused OptionalKindProbePrepareByMask refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindRequiredByNameRefused OptionalKindProbeRequiredByName refused "${CC_OPTIONAL_KIND_BY_NAME_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindRequiredFromNumberRefused OptionalKindProbeRequiredFromNumber refused "${CC_PRIVATE_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindPeakByMaskRefused OptionalKindProbePeakByMask refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindOptionalAsRequiredRefused OptionalKindProbeOptionalAsRequired refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindOptionalJoinsRequiredRefused OptionalKindProbeOptionalJoinsRequired refused "${CC_NO_KINDS_JOIN_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindRequiredOfMovingSequenceRefused OptionalKindProbeRequiredOfMovingSequence refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindStillSequenceByHandRefused OptionalKindProbeStillSequenceByHand refused "${CC_PRIVATE_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindHoldByHandRefused OptionalKindProbeHoldByHand refused "${CC_PRIVATE_KINDS_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindHoldCopyRefused OptionalKindProbeHoldCopy refused "${CC_NO_HOLD_COPY_PATTERN}" )
+cc_add_compile_check_test( TestOptionalKindHoldNotGivenAwayRefused OptionalKindProbeHoldNotGivenAway refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+
+cc_add_compile_check_test( TestOptionalKindRefusalControl OptionalKindProbePrepareOfBefore168 refused "${CC_NO_REQUIRED_KINDS_PATTERN}" )
+set_tests_properties( TestOptionalKindRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
