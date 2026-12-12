@@ -13,7 +13,9 @@
 // #                                                                        #
 // ##########################################################################
 
-// The "Refresh GPU cache" command reaches every DB: the main DB, and the scene DB and the own DB of each 3D view (#33)
+// The "Refresh GPU cache" command (ccGLCacheList::ReleaseAll) reaches every GPU cache of the process (#33): the caches of
+// the objects of the main DB, of the scene DB and of the own DB of each 3D view, of the sphere of the pivot symbol of a
+// view, and of the helper meshes that the process keeps for every draw
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 // The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
 
@@ -25,11 +27,15 @@
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLCacheList.h>
+#include <ccGLMemoryResidency.h>
 #include <ccGenericMesh.h>
 #include <ccHObject.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
+#include <ccPlane.h>
 #include <ccPointCloud.h>
+#include <ccSphere.h>
 
 // qCC_db tests
 #include <CachedDrawTestHelpers.h>
@@ -38,7 +44,6 @@
 #include <ViewFitHelpers.h>
 
 // Local
-#include "GLWindowTestAccess.h"
 #include "WindowTestHelpers.h"
 
 // Qt
@@ -49,6 +54,7 @@
 
 // System
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -98,18 +104,40 @@ namespace
 		return next;
 	}
 
+	//! Bytes of the GPU buffers that the process holds in its GPU memory budget
+	std::uint64_t BytesInUse()
+	{
+		return ccGLProcessMemoryResidency().budget().inUse();
+	}
+
+	//! The view of the tests: a ccGLWindow, plus access to a protected state that no public function gives
+	class TestWindow : public ccGLWindow
+	{
+	  public:
+		explicit TestWindow(QSurfaceFormat* format)
+		    : ccGLWindow(format, nullptr, true)
+		{
+		}
+
+		//! The sphere of the pivot symbol of the view (null: the view holds none)
+		ccSphere* pivotSphere() const
+		{
+			return m_pivotSphere.get();
+		}
+	};
+
 	//! One 3D view (not on the screen), with objects in its own DB and, when asked, a scene DB
 	class View
 	{
 	  public:
-		ccGLWindow* win = nullptr;
+		TestWindow* win = nullptr;
 		//! The shown view, with the check of the keyboard focus rule
 		std::optional<ShownTestWindow> shown;
 
 		View()
 		{
 			QSurfaceFormat format = TestWindowFormat();
-			win                   = new ccGLWindow(&format, nullptr, true);
+			win                   = new TestWindow(&format);
 			win->resize(ViewWidth, ViewHeight);
 			win->setAutoPickPivotAtCenter(false); // no camera write from the paint
 			win->setPivotVisibility(ccGLWindowInterface::PIVOT_HIDE);
@@ -187,6 +215,12 @@ namespace
 			{
 				return false;
 			}
+			return paintAsIs();
+		}
+
+		//! One 3D paint now, with the camera as it is. \return whether the scene was painted
+		bool paintAsIs()
+		{
 			const qsizetype count = m_spy->count();
 			win->deprecate3DLayer();
 			win->grabFramebuffer();
@@ -212,7 +246,7 @@ namespace
 	}
 } // namespace
 
-//! The walk of the "Refresh GPU cache" command over every DB of the application (needs an OpenGL context)
+//! The "Refresh GPU cache" command on the GPU caches of the objects that 3D views draw (needs an OpenGL context)
 class TestWindowRefreshGPUCache : public QObject
 {
 	Q_OBJECT
@@ -225,9 +259,8 @@ class TestWindowRefreshGPUCache : public QObject
 	    paint after that builds nothing.
 	    \param view the view that draws the mesh (shown already)
 	    \param mesh the mesh
-	    \param mainDB the main DB that the command gets
 	 **/
-	void releasedAndBuiltOnce(View& view, ccMesh& mesh, ccHObject* mainDB)
+	void releasedAndBuiltOnce(View& view, ccMesh& mesh)
 	{
 		QVERIFY(view.paintNow());
 		// positive control: the mesh is on the cached path and holds GPU data
@@ -239,7 +272,7 @@ class TestWindowRefreshGPUCache : public QObject
 		QVERIFY(view.paintNow());
 		QCOMPARE(RebuildCounts(mesh), built);
 
-		ccGLWindowInterface::ReleaseGLCachesOfEveryDB(mainDB);
+		ccGLCacheList::ReleaseAll();
 
 		// every slot of the mesh holds no entry, and the release builds nothing
 		QCOMPARE(CacheEntries(mesh), std::size_t(0));
@@ -268,6 +301,11 @@ class TestWindowRefreshGPUCache : public QObject
 		}
 	}
 
+	void cleanup()
+	{
+		ccGLBufferTestHooks::onAllocate = nullptr;
+	}
+
 	//! Ticket #33, item 1: a mesh in the own DB of a view (addToOwnDB, as the plane of qBroom) is released
 	void meshInOwnDBOfAViewIsReleased()
 	{
@@ -277,8 +315,7 @@ class TestWindowRefreshGPUCache : public QObject
 		view.addToOwnDB(grid.mesh.get());
 		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
 
-		// no main DB: the command finds the view by itself
-		releasedAndBuiltOnce(view, *grid.mesh, nullptr);
+		releasedAndBuiltOnce(view, *grid.mesh);
 	}
 
 	//! Each open view: the own DB of the second view is released as the own DB of the first one
@@ -301,7 +338,7 @@ class TestWindowRefreshGPUCache : public QObject
 		QVERIFY(CacheEntries(*first.mesh) > 0);
 		QVERIFY(CacheEntries(*second.mesh) > 0);
 
-		ccGLWindowInterface::ReleaseGLCachesOfEveryDB(nullptr);
+		ccGLCacheList::ReleaseAll();
 
 		QCOMPARE(CacheEntries(*first.mesh), std::size_t(0));
 		QCOMPARE(CacheEntries(*second.mesh), std::size_t(0));
@@ -318,15 +355,13 @@ class TestWindowRefreshGPUCache : public QObject
 		view.setScene(&scene);
 		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
 
-		// the command does not get this scene as the main DB
-		ccHObject mainDB("main DB");
-		releasedAndBuiltOnce(view, *grid.mesh, &mainDB);
+		releasedAndBuiltOnce(view, *grid.mesh);
 
 		view.setScene(nullptr);
 		scene.removeChild(grid.mesh.get());
 	}
 
-	//! The main DB is the scene DB of the view (as in the application): reached twice, released, and built once at the next paint
+	//! The main DB is the scene DB of the view (as in the application): released, and built once at the next paint
 	void meshInMainDBIsReleased()
 	{
 		MeshFixtures::Grid grid;
@@ -337,55 +372,129 @@ class TestWindowRefreshGPUCache : public QObject
 		view.setScene(&mainDB);
 		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
 
-		releasedAndBuiltOnce(view, *grid.mesh, &mainDB);
+		releasedAndBuiltOnce(view, *grid.mesh);
 
 		view.setScene(nullptr);
 		mainDB.removeChild(grid.mesh.get());
 	}
 
-	//! The main DB with no view that shows it (the last view took another scene): its meshes are released
-	void meshInMainDBWithNoViewIsReleased()
+	//! A mesh that no view shows and no DB holds (a tool keeps it; its last view took another scene) is released
+	void meshInNoDBAndNoViewIsReleased()
 	{
 		MeshFixtures::Grid grid;
 		QVERIFY(MakeMesh(grid));
-		ccHObject mainDB("main DB");
-		QVERIFY(mainDB.addChild(grid.mesh.get(), ccHObject::DP_NONE));
+		ccHObject scene("scene of the view");
+		QVERIFY(scene.addChild(grid.mesh.get(), ccHObject::DP_NONE));
 		View view;
-		view.setScene(&mainDB);
+		view.setScene(&scene);
 		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
 		QVERIFY(view.paintNow());
 		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-		QVERIFY(CacheEntries(*grid.mesh) > 0);
 
-		// positive control: with no DB that holds the mesh, the command leaves the mesh as it is
+		// the mesh leaves the view and the tree, and keeps its GPU data (positive control)
 		view.detachScene();
-		ccGLWindowInterface::ReleaseGLCachesOfEveryDB(nullptr);
+		scene.removeChild(grid.mesh.get());
 		QVERIFY(CacheEntries(*grid.mesh) > 0);
 
-		ccGLWindowInterface::ReleaseGLCachesOfEveryDB(&mainDB);
+		ccGLCacheList::ReleaseAll();
 		QCOMPARE(CacheEntries(*grid.mesh), std::size_t(0));
 
-		view.setScene(nullptr);
-		mainDB.removeChild(grid.mesh.get());
+		// the mesh outlives the view: no pointer to the view may stay
+		grid.mesh->setDisplay_recursive(nullptr);
 	}
 
-	//! The command walks the views that exist, and only them: a view is counted from its construction to its destruction
-	void commandWalksTheViewsThatExist()
+	//! Ticket #33, item 2: a helper mesh that the process keeps for every draw (the arrow of the normal of a plane) is released
+	/** The helper is in no DB and no test can name it. The test reads the bytes of the GPU memory budget of the process
+	    (the bytes of the built slots: 0 bytes is 0 entries), and counts the buffer allocations of each paint.
+	 **/
+	void staticHelperMeshIsReleased()
 	{
-		const std::size_t before = ccGLWindowTestAccess::LiveViewCount();
-		{
-			View a;
-			QCOMPARE(ccGLWindowTestAccess::LiveViewCount(), before + 1);
-			{
-				View b;
-				QCOMPARE(ccGLWindowTestAccess::LiveViewCount(), before + 2);
-			}
-			QCOMPARE(ccGLWindowTestAccess::LiveViewCount(), before + 1);
-		}
-		QCOMPARE(ccGLWindowTestAccess::LiveViewCount(), before);
+		const std::uint64_t  before    = BytesInUse();
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 
-		// a view that closed is not walked: the command after its close reads no view
-		ccGLWindowInterface::ReleaseGLCachesOfEveryDB(nullptr);
+		ccPlane plane(10, 10);
+		plane.showNormalVector(true);
+		View view;
+		view.addToOwnDB(&plane);
+		// the buffer allocations of the process, counted from the first paint (the hook of the buffer slots)
+		int allocations                 = 0;
+		ccGLBufferTestHooks::onAllocate = [&allocations]()
+		{ ++allocations; };
+		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
+		QVERIFY(view.paintNow());
+		QCOMPARE(plane.lastDrawPath(), DrawPath::Cached);
+		const int           built      = allocations;
+		const int           planeBuilt = static_cast<int>(Total(RebuildCounts(plane)));
+		const std::uint64_t held       = BytesInUse() - before;
+		const std::uint64_t planeBytes = residency.bytesOf(plane.getUniqueID());
+		// positive control: the helper holds GPU buffers of its own (the bytes and the builds that are not those of the plane)
+		QVERIFY(planeBytes > 0);
+		QVERIFY2(held > planeBytes, "the arrow of the normal holds no GPU buffer");
+		QVERIFY(planeBuilt > 0);
+		QVERIFY2(built > planeBuilt, "the arrow of the normal built no GPU buffer");
+		// a second paint builds nothing: a build after the command comes from the command
+		QVERIFY(view.paintNow());
+		QCOMPARE(allocations, built);
+
+		ccGLCacheList::ReleaseAll();
+
+		// no buffer of the plane and none of the helper is held, and the release builds nothing
+		QCOMPARE(BytesInUse() - before, std::uint64_t(0));
+		QCOMPARE(allocations, built);
+
+		// the next paint builds each buffer once
+		QVERIFY(view.paintNow());
+		QCOMPARE(allocations, 2 * built);
+		QCOMPARE(BytesInUse() - before, held);
+		QVERIFY(view.paintNow());
+		QCOMPARE(allocations, 2 * built);
+	}
+
+	//! Ticket #33, item 2: the sphere of the pivot symbol of a view (in no DB) is released
+	void pivotSphereOfAViewIsReleased()
+	{
+		// the view draws the pivot symbol only with a scene: a cloud (the 8 corners of a box)
+		ccPointCloud cloud("corners");
+		QVERIFY(cloud.reserve(8));
+		for (int i = 0; i < 8; ++i)
+		{
+			cloud.addPoint(CCVector3((i & 1) ? 5 : -5, (i & 2) ? 5 : -5, (i & 4) ? 5 : -5));
+		}
+		ccHObject scene("scene of the view");
+		QVERIFY(scene.addChild(&cloud, ccHObject::DP_NONE));
+		View view;
+		view.setScene(&scene);
+		view.win->setPivotVisibility(ccGLWindowInterface::PIVOT_ALWAYS_SHOW);
+		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
+		QVERIFY(view.paintNow());
+
+		// positive control: the view holds a sphere, on the cached path, with GPU data
+		ccSphere* sphere = view.win->pivotSphere();
+		QVERIFY2(sphere, "the view holds no pivot sphere");
+		QCOMPARE(sphere->lastDrawPath(), DrawPath::Cached);
+		const std::vector<unsigned> built = RebuildCounts(*sphere);
+		QVERIFY(Total(built) > 0);
+		QVERIFY(CacheEntries(*sphere) > 0);
+		QVERIFY(view.paintAsIs());
+		QCOMPARE(view.win->pivotSphere(), sphere);
+		QCOMPARE(RebuildCounts(*sphere), built);
+
+		ccGLCacheList::ReleaseAll();
+
+		// every slot of the sphere holds no entry
+		QCOMPARE(CacheEntries(*sphere), std::size_t(0));
+		QCOMPARE(RebuildCounts(*sphere), built);
+
+		// the next paint builds each needed slot once
+		QVERIFY(view.paintAsIs());
+		QCOMPARE(view.win->pivotSphere(), sphere);
+		QCOMPARE(sphere->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(RebuildCounts(*sphere), OneMoreBuild(built));
+		QVERIFY(view.paintAsIs());
+		QCOMPARE(RebuildCounts(*sphere), OneMoreBuild(built));
+
+		view.setScene(nullptr);
+		scene.removeChild(&cloud);
 	}
 };
 

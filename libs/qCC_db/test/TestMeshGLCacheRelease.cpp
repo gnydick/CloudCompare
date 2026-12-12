@@ -16,11 +16,11 @@
 
 // qCC_db
 #include <ccGLBufferSlot.h>
+#include <ccGLCacheList.h>
 #include <ccGenericMesh.h>
 #include <ccHObject.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
-#include <ccMeshGLCacheRelease.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 #include <ccSubMesh.h>
@@ -101,7 +101,7 @@ namespace
 	}
 } // namespace
 
-//! The release of the GPU caches of every mesh under an entity (the "Refresh GPU cache" command)
+//! The release of every GPU cache of the process (ccGLCacheList::ReleaseAll, the "Refresh GPU cache" command)
 class TestMeshGLCacheRelease : public QObject
 {
 	Q_OBJECT
@@ -111,9 +111,8 @@ class TestMeshGLCacheRelease : public QObject
 	void cleanup();
 
 	void releasesEveryMeshOfTheTree();
-	void releaseWalkCountsMeshesAndReleasesClouds();
-	void treeWithNoMeshIsUnchanged();
-	void nullRootDoesNothing();
+	void releasesMeshesAndCloudsInNoTree();
+	void eachCacheObjectIsInTheListWhileItExists();
 };
 
 void TestMeshGLCacheRelease::init()
@@ -191,7 +190,8 @@ void TestMeshGLCacheRelease::releasesEveryMeshOfTheTree()
 	// the release needs no current context, and makes none current (Qt frees the buffers when the context is current again)
 	h.doneCurrent();
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
-	QCOMPARE(ccReleaseMeshGLCaches(&root), 3u);
+	// the caches of the tree are in the list: two of mesh 1 (vertices, indexes), one of the sub-mesh, two of mesh 2
+	QVERIFY(ccGLCacheList::ReleaseAll() >= std::size_t(5));
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 
 	// every cache slot of each mesh holds no entry
@@ -222,67 +222,85 @@ void TestMeshGLCacheRelease::releasesEveryMeshOfTheTree()
 	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
 }
 
-void TestMeshGLCacheRelease::releaseWalkCountsMeshesAndReleasesClouds()
+void TestMeshGLCacheRelease::releasesMeshesAndCloudsInNoTree()
 {
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
 
-	// root -> mesh 1; root -> group -> mesh 2; root -> group -> cloud
-	MeshFixtures::Grid grid1;
-	QVERIFY(MeshFixtures::MakeGrid(10, grid1));
-	MeshFixtures::Grid grid2;
-	QVERIFY(MeshFixtures::MakeGrid(10, grid2));
-	ccHObject     root("root");
-	ccHObject*    group = new ccHObject("group");
-	ccPointCloud* cloud = new ccPointCloud(QString()); // no name: no PNG file
-	QVERIFY(cloud->reserve(1000));
+	// a mesh and a cloud that no tree holds (a tool or the process keeps them)
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(10, grid));
+	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
+	grid.mesh->setName(QString()); // no PNG file
+	ccPointCloud cloud{QString()};
+	QVERIFY(cloud.reserve(1000));
 	for (unsigned i = 0; i < 1000; ++i)
 	{
-		cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(i % 37), static_cast<PointCoordinateType>(i / 37), 0));
+		cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i % 37), static_cast<PointCoordinateType>(i / 37), 0));
 	}
-	QVERIFY(root.addChild(grid1.mesh.release()));
-	QVERIFY(root.addChild(group));
-	QVERIFY(group->addChild(grid2.mesh.release()));
-	QVERIFY(group->addChild(cloud));
 
-	// the cloud draws from its cache (the switch of the cloud caches is on by default)
+	// both draw from their caches (the switch of the cloud caches is on by default)
+	QVERIFY(!Render(h, *grid.mesh, true).isNull());
+	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(!IndexCacheEmpty(*grid.mesh));
+	QVERIFY(!VertexCacheEmpty(*grid.mesh));
 	QVERIFY(ccPointCloud::IsGLCacheEnabled());
-	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
-	QCOMPARE(cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
-	QCOMPARE(cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 1u);
-	QCOMPARE(cloud->glCache().entryCount(ccCloudBufferKind::Position), std::size_t(1000));
+	QVERIFY(!RenderWithViewRule(h, cloud).isNull());
+	QCOMPARE(cloud.lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QCOMPARE(cloud.glCache().rebuildCount(ccCloudBufferKind::Position), 1u);
+	QCOMPARE(cloud.glCache().entryCount(ccCloudBufferKind::Position), std::size_t(1000));
 
-	// the walk counts the meshes only, and releases the cloud cache with no current context
+	// the release reaches both, with no current context
 	h.doneCurrent();
-	QCOMPARE(ccReleaseMeshGLCaches(&root), 2u);
-	QCOMPARE(cloud->glCache().entryCount(ccCloudBufferKind::Position), std::size_t(0));
+	ccGLCacheList::ReleaseAll();
+	QVERIFY(IndexCacheEmpty(*grid.mesh));
+	QVERIFY(VertexCacheEmpty(*grid.mesh));
+	QCOMPARE(cloud.glCache().entryCount(ccCloudBufferKind::Position), std::size_t(0));
 
-	// the next draw builds the positions again
-	QVERIFY(!RenderWithViewRule(h, *cloud).isNull());
-	QCOMPARE(cloud->lastDrawPath(), ccPointCloud::DrawPath::Cached);
-	QCOMPARE(cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 2u);
+	// the next draw builds the positions of the cloud again
+	QVERIFY(!RenderWithViewRule(h, cloud).isNull());
+	QCOMPARE(cloud.lastDrawPath(), ccPointCloud::DrawPath::Cached);
+	QCOMPARE(cloud.glCache().rebuildCount(ccCloudBufferKind::Position), 2u);
 }
 
-void TestMeshGLCacheRelease::treeWithNoMeshIsUnchanged()
+void TestMeshGLCacheRelease::eachCacheObjectIsInTheListWhileItExists()
 {
-	ccHObject     root("root");
-	ccPointCloud* cloud = new ccPointCloud("cloud");
-	QVERIFY(cloud->reserve(1));
-	cloud->addPoint(CCVector3(1, 2, 3));
-	ccHObject* group = new ccHObject("group");
-	QVERIFY(root.addChild(group));
-	QVERIFY(group->addChild(cloud));
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
 
-	QCOMPARE(ccReleaseMeshGLCaches(&root), 0u);
-	QCOMPARE(root.getChildrenNumber(), 1u);
-	QCOMPARE(group->getChildrenNumber(), 1u);
-	QCOMPARE(cloud->size(), 1u);
-}
+	const std::size_t before = ccGLCacheList::Count();
+	{
+		MeshFixtures::Grid grid;
+		QVERIFY(MeshFixtures::MakeGrid(10, grid));
+		QVERIFY(ApplyModeToBoth(grid, *grid.sub, h.context(), Mode::RGB));
+		ccPointCloud cloud{QString()};
+		QVERIFY(cloud.reserve(10));
+		for (unsigned i = 0; i < 10; ++i)
+		{
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(i), 0, 0));
+		}
 
-void TestMeshGLCacheRelease::nullRootDoesNothing()
-{
-	QCOMPARE(ccReleaseMeshGLCaches(nullptr), 0u);
+		// a draw of the mesh makes its two cache objects (vertices, indexes); a draw of the sub-mesh makes its index cache;
+		// a draw of the cloud makes its cache. The vertices of the grid are a cloud too: it is hidden, it makes none
+		grid.cloud->setVisible(false);
+		QVERIFY(!Render(h, *grid.mesh, true).isNull());
+		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(ccGLCacheList::Count(), before + 2);
+		QVERIFY(!Render(h, *grid.sub, true).isNull());
+		QCOMPARE(grid.sub->lastDrawPath(), DrawPath::Cached);
+		QCOMPARE(ccGLCacheList::Count(), before + 3);
+		QVERIFY(!RenderWithViewRule(h, cloud).isNull());
+		QCOMPARE(cloud.lastDrawPath(), ccPointCloud::DrawPath::Cached);
+		QCOMPARE(ccGLCacheList::Count(), before + 4);
+
+		// a release empties the caches; they stay in the list
+		ccGLCacheList::ReleaseAll();
+		QCOMPARE(ccGLCacheList::Count(), before + 4);
+	}
+	// the objects are gone, and their caches with them
+	QCOMPARE(ccGLCacheList::Count(), before);
 }
 
 QTEST_MAIN(TestMeshGLCacheRelease)

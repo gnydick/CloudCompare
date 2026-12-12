@@ -133,6 +133,7 @@
 #include <ccFacet.h>
 #include <ccFileUtils.h>
 #include <ccGBLSensor.h>
+#include <ccGLCacheList.h>
 #include <ccImage.h>
 #include <ccKdTree.h>
 #include <ccPlane.h>
@@ -7834,8 +7835,9 @@ void MainWindow::deactivateTranslateRotateMode(bool state)
 
 void MainWindow::doActionRefreshGPUCache()
 {
-	// no GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
-	ccGLWindowInterface::ReleaseGLCachesOfEveryDB(m_ccRoot ? m_ccRoot->getRootEntity() : nullptr);
+	// every GPU cache of the process (ccGLCacheList), wherever its object is: a DB, a view, a helper of the process.
+	// No GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
+	ccGLCacheList::ReleaseAll();
 	redrawAll();
 }
 

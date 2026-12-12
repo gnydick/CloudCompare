@@ -22,6 +22,7 @@
 #include "ccBlockBoxes.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLCacheList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
 #include "qCC_db.h"
@@ -285,4 +286,9 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! The sequences of VisibleIndex and VisibleStepIndex (#202)
 	std::array<VisibleSequence, 2> m_visible;
 	unsigned                       m_boxRebuilds = 0;
+
+	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): release
+	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
+	ccGLCacheList::Entry m_listEntry{[this]()
+	                                 { release(); }};
 };

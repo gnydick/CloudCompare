@@ -23,7 +23,7 @@
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawStats.h>
 #include <ccLog.h>
-#include <ccMeshGLCacheRelease.h>
+#include <ccGLCacheList.h>
 #include <ccPointCloud.h>
 #include <ccColorScale.h>
 #include <ccPointCloudGLCache.h>
@@ -269,7 +269,7 @@ namespace
 	{
 		SetDisplayOther,
 		RemoveFromDisplay,
-		ReleaseWalk
+		ReleaseList
 	};
 } // namespace
 
@@ -520,7 +520,7 @@ void TestCloudCachedDraw::releaseThenRebuild_data()
 	QTest::addColumn<Release>("release");
 	QTest::newRow("setDisplay(other)") << Release::SetDisplayOther;
 	QTest::newRow("removeFromDisplay") << Release::RemoveFromDisplay;
-	QTest::newRow("ccReleaseMeshGLCaches(root)") << Release::ReleaseWalk;
+	QTest::newRow("ccGLCacheList::ReleaseAll") << Release::ReleaseList;
 }
 
 void TestCloudCachedDraw::releaseThenRebuild()
@@ -569,8 +569,8 @@ void TestCloudCachedDraw::releaseThenRebuild()
 	case Release::RemoveFromDisplay:
 		cloud->removeFromDisplay(&display);
 		break;
-	case Release::ReleaseWalk:
-		QCOMPARE(ccReleaseMeshGLCaches(&root), 0u); // no mesh in the tree
+	case Release::ReleaseList:
+		ccGLCacheList::ReleaseAll(); // the "Refresh GPU cache" command
 		break;
 	}
 	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));

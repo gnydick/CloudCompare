@@ -25,6 +25,7 @@
 #include "ccKeyedTable.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLCacheList.h"
 #include "ccGLDecimStep.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
@@ -437,6 +438,11 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	std::uint64_t m_lastCachedFrame = 0;
 	//! Whether the refusal episode of the family has its log line (cleared by a Taken reserve)
 	bool m_budgetRefusalLogged = false;
+
+	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): releaseAll
+	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
+	ccGLCacheList::Entry m_listEntry{[this]()
+	                                 { releaseAll(); }};
 };
 
 //! Index buffers of one ccMesh or of one ccSubMesh
@@ -686,4 +692,9 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	SequenceTables m_fullTables;
 	SequenceTables m_keptTables;
 	SequenceTables m_movingTables;
+
+	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): releaseAll
+	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
+	ccGLCacheList::Entry m_listEntry{[this]()
+	                                 { releaseAll(); }};
 };

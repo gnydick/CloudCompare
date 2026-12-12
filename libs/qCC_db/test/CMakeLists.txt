@@ -44,6 +44,21 @@ target_link_libraries( TestChangeStamp
 
 add_test( NAME TestChangeStamp COMMAND TestChangeStamp )
 
+# The list of the GPU caches of the process: entries join and leave on any thread, in any order (#33); no GL
+add_executable( TestGLCacheList
+    TestGLCacheList.cpp
+)
+
+set_target_properties( TestGLCacheList PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestGLCacheList
+    PRIVATE
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestGLCacheList COMMAND TestGLCacheList )
+
 # Parallel block loop
 add_executable( TestParallelBlocks
     TestParallelBlocks.cpp
@@ -503,7 +518,7 @@ target_link_libraries( TestMeshCacheFreshness
 
 add_test( NAME TestMeshCacheFreshness COMMAND TestMeshCacheFreshness )
 
-# Release of the GPU caches of every mesh under an entity: the "Refresh GPU cache" command (needs an OpenGL 2.1 compatibility context)
+# Release of every GPU cache of the process: the "Refresh GPU cache" command (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshGLCacheRelease
     TestMeshGLCacheRelease.cpp
     CachedDrawTestHelpers.h

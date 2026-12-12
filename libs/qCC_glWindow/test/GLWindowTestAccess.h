@@ -18,7 +18,7 @@
 // qCC_glWindow
 #include <ccGLWindowInterface.h>
 
-//! The route of the tests to the hold of the auto-pick poll of a 3D view (#83) and to the count of the views (#33); test code only
+//! The route of the tests to the hold of the auto-pick poll of a 3D view (test code only, #83)
 /** A test holds the poll to keep a request pending over a paint, as when the GPU is behind, and frees it before
     it ends. ccGLWindowInterface names this type as a friend and does not define it. This file is the only
     definition. It is in the test folder, which is no include path of product code, and the test
@@ -30,11 +30,5 @@ struct ccGLWindowTestAccess
 	static void HoldAutoPickPoll(ccGLWindowInterface& window, bool state)
 	{
 		window.holdAutoPickPollForTest(state);
-	}
-
-	//! Number of 3D views that exist in the process: the views that ccGLWindowInterface::ReleaseGLCachesOfEveryDB walks
-	static std::size_t LiveViewCount()
-	{
-		return ccGLWindowInterface::LiveViewCount();
 	}
 };
