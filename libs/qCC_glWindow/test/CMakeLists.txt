@@ -262,3 +262,28 @@ target_link_libraries( TestWindowPivotSymbol
 )
 
 add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )
+
+# The "Refresh GPU cache" command reaches the main DB, and the scene DB and the own DB of each 3D view (#33)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowRefreshGPUCache
+    TestWindowRefreshGPUCache.cpp
+    GLWindowTestAccess.h
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowRefreshGPUCache PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowRefreshGPUCache
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowRefreshGPUCache
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowRefreshGPUCache COMMAND TestWindowRefreshGPUCache )

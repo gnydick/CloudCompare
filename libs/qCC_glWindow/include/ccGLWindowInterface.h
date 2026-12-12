@@ -41,6 +41,7 @@
 
 // system
 #include <array>
+#include <cstddef>
 #include <list>
 #include <memory>
 #include <optional>
@@ -486,6 +487,17 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	void addToOwnDB(ccHObject* obj, bool noDependency = true);
 	//! Removes an entity from window own DB
 	void removeFromOwnDB(ccHObject* obj);
+
+	//! Releases the GPU caches of the meshes and the clouds of every DB of the application (the "Refresh GPU cache" command)
+	/** The only walk of the command: a caller gives the main DB and nothing else.
+	    The DBs: the main DB (a view may not show it), then the DBs that each 3D view of the process draws (dbRoots:
+	    its scene DB and its own DB). The views come from the list that each view enters at its construction (LiveEntry):
+	    a view of a dialog or of a plugin is in it with no call. Each DB is walked once.
+	    It makes no GL call and needs no current context (ccReleaseMeshGLCaches). It asks for no redraw.
+	    Call it from the GUI thread (the thread of the views).
+	    \param mainDB the root of the main DB (nullptr: none)
+	 **/
+	static void ReleaseGLCachesOfEveryDB(ccHObject* mainDB);
 
 	//! Sets viewport parameters (all at once)
 	void setViewportParameters(const ccViewportParameters& params);
@@ -2008,8 +2020,38 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The asynchronous state of the auto-pick
 	AutoPickAsync m_autoPick;
 
-	//! The route of the tests to holdAutoPickPollForTest. No product file defines this type (test TestOnlyNamesGLWindow)
+	//! The route of the tests to holdAutoPickPollForTest and LiveViewCount. No product file defines this type (test TestOnlyNamesGLWindow)
 	friend struct ccGLWindowTestAccess;
+
+	//! Number of 3D views that exist in the process (for the tests of ReleaseGLCachesOfEveryDB)
+	static std::size_t LiveViewCount();
+
+	//! The DB roots that this view draws: its scene DB and its own DB (each may be null)
+	/** The source of the walks over 'the objects of this view' that #33 and #94 added. A new DB root of the view goes here.
+	 **/
+	std::array<ccHObject*, 2> dbRoots() const
+	{
+		return {m_globalDBRoot, m_winDBRoot};
+	}
+
+	//! The place of a view in the list of the 3D views that exist in the process (ReleaseGLCachesOfEveryDB reads the list)
+	/** A member of the view: the view is in the list from its construction to its destruction, with no call to make
+	    and none to forget. Not copyable. The list is for the GUI thread only, as the views are.
+	 **/
+	class LiveEntry
+	{
+	  public:
+		explicit LiveEntry(ccGLWindowInterface* view);
+		~LiveEntry();
+		LiveEntry(const LiveEntry&)            = delete;
+		LiveEntry& operator=(const LiveEntry&) = delete;
+
+	  private:
+		ccGLWindowInterface* const m_view;
+	};
+
+	//! This view in the list of the views that exist
+	LiveEntry m_liveEntry{this};
 
 	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
 	/** Private, and no class that derives from the view is a friend: held by product code, the auto-pick would stop

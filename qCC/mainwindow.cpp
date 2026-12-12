@@ -135,7 +135,6 @@
 #include <ccGBLSensor.h>
 #include <ccImage.h>
 #include <ccKdTree.h>
-#include <ccMeshGLCacheRelease.h>
 #include <ccPlane.h>
 #include <ccProgressDialog.h>
 #include <ccQuadric.h>
@@ -7835,11 +7834,8 @@ void MainWindow::deactivateTranslateRotateMode(bool state)
 
 void MainWindow::doActionRefreshGPUCache()
 {
-	if (m_ccRoot)
-	{
-		// no GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
-		ccReleaseMeshGLCaches(m_ccRoot->getRootEntity());
-	}
+	// no GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
+	ccGLWindowInterface::ReleaseGLCachesOfEveryDB(m_ccRoot ? m_ccRoot->getRootEntity() : nullptr);
 	redrawAll();
 }
 

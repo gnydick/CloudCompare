@@ -29,6 +29,7 @@
 #include <ccGLMemoryResidency.h>
 #include <ccHObjectCaster.h>
 #include <ccMesh.h>
+#include <ccMeshGLCacheRelease.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccSphere.h> //for the pivot symbol
@@ -53,8 +54,10 @@
 #include <QWheelEvent>
 
 // STL
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <vector>
 
 #if defined(Q_OS_MAC) || defined(Q_OS_LINUX)
 #include <QDir>
@@ -1319,6 +1322,57 @@ void ccGLWindowInterface::removeFromOwnDB(ccHObject* obj)
 	if (m_winDBRoot)
 	{
 		m_winDBRoot->removeChild(obj);
+	}
+}
+
+//! The 3D views that exist in the process (GUI thread only): LiveEntry is its only writer
+static std::vector<ccGLWindowInterface*>& LiveViews()
+{
+	static std::vector<ccGLWindowInterface*> s_views;
+	return s_views;
+}
+
+ccGLWindowInterface::LiveEntry::LiveEntry(ccGLWindowInterface* view)
+    : m_view(view)
+{
+	LiveViews().push_back(m_view);
+}
+
+ccGLWindowInterface::LiveEntry::~LiveEntry()
+{
+	std::vector<ccGLWindowInterface*>& views = LiveViews();
+	views.erase(std::remove(views.begin(), views.end(), m_view), views.end());
+}
+
+std::size_t ccGLWindowInterface::LiveViewCount()
+{
+	return LiveViews().size();
+}
+
+void ccGLWindowInterface::ReleaseGLCachesOfEveryDB(ccHObject* mainDB)
+{
+	// each DB once: the main DB is the scene DB of every view of the main window
+	std::vector<ccHObject*> roots;
+	const auto              add = [&roots](ccHObject* root)
+	{
+		if (root && std::find(roots.begin(), roots.end(), root) == roots.end())
+		{
+			roots.push_back(root);
+		}
+	};
+
+	add(mainDB);
+	for (const ccGLWindowInterface* view : LiveViews())
+	{
+		for (ccHObject* root : view->dbRoots())
+		{
+			add(root);
+		}
+	}
+
+	for (ccHObject* root : roots)
+	{
+		ccReleaseMeshGLCaches(root);
 	}
 }
 
@@ -5419,7 +5473,7 @@ ccLODFrameRateTestSceneFacts ccGLWindowInterface::lodFrameRateTestSceneFacts() c
 	// the conditions of the LOD block of draw3D
 	facts.viewDrawsLOD = (isLODEnabled() && m_fbo && !m_stereoModeEnabled);
 
-	for (const ccHObject* root : {m_globalDBRoot, m_winDBRoot})
+	for (const ccHObject* root : dbRoots())
 	{
 		if (!root)
 		{
@@ -5482,7 +5536,7 @@ ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
 	scene.add(m_customLightEnabled);
 	scene.add(m_customLightPos);
 
-	for (const ccHObject* root : {m_globalDBRoot, m_winDBRoot})
+	for (const ccHObject* root : dbRoots())
 	{
 		scene.add(root != nullptr);
 		if (root)
