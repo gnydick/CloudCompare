@@ -43,6 +43,7 @@ class ccColorScale;
 class ccGenericPointCloud;
 class ccGLCacheFailureState;
 class ccMeshIndexCache;
+class ccMeshMaterialState;
 class ccMeshVertexCache;
 class ccPointCloud;
 class ccScalarField;
@@ -563,6 +564,24 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		{
 			return cacheRefused || filterHiddenSF || filterHiddenVertices || severalMaterials();
 		}
+
+		//! The rule of the look of the materials and the textures of a draw
+		enum class MaterialLook
+		{
+			Shader,  //!< the rule of the one-material block of the upstream shader path
+			GlBegin, //!< the rule of the upstream glBegin loop, run by run
+		};
+
+		//! The rule of the material look of a shader draw: the rule of the path that upstream takes for these flags (#158)
+		/** Computed from the flags: it cannot disagree with them. Upstream draws from RAM only, so its path is the
+		    choice of fallBackDisplay: its shader for one material with no filter, its glBegin loop for the others.
+		    The cached draw also draws the meshes that upstream draws with glBegin (a filter, several materials), so
+		    it takes the rule from here and not from its own path (ccMeshMaterialState).
+		 **/
+		MaterialLook materialLook() const
+		{
+			return fallBackDisplay() ? MaterialLook::GlBegin : MaterialLook::Shader;
+		}
 	};
 
 	//! Evaluates the display flags of one draw (for internal use)
@@ -651,14 +670,14 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
 	//! Draws the visible blocks of the sequence of a cached draw from the GPU caches: one draw call per run, in sequence order
-	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run with a visible triangle first makes the state calls
-	    of its material: the material (the default one for an index outside the set), the texture and the program.
+	/** 'state' holds the bound program of the draw (drawMeOnly makes it). Each run with a visible triangle first takes the
+	    state of its material from it: the material (the default one for an index outside the set), the texture and the program.
 	    No run table: one run of the whole sequence, with no material state. No visible block: no draw call, no bind.
 	    A run with one visible range: glDrawArrays or glDrawElements; with more: glMultiDrawArrays or glMultiDrawElements.
 	    Leaves both buffer bindings at 0.
 	    The draw statistics go to context.drawStats (null: nothing is counted).
 	**/
-	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw);
+	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const CachedDraw& draw, ccMeshMaterialState& state);
 
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal

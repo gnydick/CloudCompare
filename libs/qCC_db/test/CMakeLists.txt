@@ -1637,6 +1637,144 @@ target_link_libraries( TestMeshMaterialDraw
 
 add_test( NAME TestMeshMaterialDraw COMMAND TestMeshMaterialDraw )
 
+# Controls (#274, for #158): the picture checks of a one-material mesh see the texture and the diffuse colour.
+# A material with no texture image under the colour of a textured row; a texture of the colour texel x diffuse (the
+# picture of a draw that applies the diffuse colour), for the colour check and for the cached draw of the compare of the
+# two paths; a cached draw of a white diffuse colour against the glBegin picture; a base state with the diffuse colour
+# of the material under the lit colour (the GL state of a rule that applies the diffuse colour with the light on)
+cc_add_control_test( TestMeshMaterialDrawNoTextureControl TestMeshMaterialDraw oneMaterialDrawsTheUpstreamShaderLook
+    material-without-its-texture "a one-material mesh does not show the upstream shader colour" DATA_TAG "grey diffuse light off cached" )
+cc_add_control_test( TestMeshMaterialDrawAppliedDiffuseControl TestMeshMaterialDraw oneMaterialDrawsTheUpstreamShaderLook
+    texture-of-the-texel-times-the-diffuse "a one-material mesh does not show the upstream shader colour" DATA_TAG "grey diffuse light off cached" )
+cc_add_control_test( TestMeshMaterialDrawCachedAppliedDiffuseControl TestMeshMaterialDraw oneMaterialCachedEqualsPerFrameShader
+    cached-draw-of-the-texel-times-the-diffuse "the cached picture and the per-frame shader picture of a one-material mesh differ" DATA_TAG "grey diffuse light off" )
+cc_add_control_test( TestMeshMaterialDrawLitBaseDiffuseControl TestMeshMaterialDraw oneMaterialTexturedLitDrawsTheUpstreamColour
+    base-diffuse-of-the-material "a lit textured one-material mesh does not show the upstream colour" DATA_TAG "cached" )
+cc_add_control_test( TestMeshMaterialDrawLitBaseDiffusePerFrameControl TestMeshMaterialDraw oneMaterialTexturedLitDrawsTheUpstreamColour
+    base-diffuse-of-the-material "a lit textured one-material mesh does not show the upstream colour" DATA_TAG "per frame shader" )
+cc_add_control_test( TestMeshMaterialDrawWhiteDiffuseControl TestMeshMaterialDraw oneMaterialWithHiddenVerticesDrawsTheGlBeginLook
+    cached-draw-of-a-white-diffuse "is not the glBegin picture" DATA_TAG "grey diffuse" )
+
+# One place sets the state of a material of a mesh, ccMeshMaterialState (#154, #158): no other product file calls
+# ccMaterial::applyGL or ccMaterial::getTextureID for a material of a mesh, but the glBegin loop (the upstream immediate
+# mode). The check reads the source text only (CheckMeshMaterialStateOwner.cmake).
+# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
+# read them):
+# - own, texture: a draw that sets the material on its own, and one that asks the texture on its own, as the
+#   per-frame path did;
+# - otherFile: the call of the default material, in a file that is not one of the two that have it;
+# - otherLine: a call on a variable with the name of the default material, in ccGenericMesh.cpp, that is not one of
+#   its allowed lines;
+# - spaces: a call with spaces around the arrow and before the bracket;
+# - noOwner, oneGlBeginCall: a tree with no owner, and one whose glBegin loop has one call and not two, so the check
+#   shows that it fails when it reads another code than the one it was written for
+add_test( NAME TestMeshMaterialStateHasOneOwner
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckMeshMaterialStateOwner.cmake
+)
+
+set( CC_MESH_MATERIAL_OWNER_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestMeshMaterialStateHasOneOwnerControl" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/own/libs/look/src/LookAlikeDraw.cpp"
+    "void LookAlikeDraw()\n{\n\tmaterial->applyGL(context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/texture/libs/look/src/LookAlikeDraw.cpp"
+    "void LookAlikeDraw()\n{\n\tGLuint texID = material->getTextureID();\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/noOwner/libs/look/src/LookAlikeDraw.cpp"
+    "void LookAlikeDraw()\n{\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/otherFile/libs/look/src/LookAlikeDraw.cpp"
+    "void LookAlikeDraw()\n{\n\tcontext.defaultMat->applyGL(context.qGLContext, lightIsEnabled, skipDiffuse);\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/otherLine/libs/qCC_db/src/ccGenericMesh.cpp"
+    "void LookAlikeDraw()\n{\n\tauto defaultMat = materials->at(0);\n\tdefaultMat->applyGL(context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/spaces/libs/look/src/LookAlikeDraw.cpp"
+    "void LookAlikeDraw()\n{\n\tmaterial -> applyGL (context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/oneGlBeginCall/libs/qCC_db/src/ccMeshMaterialState.cpp"
+    "void LookAlikeOwner()\n{\n\tm->getTextureID();\n\tm->applyGL(c, l, s);\n}\n" )
+file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/oneGlBeginCall/libs/qCC_db/src/ccGenericMesh.cpp"
+    "void LookAlikeDraw()\n{\n\tmaterials->at(newMatlIndex)->applyGL(context.qGLContext, lightIsEnabled, false);\n}\n" )
+
+foreach( control own texture noOwner otherFile otherLine spaces oneGlBeginCall )
+    add_test( NAME TestMeshMaterialStateHasOneOwnerControl_${control}
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/${control}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckMeshMaterialStateOwner.cmake
+    )
+endforeach()
+
+# (cmake breaks the long line of the message at a space)
+set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_own TestMeshMaterialStateHasOneOwnerControl_texture
+    TestMeshMaterialStateHasOneOwnerControl_otherFile TestMeshMaterialStateHasOneOwnerControl_spaces PROPERTIES
+    PASS_REGULAR_EXPRESSION "set[ \r\n]+it[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/src/LookAlikeDraw.cpp"
+)
+set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_otherLine PROPERTIES
+    PASS_REGULAR_EXPRESSION "set[ \r\n]+it[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/qCC_db/src/ccGenericMesh.cpp"
+)
+set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_oneGlBeginCall PROPERTIES
+    PASS_REGULAR_EXPRESSION "is[ \r\n]+not[ \r\n]+there[ \r\n]+one[ \r\n]+time"
+)
+set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_noOwner PROPERTIES
+    PASS_REGULAR_EXPRESSION "has[ \r\n]+0[ \r\n]+calls[ \r\n]+of[ \r\n]+applyGL"
+)
+
+# A shader draw call of a mesh takes the proof of a set material state, and only ccMeshMaterialState::apply makes one
+# (#154): MeshMaterialStateProbe.cpp has the routes of a draw that makes a proof of its own, or keeps a copy of one, and
+# the compiler must refuse each. The 'Kept' target takes the proof from 'apply': the compiler must accept it, so a
+# refusal comes from the route only. No build makes these targets.
+# Controls (#274): each route is also built against a look-alike of the type with one fault
+# (MeshMaterialStateLookAlike.h, LOOKALIKE <fault>). The compiler then accepts the route that it must refuse (a public
+# constructor, a constructor with no body, a copy), or refuses the one that it must accept (a private 'apply'), and
+# the check must report it. So each check is seen to fail for the fault that it names.
+function( cc_add_mesh_material_probe_test name target route expect pattern )
+    cmake_parse_arguments( ARG "" "LOOKALIKE" "" ${ARGN} )
+    if( NOT TARGET ${target} )
+        add_library( ${target} OBJECT EXCLUDE_FROM_ALL MeshMaterialStateProbe.cpp MeshMaterialStateLookAlike.h )
+        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
+        if( ARG_LOOKALIKE )
+            target_compile_definitions( ${target} PRIVATE CC_PROBE_LOOKALIKE=${ARG_LOOKALIKE} )
+        endif()
+        target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+    endif()
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DPROBE=${target}
+            -DEXPECT=${expect}
+            "-DPATTERN=${pattern}"
+            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
+            -P ${CC_CHECK_COMPILE_REFUSED}
+    )
+    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+cc_add_mesh_material_probe_test( TestMeshMaterialProofFromApplyCompiles MeshMaterialStateProbeKept 0 accepted "accepted" )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofOfADrawRefused MeshMaterialStateProbeOwnProof 1 refused
+    "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesRefused MeshMaterialStateProbeBraces 2 refused
+    "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofCopyRefused MeshMaterialStateProbeCopy 3 refused
+    "Applied::Applied.*: attempting to reference a deleted function|use of deleted function .*Applied::Applied" )
+
+set( CC_MESH_PROOF_PRIVATE "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
+set( CC_MESH_PROOF_DELETED "Applied::Applied.*: attempting to reference a deleted function|use of deleted function .*Applied::Applied" )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofOfADrawPublicConstructorControl MeshMaterialStateProbeOwnProofPublic 1 refused
+    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 1 )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesPublicConstructorControl MeshMaterialStateProbeBracesPublic 2 refused
+    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 1 )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesConstructorWithNoBodyControl MeshMaterialStateProbeBracesNoBody 2 refused
+    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 2 )
+cc_add_mesh_material_probe_test( TestMeshMaterialProofCopyWithACopyControl MeshMaterialStateProbeCopyAllowed 3 refused
+    "${CC_MESH_PROOF_DELETED}" LOOKALIKE 3 )
+set_tests_properties(
+    TestMeshMaterialProofOfADrawPublicConstructorControl
+    TestMeshMaterialProofWithBracesPublicConstructorControl
+    TestMeshMaterialProofWithBracesConstructorWithNoBodyControl
+    TestMeshMaterialProofCopyWithACopyControl
+    PROPERTIES PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+cc_add_mesh_material_probe_test( TestMeshMaterialProofFromApplyPrivateApplyControl MeshMaterialStateProbeKeptPrivateApply 0 accepted "accepted" LOOKALIKE 4 )
+set_tests_properties( TestMeshMaterialProofFromApplyPrivateApplyControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must accept it"
+)
+
 # Frustum culling of the blocks of a cached mesh draw: culled pictures equal unculled ones (#19; needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCulling
     TestMeshCulling.cpp

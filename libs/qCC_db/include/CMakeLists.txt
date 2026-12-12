@@ -84,6 +84,7 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheList.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.h
+		${CMAKE_CURRENT_LIST_DIR}/ccMeshMaterialState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.h

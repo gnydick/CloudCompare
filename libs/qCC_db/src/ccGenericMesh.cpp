@@ -30,6 +30,7 @@
 #include "../include/ccHObjectCaster.h"
 #include "../include/ccMesh.h"
 #include "../include/ccMeshGLCache.h"
+#include "../include/ccMeshMaterialState.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccScalarField.h"
 #include "../include/ccSubMesh.h"
@@ -528,32 +529,6 @@ static int DisplayProgramAttributes(const ccGenericMesh::DisplayFlags& flags)
 		attributes |= ccGLSL::ATTR_TEX_FLAG;
 	}
 	return attributes;
-}
-
-//! Binds a display program and sets its uniforms: the texture on unit 0 (a program with the texture attribute),
-//! the light and the normal LUT on unit 1 (when 'lutTex' is not null). The one place that sets them.
-/** The bind (glUseProgram) is made at each draw: the draw releases its program at its end, so the draws that follow
-    (bounding boxes, labels, other entities) never draw with it (#59: a skip that changes a pixel is not done).
-    The uniforms cost no GL call when the program already holds their values: a program keeps them while it is not
-    bound (ccGLProgramUniforms, through the ccGLSL setters).
-**/
-static void UseDisplayProgram(QOpenGLFunctions_2_1* glFunc, QOpenGLShaderProgram& prog, bool textured, QOpenGLTexture* lutTex)
-{
-	// a failed bind writes no uniform (the table records only the values that the program holds)
-	std::optional<ccGLProgramUniforms::Bound> bound = ccGLProgramUniforms::Bind(glFunc, prog);
-	if (!bound)
-	{
-		return;
-	}
-	if (textured)
-	{
-		ccGLSL::SetTextureUniforms(*bound, 0);
-	}
-	if (lutTex)
-	{
-		ccGLSL::SetLightUniforms(*bound);
-		ccGLSL::SetLUTTextureUniforms(*bound, lutTex, 1);
-	}
 }
 
 struct ccGenericMesh::CachedDraw
@@ -1089,29 +1064,33 @@ static void CountMeshDraw(ccGLDrawStats* stats, std::uint64_t triangles)
 	}
 }
 
+// The counted draw calls of the shader paths. Each takes a proof that a state was set (#154): only
+// ccMeshMaterialState::apply makes one, so a counted draw call cannot be written with no call of 'apply' before it.
+// Unchecked: that the proof is the one of the run of the call (each run takes its own, just before its draw call).
+
 //! glDrawArrays of a mesh, counted ('triangles': the triangles whose vertices the call sends)
-static void DrawMeshArrays(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLint first, GLsizei count, std::uint64_t triangles)
+static void DrawMeshArrays(const ccMeshMaterialState::Applied&, QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLint first, GLsizei count, std::uint64_t triangles)
 {
 	glFunc->glDrawArrays(mode, first, count);
 	CountMeshDraw(stats, triangles);
 }
 
 //! glDrawElements of a mesh (32-bit indexes), counted ('triangles': the triangles whose vertices the call sends)
-static void DrawMeshElements(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLsizei count, const void* indexes, std::uint64_t triangles)
+static void DrawMeshElements(const ccMeshMaterialState::Applied&, QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, GLsizei count, const void* indexes, std::uint64_t triangles)
 {
 	glFunc->glDrawElements(mode, count, GL_UNSIGNED_INT, indexes);
 	CountMeshDraw(stats, triangles);
 }
 
 //! glMultiDrawArrays of a mesh: one call ('triangles': the triangles whose vertices the call sends)
-static void DrawMeshMultiArrays(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, const GLint* firsts, const GLsizei* counts, GLsizei rangeCount, std::uint64_t triangles)
+static void DrawMeshMultiArrays(const ccMeshMaterialState::Applied&, QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, const GLint* firsts, const GLsizei* counts, GLsizei rangeCount, std::uint64_t triangles)
 {
 	glFunc->glMultiDrawArrays(mode, firsts, counts, rangeCount);
 	CountMeshDraw(stats, triangles);
 }
 
 //! glMultiDrawElements of a mesh (32-bit indexes): one call ('triangles': the triangles whose vertices the call sends)
-static void DrawMeshMultiElements(QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, const GLsizei* counts, const void* const* offsets, GLsizei rangeCount, std::uint64_t triangles)
+static void DrawMeshMultiElements(const ccMeshMaterialState::Applied&, QOpenGLFunctions_2_1* glFunc, ccGLDrawStats* stats, GLenum mode, const GLsizei* counts, const void* const* offsets, GLsizei rangeCount, std::uint64_t triangles)
 {
 	glFunc->glMultiDrawElements(mode, counts, GL_UNSIGNED_INT, offsets, rangeCount);
 	CountMeshDraw(stats, triangles);
@@ -1162,145 +1141,9 @@ class MeshGLBeginBlocks
 	GLenum                m_type;
 	std::uint64_t         m_triangles = 0;
 };
-
-//! The GL state of the runs of one cached draw: the material, the texture and the program of each run (#9)
-/** The state calls of the glBegin loop, run by run. With the light on, 'applyGL' takes the arguments of the cached draw of
-    one material (owner ruling "Keep shader look"): a run with a texture skips the diffuse term. With the light off, a run
-    with a texture applies its diffuse colour as glBegin does (R1: diffuse x texture).
-    A material index below 0, or at or above the set size, applies the default material (as glBegin does for an index below 0).
-    A run with a texture ID of 0 (or no texture shown) draws with GL_TEXTURE_2D off and the program without the texture attribute.
-    Each run starts from the base state of the draw: a run that skips the diffuse term first sets the current color and the
-    diffuse terms that the draw had before its first run. So the state of a run never depends on the run before it.
-**/
-class MeshRunState
-{
-  public:
-	MeshRunState(QOpenGLFunctions_2_1*  glFunc,
-	             const CC_DRAW_CONTEXT& context,
-	             const ccMaterialSet*   materials,
-	             bool                   showTextures,
-	             bool                   lightIsEnabled,
-	             bool                   colorOverridden,
-	             QOpenGLShaderProgram&  prog,
-	             QOpenGLShaderProgram*  progNoTexture,
-	             QOpenGLTexture*        lutTex)
-	    : m_glFunc(glFunc)
-	    , m_context(context)
-	    , m_materials(materials)
-	    , m_showTextures(showTextures)
-	    , m_light(lightIsEnabled)
-	    , m_colorOverridden(colorOverridden)
-	    , m_prog(prog)
-	    , m_progNoTexture(progNoTexture)
-	    , m_lutTex(lutTex)
-	    , m_bound(&prog) // the caller bound it (UseDisplayProgram)
-	{
-		// the base state of the draw, before its first run
-		m_glFunc->glGetFloatv(GL_CURRENT_COLOR, m_baseColor);
-		m_glFunc->glGetMaterialfv(GL_FRONT, GL_DIFFUSE, m_baseDiffuseFront);
-		m_glFunc->glGetMaterialfv(GL_BACK, GL_DIFFUSE, m_baseDiffuseBack);
-		if (m_showTextures && m_materials)
-		{
-			try
-			{
-				m_textureIds.assign(m_materials->size(), Unknown);
-			}
-			catch (const std::bad_alloc&)
-			{
-				// no memory: each run asks the material for its texture ID
-				m_textureIds.clear();
-			}
-		}
-	}
-
-	MeshRunState(const MeshRunState&)            = delete;
-	MeshRunState& operator=(const MeshRunState&) = delete;
-
-	//! The state calls of a run of the material index 'index'
-	void apply(int index)
-	{
-		const bool        valid    = (m_materials && index >= 0 && static_cast<std::size_t>(index) < m_materials->size());
-		const ccMaterial* material = valid ? m_materials->at(static_cast<std::size_t>(index)).get() : m_context.defaultMat.get();
-		const GLuint      texture  = (m_showTextures && valid) ? textureId(static_cast<std::size_t>(index)) : 0;
-
-		// the texture: the bind and unbind rules of glBegin
-		if (texture != m_texture)
-		{
-			m_glFunc->glActiveTexture(GL_TEXTURE0);
-			if (texture != 0)
-			{
-				m_glFunc->glEnable(GL_TEXTURE_2D);
-				m_glFunc->glBindTexture(GL_TEXTURE_2D, texture);
-			}
-			else
-			{
-				m_glFunc->glBindTexture(GL_TEXTURE_2D, 0);
-				m_glFunc->glDisable(GL_TEXTURE_2D);
-			}
-			m_texture = texture;
-		}
-
-		// the program: with the texture attribute only when a texture is bound
-		QOpenGLShaderProgram* const prog = (texture != 0 || !m_progNoTexture) ? &m_prog : m_progNoTexture;
-		if (prog != m_bound)
-		{
-			UseDisplayProgram(m_glFunc, *prog, prog == &m_prog && m_progNoTexture, m_lutTex);
-			m_bound = prog;
-		}
-
-		// the material, from the base state of the draw.
-		// Light on, a texture: no diffuse term (the shader look). Light off: glColor is the diffuse colour, as glBegin
-		// (GL_MODULATE gives diffuse x texture; the shader gives vColor x texture): R1
-		const bool skipDiffuse = (texture != 0 && m_light) || m_colorOverridden;
-		if (skipDiffuse)
-		{
-			m_glFunc->glColor4fv(m_baseColor);
-			m_glFunc->glMaterialfv(GL_FRONT, GL_DIFFUSE, m_baseDiffuseFront);
-			m_glFunc->glMaterialfv(GL_BACK, GL_DIFFUSE, m_baseDiffuseBack);
-		}
-		if (material)
-		{
-			material->applyGL(m_context.qGLContext, m_light, skipDiffuse);
-		}
-	}
-
-  private:
-	static constexpr GLuint Unknown = std::numeric_limits<GLuint>::max();
-
-	//! The texture ID of a material of the set (asked once per draw and per material)
-	GLuint textureId(std::size_t index)
-	{
-		if (index >= m_textureIds.size())
-		{
-			return m_materials->at(index)->getTextureID();
-		}
-		if (m_textureIds[index] == Unknown)
-		{
-			m_textureIds[index] = m_materials->at(index)->getTextureID();
-		}
-		return m_textureIds[index];
-	}
-
-	QOpenGLFunctions_2_1*  m_glFunc;
-	const CC_DRAW_CONTEXT& m_context;
-	const ccMaterialSet*   m_materials;
-	bool                   m_showTextures;
-	bool                   m_light;
-	bool                   m_colorOverridden;
-	QOpenGLShaderProgram&  m_prog;
-	QOpenGLShaderProgram*  m_progNoTexture;
-	QOpenGLTexture*        m_lutTex;
-	QOpenGLShaderProgram*  m_bound;
-	//! The texture bound on unit 0 by a run (0: none, GL_TEXTURE_2D off)
-	GLuint              m_texture = 0;
-	GLfloat             m_baseColor[4]{};
-	GLfloat             m_baseDiffuseFront[4]{};
-	GLfloat             m_baseDiffuseBack[4]{};
-	std::vector<GLuint> m_textureIds;
-};
 } // namespace
 
-void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw)
+void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const CachedDraw& draw, ccMeshMaterialState& state)
 {
 	ccGLDrawStats* const stats = context.drawStats;
 	// the blocks of the sequence (#19); those sent are counted once the bind is known
@@ -1339,28 +1182,12 @@ void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CON
 	assert(bound);
 	if (bound)
 	{
-		// no run table: one run of the whole sequence, with no material state
-		std::unique_ptr<MeshRunState> state;
-		const ccMaterialSet::Shared   materials = (draw.runs ? getMaterialSet() : nullptr);
-		if (draw.runs)
-		{
-			state = std::make_unique<MeshRunState>(glFunc,
-			                                       context,
-			                                       materials.get(),
-			                                       flags.showTextures(),
-			                                       flags.lightIsEnabled,
-			                                       isColorOverridden(),
-			                                       *draw.prog,
-			                                       draw.progNoTexture.data(),
-			                                       draw.lutTex.data());
-		}
-
 		// the blocks that the calls below send: the selection that set the cuts
 		if (stats)
 		{
 			stats->meshBlocksDrawn += draw.blocks.drawnCount();
 		}
-		// no run table: one run of the whole sequence
+		// no run table (no material and no texture shown): one run of the whole sequence. 'state' then sets no material
 		const unsigned               entries = EntriesPerTriangle(draw.primitive);
 		const ccMeshBufferFill::Run  whole{0u, static_cast<unsigned>(static_cast<std::size_t>(draw.count) / entries), -1};
 		const ccMeshBufferFill::Run* runs     = draw.runs ? draw.runs->data() : &whole;
@@ -1370,26 +1197,24 @@ void ccGenericMesh::drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CON
 		                      runCount,
 		                      [&](const ccMeshBufferFill::RunCuts::Call& call)
 		                      {
-			                      if (state)
-			                      {
-				                      state->apply(call.material);
-			                      }
+			                      // the material, the texture and the program of the run (ccMeshMaterialState, #154)
+			                      const ccMeshMaterialState::Applied applied = state.apply(call.material);
 			                      // one range (every block visible, or one visible range in the run): the plain call
 			                      if (draw.indexes && call.rangeCount == 1)
 			                      {
-				                      DrawMeshElements(glFunc, stats, draw.primitive, call.counts[0], call.offsets[0], call.triangles);
+				                      DrawMeshElements(applied, glFunc, stats, draw.primitive, call.counts[0], call.offsets[0], call.triangles);
 			                      }
 			                      else if (draw.indexes)
 			                      {
-				                      DrawMeshMultiElements(glFunc, stats, draw.primitive, call.counts, call.offsets, call.rangeCount, call.triangles);
+				                      DrawMeshMultiElements(applied, glFunc, stats, draw.primitive, call.counts, call.offsets, call.rangeCount, call.triangles);
 			                      }
 			                      else if (call.rangeCount == 1)
 			                      {
-				                      DrawMeshArrays(glFunc, stats, draw.primitive, call.firsts[0], call.counts[0], call.triangles);
+				                      DrawMeshArrays(applied, glFunc, stats, draw.primitive, call.firsts[0], call.counts[0], call.triangles);
 			                      }
 			                      else
 			                      {
-				                      DrawMeshMultiArrays(glFunc, stats, draw.primitive, call.firsts, call.counts, call.rangeCount, call.triangles);
+				                      DrawMeshMultiArrays(applied, glFunc, stats, draw.primitive, call.firsts, call.counts, call.rangeCount, call.triangles);
 			                      }
 			                      ++runsSent;
 		                      });
@@ -1687,36 +1512,33 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 		auto*  rgbColors      = GetColorsBuffer();
 		auto*  texCoords      = GetTexCoordsBuffer();
 
-		UseDisplayProgram(glFunc, *prog, showTextures, lutTex.data());
-
-		// the cached draw makes the material state of each run (drawSequence); the per-frame path draws one material
-		if (!cachedDraw && (applyMaterials || showTextures))
+		// the program, the normal LUT, and the material and the texture of each run: one object sets them for the cached
+		// draw and for the per-frame draw (ccMeshMaterialState, #154), so the two paths draw one look (#158).
+		// It unbinds the textures and releases the program at the end of this block
+		// the per-frame path draws one material (uniqueMaterial): the material of its first triangle, for every chunk.
+		// A draw with no material and no texture shown has no material state (the index is not read)
+		const int perFrameMaterial = (!cachedDraw && (applyMaterials || showTextures)) ? getTriangleMtlIndex(0) : -1;
+		// the program without the texture attribute: the cached draw has it whenever textures are shown. The per-frame
+		// draw needs it only for a material index that is not in the set (the default material draws with no texture).
+		// When its build fails, the textured program draws that case, and samples the texture 0 (black)
+		QSharedPointer<QOpenGLShaderProgram> progNoTexture = cachedDraw ? cachedDrawData.progNoTexture : QSharedPointer<QOpenGLShaderProgram>();
+		if (!cachedDraw && showTextures && !ccMeshMaterialState::HasMaterial(materials.get(), perFrameMaterial))
 		{
-			assert(uniqueMaterial && materials && getTriangleMtlIndex(0) >= 0 && static_cast<size_t>(getTriangleMtlIndex(0)) < materials->size());
-			auto material = materials->at(getTriangleMtlIndex(0));
-
-			material->applyGL(context.qGLContext, lightIsEnabled, showTextures || isColorOverridden());
-
-			if (showTextures)
-			{
-				GLuint texID = material->getTextureID();
-				glFunc->glEnable(GL_TEXTURE_2D);
-				glFunc->glActiveTexture(GL_TEXTURE0);
-				glFunc->glBindTexture(GL_TEXTURE_2D, texID);
-			}
+			progNoTexture = ccGLSL::BuildDisplayProgram(glFunc, DisplayProgramAttributes(flags) & ~ccGLSL::ATTR_TEX_FLAG);
 		}
-
-		if (lutTex)
-		{
-			// bind texture to unit 1 (its uniforms: UseDisplayProgram)
-			glFunc->glActiveTexture(GL_TEXTURE1);
-			glFunc->glBindTexture(GL_TEXTURE_2D, lutTex->textureId());
-		}
+		ccMeshMaterialState materialState(glFunc,
+		                                  context,
+		                                  flags,
+		                                  materials.get(),
+		                                  isColorOverridden(),
+		                                  *prog,
+		                                  progNoTexture.data(),
+		                                  lutTex.data());
 
 		// a mesh on the cached path draws from its GPU buffers, and skips the chunk loop
 		if (cachedDraw)
 		{
-			drawSequence(glFunc, context, flags, cachedDrawData);
+			drawSequence(glFunc, context, cachedDrawData, materialState);
 		}
 
 		// we can scan and process each chunk separately in an optimized way
@@ -1918,13 +1740,16 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			// draw
 			// the chunk sends the vertices of vertexCount / 3 triangles (as triangles, lines or L.O.D. points)
 			const std::uint64_t chunkTriangles = vertexCount / 3;
+			// the material, the texture and the program of the chunk (the same for every chunk: the calls after the
+			// first chunk set the state that the draw already has)
+			const ccMeshMaterialState::Applied perFrameApplied = materialState.apply(perFrameMaterial);
 			if (!showWired)
 			{
-				DrawMeshArrays(glFunc, context.drawStats, lodEnabled ? GL_POINTS : GL_TRIANGLES, 0, static_cast<GLsizei>(vertexCount), chunkTriangles);
+				DrawMeshArrays(perFrameApplied, glFunc, context.drawStats, lodEnabled ? GL_POINTS : GL_TRIANGLES, 0, static_cast<GLsizei>(vertexCount), chunkTriangles);
 			}
 			else
 			{
-				DrawMeshElements(glFunc, context.drawStats, GL_LINES, (static_cast<int>(chunkSize) / decimStep) * 6, GetWireVertexIndexes(), chunkTriangles);
+				DrawMeshElements(perFrameApplied, glFunc, context.drawStats, GL_LINES, (static_cast<int>(chunkSize) / decimStep) * 6, GetWireVertexIndexes(), chunkTriangles);
 			}
 
 			// cleanup per-chunk state
@@ -1945,18 +1770,7 @@ void ccGenericMesh::drawMeOnly(CC_DRAW_CONTEXT& context)
 			ccGLDrawContext::CatchGLErrors(glFunc->glGetError(), "ccMesh::shader.program.end");
 		}
 
-		if (lutTex)
-		{
-			glFunc->glActiveTexture(GL_TEXTURE1);
-			glFunc->glBindTexture(GL_TEXTURE_2D, 0);
-		}
-		if (showTextures)
-		{
-			glFunc->glDisable(GL_TEXTURE_2D);
-			glFunc->glActiveTexture(GL_TEXTURE0);
-			glFunc->glBindTexture(GL_TEXTURE_2D, 0);
-		}
-		prog->release();
+		// 'materialState' ends here: it unbinds the textures and releases the program
 	}
 	else
 	{
