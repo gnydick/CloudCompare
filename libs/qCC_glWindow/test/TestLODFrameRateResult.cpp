@@ -254,6 +254,55 @@ class TestLODFrameRateResult : public QObject
 		QVERIFY(test.stopped(Stop::TestEnd).toLogLine().contains("; still: incomplete after "));
 	}
 
+	//! The still phase ends at its time limit on the clock of the test, at a turn of the timer (#264)
+	/** No timer of the view holds the limit: a test steps the clock over it. **/
+	void stillPhaseEndsAtItsTimeLimitOnTheClock()
+	{
+		SteppedClock               time;
+		const ccViewportParameters view;
+		ccLODFrameRateTest         test(GoodScene(), 10, 30, view, Scene, false, time.clock());
+		time.stepMs(10);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
+		QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
+		time.stepMs(29);
+		// positive control: one ms before the limit, the phase runs on
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::Nothing);
+		time.stepMs(1); // 30 ms of the still phase
+		QVERIFY2(test.onTimerTurn(true, view, Scene) == Step::EndOfTest, "the time limit of the still phase on the clock of the test did not end the test at a turn of the timer");
+		// the end is asked once
+		QCOMPARE(test.onTimerTurn(true, view, Scene), Step::Nothing);
+		QCOMPARE(test.onPaint(view, Scene, true, true), Step::Nothing);
+
+		time.stepMs(5); // the view stops the test later: the measure goes on to the stop, as for every end before the full picture
+		const ccLODFrameRateTestResult r = test.stopped(Stop::TestEnd);
+		QCOMPARE(r.end, End::StillTimeLimit);
+		QCOMPARE(r.stillNs, std::int64_t(35000000));
+		QCOMPARE(r.stillPasses, 1u);
+	}
+
+	//! A paint at the time limit of the still phase, or after it, ends the test: it is no pass of the test (#264)
+	/** The limit came first, also when this paint reports the full picture. **/
+	void paintAfterTheStillTimeLimitEndsTheTest()
+	{
+		SteppedClock               time;
+		const ccViewportParameters view;
+		ccLODFrameRateTest         test(GoodScene(), 10, 30, view, Scene, false, time.clock());
+		time.stepMs(10);
+		QCOMPARE(test.onPaint(view, Scene, false, false), Step::StartStill);
+		time.stepMs(29);
+		// positive control: a paint before the limit is a pass
+		QCOMPARE(test.onPaint(view, Scene, true, false), Step::Nothing);
+		time.stepMs(1);
+		QVERIFY2(test.onPaint(view, Scene, true, true) == Step::EndOfTest, "a paint at the time limit of the still phase did not end the test");
+		QCOMPARE(test.phase(), Phase::Still);
+
+		const ccLODFrameRateTestResult r = test.stopped(Stop::TestEnd);
+		QCOMPARE(r.end, End::StillTimeLimit);
+		QCOMPARE(r.stillNs, std::int64_t(30000000));
+		QCOMPARE(r.stillPasses, 1u);
+		QCOMPARE(r.toLogLine(), QString("LOD test: moving median 10.000 p90 10.000 frames 1; still: incomplete after 30.000, 1 passes"));
+	}
+
 	//! A hidden view ends the moving phase at a turn of the timer (#94)
 	void hiddenViewEndsTheMovingPhase()
 	{

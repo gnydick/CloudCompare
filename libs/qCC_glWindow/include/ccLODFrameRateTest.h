@@ -148,7 +148,7 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	//! Why the view stops the test
 	enum class Stop
 	{
-		TestEnd,     //!< the test asked for its end (the step EndOfTest), or the time limit of the still phase came
+		TestEnd,     //!< the test asked for its end (the step EndOfTest)
 		UserInput,   //!< user input
 		ViewChange,  //!< the test saw view parameters that it did not leave (the step EndViewChange)
 		SceneChange, //!< the test saw another scene than the one of its start (the step EndSceneChange)
@@ -162,7 +162,7 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 		RequestMovingFrame, //!< a redraw: the next moving frame
 		TurnView,           //!< turn the view by one step (then viewSetByView)
 		StartStill,         //!< the view stops now: the still phase started
-		EndOfTest,          //!< stop the test (Stop::TestEnd)
+		EndOfTest,          //!< stop the test (Stop::TestEnd): the full picture, or the time limit of a phase
 		EndViewHidden,      //!< stop the test (Stop::ViewHidden)
 		EndViewChange,      //!< stop the test (Stop::ViewChange)
 		EndSceneChange      //!< stop the test (Stop::SceneChange)
@@ -174,7 +174,8 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	//! Starts the moving phase now
 	/** \param scene the scene that passed the check (used up)
 	    \param movingMs duration of the moving phase
-	    \param stillTimeoutMs time limit of the still phase
+	    \param stillTimeoutMs time limit of the still phase, on the clock of the test (the test object ends the phase:
+	                          the view has no timer for the limit, and no access to its value after this call)
 	    \param view the view parameters at the start (its matrix comes back at the end)
 	    \param sceneAtStart the scene of the view at the start: what the view shows, and how (not the view parameters)
 	    \param mouseMoved the 'mouse moved' state to restore at the end
@@ -185,11 +186,6 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	Phase phase() const
 	{
 		return m_phase;
-	}
-
-	std::int64_t stillTimeoutMs() const
-	{
-		return m_stillTimeoutMs;
 	}
 
 	//! The view changed its parameters by itself (the turn of the test, the pivot of the auto-pick): no change from outside
@@ -219,9 +215,10 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	**/
 	static constexpr std::int64_t MovingTimeLimitFactor = 2;
 
-	//! A turn of the timer of the moving phase
-	/** It ends the test when the view is not visible, when its parameters or its scene changed from outside,
-	    or at the time limit of the moving phase.
+	//! A turn of the timer of the view
+	/** The moving phase: it ends the test when the view is not visible, when its parameters or its scene changed
+	    from outside, or at the time limit of the moving phase.
+	    The still phase: it ends the test at the time limit of the phase (#264), and asks for no frame.
 	    \param viewShown whether the view is visible
 	    \param view the view parameters now
 	    \param scene the scene of the view now
@@ -229,7 +226,8 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 	Step onTimerTurn(bool viewShown, const ccViewportParameters& view, const ccStateSnapshot& scene);
 
 	//! A paint ended now
-	/** It ends the test when the view parameters or the scene changed from outside.
+	/** It ends the test when the view parameters or the scene changed from outside, and at the time limit of the
+	    still phase (a paint at the limit or after it is no pass of the test).
 	    \param view the view parameters now
 	    \param scene the scene of the view now
 	    \param lodPassPainted whether the paint drew an LOD pass
@@ -265,6 +263,10 @@ class CCGLWINDOW_LIB_API ccLODFrameRateTest
 
 	//! Time since the start of the test (ns)
 	std::int64_t nowNs() const;
+
+	//! Whether the still phase runs and its time limit came, on the clock of the test
+	/** The one place that reads the limit: a turn of the timer and a paint ask it. **/
+	bool stillTimeLimitCame() const;
 
 	//! The check of each event: the view parameters are the ones that the test left, and the scene is the one of the start
 	/** \return the step that ends the test when they are not (Step::Nothing: no change)

@@ -32,6 +32,7 @@
 #include <ccGLDrawStats.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudLOD.h>
+#include <ccScalarField.h>
 
 // qCC_db tests
 #include <GLCacheTestAccess.h>
@@ -158,8 +159,25 @@ namespace
 		SunLight,         //!< the sun light
 		CustomLight,      //!< the custom light
 		Resize,           //!< the size of the view
+		// #264: the states that the scene of #94 did not hold
+		PointsChanged,          //!< the notice of new point coordinates (a tool that moves the points)
+		ColorsChanged,          //!< the notice of new colours
+		VisibilityChanged,      //!< a write access to the table of the visible points (the segmentation tool)
+		PointSize,              //!< the property 'Point size' of a cloud
+		ClipPlane,              //!< a clipping plane of an object (the cross section tool)
+		GLTransformationValues, //!< other values of a temporary transformation that is on (a drag of the transformation tool)
+		TempColorValue,         //!< another temporary colour while one is on
+		SunLightPosition,       //!< the position of the sun light
+		NameWhileShown,         //!< another name of an object that shows its name in 3D
+		SelectionBehavior,      //!< the kind of the selection box of an object
+		LODStructure,           //!< the LOD structure of a cloud is gone
+		NormalsChanged,         //!< the notice of new normals
+		NormalsAsLines,         //!< the normals drawn as lines
+		SFValuesChanged,        //!< the notice of new values of the displayed scalar field
+		SFDisplayedChanged,     //!< another displayed scalar field
+		SFColorScale,           //!< the colour scale of the displayed scalar field
 		//! Control only (TestWindowLODFrameRateStateOutsideControl): a state that the scene of the view does not hold
-		//! (the name of an object). It is the look-alike of a display state that the scene misses
+		//! (the name of an object that does not show its name). It is the look-alike of a display state that the scene misses
 		StateOutsideTheScene
 	};
 
@@ -196,6 +214,15 @@ namespace
 		{
 			ccGLWindowTestAccess::HoldAutoPickPoll(*this, state);
 		}
+
+		//! Moves the sun light (the view has no command for it: the scene holds the position for the code that gets one)
+		void moveSunLight(float dx)
+		{
+			m_sunLightPos[0] += dx;
+		}
+
+		//! Called once, after the paint that starts the still phase of a test; then cleared
+		std::function<void()> afterStillStart;
 
 		//! The messages that the view shows
 		int messageCount() const
@@ -318,6 +345,12 @@ namespace
 			}
 			Frame frame{running ? m_lodFrameRateTest->phase() : Phase::Finished, m_mouseMoved, getBaseViewMat(), m_viewportParams.getPivotPoint(), {}};
 			ccGLWindow::paintGL();
+			if (running && frame.phase == Phase::Moving && m_lodFrameRateTest && m_lodFrameRateTest->phase() == Phase::Still && afterStillStart)
+			{
+				const std::function<void()> hook = std::move(afterStillStart);
+				afterStillStart                  = nullptr;
+				hook();
+			}
 			pickRequestsStarted += lastDrawStats().pickRequestsStarted;
 			if (running)
 			{
@@ -1038,10 +1071,13 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY2(m_win->lastResult()->outcome() == Outcome::FullPicture, qPrintable(m_win->lastResult()->toLogLine()));
 	}
 
-	//! A change of the scene that does not come from the test cancels it (#94, owner 2026-12-10)
+	//! A change of the scene that does not come from the test cancels it (#94, owner 2026-12-10; #264)
 	/** The DB tree, the display settings, a shader, a light and the size of the view change the picture with no event
 	    of the 3D view, and with no change of the view parameters. The measures of such a picture are not the measures
 	    of the test.
+	    #264: also the data of a cloud (the notices of new points, colours, normals, visible points, scalar field
+	    values), its point size, the clipping planes, and the values behind a flag that is on (the temporary
+	    transformation, the temporary colour, the name shown in 3D).
 	**/
 	void lodTestCancelsOnSceneChangeFromOutside_data()
 	{
@@ -1065,6 +1101,22 @@ class TestWindowLODFrameRate : public QObject
 		QTest::newRow("sun light") << static_cast<int>(SceneChange::SunLight);
 		QTest::newRow("custom light") << static_cast<int>(SceneChange::CustomLight);
 		QTest::newRow("resize") << static_cast<int>(SceneChange::Resize);
+		QTest::newRow("points changed") << static_cast<int>(SceneChange::PointsChanged);
+		QTest::newRow("colors changed") << static_cast<int>(SceneChange::ColorsChanged);
+		QTest::newRow("visibility changed") << static_cast<int>(SceneChange::VisibilityChanged);
+		QTest::newRow("point size") << static_cast<int>(SceneChange::PointSize);
+		QTest::newRow("clip plane") << static_cast<int>(SceneChange::ClipPlane);
+		QTest::newRow("GL transformation values") << static_cast<int>(SceneChange::GLTransformationValues);
+		QTest::newRow("temporary colour value") << static_cast<int>(SceneChange::TempColorValue);
+		QTest::newRow("sun light position") << static_cast<int>(SceneChange::SunLightPosition);
+		QTest::newRow("name while shown") << static_cast<int>(SceneChange::NameWhileShown);
+		QTest::newRow("selection behavior") << static_cast<int>(SceneChange::SelectionBehavior);
+		QTest::newRow("LOD structure") << static_cast<int>(SceneChange::LODStructure);
+		QTest::newRow("normals changed") << static_cast<int>(SceneChange::NormalsChanged);
+		QTest::newRow("normals as lines") << static_cast<int>(SceneChange::NormalsAsLines);
+		QTest::newRow("scalar field values changed") << static_cast<int>(SceneChange::SFValuesChanged);
+		QTest::newRow("scalar field displayed changed") << static_cast<int>(SceneChange::SFDisplayedChanged);
+		QTest::newRow("scalar field colour scale") << static_cast<int>(SceneChange::SFColorScale);
 		if (TestControl::Is("state-outside-the-scene"))
 		{
 			QTest::newRow("state outside the scene") << static_cast<int>(SceneChange::StateOutsideTheScene);
@@ -1090,6 +1142,50 @@ class TestWindowLODFrameRate : public QObject
 		const bool       normals     = m_cloud->normalsShown();
 		const CCVector3f lightPos    = m_win->getCustomLightPosition();
 		const QString    name        = m_cloud->getName();
+		const auto       selectionBehavior = m_cloud->getSelectionBehavior();
+
+		// the state of the start of some changes (#264): the change is then a change of values only
+		// a small cloud with normals and two scalar fields, for the changes of these data
+		ccScalarField::Shared   sf1, sf2;
+		const bool              dataCloud = (kind == SceneChange::NormalsChanged || kind == SceneChange::NormalsAsLines || kind == SceneChange::SFValuesChanged || kind == SceneChange::SFDisplayedChanged || kind == SceneChange::SFColorScale);
+		bool                    setUp     = true;
+		if (dataCloud)
+		{
+			setUp = added->reserveTheNormsTable();
+			sf1   = std::make_shared<ccScalarField>("first");
+			sf2   = std::make_shared<ccScalarField>("second");
+			for (unsigned i = 0; setUp && i < added->size(); ++i)
+			{
+				added->addNorm(CCVector3(0, 0, 1));
+				sf1->addElement(static_cast<ScalarType>(i));
+				sf2->addElement(static_cast<ScalarType>(2 * i));
+			}
+			sf1->computeMinAndMax();
+			sf2->computeMinAndMax();
+			setUp = setUp && added->addScalarField(sf1) == 0 && added->addScalarField(sf2) == 1;
+			added->setCurrentDisplayedScalarField(0);
+			added->showNormals(true);
+			added->showSF(true);
+			m_win->addToOwnDB(added.get());
+		}
+		switch (kind)
+		{
+		case SceneChange::GLTransformationValues:
+		{
+			ccGLMatrix shift;
+			shift.setTranslation(CCVector3(0.01f, 0, 0));
+			m_cloud->setGLTransformation(shift);
+			break;
+		}
+		case SceneChange::TempColorValue:
+			m_cloud->setTempColor(ccColor::Rgba(255, 0, 0, 255), true);
+			break;
+		case SceneChange::NameWhileShown:
+			m_cloud->showNameIn3D(true);
+			break;
+		default:
+			break;
+		}
 
 		// the clock of the test stands still: the moving phase does not end by itself
 		SteppedClock time;
@@ -1104,6 +1200,7 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY(m_win->isLODFrameRateTestInProgress());
 
 		// the change: methods of the objects and of the view, no event of the view
+		bool changeDone = true;
 		switch (kind)
 		{
 		case SceneChange::ObjectDisabled:
@@ -1181,11 +1278,74 @@ class TestWindowLODFrameRate : public QObject
 		case SceneChange::Resize:
 			m_win->resize(ViewWidth + 40, ViewHeight);
 			break;
+		case SceneChange::PointsChanged:
+			m_cloud->pointsHaveChanged();
+			break;
+		case SceneChange::ColorsChanged:
+			m_cloud->colorsHaveChanged();
+			break;
+		case SceneChange::VisibilityChanged:
+			// the write access is the notice of a change of the table
+			m_cloud->getTheVisibilityArray();
+			break;
+		case SceneChange::PointSize:
+			m_cloud->setPointSize(3);
+			break;
+		case SceneChange::ClipPlane:
+		{
+			// all the points are on the kept side: z + 100 >= 0
+			ccClipPlane plane;
+			plane.equation = Tuple4Tpl<double>(0, 0, 1, 100);
+			changeDone     = m_cloud->addClipPlanes(plane);
+			break;
+		}
+		case SceneChange::GLTransformationValues:
+		{
+			ccGLMatrix shift;
+			shift.setTranslation(CCVector3(0.02f, 0, 0));
+			m_cloud->setGLTransformation(shift);
+			break;
+		}
+		case SceneChange::TempColorValue:
+			m_cloud->setTempColor(ccColor::Rgba(0, 0, 255, 255), false);
+			break;
+		case SceneChange::SunLightPosition:
+			m_win->moveSunLight(1);
+			break;
+		case SceneChange::NameWhileShown:
+			m_cloud->setName(name + " (shown)");
+			break;
+		case SceneChange::SelectionBehavior:
+			m_cloud->setSelectionBehavior(selectionBehavior == ccHObject::SELECTION_IGNORED ? ccHObject::SELECTION_AA_BBOX : ccHObject::SELECTION_IGNORED);
+			break;
+		case SceneChange::LODStructure:
+			m_cloud->clearLOD();
+			changeDone = !m_cloud->hasUsableLOD();
+			break;
+		case SceneChange::NormalsChanged:
+			added->normalsHaveChanged();
+			break;
+		case SceneChange::NormalsAsLines:
+			added->showNormalsAsLines(true);
+			changeDone = added->normalsAreDrawn();
+			break;
+		case SceneChange::SFValuesChanged:
+			sf1->setValue(0, 1000);
+			sf1->computeMinAndMax();
+			break;
+		case SceneChange::SFDisplayedChanged:
+			added->setCurrentDisplayedScalarField(1);
+			changeDone = (added->getCurrentDisplayedScalarFieldIndex() == 1);
+			break;
+		case SceneChange::SFColorScale:
+			added->showSFColorsScale(true);
+			changeDone = added->sfColorScaleShown();
+			break;
 		case SceneChange::StateOutsideTheScene:
 			m_cloud->setName(name + " (control)");
 			break;
 		}
-		const bool    changeTaken = (kind != SceneChange::Shader || m_win->hasShader()) && (kind != SceneChange::GLFilter || m_win->getGlFilter() != nullptr);
+		const bool    changeTaken = changeDone && (kind != SceneChange::Shader || m_win->hasShader()) && (kind != SceneChange::GLFilter || m_win->getGlFilter() != nullptr);
 		const bool    ended       = QTest::qWaitFor([this]()
                                            { return !m_win->isLODFrameRateTestInProgress(); },
                                            2000);
@@ -1211,11 +1371,21 @@ class TestWindowLODFrameRate : public QObject
 		m_cloud->enableTempColor(false);
 		m_cloud->setDisplay(m_win);
 		m_cloud->setName(name);
+		m_cloud->setPointSize(0);
+		m_cloud->removeAllClipPlanes();
+		m_cloud->resetGLTransformation();
+		m_cloud->setSelectionBehavior(selectionBehavior);
+		if (kind == SceneChange::SunLightPosition)
+		{
+			m_win->moveSunLight(-1);
+		}
 		m_win->setCustomLightPosition(lightPos);
-		if (kind == SceneChange::ObjectAdded)
+		if (kind == SceneChange::ObjectAdded || dataCloud)
 		{
 			m_win->removeFromOwnDB(added.get());
 		}
+		// the LOD structure of the main cloud, for the other tests (the draw builds it again)
+		const bool lodBack = WaitForLOD(*m_win, *m_cloud, WaitMs);
 		m_win->setLODParameters(true);
 		m_win->setShader(nullptr);
 		m_win->setGlFilter(nullptr);
@@ -1227,6 +1397,8 @@ class TestWindowLODFrameRate : public QObject
 		                        { return m_win->QWidget::width() == ViewWidth; },
 		                        WaitMs));
 
+		QVERIFY2(lodBack, "the LOD structure of the main cloud did not come back");
+		QVERIFY2(setUp, "the state of the start of the change is not there: the test proves nothing");
 		QVERIFY2(changeTaken, "the view did not take the change: the test proves nothing");
 		QVERIFY2(ended, "the test still runs after a change of the scene from outside");
 		QVERIFY2(line.startsWith("LOD test: cancelled (scene change from outside the 3D view); moving median "), qPrintable(line));
@@ -1305,6 +1477,54 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY2(messagesAtEnd < messagesAtStart, "no message ended during the test: the test proves nothing for it");
 		QVERIFY(m_win->lastResult()->stillPasses >= 2);
 		QVERIFY2(m_win->lastResult()->outcome() == Outcome::FullPicture, qPrintable(m_win->lastResult()->toLogLine()));
+	}
+
+	//! The still phase ends at its time limit on the clock of the test (#264)
+	/** The clock of the test stands still, then steps over the limit at the start of the still phase: the test ends
+	    there, with the time of the limit and no pass. A limit on another clock (a timer of the view) does not come
+	    in the time of this test: the LOD cycle reaches the full picture first.
+	**/
+	void lodTestStillPhaseEndsAtItsTimeLimitOnTheTestClock()
+	{
+		QVERIFY(m_win);
+		{
+			const QString why = FitViewToObjects(*m_win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		constexpr std::int64_t Moving     = 10;
+		constexpr std::int64_t StillLimit = 600000; // 10 minutes of the clock of the test
+
+		SteppedClock time;
+		m_win->frames.clear();
+		m_win->afterStillStart = [&time]()
+		{ time.stepMs(StillLimit); };
+		m_win->startTest(Moving, StillLimit, time.clock());
+		const bool started = m_win->isLODFrameRateTestInProgress();
+		const bool painted = QTest::qWaitFor([this]()
+		                                     { return m_win->frames.size() >= 3; },
+		                                     WaitMs);
+		// positive control: the clock stands still, and the test is in its moving phase
+		const bool moving = (m_win->phaseNow() == Phase::Moving);
+		time.stepMs(Moving);
+		const bool ended = QTest::qWaitFor([this]()
+		                                   { return !m_win->isLODFrameRateTestInProgress(); },
+		                                   WaitMs);
+		const bool hookCalled  = !m_win->afterStillStart;
+		m_win->afterStillStart = nullptr;
+		if (!ended)
+		{
+			QTest::mousePress(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+			QTest::mouseRelease(m_win, Qt::LeftButton, Qt::NoModifier, QPoint(ViewWidth / 2, ViewHeight / 2));
+		}
+		QVERIFY(started);
+		QVERIFY(painted);
+		QVERIFY(moving);
+		QVERIFY(ended);
+		QVERIFY2(hookCalled, "no paint started the still phase: the test proves nothing");
+		QVERIFY(m_win->lastResult());
+		const QString line = m_win->lastResult()->toLogLine();
+		QVERIFY2(line.endsWith("; still: incomplete after 600000.000, 0 passes"), qPrintable(line));
+		QCOMPARE(m_win->lastResult()->outcome(), Outcome::Incomplete);
 	}
 
 	//! User input cancels the test; the view comes back

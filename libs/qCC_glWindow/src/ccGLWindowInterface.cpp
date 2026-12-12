@@ -18,6 +18,7 @@
 // qCC
 #include "ccGLWindow.h"
 #include "ccGLWindowStereo.h"
+#include "ccLODFrameRateTestObjectState.h"
 #include "ccPaintedFrameHit.h"
 #include "ccRenderingTools.h"
 #include "ccViewVolume.h"
@@ -5407,6 +5408,8 @@ void ccGLWindowInterface::turnViewForFrameRateTest()
 // LOD frame-rate test (#65): it uses the timer and the view turn of the frame-rate test
 static const std::int64_t LOD_FRAMERATE_TEST_MOVING_MSEC        = 10000;
 static const std::int64_t LOD_FRAMERATE_TEST_STILL_TIMEOUT_MSEC = 60000;
+//! Time between two turns of the timer in the still phase (the test reads its clock at each turn)
+static const int LOD_FRAMERATE_TEST_STILL_TURN_MSEC = 50;
 
 //! Whether an event is user input (it cancels the LOD frame-rate test)
 static bool IsUserInput(QEvent::Type type)
@@ -5466,33 +5469,6 @@ ccLODFrameRateTestSceneFacts ccGLWindowInterface::lodFrameRateTestSceneFacts() c
 	return facts;
 }
 
-//! Adds the display state of an object and of its children to a scene (lodFrameRateTestScene)
-static void AddObjectToScene(ccStateSnapshot& scene, const ccHObject& object)
-{
-	scene.add(object.getUniqueID());
-	scene.add(object.isEnabled());
-	scene.add(object.isVisible());
-	scene.add(object.isSelected());
-	scene.add(object.getDisplay());
-	scene.add(object.colorsShown());
-	scene.add(object.sfShown());
-	scene.add(object.normalsShown());
-	scene.add(object.nameShownIn3D());
-	scene.add(object.isGLTransEnabled());
-	scene.add(object.isColorOverridden());
-	if (object.isA(CC_TYPES::POINT_CLOUD))
-	{
-		scene.add(static_cast<const ccPointCloud&>(object).useLODRendering());
-	}
-
-	const unsigned childCount = object.getChildrenNumber();
-	scene.add(childCount);
-	for (unsigned i = 0; i < childCount; ++i)
-	{
-		AddObjectToScene(scene, *object.getChild(i));
-	}
-}
-
 ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
 {
 	ccStateSnapshot scene;
@@ -5502,6 +5478,7 @@ ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
 	scene.add(m_activeShader);
 	scene.add(m_activeGLFilter);
 	scene.add(m_sunLightEnabled);
+	scene.add(m_sunLightPos);
 	scene.add(m_customLightEnabled);
 	scene.add(m_customLightPos);
 
@@ -5510,7 +5487,7 @@ ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
 		scene.add(root != nullptr);
 		if (root)
 		{
-			AddObjectToScene(scene, *root);
+			ccLODFrameRateTestObjectState::AddTo(scene, *root);
 		}
 	}
 
@@ -5588,11 +5565,11 @@ void ccGLWindowInterface::doLODFrameRateTestStep(ccLODFrameRateTest::Step step, 
 		ReleaseFrameRateTimer();
 		m_mouseMoved = false;
 
-		// time limit of the still phase
+		// the turns of the still phase: the test ends the phase at its time limit, on its own clock (#264).
+		// The timer holds no limit: it only gives the test the turns to read its clock
 		QObject::connect(&s_frameRateTimer, &QTimer::timeout, asQObject(), [this]()
-		                 { stopLODFrameRateTest(ccLODFrameRateTest::Stop::TestEnd); });
-		s_frameRateTimer.setSingleShot(true);
-		s_frameRateTimer.start(static_cast<int>(m_lodFrameRateTest->stillTimeoutMs()));
+		                 { onLODFrameRateTestTimerTurn(); });
+		s_frameRateTimer.start(LOD_FRAMERATE_TEST_STILL_TURN_MSEC);
 
 		// a new LOD cycle from level 0 (the redraw restarts it), as the release of the mouse button does
 		QTimer::singleShot(0, asQObject(), [this]()

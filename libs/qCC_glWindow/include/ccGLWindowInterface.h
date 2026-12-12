@@ -1505,10 +1505,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The scene of this view for the LOD frame-rate test: what the view shows, and how (the one place that reads it)
 	/** Not the view parameters (the test has them apart). A change of one of these values during a test is a change
 	    from outside: the view changes none of them by itself.
+	    The state of the objects comes from the member lists of ccLODFrameRateTestObjectState (#264).
 	**/
 	ccStateSnapshot lodFrameRateTestScene() const;
 
-	//! A turn of the timer of the moving phase of the LOD frame-rate test
+	//! A turn of the timer of the LOD frame-rate test (both phases: the test reads its clock at each turn)
 	void onLODFrameRateTestTimerTurn();
 
 	//! Updates the LOD frame-rate test after a paint

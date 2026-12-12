@@ -175,6 +175,11 @@ std::int64_t ccLODFrameRateTest::nowNs() const
 	return m_clock() - m_startNs;
 }
 
+bool ccLODFrameRateTest::stillTimeLimitCame() const
+{
+	return m_phase == Phase::Still && nowNs() - m_stillStartNs >= m_stillTimeoutMs * 1000000;
+}
+
 bool ccLODFrameRateTest::viewIsAsLeft(const ccViewportParameters& view) const
 {
 	// not zNear and zFar: each paint computes them
@@ -225,7 +230,12 @@ ccLODFrameRateTest::Step ccLODFrameRateTest::onTimerTurn(bool viewShown, const c
 	}
 	if (m_phase != Phase::Moving)
 	{
-		// a turn that was queued before the end of the moving phase: a redraw now would restart the LOD cycle at level 0
+		if (stillTimeLimitCame())
+		{
+			m_endAsked = true;
+			return Step::EndOfTest;
+		}
+		// no frame: a redraw now would restart the LOD cycle at level 0
 		return Step::Nothing;
 	}
 	if (!viewShown)
@@ -274,6 +284,12 @@ ccLODFrameRateTest::Step ccLODFrameRateTest::onPaint(const ccViewportParameters&
 	}
 
 	case Phase::Still:
+		if (stillTimeLimitCame())
+		{
+			// the limit came first: this paint is no pass of the test, also when it reports the full picture
+			m_endAsked = true;
+			return Step::EndOfTest;
+		}
 		if (lodPassPainted)
 		{
 			++m_stillPasses;
