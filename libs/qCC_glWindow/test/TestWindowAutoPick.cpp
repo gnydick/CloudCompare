@@ -29,6 +29,7 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <TestControl.h>
 #include <ViewFitHelpers.h>
 
 // Local
@@ -245,6 +246,12 @@ namespace
 				m_paintRecord.pendingAtContext = requestPending();
 				// the paint writes a poll time (1 ns or more) only when it tests a pending request
 				m_paintRecord.polledAtContext = lastDrawStats().pickPollNs > 0;
+				if (m_paintRecord.polledAtContext && TestControl::Is("poll-keeps-the-3d-layer"))
+				{
+					// control (TestWindowAutoPickKeptLayerControl): the look-alike of a view whose poll at the start
+					// of a paint does not ask for a new 3D layer. The paint reads the mark after this call
+					m_updateFBO = false;
+				}
 			}
 			ccGLWindow::getContext(context);
 		}
@@ -404,6 +411,17 @@ namespace
 		{
 			const qsizetype count = m_spy->count();
 			win->deprecate3DLayer();
+			win->grabFramebuffer();
+			return m_spy->count() > count;
+		}
+
+		//! One paint now with the 3D layer as it is, with no buffer swap and no event loop
+		/** As paintNow, with no call for a new 3D layer: the paint draws the 3D layer again only when the view itself
+		    asks for it. \return whether the 3D layer was drawn again
+		**/
+		bool paintAsIs()
+		{
+			const qsizetype count = m_spy->count();
 			win->grabFramebuffer();
 			return m_spy->count() > count;
 		}
@@ -1235,6 +1253,9 @@ class TestWindowAutoPick : public QObject
 	//! The paint that ends a pending request starts the request of its own camera, when a newer pass waited for that end (#83)
 	/** As cameraChangeWhilePendingEndsWithFinalPivot, but the request ends at the start of a paint, not by the timer:
 	    no event loop runs between the release of the poll and the end of that paint.
+	    That paint is a paint of the 3D layer as it is (paintAsIs): only the poll at its start can ask for a new 3D layer
+	    (#274: with a paint that asks for one itself, the test could not see a poll that asks for none).
+	    Control (TestWindowAutoPickKeptLayerControl): a view whose poll leaves the old 3D layer.
 	**/
 	void paintThatEndsTheRequestStartsTheNextOne()
 	{
@@ -1276,11 +1297,23 @@ class TestWindowAutoPick : public QObject
 		QVERIFY(view.win->requestPending());
 		QVERIFY(view.win->passSkipped());
 
+		// positive control: a paint with a held poll and no call for a new 3D layer draws no 3D layer
+		view.win->holdPoll(true);
+		QVERIFY2(!view.paintAsIs(), "a paint with nothing new drew its 3D layer again: the test proves nothing");
+		view.win->holdPoll(false);
+		QVERIFY(view.win->requestPending());
+		QVERIFY(view.win->passSkipped());
+
 		// the paint: its start ends the first request, its 3D pass starts the request of the final camera
 		view.win->takePaintRecords();
-		QVERIFY(view.paintNow());
-		const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+		const CCVector3d                   cameraBeforePaint = view.cameraCenter();
+		const bool                         drew3D            = view.paintAsIs();
+		const std::vector<PaintPollRecord> records           = view.win->takePaintRecords();
 		QCOMPARE(records.size(), size_t(1));
+		// the new pivot of the ended request moved no camera, to the last bit. A camera that moves asks for a new 3D
+		// layer by itself (setCameraPos), and the test could then not tell it from the poll (#274)
+		QVERIFY2(SamePoint(view.cameraCenter(), cameraBeforePaint, 0.0),
+		         qPrintable("the paint moved the camera: " + VectorText(cameraBeforePaint) + " to " + VectorText(view.cameraCenter())));
 		// the first request ended before the first draw of the paint...
 		QVERIFY(records[0].tookContext);
 		QVERIFY(records[0].polledAtContext);
@@ -1290,7 +1323,10 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.pivot().x - firstCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
 		         qPrintable(VectorText(view.pivot()) + " / first camera " + VectorText(firstCamera)));
 		// one request started in that paint, and no pass waits
-		QCOMPARE(records[0].requestsStarted, std::uint32_t(1));
+		QVERIFY2(drew3D && records[0].requestsStarted == 1,
+		         qPrintable(QString("the paint that ended the request started no request of its own camera: 3D layer drawn %1, requests started %2")
+		                        .arg(drew3D ? 1 : 0)
+		                        .arg(records[0].requestsStarted)));
 		QCOMPARE(records[0].syncReads, std::uint32_t(0));
 		QVERIFY(records[0].pendingAtEnd);
 		QVERIFY(!view.win->passSkipped());
@@ -1301,6 +1337,12 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
 		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
 		QVERIFY(!view.win->passSkipped());
+
+		// positive control of paintAsIs above: the new pivot of an ended request asks for no new 3D layer by itself
+		// (the same call as the poll makes for the point of a request), so the 3D layer of that paint came from the poll
+		view.win->setPivotPoint(view.pivot() + CCVector3d(Shift, 0, 0), true, false);
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 0.0));
+		QVERIFY2(!view.paintAsIs(), "a new pivot draws the 3D layer again: the test cannot tell the poll from the pivot");
 	}
 
 	void syncPaintWhilePendingEndsWithFinalPivot_data()

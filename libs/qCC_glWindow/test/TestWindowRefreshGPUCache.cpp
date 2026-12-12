@@ -41,6 +41,8 @@
 #include <CachedDrawTestHelpers.h>
 #include <GLTestHarness.h>
 #include <MeshFixtures.h>
+#include <ReleaseCommandLookAlike.h>
+#include <TestControl.h>
 #include <ViewFitHelpers.h>
 
 // Local
@@ -48,6 +50,8 @@
 
 // Qt
 #include <QApplication>
+#include <QOpenGLBuffer>
+#include <QOpenGLFunctions_2_1>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTest>
@@ -233,6 +237,48 @@ namespace
 		std::unique_ptr<QSignalSpy> m_spy;
 	};
 
+	//! Look-alike of a helper mesh with a fault: after a release of its cache, its next draw builds its buffer twice
+	//! (TestWindowRefreshGPUCacheBuiltTwiceControl)
+	/** An object of a view that draws nothing: it builds one GPU buffer at its first draw, as a helper builds its
+	    cache, and it is in the list of the GPU caches of the process. **/
+	class HelperThatBuildsTwice : public ccHObject
+	{
+	  public:
+		HelperThatBuildsTwice()
+		    : ccHObject("helper that builds twice")
+		{
+			setVisible(true);
+		}
+
+	  protected:
+		void drawMeOnly(CC_DRAW_CONTEXT& context) override
+		{
+			QOpenGLFunctions_2_1* gl = context.glFunctions<QOpenGLFunctions_2_1>();
+			if (!MACRO_Draw3D(context) || !gl || m_built)
+			{
+				return;
+			}
+			const float values[3] = {1.0f, 2.0f, 3.0f};
+			// the fault: two builds after a release
+			const int builds = m_released ? 2 : 1;
+			for (int i = 0; i < builds; ++i)
+			{
+				m_built = (m_slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok);
+			}
+		}
+
+	  private:
+		ccGLBufferSlot m_slot;
+		bool           m_built    = false;
+		bool           m_released = false;
+		//! The last member, as in a cache class
+		ccGLCacheList::Entry m_listEntry{[this]()
+		                                 {
+			                                 m_slot.release();
+			                                 m_built    = false;
+			                                 m_released = true; }};
+	};
+
 	//! A grid mesh that draws as a mesh only (its vertices are hidden, as in the application)
 	bool MakeMesh(MeshFixtures::Grid& grid)
 	{
@@ -396,11 +442,20 @@ class TestWindowRefreshGPUCache : public QObject
 		scene.removeChild(grid.mesh.get());
 		QVERIFY(CacheEntries(*grid.mesh) > 0);
 
-		ccGLCacheList::ReleaseAll();
-		QCOMPARE(CacheEntries(*grid.mesh), std::size_t(0));
-
+		if (TestControl::Is("release-walks-the-trees"))
+		{
+			// control (TestWindowRefreshGPUCacheTreeWalkControl): the command of before #33, which walks the DB trees.
+			// The tree that held the mesh is the only one
+			ReleaseCommandLookAlike::ReleaseCachesOfTree(scene);
+		}
+		else
+		{
+			ccGLCacheList::ReleaseAll();
+		}
+		const std::size_t entries = CacheEntries(*grid.mesh);
 		// the mesh outlives the view: no pointer to the view may stay
 		grid.mesh->setDisplay_recursive(nullptr);
+		QVERIFY2(entries == 0, qPrintable(QString("the mesh in no DB and no view keeps GPU data after the command: %1 entries").arg(entries)));
 	}
 
 	//! Ticket #33, item 2: a helper mesh that the process keeps for every draw (the arrow of the normal of a plane) is released
@@ -414,8 +469,19 @@ class TestWindowRefreshGPUCache : public QObject
 
 		ccPlane plane(10, 10);
 		plane.showNormalVector(true);
+		// control (TestWindowRefreshGPUCacheBuiltTwiceControl): one more helper in the view, which builds its buffer
+		// twice after a release. Before the view: the view ends first
+		std::optional<HelperThatBuildsTwice> twice;
+		if (TestControl::Is("helper-builds-twice"))
+		{
+			twice.emplace();
+		}
 		View view;
 		view.addToOwnDB(&plane);
+		if (twice)
+		{
+			view.addToOwnDB(&*twice);
+		}
 		// the buffer allocations of the process, counted from the first paint (the hook of the buffer slots)
 		int allocations                 = 0;
 		ccGLBufferTestHooks::onAllocate = [&allocations]()
@@ -444,10 +510,10 @@ class TestWindowRefreshGPUCache : public QObject
 
 		// the next paint builds each buffer once
 		QVERIFY(view.paintNow());
-		QCOMPARE(allocations, 2 * built);
+		QVERIFY2(allocations == 2 * built, qPrintable(QString("%1 buffer builds in the paint after the command; the first paint made %2").arg(allocations - built).arg(built)));
 		QCOMPARE(BytesInUse() - before, held);
 		QVERIFY(view.paintNow());
-		QCOMPARE(allocations, 2 * built);
+		QVERIFY2(allocations == 2 * built, qPrintable(QString("%1 buffer builds in the paint after the command and the next one; the first paint made %2").arg(allocations - built).arg(built)));
 	}
 
 	//! Ticket #33, item 2: the sphere of the pivot symbol of a view (in no DB) is released

@@ -28,6 +28,7 @@
 // Local
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -40,6 +41,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace
@@ -551,22 +553,40 @@ void TestMeshGLCache::buffersUseTheCacheUsage()
 	QVERIFY(c.make());
 	QVERIFY(c.prepareAll(h.gl()));
 
-	const GLint expected = static_cast<GLint>(ccGLBufferSlot::CacheUsage);
+	// the buffers of the three caches
+	std::vector<std::pair<ccGLBufferSlot*, GLenum>> buffers;
 	for (unsigned k = 0; k < KindCount; ++k)
 	{
 		const Kind kind = static_cast<Kind>(k);
 		if (AllVertexKinds & Bit(kind))
 		{
-			QCOMPARE(BufferUsage(h, c.vertex->slot(kind), GL_ARRAY_BUFFER), expected);
+			buffers.emplace_back(&c.vertex->slot(kind), GL_ARRAY_BUFFER);
 		}
 		if (MeshIndexKinds & Bit(kind))
 		{
-			QCOMPARE(BufferUsage(h, c.meshIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
+			buffers.emplace_back(&c.meshIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER);
 		}
 		if (SubIndexKinds & Bit(kind))
 		{
-			QCOMPARE(BufferUsage(h, c.subIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
+			buffers.emplace_back(&c.subIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER);
 		}
+	}
+	QVERIFY(buffers.size() >= 3);
+
+	// control (TestMeshGLCacheUsageControl): one more buffer, with the usage hint that #130 took out of the caches
+	ccGLBufferSlot other;
+	if (TestControl::Is("buffer-with-another-usage"))
+	{
+		const float values[3] = {1.0f, 2.0f, 3.0f};
+		QCOMPARE(other.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}), ccGLBufferSlot::Result::Ok);
+		buffers.emplace_back(&other, GL_ARRAY_BUFFER);
+	}
+
+	const GLint expected = static_cast<GLint>(ccGLBufferSlot::CacheUsage);
+	for (const auto& buffer : buffers)
+	{
+		const GLint usage = BufferUsage(h, *buffer.first, buffer.second);
+		QVERIFY2(usage == expected, qPrintable(QString("a buffer does not have the usage hint of the caches: 0x%1, not 0x%2").arg(usage, 0, 16).arg(expected, 0, 16)));
 	}
 }
 

@@ -30,15 +30,21 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "ReleaseCommandLookAlike.h"
+#include "TestControl.h"
 
 // Qt
 #include <QImage>
 #include <QObject>
+#include <QOpenGLBuffer>
 #include <QOpenGLContext>
+#include <QOpenGLFunctions_2_1>
 #include <QTest>
 
 // System
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace
@@ -99,6 +105,23 @@ namespace
 		}
 		return true;
 	}
+
+	//! Look-alike of a GPU cache class with a fault: it holds a GPU buffer and no entry of the list of the caches
+	//! (TestMeshGLCacheReleaseLooseCacheControl). The release of the list does not reach its buffer
+	class CacheOutsideTheList
+	{
+	  public:
+		//! Builds the buffer of the cache (the context is current)
+		bool build(QOpenGLFunctions_2_1* gl)
+		{
+			const float values[3] = {1.0f, 2.0f, 3.0f};
+			return m_slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok;
+		}
+
+	  private:
+		ccGLBufferSlot m_slot;
+		// the fault: no ccGLCacheList::Entry member
+	};
 } // namespace
 
 //! The release of every GPU cache of the process (ccGLCacheList::ReleaseAll, the "Refresh GPU cache" command)
@@ -253,10 +276,24 @@ void TestMeshGLCacheRelease::releasesMeshesAndCloudsInNoTree()
 
 	// the release reaches both, with no current context
 	h.doneCurrent();
-	ccGLCacheList::ReleaseAll();
-	QVERIFY(IndexCacheEmpty(*grid.mesh));
-	QVERIFY(VertexCacheEmpty(*grid.mesh));
-	QCOMPARE(cloud.glCache().entryCount(ccCloudBufferKind::Position), std::size_t(0));
+	const bool missesTheMesh  = TestControl::Is("release-misses-the-mesh");
+	const bool missesTheCloud = TestControl::Is("release-misses-the-cloud");
+	if (missesTheMesh || missesTheCloud)
+	{
+		// controls (TestMeshGLCacheReleaseMissedMeshControl, ...MissedCloudControl): the release of before #33, which
+		// walks a tree. The tree holds one of the two objects; the other one is in no tree, and keeps its GPU data
+		ccHObject tree("tree of the control");
+		ccHObject* inTheTree = missesTheMesh ? static_cast<ccHObject*>(&cloud) : grid.mesh.get();
+		QVERIFY(tree.addChild(inTheTree, ccHObject::DP_NONE));
+		ReleaseCommandLookAlike::ReleaseCachesOfTree(tree);
+		tree.detachChild(inTheTree);
+	}
+	else
+	{
+		ccGLCacheList::ReleaseAll();
+	}
+	QVERIFY2(IndexCacheEmpty(*grid.mesh) && VertexCacheEmpty(*grid.mesh), "the mesh in no tree keeps GPU data after the release");
+	QVERIFY2(cloud.glCache().entryCount(ccCloudBufferKind::Position) == 0, "the cloud in no tree keeps GPU data after the release");
 
 	// the next draw builds the positions of the cloud again
 	QVERIFY(!RenderWithViewRule(h, cloud).isNull());
@@ -270,8 +307,18 @@ void TestMeshGLCacheRelease::eachCacheObjectIsInTheListWhileItExists()
 	if (!h.create())
 		CC_GL_SKIP();
 
-	const std::size_t before = ccGLCacheList::Count();
+	const std::size_t   before      = ccGLCacheList::Count();
+	const std::uint64_t slotsBefore = ccGLBufferSlot::LiveBufferCount();
 	{
+		// control (TestMeshGLCacheReleaseLooseCacheControl): one more cache object with a built buffer, of a class
+		// that does not join the list. The release below does not reach it
+		std::optional<CacheOutsideTheList> loose;
+		if (TestControl::Is("cache-outside-the-list"))
+		{
+			loose.emplace();
+			QVERIFY(loose->build(h.gl()));
+		}
+
 		MeshFixtures::Grid grid;
 		QVERIFY(MeshFixtures::MakeGrid(10, grid));
 		QVERIFY(ApplyModeToBoth(grid, *grid.sub, h.context(), Mode::RGB));
@@ -294,10 +341,16 @@ void TestMeshGLCacheRelease::eachCacheObjectIsInTheListWhileItExists()
 		QVERIFY(!RenderWithViewRule(h, cloud).isNull());
 		QCOMPARE(cloud.lastDrawPath(), ccPointCloud::DrawPath::Cached);
 		QCOMPARE(ccGLCacheList::Count(), before + 4);
+		// positive control of the count below: the caches hold GPU buffers now
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > slotsBefore);
 
 		// a release empties the caches; they stay in the list
 		ccGLCacheList::ReleaseAll();
 		QCOMPARE(ccGLCacheList::Count(), before + 4);
+		// each cache object that exists is in the list: the release of the list leaves no GPU buffer of a cache.
+		// The count is the one of the buffer slots of the process, not the one of the list
+		const std::uint64_t left = ccGLBufferSlot::LiveBufferCount() - slotsBefore;
+		QVERIFY2(left == 0, qPrintable(QString("a cache object that exists is not in the list: the release of the list left %1 GPU buffer(s) of the caches").arg(left)));
 	}
 	// the objects are gone, and their caches with them
 	QCOMPARE(ccGLCacheList::Count(), before);

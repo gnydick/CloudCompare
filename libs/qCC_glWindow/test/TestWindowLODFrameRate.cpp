@@ -35,6 +35,7 @@
 // qCC_db tests
 #include <GLCacheTestAccess.h>
 #include <GLTestHarness.h>
+#include <TestControl.h>
 #include <ViewFitHelpers.h>
 
 // Local
@@ -155,7 +156,10 @@ namespace
 		GLFilter,         //!< a GL filter of the view
 		SunLight,         //!< the sun light
 		CustomLight,      //!< the custom light
-		Resize            //!< the size of the view
+		Resize,           //!< the size of the view
+		//! Control only (TestWindowLODFrameRateStateOutsideControl): a state that the scene of the view does not hold
+		//! (the name of an object). It is the look-alike of a display state that the scene misses
+		StateOutsideTheScene
 	};
 
 	//! The view of the tests: a ccGLWindow that records its paints while an LOD frame-rate test runs
@@ -1057,6 +1061,10 @@ class TestWindowLODFrameRate : public QObject
 		QTest::newRow("sun light") << static_cast<int>(SceneChange::SunLight);
 		QTest::newRow("custom light") << static_cast<int>(SceneChange::CustomLight);
 		QTest::newRow("resize") << static_cast<int>(SceneChange::Resize);
+		if (TestControl::Is("state-outside-the-scene"))
+		{
+			QTest::newRow("state outside the scene") << static_cast<int>(SceneChange::StateOutsideTheScene);
+		}
 	}
 
 	void lodTestCancelsOnSceneChangeFromOutside()
@@ -1077,6 +1085,7 @@ class TestWindowLODFrameRate : public QObject
 		const bool       sf          = m_cloud->sfShown();
 		const bool       normals     = m_cloud->normalsShown();
 		const CCVector3f lightPos    = m_win->getCustomLightPosition();
+		const QString    name        = m_cloud->getName();
 
 		// the clock of the test stands still: the moving phase does not end by itself
 		SteppedClock time;
@@ -1168,6 +1177,9 @@ class TestWindowLODFrameRate : public QObject
 		case SceneChange::Resize:
 			m_win->resize(ViewWidth + 40, ViewHeight);
 			break;
+		case SceneChange::StateOutsideTheScene:
+			m_cloud->setName(name + " (control)");
+			break;
 		}
 		const bool    changeTaken = (kind != SceneChange::Shader || m_win->hasShader()) && (kind != SceneChange::GLFilter || m_win->getGlFilter() != nullptr);
 		const bool    ended       = QTest::qWaitFor([this]()
@@ -1194,6 +1206,7 @@ class TestWindowLODFrameRate : public QObject
 		m_cloud->enableGLTransformation(false);
 		m_cloud->enableTempColor(false);
 		m_cloud->setDisplay(m_win);
+		m_cloud->setName(name);
 		m_win->setCustomLightPosition(lightPos);
 		if (kind == SceneChange::ObjectAdded)
 		{

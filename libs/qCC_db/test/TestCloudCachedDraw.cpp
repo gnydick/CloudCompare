@@ -35,6 +35,7 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
+#include "TestControl.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -52,6 +53,7 @@
 
 namespace
 {
+	using CachedDrawTestHelpers::ColouredFraction;
 	using CachedDrawTestHelpers::DifferingPixels;
 	using CloudFixtures::BlockCount;
 	using CloudFixtures::DecimatedPointCount;
@@ -1057,12 +1059,58 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld_data()
 	}
 }
 
+namespace
+{
+	//! Look-alike of a shared scale with the fault of #245: a scale that keeps the GL texture of an ended context
+	/** A scale of the test (blue to red), drawn once in a harness of its own that ends before the scale. Its texture
+	    is no texture in the context of the next harness.
+	    \param first a created harness: the one of the draw. The function ends it (null on return)
+	    \return null when the draw fails
+	**/
+	ccColorScale::Shared ScaleWithAStaleTexture(std::unique_ptr<GLTestHarness>& first)
+	{
+		ccColorScale::Shared scale = ccColorScale::Create("stale texture");
+		scale->insert(ccColorScaleElement(0.0, Qt::blue), false);
+		scale->insert(ccColorScaleElement(1.0, Qt::red), true);
+
+		std::unique_ptr<ccPointCloud> cloud = MakeCloud(1000);
+		if (!cloud || !ApplyMode(*cloud, first->context(), CloudMode::SF))
+		{
+			first.reset();
+			return {};
+		}
+		cloud->getCurrentDisplayedScalarField()->setColorScale(scale);
+		const QImage image = RenderWithViewRule(*first, *cloud);
+		first->makeCurrent();
+		cloud.reset();
+		// the subject of the look-alike: the context ends before the scale
+		GLTestHarness::DestroyContextBeforeTestObjects(first);
+		return image.isNull() ? ccColorScale::Shared() : scale;
+	}
+} // namespace
+
 //! #202: a cloud with a visibility table draws from the cache, the visible points only, with the picture of the old path
+/** The rows with the scalar field also show colours of its scale (#245, #274): a later row has a new GL context,
+    and a scale with no texture in it draws near-black points, in both pictures.
+    Control (TestCloudCachedDrawStaleScaleControl): the scale of the cloud is one that keeps the texture of an ended context.
+**/
 void TestCloudCachedDraw::visibilityCachedEqualsOld()
 {
 	QFETCH(CloudMode, mode);
 	QFETCH(unsigned, count);
 	QFETCH(quint64, visible);
+
+	// before the harness of the test: one harness lives at a time. The scale outlives both
+	ccColorScale::Shared staleScale;
+	if (TestControl::Is("scale-with-a-stale-texture"))
+	{
+		// with no GL context the control skips, as the test does
+		auto first = std::make_unique<GLTestHarness>();
+		if (!first->create())
+			CC_GL_SKIP();
+		staleScale = ScaleWithAStaleTexture(first);
+		QVERIFY2(staleScale, "the control could not make its scale");
+	}
 
 	GLTestHarness h;
 	if (!h.create())
@@ -1071,6 +1119,10 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld()
 	std::unique_ptr<ccPointCloud> cloud = MakeCloud(count);
 	QVERIFY(cloud);
 	QVERIFY(ApplyMode(*cloud, h.context(), mode));
+	if (staleScale)
+	{
+		cloud->getCurrentDisplayedScalarField()->setColorScale(staleScale);
+	}
 	QVERIFY(HideEveryThird(*cloud, 0));
 	QCOMPARE(VisibleSent(count, 0, 1), std::uint64_t(visible)); // the row's arithmetic
 
@@ -1095,6 +1147,14 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld()
 	// positive control: the old path sends every point (its program drops the hidden ones), and it draws some
 	QCOMPARE(oldStats.pointsSent, std::uint64_t(count));
 	QVERIFY(GLTestHarness::DrawnFraction(old) > 0.0);
+	if (mode == CloudMode::SF)
+	{
+		// every colour of the scale of the fixture (blue, green, yellow, red and between) has a channel at 255 and one at 0
+		QVERIFY2(ColouredFraction(cached) > 0.9 && ColouredFraction(old) > 0.9,
+		         qPrintable(QString("the scalar-field picture shows no colour of its scale: %1 of the drawn pixels of the cached picture have a colour, %2 of the old one")
+		                        .arg(ColouredFraction(cached))
+		                        .arg(ColouredFraction(old))));
+	}
 
 	QCOMPARE(DifferingPixels(cached, old), 0);
 }

@@ -3,6 +3,42 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # the code of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268)
 cc_dropped_result_is_error_from_here( QccDbTest )
 
+# the controls of the tests (#274): cc_add_control_test
+include( ${CMAKE_CURRENT_SOURCE_DIR}/ControlTests.cmake )
+
+# The tests of CheckTestFailsAt.cmake for a test that is skipped (a GL test with no GL context): the control of a
+# skipped test is skipped too, and it is no failure. ControlSkipProbe is a QTest program with a skipped function.
+# These three tests read the text of the script, so they do not go through cc_add_control_test: that function makes
+# ctest skip a test with the "skipped too" text. The last one is the positive control: a function that passes is
+# still "passed, but it must fail".
+add_executable( ControlSkipProbe
+    ControlSkipProbe.cpp
+)
+
+set_target_properties( ControlSkipProbe PROPERTIES AUTOMOC ON )
+
+target_link_libraries( ControlSkipProbe
+    PRIVATE
+        Qt6::Test
+)
+
+function( cc_add_skip_probe_test name function expected )
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DTEST_PROGRAM=$<TARGET_FILE:ControlSkipProbe>
+            -DFUNCTION=${function}
+            "-DMESSAGE=a message that the probe never prints"
+            -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/${name}.txt
+            -P ${CC_CHECK_TEST_FAILS_AT}
+    )
+    set_tests_properties( ${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}" )
+endfunction()
+
+cc_add_skip_probe_test( TestCheckTestFailsAtSkippedFunction skipped "${CC_CONTROL_SKIPPED_TEXT}" )
+cc_add_skip_probe_test( TestCheckTestFailsAtSkippedProgram passes "${CC_CONTROL_SKIPPED_TEXT}" )
+set_tests_properties( TestCheckTestFailsAtSkippedProgram PROPERTIES ENVIRONMENT "CC_SKIP_PROBE_INIT=1" )
+cc_add_skip_probe_test( TestCheckTestFailsAtPassedFunction passes "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
+
 # Smoke test
 add_executable( TestQccDbSmoke
     TestQccDbSmoke.cpp
@@ -61,6 +97,11 @@ target_link_libraries( TestGLCacheList
 )
 
 add_test( NAME TestGLCacheList COMMAND TestGLCacheList )
+
+# Control (#274): a list that keeps the entries that left gives a release for a dead entry, and the guard of the
+# thread test must see it
+cc_add_control_test( TestGLCacheListDeadEntryControl TestGLCacheList entriesJoinAndLeaveOnOtherThreads
+    list-keeps-dead-entries "a release ran for an entry that left the list" )
 
 # Parallel block loop
 add_executable( TestParallelBlocks
@@ -192,6 +233,10 @@ target_link_libraries( TestStateSnapshot
 )
 
 add_test( NAME TestStateSnapshot COMMAND TestStateSnapshot )
+
+# Control (#274): a copy of a state with one value not added does not see a change of that value
+cc_add_control_test( TestStateSnapshotDroppedValueControl TestStateSnapshot eachValueCounts
+    snapshot-drops-a-value "a change of 'count' gives an equal copy" )
 
 # The route of the tests to a new round of a one-way flag stays in test code (#215): no product file has its name.
 # The control reads a look-alike product file that has the name, so it shows that the check can fail
@@ -427,6 +472,10 @@ target_link_libraries( TestMeshGLCache
 
 add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
 
+# Control (#274, for #130): a buffer with another usage hint among the buffers of the caches
+cc_add_control_test( TestMeshGLCacheUsageControl TestMeshGLCache buffersUseTheCacheUsage
+    buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
+
 # Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCachedDraw
     TestMeshCachedDraw.cpp
@@ -539,6 +588,15 @@ target_link_libraries( TestMeshGLCacheRelease
 
 add_test( NAME TestMeshGLCacheRelease COMMAND TestMeshGLCacheRelease )
 
+# Controls (#274, for #33): a release that walks a tree, as the command did before #33, misses an object in no tree;
+# a cache object that is not in the list is seen by the count of the list
+cc_add_control_test( TestMeshGLCacheReleaseMissedMeshControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
+    release-misses-the-mesh "the mesh in no tree keeps GPU data after the release" )
+cc_add_control_test( TestMeshGLCacheReleaseMissedCloudControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
+    release-misses-the-cloud "the cloud in no tree keeps GPU data after the release" )
+cc_add_control_test( TestMeshGLCacheReleaseLooseCacheControl TestMeshGLCacheRelease eachCacheObjectIsInTheListWhileItExists
+    cache-outside-the-list "a cache object that exists is not in the list" )
+
 # Default of the mesh GPU cache switch (a process of its own, so no other test changes the switch first)
 add_executable( TestMeshCacheDefault
     TestMeshCacheDefault.cpp
@@ -590,6 +648,27 @@ target_link_libraries( TestGLHarnessTeardown
 )
 
 add_test( NAME TestGLHarnessTeardown COMMAND TestGLHarnessTeardown )
+
+# The end of a harness in a program with no running test (a bench program): GLHarnessNoTestProbe is that program.
+# TestGLHarnessTeardown runs it as a child process (#274, for #179).
+add_executable( GLHarnessNoTestProbe
+    GLHarnessNoTestProbe.cpp
+)
+
+target_link_libraries( GLHarnessNoTestProbe
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+)
+
+add_dependencies( TestGLHarnessTeardown GLHarnessNoTestProbe )
+
+# Controls (#274, for #179): a count that is taken with a current context is no -1; a probe that leaves no GL object
+# ends with no fault
+cc_add_control_test( TestGLHarnessTeardownCountControl TestGLHarnessTeardown bufferObjectCountNeedsACurrentContext
+    count-with-a-current-context "the count with no current context is not -1" )
+cc_add_control_test( TestGLHarnessTeardownFatalRouteControl TestGLHarnessTeardown harnessEndWithNoRunningTestStopsTheProgram
+    probe-leaves-no-object "the program did not stop at the end of the harness" )
 
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
@@ -963,6 +1042,13 @@ target_link_libraries( TestGLContextBound
 
 add_test( NAME TestGLContextBound COMMAND TestGLContextBound )
 
+# Controls (#274, for #81): a holder with no test of the current context gives its value with no current context,
+# and in another context
+cc_add_control_test( TestGLContextBoundNoContextControl TestGLContextBound noCurrentContextGivesNoValue
+    holder-without-context-check "a value was given with no current context" )
+cc_add_control_test( TestGLContextBoundOtherContextControl TestGLContextBound otherLiveContextGetsNoValue
+    holder-without-context-check "the value of a context was given in another context" DATA_TAG "not shared" )
+
 # Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudGLCache
     TestCloudGLCache.cpp
@@ -978,6 +1064,10 @@ target_link_libraries( TestCloudGLCache
 )
 
 add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
+
+# Control (#274, for #130): a buffer with another usage hint among the buffers of the cache
+cc_add_control_test( TestCloudGLCacheUsageControl TestCloudGLCache firstPrepareBuildsEachKind
+    buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
 
 # The two write routes of ccGLBufferSlot::upload: mapped, and sliced when the mapping fails (needs an OpenGL 2.1 compatibility context)
 add_executable( TestGLBufferUpload
@@ -1014,6 +1104,10 @@ target_link_libraries( TestCloudCachedDraw
 )
 
 add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
+
+# Control (#274, for #245): a color scale that keeps the texture of an ended context draws no colour of the scale
+cc_add_control_test( TestCloudCachedDrawStaleScaleControl TestCloudCachedDraw visibilityCachedEqualsOld
+    scale-with-a-stale-texture "the scalar-field picture shows no colour of its scale" DATA_TAG "SF/1000" )
 
 # A result of the release of the GPU memory of clouds cannot be dropped (#269): the size that "Reset all VBOs" reports
 # is the result of the release. Each probe target is FreedBytesResultProbe.cpp with one dropped result, built with the
@@ -1388,6 +1482,10 @@ target_link_libraries( TestGLResidencyCost
 )
 
 add_test( NAME TestGLResidencyCost COMMAND TestGLResidencyCost )
+
+# Control (#274, for #260): a search that scans a list of the holders grows with the number of holders
+cc_add_control_test( TestGLResidencyCostScanSearchControl TestGLResidencyCost holderSearchDoesNotGrowWithTheHolders
+    search-scans-the-list "the search of a holder grows with the number of holders" DATA_TAG "1000 meshes" )
 # a timing: never in parallel with another test
 set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )
 

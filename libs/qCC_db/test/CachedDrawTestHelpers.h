@@ -363,6 +363,36 @@ namespace CachedDrawTestHelpers
 		return ccBBox(center - half, center + half, true);
 	}
 
+	//! Fraction of the drawn pixels of a picture that have a colour: their largest channel is 64 or more above their smallest one
+	/** A grey pixel, a black one and a near-black one have no colour. 0 for a picture with no drawn pixel.
+	    A pixel is drawn when it differs from the pixel of GLTestHarness::BlankImage.
+	 **/
+	inline double ColouredFraction(const QImage& image)
+	{
+		const QImage blank    = GLTestHarness::BlankImage();
+		int          drawn    = 0;
+		int          coloured = 0;
+		for (int y = 0; y < image.height(); ++y)
+		{
+			for (int x = 0; x < image.width(); ++x)
+			{
+				const QRgb pixel = image.pixel(x, y);
+				if (pixel == blank.pixel(x, y))
+				{
+					continue;
+				}
+				++drawn;
+				const int highest = std::max({qRed(pixel), qGreen(pixel), qBlue(pixel)});
+				const int lowest  = std::min({qRed(pixel), qGreen(pixel), qBlue(pixel)});
+				if (highest - lowest >= 64)
+				{
+					++coloured;
+				}
+			}
+		}
+		return drawn != 0 ? static_cast<double>(coloured) / drawn : 0.0;
+	}
+
 	//! Number of pixels that are drawn in one image and blank in the other (the coverage differs)
 	/** A pixel is blank when it equals the pixel of GLTestHarness::BlankImage (every channel).
 	 **/

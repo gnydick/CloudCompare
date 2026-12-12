@@ -3,6 +3,9 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 # the code of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268)
 cc_dropped_result_is_error_from_here( GLWindowTest )
 
+# the controls of the tests (#274): cc_add_control_test, and CheckTestFailsAt.cmake (CC_CHECK_TEST_FAILS_AT)
+include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/ControlTests.cmake )
+
 # Auto-pick of the pivot through the asynchronous depth read of a 3D view (#73)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
@@ -29,6 +32,43 @@ target_link_libraries( TestWindowAutoPick
 add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
+
+# Control (#274, for #83): a view whose poll at the start of a paint leaves the old 3D layer starts no request
+cc_add_control_test( TestWindowAutoPickKeptLayerControl TestWindowAutoPick paintThatEndsTheRequestStartsTheNextOne
+    poll-keeps-the-3d-layer "the paint that ended the request started no request of its own camera" SERIAL )
+
+# Only the function that chooses the read of a 3D pass builds the proof of the asynchronous read (#83, #274):
+# AutoPickAsyncPassProbe.cpp is a view class with a second builder, and the compiler must refuse it. The 'Kept'
+# target has no second builder: the compiler must accept it, so the refusal comes from the builder only. The control
+# asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
+function( cc_add_async_pass_probe target secondBuilder )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL AutoPickAsyncPassProbe.cpp )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_SECOND_BUILDER=${secondBuilder} )
+    target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
+endfunction()
+
+function( cc_add_async_pass_probe_test name target expect )
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DPROBE=${target}
+            -DEXPECT=${expect}
+            "-DPATTERN=AutoPickAsyncPass::AutoPickAsyncPass.: cannot access private member|AutoPickAsyncPass.* is private"
+            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
+            -P ${CC_CHECK_COMPILE_REFUSED}
+    )
+    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+cc_add_async_pass_probe( AutoPickAsyncPassProbeKept 0 )
+cc_add_async_pass_probe( AutoPickAsyncPassProbeSecondBuilder 1 )
+
+cc_add_async_pass_probe_test( TestAutoPickAsyncPassKeptCompiles AutoPickAsyncPassProbeKept accepted )
+cc_add_async_pass_probe_test( TestAutoPickAsyncPassSecondBuilderRefused AutoPickAsyncPassProbeSecondBuilder refused )
+cc_add_async_pass_probe_test( TestAutoPickAsyncPassRefusalControl AutoPickAsyncPassProbeKept refused )
+set_tests_properties( TestAutoPickAsyncPassRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
 
 # Auto-pick of the pivot after a 3D view leaves its parent window, as the exclusive full screen does (#81)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
@@ -64,6 +104,11 @@ add_executable( TestLODFrameRateResult
 
 set_target_properties( TestLODFrameRateResult PROPERTIES AUTOMOC ON )
 
+target_include_directories( TestLODFrameRateResult
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
 target_link_libraries( TestLODFrameRateResult
     PRIVATE
         QCC_GL_LIB
@@ -71,6 +116,13 @@ target_link_libraries( TestLODFrameRateResult
 )
 
 add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
+
+# Controls (#274, for #94): a test object with no exit for a hidden view runs on; a scene of the same values as the
+# one of the start is no change
+cc_add_control_test( TestLODFrameRateResultHiddenViewControl TestLODFrameRateResult hiddenViewEndsTheMovingPhase
+    no-hidden-view-exit "a hidden view did not end the moving phase" )
+cc_add_control_test( TestLODFrameRateResultSameSceneControl TestLODFrameRateResult sceneChangeFromOutsideEndsTheTest
+    scene-with-the-same-values "another scene did not end the test" )
 
 # LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
@@ -99,6 +151,11 @@ target_link_libraries( TestWindowLODFrameRate
 add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
 # frame times and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
+
+# Control (#274, for #94): a change of a state that the scene of the view does not hold (the name of an object)
+# leaves the test running
+cc_add_control_test( TestWindowLODFrameRateStateOutsideControl TestWindowLODFrameRate lodTestCancelsOnSceneChangeFromOutside
+    state-outside-the-scene "the test still runs after a change of the scene from outside" DATA_TAG "state outside the scene" SERIAL )
 
 # From the GPU memory budget setting of clouds to the limit of the process budget (#71)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
@@ -176,47 +233,18 @@ set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 
 # Control of the first wait of the "priority change" cases (#268): with room for both objects the waited residency never
 # comes, and the test must fail at the wait, with the message of the wait. A wait with a dropped result does not.
-add_test( NAME TestWindowGPUResidencySettleWaitControl
-    COMMAND ${CMAKE_COMMAND}
-        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
-        -DFUNCTION=priorityChangeSettlesWithoutInput
-        "-DMESSAGE=the first residency did not come in [0-9]+ ms"
-        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestWindowGPUResidencySettleWaitControl.txt
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
-)
-set_tests_properties( TestWindowGPUResidencySettleWaitControl PROPERTIES
-    ENVIRONMENT "CC_TEST_SETTLE_WAIT_CONTROL=1"
-    RUN_SERIAL TRUE
-)
+cc_add_control_test( TestWindowGPUResidencySettleWaitControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
+    room-for-both-objects "the first residency did not come in [0-9]+ ms" SERIAL )
 
-# Controls of CheckTestFailsAt.cmake: it refuses a function that passes, and a failure with another message
-# (cmake breaks the line of the message at a space that depends on the length of the names)
-add_test( NAME TestCheckTestFailsAtPassControl
-    COMMAND ${CMAKE_COMMAND}
-        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
-        -DFUNCTION=priorityChangeSettlesWithoutInput
-        "-DMESSAGE=the first residency did not come in [0-9]+ ms"
-        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestCheckTestFailsAtPassControl.txt
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
-)
-set_tests_properties( TestCheckTestFailsAtPassControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail"
-    RUN_SERIAL TRUE
-)
-
-add_test( NAME TestCheckTestFailsAtMessageControl
-    COMMAND ${CMAKE_COMMAND}
-        -DTEST_PROGRAM=$<TARGET_FILE:TestWindowGPUResidency>
-        -DFUNCTION=priorityChangeSettlesWithoutInput
-        "-DMESSAGE=a message that the test never prints"
-        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/TestCheckTestFailsAtMessageControl.txt
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestFailsAt.cmake
-)
-set_tests_properties( TestCheckTestFailsAtMessageControl PROPERTIES
-    ENVIRONMENT "CC_TEST_SETTLE_WAIT_CONTROL=1"
-    PASS_REGULAR_EXPRESSION "failed,[ \r\n]+but[ \r\n]+not[ \r\n]+with[ \r\n]+the[ \r\n]+expected[ \r\n]+message"
-    RUN_SERIAL TRUE
-)
+# Controls of CheckTestFailsAt.cmake: it refuses a function that passes (no test reads the control 'none'), and a
+# failure with another message (cmake breaks the line of the message at a space that depends on the length of the names).
+# A skipped test: TestCheckTestFailsAtSkippedFunction and TestCheckTestFailsAtSkippedProgram (libs/qCC_db/test)
+cc_add_control_test( TestCheckTestFailsAtPassControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
+    none "the first residency did not come in [0-9]+ ms" SERIAL
+    SCRIPT_TEXT "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
+cc_add_control_test( TestCheckTestFailsAtMessageControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
+    room-for-both-objects "a message that the test never prints" SERIAL
+    SCRIPT_TEXT "failed,[ \r\n]+but[ \r\n]+not[ \r\n]+with[ \r\n]+the[ \r\n]+expected[ \r\n]+message" )
 
 # View volume from the projection matrix, and the fov and focal conversions (no GL context)
 add_executable( TestViewVolume
@@ -333,3 +361,10 @@ target_link_libraries( TestWindowRefreshGPUCache
 )
 
 add_test( NAME TestWindowRefreshGPUCache COMMAND TestWindowRefreshGPUCache )
+
+# Controls (#274, for #33): a release that walks the DB trees, as the command did before #33, misses a mesh in no DB;
+# a helper that builds its buffer twice after the command is seen by the count of the builds
+cc_add_control_test( TestWindowRefreshGPUCacheTreeWalkControl TestWindowRefreshGPUCache meshInNoDBAndNoViewIsReleased
+    release-walks-the-trees "the mesh in no DB and no view keeps GPU data after the command" )
+cc_add_control_test( TestWindowRefreshGPUCacheBuiltTwiceControl TestWindowRefreshGPUCache staticHelperMeshIsReleased
+    helper-builds-twice "buffer builds in the paint after the command" )

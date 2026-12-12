@@ -27,12 +27,17 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
+#include "TestControl.h"
 
 // Qt
+#include <QCoreApplication>
+#include <QDir>
 #include <QObject>
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLTexture>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QTest>
 
 // System
@@ -211,6 +216,56 @@ namespace
 		bool              m_ran   = false;
 		int               m_count = -1;
 	};
+
+	//! One run of GLHarnessNoTestProbe (a program with a harness and no running test)
+	struct ProbeRun
+	{
+		bool       ran          = false; //!< the program started and ended in the time limit
+		bool       endedWithZero = false; //!< it returned 0 from 'main'
+		int        exitCode     = -1;
+		QByteArray out;
+		QByteArray err;
+
+		//! The text of the run, for a failure message
+		QString text() const
+		{
+			return QString("ran %1, exit code %2, output '%3', errors '%4'").arg(ran ? 1 : 0).arg(exitCode).arg(QString::fromLocal8Bit(out).trimmed(), QString::fromLocal8Bit(err).trimmed());
+		}
+	};
+
+	//! The exit code of GLHarnessNoTestProbe with no usable GL context
+	constexpr int ProbeNoGLExitCode = 3;
+
+	//! Runs GLHarnessNoTestProbe (in the folder of this program) with one argument, as a child process
+	ProbeRun RunProbe(const char* argument)
+	{
+		ProbeRun      run;
+		const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("GLHarnessNoTestProbe");
+		// the messages of Qt go to the error stream of the child, with the default text
+		QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
+		environment.insert("QT_FORCE_STDERR_LOGGING", "1");
+		environment.remove("QT_MESSAGE_PATTERN");
+		environment.remove("QT_LOGGING_RULES");
+		environment.remove("QT_LOGGING_CONF");
+		environment.remove("QT_FATAL_WARNINGS");
+		environment.remove("CC_TEST_CONTROL");
+
+		QProcess process;
+		process.setProcessEnvironment(environment);
+		process.start(program, {QString::fromLatin1(argument)});
+		if (!process.waitForStarted(30000) || !process.waitForFinished(60000))
+		{
+			process.kill();
+			process.waitForFinished(5000);
+			return run;
+		}
+		run.ran           = true;
+		run.exitCode      = process.exitCode();
+		run.endedWithZero = (process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0);
+		run.out           = process.readAllStandardOutput();
+		run.err           = process.readAllStandardError();
+		return run;
+	}
 } // namespace
 
 //! The GL test harness leaves no GL buffer object of qCC_db in a context that ends (#179)
@@ -228,6 +283,7 @@ class TestGLHarnessTeardown : public QObject
 	void harnessEndFailsATestWhoseObjectOutlivesTheContext();
 	void lastHarnessOfAShareGroupChecksTheGroup();
 	void namedCallLetsTheContextEndBeforeATestObject();
+	void harnessEndWithNoRunningTestStopsTheProgram();
 
 	void defaultScaleDrawsItsColorsInEachHarness();
 	void harnessEndFailsATestWhoseScaleTextureOutlivesTheContext();
@@ -295,8 +351,34 @@ void TestGLHarnessTeardown::bufferObjectCountNeedsACurrentContext()
 	if (!h.create())
 		CC_GL_SKIP();
 	QVERIFY(GLTestHarness::LiveBufferObjectCount() >= 0);
-	h.doneCurrent();
-	QCOMPARE(GLTestHarness::LiveBufferObjectCount(), -1);
+	// control (TestGLHarnessTeardownCountControl): the count is taken with the context still current. It is a number
+	// of buffers then, as the count of a counter with no test of the current context
+	if (!TestControl::Is("count-with-a-current-context"))
+	{
+		h.doneCurrent();
+	}
+	const int count = GLTestHarness::LiveBufferObjectCount();
+	QVERIFY2(count == -1, qPrintable(QString("the count with no current context is not -1: %1").arg(count)));
+}
+
+//! With no running test (a bench program), the end of a harness with a GL buffer left stops the program (qFatal)
+/** The harness of this program always has a running test: a child process is the program with none
+    (GLHarnessNoTestProbe). Positive control: the same program with no GL object left gets past the end of its
+    harness and returns 0, so the stop comes from the object that is left.
+    Control (TestGLHarnessTeardownFatalRouteControl): the checks of the stop on the run that leaves no object.
+**/
+void TestGLHarnessTeardown::harnessEndWithNoRunningTestStopsTheProgram()
+{
+	const ProbeRun clean = RunProbe("leaves-no-object");
+	QVERIFY2(clean.ran, "GLHarnessNoTestProbe did not run");
+	if (clean.exitCode == ProbeNoGLExitCode)
+		CC_GL_SKIP();
+	QVERIFY2(clean.endedWithZero && clean.out.contains("the harness ended"), qPrintable("positive control: " + clean.text()));
+
+	const ProbeRun left = RunProbe(TestControl::Is("probe-leaves-no-object") ? "leaves-no-object" : "leaves-a-buffer");
+	QVERIFY2(left.ran, "GLHarnessNoTestProbe did not run");
+	QVERIFY2(!left.endedWithZero && !left.out.contains("the harness ended"), qPrintable("the program did not stop at the end of the harness: " + left.text()));
+	QVERIFY2(left.err.contains("GLTestHarness: 1 GL buffer object(s) of test objects outlive the context of the harness"), qPrintable(left.text()));
 }
 
 //! A cloud drawn with per-frame VBOs, a mesh drawn from its GPU cache and with per-frame VBOs; then the context ends

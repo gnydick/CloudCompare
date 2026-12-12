@@ -33,6 +33,7 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <TestControl.h>
 #include <MeshFixtures.h>
 #include <ViewFitHelpers.h>
 
@@ -306,7 +307,7 @@ class TestWindowGPUResidency : public QObject
 		// room for the larger one and half the smaller one: only one of the two is resident
 		ccGui::ParamStruct params  = ccGui::Parameters();
 		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
-		if (qgetenv("CC_TEST_SETTLE_WAIT_CONTROL") == "1")
+		if (TestControl::Is("room-for-both-objects"))
 		{
 			// control of the wait below (#268, test TestWindowGPUResidencySettleWaitControl): room for both objects,
 			// so 'b' never leaves and the wait must fail the test

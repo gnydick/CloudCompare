@@ -18,6 +18,9 @@
 // qCC_db
 #include <ccStateSnapshot.h>
 
+// Local
+#include "TestControl.h"
+
 // Qt
 #include <QTest>
 
@@ -35,11 +38,17 @@ namespace
 		int*   object = nullptr;
 	};
 
+	//! The copy of a state: each value of it, in a fixed order
+	/** Control (TestStateSnapshotDroppedValueControl): a reader that does not add 'count'. Its copy is a look-alike
+	    of a copy that holds the state: it does not see a change of 'count'. **/
 	ccStateSnapshot SnapshotOf(const State& state)
 	{
 		ccStateSnapshot snapshot;
 		snapshot.add(state.shown);
-		snapshot.add(state.count);
+		if (!TestControl::Is("snapshot-drops-a-value"))
+		{
+			snapshot.add(state.count);
+		}
 		snapshot.add(state.depth);
 		snapshot.add(state.pos);
 		snapshot.add(state.object);
@@ -71,27 +80,27 @@ class TestStateSnapshot : public QObject
 		{
 			State state;
 			state.shown = false;
-			QVERIFY(SnapshotOf(state) != before);
+			QVERIFY2(SnapshotOf(state) != before, "a change of 'shown' gives an equal copy");
 		}
 		{
 			State state;
 			state.count = 4;
-			QVERIFY(SnapshotOf(state) != before);
+			QVERIFY2(SnapshotOf(state) != before, "a change of 'count' gives an equal copy");
 		}
 		{
 			State state;
 			state.depth = 1.0;
-			QVERIFY(SnapshotOf(state) != before);
+			QVERIFY2(SnapshotOf(state) != before, "a change of 'depth' gives an equal copy");
 		}
 		{
 			State state;
 			state.pos[3] = 5.0f;
-			QVERIFY(SnapshotOf(state) != before);
+			QVERIFY2(SnapshotOf(state) != before, "a change of 'pos' gives an equal copy");
 		}
 		{
 			State state;
 			state.object = &object;
-			QVERIFY(SnapshotOf(state) != before);
+			QVERIFY2(SnapshotOf(state) != before, "a change of 'object' gives an equal copy");
 		}
 	}
 
