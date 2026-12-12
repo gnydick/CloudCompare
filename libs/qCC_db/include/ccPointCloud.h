@@ -34,6 +34,7 @@
 // System
 #include <memory>
 #include <optional>
+#include <vector>
 
 #ifdef _MSC_VER
 // To get rid of the warnings about dominant inheritance
@@ -982,6 +983,57 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	 **/
 	void releaseGLCache();
 
+	//! The bytes of GPU memory that a release of clouds freed (#269)
+	/** Only a release makes one (releaseGPUMemory, ReleaseGPUMemoryOfCloudsUnder): the constructor is private.
+	    So a size that a command reports as freed is the size that the release freed.
+	    [[nodiscard]] on the type: the compiler reports each call that returns one and drops it, the release
+	    functions below and any later one. In this build the report is a warning (C4834), not an error.
+	 **/
+	class [[nodiscard]] FreedGPUBytes
+	{
+	  public:
+		//! The bytes freed
+		[[nodiscard]] size_t bytes() const
+		{
+			return m_bytes;
+		}
+
+		//! A message of the "Reset all VBOs" command: its kind only (the command has the text and the log level)
+		enum class ResetVBOsMessage
+		{
+			Released,           //!< bytes were freed: their size (bytes())
+			SuggestDisableVBOs, //!< the next draw fills the GPU memory again while the 'use VBOs' option is on
+			NothingAllocated    //!< no byte was freed
+		};
+
+		//! The messages of the "Reset all VBOs" command for this release, in their order (the choice of upstream)
+		/** Bytes freed: Released, then SuggestDisableVBOs when the option is on. No byte freed: NothingAllocated only.
+		    \param useVBOsOption the 'use VBOs' option of the Display Settings (ccGui::Parameters().useVBOs)
+		 **/
+		[[nodiscard]] QCC_DB_LIB_API std::vector<ResetVBOsMessage> resetAllVBOsMessages(bool useVBOsOption) const;
+
+	  private:
+		friend class ccPointCloud;
+		explicit FreedGPUBytes(size_t bytes)
+		    : m_bytes(bytes)
+		{
+		}
+
+		size_t m_bytes;
+	};
+
+	//! Releases all the GPU memory of the cloud: its VBOs and its whole-cloud GPU cache
+	/** As releaseVBOs() and releaseGLCache().
+	    \return the bytes freed: the bytes held before the release, minus the bytes held after it
+	 **/
+	[[nodiscard]] FreedGPUBytes releaseGPUMemory();
+
+	//! Releases all the GPU memory of each cloud below 'root' (the "Reset all VBOs" command)
+	/** The clouds: the descendants of 'root' of the exact type CC_TYPES::POINT_CLOUD ('root' itself is not one of them).
+	    \return the sum of the bytes freed
+	 **/
+	[[nodiscard]] static FreedGPUBytes ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root);
+
 	//! Returns whether clouds draw from their whole-cloud GPU caches (default: true)
 	/** drawMeOnly reads it at each draw (the path choice). No product code turns it off (#211): only the tests have a
 	    route to the switch (ccGLCacheTestAccess).
@@ -1204,6 +1256,10 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Whole-cloud GPU buffers (null until the first call of glCache)
 	std::unique_ptr<ccPointCloudGLCache> m_glCache;
+
+	//! The bytes of GPU memory that the cloud holds: its VBOs (vboSize()) and the buffers of m_glCache
+	/** The one count that releaseGPUMemory reads, before and after its release. **/
+	size_t gpuBytesHeld() const;
 
 	//! The mark of one 3D draw of the cloud in the residency (#112, #207 review): "the cloud is shown in this paint"
 	/** The only caller of markDrawn of the two holders of the cloud (m_glCache, m_vboReservation). drawMeOnly makes one

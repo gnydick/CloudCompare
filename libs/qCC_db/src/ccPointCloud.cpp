@@ -7240,6 +7240,51 @@ void ccPointCloud::releaseGLCache()
 	}
 }
 
+ccPointCloud::FreedGPUBytes ccPointCloud::releaseGPUMemory()
+{
+	// the bytes freed are measured, not summed by hand: a buffer that a release leaves is not reported as freed
+	const size_t before = gpuBytesHeld();
+	releaseVBOs();
+	releaseGLCache();
+	return FreedGPUBytes(before - gpuBytesHeld());
+}
+
+std::vector<ccPointCloud::FreedGPUBytes::ResetVBOsMessage> ccPointCloud::FreedGPUBytes::resetAllVBOsMessages(bool useVBOsOption) const
+{
+	// the choice of MainWindow::doActionResetAllVBOs, which has the texts
+	if (m_bytes == 0)
+	{
+		return {ResetVBOsMessage::NothingAllocated};
+	}
+	if (useVBOsOption)
+	{
+		return {ResetVBOsMessage::Released, ResetVBOsMessage::SuggestDisableVBOs};
+	}
+	return {ResetVBOsMessage::Released};
+}
+
+size_t ccPointCloud::gpuBytesHeld() const
+{
+	return vboSize() + (m_glCache ? m_glCache->byteCount() : 0);
+}
+
+ccPointCloud::FreedGPUBytes ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root)
+{
+	ccHObject::Container clouds;
+	root.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+
+	size_t bytes = 0;
+	for (ccHObject* entity : clouds)
+	{
+		ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
+		if (cloud)
+		{
+			bytes += cloud->releaseGPUMemory().bytes();
+		}
+	}
+	return FreedGPUBytes(bytes);
+}
+
 void ccPointCloud::releaseVBOs()
 {
 	// no VBO, no byte of the budget (#112); drops an eviction request

@@ -1012,6 +1012,60 @@ target_link_libraries( TestCloudCachedDraw
 
 add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
 
+# A result of the release of the GPU memory of clouds cannot be dropped (#269): the size that "Reset all VBOs" reports
+# is the result of the release. Each probe target is FreedBytesResultProbe.cpp with one dropped result, built with the
+# "dropped result" diagnostic as an error. No build makes these targets: each test builds its own, and the compiler
+# must refuse it. The 'Kept' target drops nothing: the compiler must accept it, so a refusal comes from the dropped
+# result only. The control asks for a refusal of the 'Kept' target, so it shows that the check can fail.
+# The tests build in the build folder: one at a time (RESOURCE_LOCK).
+if( MSVC )
+    set( CC_DROPPED_RESULT_AS_ERROR /we4834 )
+    # a test run does not always have the environment of the compiler: the one of the configuration is kept for it
+    file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/CompilerEnvironment.cmake"
+        "if( NOT DEFINED ENV{INCLUDE} )\n    set( ENV{INCLUDE} [==[$ENV{INCLUDE}]==] )\nendif()\n" )
+else()
+    set( CC_DROPPED_RESULT_AS_ERROR -Werror=unused-result )
+    file( WRITE "${CMAKE_CURRENT_BINARY_DIR}/CompilerEnvironment.cmake" "" )
+endif()
+set( CC_DROPPED_RESULT_PATTERN "C4834|unused-result|nodiscard" )
+
+function( cc_add_freed_bytes_probe target drop )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL FreedBytesResultProbe.cpp )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_DROP=${drop} )
+    target_compile_options( ${target} PRIVATE ${CC_DROPPED_RESULT_AS_ERROR} )
+    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+endfunction()
+
+function( cc_add_compile_check_test name target expect )
+    add_test( NAME ${name}
+        COMMAND ${CMAKE_COMMAND}
+            -DBUILD_DIR=${CMAKE_BINARY_DIR}
+            -DPROBE=${target}
+            -DEXPECT=${expect}
+            -DPATTERN=${CC_DROPPED_RESULT_PATTERN}
+            -DENV_FILE=${CMAKE_CURRENT_BINARY_DIR}/CompilerEnvironment.cmake
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckCompileRefused.cmake
+    )
+    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+cc_add_freed_bytes_probe( FreedBytesProbeKept 0 )
+cc_add_freed_bytes_probe( FreedBytesProbeDropCloudRelease 1 )
+cc_add_freed_bytes_probe( FreedBytesProbeDropTreeRelease 2 )
+cc_add_freed_bytes_probe( FreedBytesProbeDropCount 3 )
+cc_add_freed_bytes_probe( FreedBytesProbeDropMessages 4 )
+
+cc_add_compile_check_test( TestFreedBytesKeptCompiles FreedBytesProbeKept accepted )
+cc_add_compile_check_test( TestFreedBytesDroppedCloudReleaseRefused FreedBytesProbeDropCloudRelease refused )
+cc_add_compile_check_test( TestFreedBytesDroppedTreeReleaseRefused FreedBytesProbeDropTreeRelease refused )
+cc_add_compile_check_test( TestFreedBytesDroppedCountRefused FreedBytesProbeDropCount refused )
+cc_add_compile_check_test( TestFreedBytesDroppedMessagesRefused FreedBytesProbeDropMessages refused )
+
+cc_add_compile_check_test( TestFreedBytesRefusalControl FreedBytesProbeKept refused )
+set_tests_properties( TestFreedBytesRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
 # Level 0 of the LOD cycle of a cached cloud: stride draw while the camera moves, LOD pass when still (#65; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudLODCachedDraw
     TestCloudLODCachedDraw.cpp

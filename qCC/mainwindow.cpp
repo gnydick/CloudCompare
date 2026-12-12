@@ -6874,31 +6874,38 @@ void MainWindow::doActionToggleRestoreWindowOnStartup(bool state)
 
 void MainWindow::doActionResetAllVBOs()
 {
-	ccHObject::Container clouds;
-	m_ccRoot->getRootEntity()->filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+	// the release, the size it freed and the choice of the messages come from one result (#269): the clouds of the
+	// DB tree, as before. Only the texts and their log levels are here
+	using Message = ccPointCloud::FreedGPUBytes::ResetVBOsMessage;
+	const ccPointCloud::FreedGPUBytes freed = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(*m_ccRoot->getRootEntity());
 
-	size_t releasedSize = 0;
-	for (ccHObject* entity : clouds)
+	for (Message message : freed.resetAllVBOsMessages(ccGui::Parameters().useVBOs))
 	{
-		ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
-		if (cloud)
+		// no default: a new kind with no text here does not compile (the pragmas make that diagnostic an error for this switch)
+#if defined(_MSC_VER)
+#pragma warning(push)
+#pragma warning(error : 4062)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+#endif
+		switch (message)
 		{
-			releasedSize += cloud->vboSize();
-			cloud->releaseVBOs();
-		}
-	}
-
-	if (releasedSize != 0)
-	{
-		ccLog::Print(tr("All VBOs have been released (%1 Mb)").arg(releasedSize / static_cast<double>(1 << 20), 0, 'f', 2));
-		if (ccGui::Parameters().useVBOs)
-		{
+		case Message::Released:
+			ccLog::Print(tr("All VBOs have been released (%1 Mb)").arg(freed.bytes() / static_cast<double>(1 << 20), 0, 'f', 2));
+			break;
+		case Message::SuggestDisableVBOs:
 			ccLog::Warning(tr("You might want to disable the 'use VBOs' option in the Display Settings to keep the GPU memory empty"));
+			break;
+		case Message::NothingAllocated:
+			ccLog::Print(tr("No VBO allocated"));
+			break;
 		}
-	}
-	else
-	{
-		ccLog::Print(tr("No VBO allocated"));
+#if defined(_MSC_VER)
+#pragma warning(pop)
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 	}
 }
 

@@ -264,6 +264,50 @@ namespace
 		ValuesWithNotice //!< control: every value written, then the notice of a values change (computeMinAndMax)
 	};
 
+	//! Points of a cloud of the "Reset all VBOs" tests (#269)
+	constexpr unsigned ResetCloudPoints = 70000;
+
+	//! The bytes that a cloud of ResetCloudPoints points holds on the GPU in the RGB mode, on either path
+	/** The positions and the colors, per point: the cache holds one buffer of each, the old path one pair per chunk. **/
+	constexpr std::size_t ResetCloudBytes = std::size_t(ResetCloudPoints) * (3 * sizeof(PointCoordinateType) + 4);
+
+	//! Adds a cloud of ResetCloudPoints points to 'parent' (which owns it), shown in 'display' with its colors
+	/** \return the cloud (nullptr on a failure) **/
+	ccPointCloud* AddResetCloud(ccHObject& parent, StubDisplay& display)
+	{
+		std::unique_ptr<ccPointCloud> made = MakeCloud(ResetCloudPoints);
+		if (!made || !parent.addChild(made.get()))
+		{
+			return nullptr;
+		}
+		ccPointCloud* cloud = made.release(); // the tree owns it
+		cloud->showColors(true);
+		cloud->setDisplay(&display);
+		return cloud;
+	}
+
+	//! Runs the "Reset all VBOs" release on 'root', then checks a cloud that held VBOs (the old path)
+	/** \return empty when the VBOs of the cloud went, once, and the release reported their size; else the fault **/
+	QString ResetOldPathFault(const ccHObject& root, const ccPointCloud& cloud)
+	{
+		const std::size_t held     = cloud.vboSize();
+		const unsigned    releases = cloud.vboReleaseCount();
+		const std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+		if (cloud.vboSize() != 0)
+		{
+			return QString("the cloud still holds %1 VBO bytes (reported: %2)").arg(cloud.vboSize()).arg(reported);
+		}
+		if (reported != held)
+		{
+			return QString("reported %1 bytes, the cloud held %2").arg(reported).arg(held);
+		}
+		if (cloud.vboReleaseCount() != releases + 1)
+		{
+			return QString("%1 releases of the VBOs, not 1").arg(cloud.vboReleaseCount() - releases);
+		}
+		return QString();
+	}
+
 	//! The release that a row of releaseThenRebuild makes
 	enum class Release
 	{
@@ -295,6 +339,12 @@ class TestCloudCachedDraw : public QObject
 	void decimatedEqualsOld();
 	void releaseThenRebuild_data();
 	void releaseThenRebuild();
+	void resetAllVBOsFreesTheCacheOfATreeCloud();
+	void resetAllVBOsReportsTheBytesFreed();
+	void resetAllVBOsReachesTheTreeCloudsOnly();
+	void resetAllVBOsFreesTheVBOsOfTheOldPath();
+	void resetAllVBOsMessagesWhenNothingFreed();
+	void resetAllVBOsMessagesOfFreedBytes();
 	void cacheAndVboSetNeverBothHold();
 	void enteringDrawFreesVBOsBeforeBuild();
 	void shortSourceDrawsWithoutIt();
@@ -585,6 +635,196 @@ void TestCloudCachedDraw::releaseThenRebuild()
 		QCOMPARE(cloud->glCache().rebuildCount(kind), 2u);
 	}
 	QCOMPARE(cloud->glCache().rebuildCount(Kind::SF), 0u);
+}
+
+// "Reset all VBOs" (MainWindow::doActionResetAllVBOs calls ccPointCloud::ReleaseGPUMemoryOfCloudsUnder on the DB root, #269):
+// the whole-cloud cache of a cloud of the tree goes, as its VBOs do, and the next draw builds it again.
+void TestCloudCachedDraw::resetAllVBOsFreesTheCacheOfATreeCloud()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display; // an entity draws only in its own display
+
+	const QImage first = Render(h, *cloud, true);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	// positive control: the cache holds the positions and the colors, and the budget counts them
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().reservedBytes(), std::uint64_t(ResetCloudBytes));
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(cloud->glCache().reservedBytes(), std::uint64_t(0));
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+
+	// the next draw builds the buffers again: the same picture
+	const QImage next = Render(h, *cloud, true);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(DifferingPixels(next, first), 0);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Position), 2u);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Color), 2u);
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The size that the command reports is the bytes that the release freed (#269): the bytes of the cache, by arithmetic.
+void TestCloudCachedDraw::resetAllVBOsReportsTheBytesFreed()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes); // positive control
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), ResetCloudBytes);
+	// nothing is left: a second command frees 0 bytes (its "No VBO allocated" line)
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
+	// one cloud alone reports its own bytes
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->releaseGPUMemory().bytes(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The scope of the command is the scope of upstream: the clouds of the tree, at any depth, on either path.
+// A cloud outside the tree keeps its buffers (the "Refresh GPU cache" command reaches those).
+void TestCloudCachedDraw::resetAllVBOsReachesTheTreeCloudsOnly()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay display;
+	ccHObject   root("root");
+	ccHObject*  group = new ccHObject("group");
+	QVERIFY(root.addChild(group));
+	ccHObject     outsideOwner("not in the tree");
+	ccPointCloud* cached  = AddResetCloud(root, display);
+	ccPointCloud* nested  = AddResetCloud(*group, display); // drawn on the old path: it holds VBOs
+	ccPointCloud* outside = AddResetCloud(outsideOwner, display);
+	QVERIFY(cached && nested && outside);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *nested, false).isNull());
+	QVERIFY(!Render(h, *cached, true).isNull());
+	QVERIFY(!Render(h, *outside, true).isNull());
+	// positive control: each cloud holds its bytes, on its path
+	QCOMPARE(nested->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(nested->vboSize(), ResetCloudBytes);
+	QCOMPARE(cached->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cached->glCache().byteCount(), ResetCloudBytes);
+	QCOMPARE(outside->glCache().byteCount(), ResetCloudBytes);
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), 2 * ResetCloudBytes);
+	QCOMPARE(nested->vboSize(), std::size_t(0));
+	QCOMPARE(cached->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(outside->glCache().byteCount(), ResetCloudBytes);
+
+	for (ccPointCloud* cloud : {cached, nested, outside})
+	{
+		cloud->setDisplay(nullptr);
+	}
+	h.context().display = nullptr;
+}
+
+// The behaviour of upstream stays: the VBOs of a cloud of the old path go, and their size is reported.
+void TestCloudCachedDraw::resetAllVBOsFreesTheVBOsOfTheOldPath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	const QImage first = Render(h, *cloud, false);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes); // positive control
+
+	// control: the check can fail. A release that does not reach the cloud (a tree without it) leaves its VBO bytes,
+	// and the check names them
+	const ccHObject treeWithoutTheCloud("another tree");
+	QCOMPARE(ResetOldPathFault(treeWithoutTheCloud, *cloud), QString("the cloud still holds 1120000 VBO bytes (reported: 0)"));
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+
+	QCOMPARE(ResetOldPathFault(root, *cloud), QString());
+	// nothing is left: the check sees a second release that frees nothing as a fault of the count (control)
+	QCOMPARE(ResetOldPathFault(root, *cloud), QString("0 releases of the VBOs, not 1"));
+
+	QCOMPARE(DifferingPixels(Render(h, *cloud, false), first), 0);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The messages of the command when no cloud holds GPU memory: "nothing allocated" only, with the "use VBOs" option
+// on or off (the choice of upstream, 6147c051). No GL: an empty tree frees 0 bytes.
+void TestCloudCachedDraw::resetAllVBOsMessagesWhenNothingFreed()
+{
+	using Message = ccPointCloud::FreedGPUBytes::ResetVBOsMessage;
+
+	const ccHObject                   root("root");
+	const ccPointCloud::FreedGPUBytes freed = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root);
+	QCOMPARE(freed.bytes(), std::size_t(0));
+
+	QCOMPARE(freed.resetAllVBOsMessages(false), std::vector<Message>{Message::NothingAllocated});
+	QCOMPARE(freed.resetAllVBOsMessages(true), std::vector<Message>{Message::NothingAllocated});
+}
+
+// The messages of the command after a release that freed bytes: "released", then the advice to turn the "use VBOs"
+// option off only when that option is on (the choice of upstream, 6147c051).
+void TestCloudCachedDraw::resetAllVBOsMessagesOfFreedBytes()
+{
+	using Message = ccPointCloud::FreedGPUBytes::ResetVBOsMessage;
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	const ccPointCloud::FreedGPUBytes freed = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root);
+	QCOMPARE(freed.bytes(), ResetCloudBytes); // positive control: bytes were freed
+
+	QCOMPARE(freed.resetAllVBOsMessages(false), std::vector<Message>{Message::Released});
+	QCOMPARE(freed.resetAllVBOsMessages(true), (std::vector<Message>{Message::Released, Message::SuggestDisableVBOs}));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
 }
 
 void TestCloudCachedDraw::cacheAndVboSetNeverBothHold()
