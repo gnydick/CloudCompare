@@ -44,6 +44,17 @@ set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
 cc_add_control_test( TestWindowAutoPickKeptLayerControl TestWindowAutoPick paintThatEndsTheRequestStartsTheNextOne
     poll-keeps-the-3d-layer "the paint that ended the request started no request of its own camera" SERIAL )
 
+# Controls (#274, for #266): with no newer paint, the request of the first camera is the newest source and moves the
+# pivot (the request of the test ends with a point); a paint of the view in the place of the capture is a newer source
+cc_add_control_test( TestWindowAutoPickNoNewerPaintControl TestWindowAutoPick syncPaintNewerThanThePendingRequestKeepsItsPivot
+    no-newer-paint "not at the centre point of the final camera" DATA_TAG "asynchronous read off" SERIAL )
+cc_add_control_test( TestWindowAutoPickCaptureIsAPaintControl TestWindowAutoPick captureNewerThanThePendingRequestLeavesItsPivot
+    capture-is-a-paint-of-the-view "did not give its point to the pivot" SERIAL )
+# Control (#274, for #266): a paint with the background at the centre that gives a point of its own is the newest
+# source (the look-alike of a rule that takes each paint with a read as a source, with or without a point)
+cc_add_control_test( TestWindowAutoPickPaintGivesAPointControl TestWindowAutoPick syncPaintWithNoPointLeavesThePendingRequestItsPivot
+    paint-with-the-background-gives-a-point "after a newer paint with the background at the centre" DATA_TAG "asynchronous read off" SERIAL )
+
 # Only the function that chooses the read of a 3D pass builds the proof of the asynchronous read (#83, #274):
 # AutoPickAsyncPassProbe.cpp is a view class with a second builder, and the compiler must refuse it. The 'Kept'
 # target has no second builder: the compiler must accept it, so the refusal comes from the builder only. The control
@@ -54,17 +65,23 @@ function( cc_add_async_pass_probe target secondBuilder )
     target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
 endfunction()
 
-function( cc_add_async_pass_probe_test name target expect )
+# The test <name>: the build of the probe target must be refused with the diagnostic <pattern>, or accepted
+function( cc_add_compile_probe_test name target expect pattern )
     add_test( NAME ${name}
         COMMAND ${CMAKE_COMMAND}
             -DBUILD_DIR=${CMAKE_BINARY_DIR}
             -DPROBE=${target}
             -DEXPECT=${expect}
-            "-DPATTERN=AutoPickAsyncPass::AutoPickAsyncPass.: cannot access private member|AutoPickAsyncPass.* is private"
+            "-DPATTERN=${pattern}"
             -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
             -P ${CC_CHECK_COMPILE_REFUSED}
     )
     set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
+endfunction()
+
+function( cc_add_async_pass_probe_test name target expect )
+    cc_add_compile_probe_test( ${name} ${target} ${expect}
+        "AutoPickAsyncPass::AutoPickAsyncPass.: cannot access private member|AutoPickAsyncPass.* is private" )
 endfunction()
 
 cc_add_async_pass_probe( AutoPickAsyncPassProbeKept 0 )
@@ -74,6 +91,39 @@ cc_add_async_pass_probe_test( TestAutoPickAsyncPassKeptCompiles AutoPickAsyncPas
 cc_add_async_pass_probe_test( TestAutoPickAsyncPassSecondBuilderRefused AutoPickAsyncPassProbeSecondBuilder refused )
 cc_add_async_pass_probe_test( TestAutoPickAsyncPassRefusalControl AutoPickAsyncPassProbeKept refused )
 set_tests_properties( TestAutoPickAsyncPassRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# A 3D pass starts a request only with the proof that none is pending, and only the asynchronous state says that a pass
+# waits, after its own test of the pending request (#83, #266, #274): AutoPickNoRequestProbe.cpp is code with the access
+# rights of a member function of the view (it defines the friend of the view). Each case but the first leaves the
+# route of the view (claim, then start with the proof of claim), and the compiler must refuse it. (The SkipPass case
+# shows only that the old function stays gone; the OwnRecord case holds the rule. See the file.) The 'Kept' target
+# takes that route with the same names: the compiler must accept it, so each refusal comes from the case only. The
+# control asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
+function( cc_add_no_request_probe target case )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL AutoPickNoRequestProbe.cpp )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_NO_REQUEST=${case} )
+    target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
+endfunction()
+
+cc_add_no_request_probe( AutoPickNoRequestProbeKept 0 )
+cc_add_no_request_probe( AutoPickNoRequestProbeStartWithPass 1 )
+cc_add_no_request_probe( AutoPickNoRequestProbeOwnProof 2 )
+cc_add_no_request_probe( AutoPickNoRequestProbeSkipPass 3 )
+cc_add_no_request_probe( AutoPickNoRequestProbeOwnRecord 4 )
+
+cc_add_compile_probe_test( TestAutoPickNoRequestKeptCompiles AutoPickNoRequestProbeKept accepted "none" )
+cc_add_compile_probe_test( TestAutoPickNoRequestStartWithPassRefused AutoPickNoRequestProbeStartWithPass refused
+    "cannot convert argument 1 from .const ccGLWindowInterface::AutoPickAsyncPass. to .ccGLWindowInterface::AutoPickNoRequest &&.|no known conversion from .*AutoPickAsyncPass.* to .*AutoPickNoRequest|cannot bind .*AutoPickNoRequest.* to .*AutoPickAsyncPass" )
+cc_add_compile_probe_test( TestAutoPickNoRequestOwnProofRefused AutoPickNoRequestProbeOwnProof refused
+    "AutoPickNoRequest::AutoPickNoRequest.: cannot access private member|AutoPickNoRequest.* is private" )
+cc_add_compile_probe_test( TestAutoPickNoRequestSkipPassRefused AutoPickNoRequestProbeSkipPass refused
+    ".skipPass.: is not a member of .ccGLWindowInterface::AutoPickAsync.|has no member named .skipPass.|no member named .skipPass." )
+cc_add_compile_probe_test( TestAutoPickNoRequestOwnRecordRefused AutoPickNoRequestProbeOwnRecord refused
+    "AutoPickAsync::m_request.: cannot access private member|m_request.* is private|m_request. is a private member" )
+cc_add_compile_probe_test( TestAutoPickNoRequestRefusalControl AutoPickNoRequestProbeKept refused "none" )
+set_tests_properties( TestAutoPickNoRequestRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
 )
 
