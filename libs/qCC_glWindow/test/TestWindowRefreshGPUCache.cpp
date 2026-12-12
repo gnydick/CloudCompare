@@ -254,29 +254,51 @@ namespace
 		void drawMeOnly(CC_DRAW_CONTEXT& context) override
 		{
 			QOpenGLFunctions_2_1* gl = context.glFunctions<QOpenGLFunctions_2_1>();
-			if (!MACRO_Draw3D(context) || !gl || m_built)
+			if (!MACRO_Draw3D(context) || !gl || m_store.built)
 			{
 				return;
 			}
 			const float values[3] = {1.0f, 2.0f, 3.0f};
 			// the fault: two builds after a release
-			const int builds = m_released ? 2 : 1;
+			const int builds = m_store.released ? 2 : 1;
 			for (int i = 0; i < builds; ++i)
 			{
-				m_built = (m_slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok);
+				m_store.built = (m_store.slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok);
 			}
 		}
 
 	  private:
-		ccGLBufferSlot m_slot;
-		bool           m_built    = false;
-		bool           m_released = false;
-		//! The last member, as in a cache class
-		ccGLCacheList::Entry m_listEntry{[this]()
-		                                 {
-			                                 m_slot.release();
-			                                 m_built    = false;
-			                                 m_released = true; }};
+		//! The GPU store of the helper, as a cache class: one buffer slot, in the list of the GPU stores
+		class Store
+		{
+		  public:
+			explicit Store(ccGLCacheList::Seat seat)
+			    : slot(seat)
+			{
+			}
+			virtual ~Store() = default;
+
+			ccGLBufferSlot slot;
+			bool           built    = false;
+			bool           released = false;
+
+		  protected:
+			void releaseListed()
+			{
+				slot.release();
+				built    = false;
+				released = true;
+			}
+			std::size_t listedBytes() const
+			{
+				return slot.byteCount();
+			}
+			ccGLCacheList::Owner listedOwner() const
+			{
+				return ccGLCacheList::Owner();
+			}
+		};
+		ccGLCacheList::Listed<Store> m_store;
 	};
 
 	//! A grid mesh that draws as a mesh only (its vertices are hidden, as in the application)

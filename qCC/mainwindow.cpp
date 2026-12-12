@@ -7842,7 +7842,8 @@ void MainWindow::deactivateTranslateRotateMode(bool state)
 
 void MainWindow::doActionRefreshGPUCache()
 {
-	// every GPU cache of the process (ccGLCacheList), wherever its object is: a DB, a view, a helper of the process.
+	// every GPU store of the process (ccGLCacheList), wherever its object is: a DB, a view, a helper of the process.
+	// The caches of the clouds, of the meshes and of the octrees, and the VBOs of the clouds (#273).
 	// No GL call here: Qt frees the buffers when a context of their share group is current again (the redraw below)
 	ccGLCacheList::ReleaseAll();
 	redrawAll();

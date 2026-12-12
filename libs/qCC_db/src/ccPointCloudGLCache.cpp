@@ -262,8 +262,9 @@ struct ccPointCloudGLCache::Sources
 	}
 };
 
-ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
+ccPointCloudGLCache::ccPointCloudGLCache(ccGLCacheList::Seat seat, ccPointCloud& cloud)
     : m_cloud(cloud)
+    , m_slots(ccGLMakeSlots<ccGLSplitDrawBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)>(seat))
     , m_use(ccGLProcessMemoryResidency())
     , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
@@ -436,6 +437,21 @@ bool ccPointCloudGLCache::bindForDraw(ccCloudBufferKind kind)
 		ccLog::Warning(QString("[Cloud GPU cache] Cloud '%1' draws nothing: the buffer (%2) cannot be bound").arg(m_cloud.getName(), KindName(kind)));
 	}
 	return false;
+}
+
+void ccPointCloudGLCache::releaseListed()
+{
+	release();
+}
+
+std::size_t ccPointCloudGLCache::listedBytes() const
+{
+	return byteCount();
+}
+
+ccGLCacheList::Owner ccPointCloudGLCache::listedOwner() const
+{
+	return ccGLCacheList::Owner(&m_cloud);
 }
 
 void ccPointCloudGLCache::release()

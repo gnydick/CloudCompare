@@ -18,10 +18,20 @@
 // The list of the GPU caches of the process (ccGLCacheList, #33): an entry is in the list from its construction to its
 // destruction, on any thread and in any order; ReleaseAll runs the release of each entry of the list once. No GL.
 
+// A store of the list (ccGLCacheList::Listed, #273): it is in the list from the end of its construction to the start of
+// its end; the list releases it, sums its bytes, and releases the stores of given owners only.
+
 // qCC_db
 #include <ccGLCacheList.h>
+#include <ccGenericPointCloud.h>
+#include <ccGenericMesh.h>
+#include <ccHObject.h>
+#include <ccMesh.h>
+#include <ccPointCloud.h>
 
 // Local
+#include "ChildProbe.h"
+#include "StoresOfTests.h"
 #include "TestControl.h"
 
 // Qt
@@ -29,6 +39,7 @@
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <functional>
@@ -98,6 +109,36 @@ namespace
 			static std::vector<std::function<void()>> releases;
 			return releases;
 		}
+	};
+
+	using StoresOfTests::ListSeenByStore;
+	using StoresOfTests::StoreOfTests;
+
+	using Store = ccGLCacheList::Listed<StoreOfTests<ccGLCacheList::Seat>>;
+
+	//! Look-alike of ccGLCacheList::Listed with a fault: the entry is built before the store, and ends after it
+	//! (TestGLCacheListStoreJoinsFirstControl). The list can then run the release of a store that is not whole
+	struct SeatOfLookAlike
+	{
+	};
+	class ListedThatJoinsFirst
+	{
+	  public:
+		ListedThatJoinsFirst(ccGLCacheList::Owner owner, std::size_t heldBytes, std::size_t keptBytes, ListSeenByStore* seen)
+		    : m_entry(
+		          owner,
+		          [this]()
+		          { m_store.releaseListed(); },
+		          [this]()
+		          { return m_store.listedBytes(); })
+		    , m_store(SeatOfLookAlike(), owner, heldBytes, keptBytes, seen)
+		{
+		}
+
+	  private:
+		// the fault: the entry is the first member
+		ccGLCacheList::Entry          m_entry;
+		StoreOfTests<SeatOfLookAlike> m_store;
 	};
 
 	//! The life of one entry of the thread test, and the counts of the releases. Shared with the release of the entry:
@@ -251,6 +292,137 @@ class TestGLCacheList : public QObject
 		QCOMPARE(ccGLCacheList::ReleaseAll(), before);
 	}
 
+	//! A store is in the list from the end of its construction to the start of its end: the list never sees a store
+	//! with a member that is not built, or that is gone
+	/** Control (TestGLCacheListStoreJoinsFirstControl): the same check on a look-alike whose entry is its first member. **/
+	void storeIsInTheListOnlyWhileItIsWhole()
+	{
+		const std::size_t before = ccGLCacheList::Count();
+		ListSeenByStore   seen;
+		seen.countInConstructor = seen.countInDestructor = before + 100; // not the expected value: the store writes both
+		if (TestControl::Is("store-joins-first"))
+		{
+			ListedThatJoinsFirst store(ccGLCacheList::Owner(), 10, 0, &seen);
+			QCOMPARE(ccGLCacheList::Count(), before + 1);
+		}
+		else
+		{
+			Store store(ccGLCacheList::Owner(), 10, 0, &seen);
+			QCOMPARE(ccGLCacheList::Count(), before + 1);
+		}
+		QCOMPARE(ccGLCacheList::Count(), before);
+		QVERIFY2(seen.countInConstructor == before, "the store was in the list before the end of its construction");
+		QVERIFY2(seen.countInDestructor == before, "the store was in the list after the start of its end");
+	}
+
+	//! ReleaseAll releases a store, and BytesHeld is the sum of the bytes of the stores
+	void listReleasesAndMeasuresItsStores()
+	{
+		QCOMPARE(ccGLCacheList::ReleaseAll(), ccGLCacheList::Count()); // every older store of this program is empty now
+		const std::size_t before = ccGLCacheList::BytesHeld();
+		QCOMPARE(before, std::size_t(0));
+		Store a(ccGLCacheList::Owner(), 100);
+		Store b(ccGLCacheList::Owner(), 28, 3); // a release leaves 3 bytes
+		QCOMPARE(ccGLCacheList::BytesHeld(), std::size_t(128));
+
+		ccGLCacheList::ReleaseAll();
+		QCOMPARE(a.releases, 1);
+		QCOMPARE(b.releases, 1);
+		QCOMPARE(a.bytes, std::size_t(0));
+		QCOMPARE(ccGLCacheList::BytesHeld(), std::size_t(3));
+	}
+
+	//! ReleaseOwnedBy releases the stores of the given owners and no other, and gives the bytes that the releases freed
+	void releaseOwnedByReachesTheStoresOfTheOwnersOnly()
+	{
+		const int                  objects[3] = {0, 0, 0};
+		const ccGLCacheList::Owner ownerA     = ccGLCacheList::Owner::OfObject(&objects[0]);
+		const ccGLCacheList::Owner ownerB     = ccGLCacheList::Owner::OfObject(&objects[1]);
+		const ccGLCacheList::Owner ownerC     = ccGLCacheList::Owner::OfObject(&objects[2]);
+
+		Store   a1(ownerA, 100);
+		Store   a2(ownerA, 20, 5); // a release leaves 5 bytes: it frees 15
+		Store   b(ownerB, 40);
+		Store   c(ownerC, 7);
+		Store   noOwner(ccGLCacheList::Owner(), 9);
+		Counted plainEntry;
+
+		// no owner asked: nothing; "no object" is no owner: a store with no owner is not reached
+		QCOMPARE(ccGLCacheList::ReleaseOwnedBy({}), std::size_t(0));
+		QCOMPARE(ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner()}), std::size_t(0));
+		QCOMPARE(a1.releases + a2.releases + b.releases + c.releases + noOwner.releases + plainEntry.releases, 0);
+
+		QCOMPARE(ccGLCacheList::ReleaseOwnedBy({ownerA, ownerC}), std::size_t(100 + 15 + 7));
+		QCOMPARE(a1.releases, 1);
+		QCOMPARE(a2.releases, 1);
+		QCOMPARE(c.releases, 1);
+		QCOMPARE(a2.bytes, std::size_t(5));
+		// the others keep their bytes
+		QCOMPARE(b.releases, 0);
+		QCOMPARE(b.bytes, std::size_t(40));
+		QCOMPARE(noOwner.releases, 0);
+		QCOMPARE(plainEntry.releases, 0);
+
+		// nothing is left to free for A but the 5 bytes that stay
+		QCOMPARE(ccGLCacheList::ReleaseOwnedBy({ownerA}), std::size_t(0));
+		QCOMPARE(a1.releases, 2);
+	}
+
+	//! The owner of an entity is the same value from each of its classes (its ccHObject part)
+	void ownerOfAnEntityIsTheSameFromEachOfItsClasses()
+	{
+		ccPointCloud               cloud{QString()};
+		ccPointCloud               other{QString()};
+		const ccGenericPointCloud* asGeneric = &cloud;
+		const ccHObject*           asObject  = &cloud;
+		QVERIFY(ccGLCacheList::Owner(&cloud) == ccGLCacheList::Owner(asGeneric));
+		QVERIFY(ccGLCacheList::Owner(&cloud) == ccGLCacheList::Owner(asObject));
+		QVERIFY(ccGLCacheList::Owner(&cloud) != ccGLCacheList::Owner(&other));
+		QVERIFY(ccGLCacheList::Owner(&cloud) != ccGLCacheList::Owner());
+
+		// a mesh: the address of the entity as a mesh is not the address of its ccHObject part (positive control: an
+		// owner made of the plain address, as for an object that is no ccHObject, differs from class to class)
+		ccMesh                mesh(nullptr);
+		const ccGenericMesh*  meshAsGeneric = &mesh;
+		const ccHObject*      meshAsObject  = &mesh;
+		QVERIFY(ccGLCacheList::Owner::OfObject(&mesh) != ccGLCacheList::Owner::OfObject(meshAsObject));
+		QVERIFY(ccGLCacheList::Owner(&mesh) == ccGLCacheList::Owner(meshAsGeneric));
+		QVERIFY(ccGLCacheList::Owner(&mesh) == ccGLCacheList::Owner(meshAsObject));
+	}
+
+	void callbackThatTouchesTheListStopsTheProgram_data()
+	{
+		QTest::addColumn<QByteArray>("mode");
+		QTest::addColumn<QByteArray>("what");
+		QTest::newRow("builds an entry") << QByteArray("builds-an-entry") << QByteArray("an entry is built");
+		QTest::newRow("ends an entry") << QByteArray("ends-an-entry") << QByteArray("an entry is ended");
+		QTest::newRow("calls the list") << QByteArray("calls-the-list") << QByteArray("ReleaseAll is called");
+		QTest::newRow("counts the list") << QByteArray("counts-the-list") << QByteArray("Count is called");
+	}
+
+	//! A callback of the list that touches the list stops the program, with a text that names the fault (#33, #273)
+	/** The callbacks run with the mutex of the list held: a callback that builds or ends an entry, or calls a
+	    function of the list, would wait for itself, and the GUI would hang. GLCacheListReentryProbe is a program with
+	    such a callback (a child process: the stop is a qFatal). A child that hangs is killed at the time limit: the
+	    test then fails on "did not end".
+	    Control (TestGLCacheListReentryControl): the checks of the stop on the run whose callbacks leave the list alone.
+	**/
+	void callbackThatTouchesTheListStopsTheProgram()
+	{
+		QFETCH(QByteArray, mode);
+		QFETCH(QByteArray, what);
+		constexpr int LimitMs = 20000;
+
+		const ChildProbe::Run clean = ChildProbe::RunProgram("GLCacheListReentryProbe", "leaves-the-list-alone", LimitMs);
+		QVERIFY2(clean.ran && clean.endedWithZero && clean.out.contains("the list ended its calls (1 release, 0 bytes)"), qPrintable("positive control: " + clean.text()));
+
+		const ChildProbe::Run faulty = ChildProbe::RunProgram("GLCacheListReentryProbe", TestControl::Is("probe-leaves-the-list-alone") ? "leaves-the-list-alone" : mode.constData(), LimitMs);
+		QVERIFY2(faulty.ran, "the program did not end: a callback that touches the list hangs");
+		QVERIFY2(!faulty.endedWithZero && !faulty.out.contains("the list ended its calls"), qPrintable("the program did not stop at the callback that touches the list: " + faulty.text()));
+		QVERIFY2(faulty.exitCode != 0, qPrintable(faulty.text()));
+		QVERIFY2(faulty.err.contains(QByteArray("ccGLCacheList: ").append(what).append(" inside a callback of ")), qPrintable(faulty.text()));
+	}
+
 	//! Entries join and leave on other threads while this thread releases the list: the list stays whole,
 	//! and no release runs for an entry that left
 	/** Control (TestGLCacheListDeadEntryControl): the same check on a list that keeps the entries that left. **/
@@ -267,5 +439,5 @@ class TestGLCacheList : public QObject
 	}
 };
 
-QTEST_APPLESS_MAIN(TestGLCacheList)
+QTEST_GUILESS_MAIN(TestGLCacheList)
 #include "TestGLCacheList.moc"

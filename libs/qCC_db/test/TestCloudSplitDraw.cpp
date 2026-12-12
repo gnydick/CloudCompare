@@ -34,6 +34,7 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 
 // Qt
 #include <QImage>
@@ -401,7 +402,8 @@ class TestCloudSplitDraw : public QObject
 		const unsigned char          bytes[4]{1, 2, 3, 4};
 		const std::size_t            above = ccGLBufferSlot::MaxEntryCount + 1;
 
-		ccGLSplitDrawBufferSlot splitSlot;
+		StoresOfTests::SlotOfTests<ccGLSplitDrawBufferSlot> splitSlotStore;
+		ccGLSplitDrawBufferSlot& splitSlot = splitSlotStore.slot;
 		QCOMPARE(splitSlot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), above, stamps), ccGLBufferSlot::Result::Ok);
 		QVERIFY(splitSlot.isFresh(stamps, above));
 		QCOMPARE(splitSlot.entryCount(), above);
@@ -411,7 +413,8 @@ class TestCloudSplitDraw : public QObject
 		QVERIFY(called);
 
 		// positive control: the slot of one draw call refuses the same build
-		ccGLBufferSlot oneCallSlot;
+		StoresOfTests::SlotOfTests<ccGLBufferSlot> oneCallSlotStore;
+		ccGLBufferSlot& oneCallSlot = oneCallSlotStore.slot;
 		QCOMPARE(oneCallSlot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), above, stamps), ccGLBufferSlot::Result::AllocationFailed);
 		QCOMPARE(h.arrayBufferBinding(), 0);
 	}

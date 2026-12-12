@@ -19,6 +19,7 @@
 // Local
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLCacheList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
 #include "ccOctreeDisplayStamps.h"
@@ -99,8 +100,9 @@ enum class ccOctreeBufferKind
 class QCC_DB_LIB_API ccOctreeGLCache
 {
   public:
-	ccOctreeGLCache(ccOctree& octree, ccPointCloud& cloud);
-	~ccOctreeGLCache();
+	//! \param seat the seat of the store: ccGLCacheList::Listed<ccOctreeGLCache> is the only way to an object
+	ccOctreeGLCache(ccGLCacheList::Seat seat, ccOctree& octree, ccPointCloud& cloud);
+	virtual ~ccOctreeGLCache();
 
 	ccOctreeGLCache(const ccOctreeGLCache&)            = delete;
 	ccOctreeGLCache& operator=(const ccOctreeGLCache&) = delete;
@@ -145,6 +147,16 @@ class QCC_DB_LIB_API ccOctreeGLCache
 	unsigned rebuildCount(ccOctreeBufferKind kind) const;
 	//! Sum of rebuildCount over the kinds
 	unsigned totalRebuildCount() const;
+
+  protected:
+	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
+	//! release()
+	void releaseListed();
+	//! byteCount()
+	std::size_t listedBytes() const;
+	//! The octree. Not the cloud: the release of the GPU memory of a cloud ("Reset all VBOs") keeps the scope of
+	//! upstream, which left the display of the octree as it was
+	ccGLCacheList::Owner listedOwner() const;
 
   private:
 	struct Sources;

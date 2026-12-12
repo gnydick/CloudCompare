@@ -20,6 +20,10 @@
 #include <ccGenericMesh.h>
 #include <ccHObject.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudGLCache.h>
+
+// System
+#include <cstddef>
 
 //! Look-alike of the "Refresh GPU cache" command with the fault of before #33 (the controls of #274)
 /** The command of before #33 walked DB trees: it released the GPU caches of the meshes and the clouds of those trees,
@@ -44,5 +48,28 @@ namespace ReleaseCommandLookAlike
 		{
 			ReleaseCachesOfTree(*object.getChild(i));
 		}
+	}
+
+	//! The release of the list of before #273 for one cloud: its whole-cloud cache, and no other GPU store of it
+	/** That list had no entry for the chunk VBOs of a cloud, and none for the buffers of the octree of a cloud. A test
+	    of the command for one of those stores runs its checks on this look-alike in a control: the store keeps its
+	    bytes, and the check must fail.
+	**/
+	inline void ReleaseOfBefore273(ccPointCloud& cloud)
+	{
+		cloud.releaseGLCache();
+	}
+
+	//! The release of the GPU memory of one cloud of before #273 (ccPointCloud::releaseGPUMemory of #269): a list
+	//! by hand of the GPU stores of a cloud, its VBOs and its whole-cloud cache
+	/** A GPU store of the cloud that the hand list does not name keeps its bytes, and they are not reported.
+	    \return the bytes freed, counted as that function did: over the two stores of the hand list
+	**/
+	inline std::size_t ReleaseOfCloudByHandList(ccPointCloud& cloud)
+	{
+		const std::size_t before = cloud.vboSize() + cloud.glCache().byteCount();
+		cloud.releaseVBOs();
+		cloud.releaseGLCache();
+		return before - (cloud.vboSize() + cloud.glCache().byteCount());
 	}
 } // namespace ReleaseCommandLookAlike

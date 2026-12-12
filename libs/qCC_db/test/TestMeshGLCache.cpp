@@ -27,6 +27,7 @@
 
 // Local
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 #include "MeshFixtures.h"
 #include "TestControl.h"
 
@@ -141,9 +142,9 @@ namespace
 			{
 				return false;
 			}
-			vertex    = std::make_unique<ccMeshVertexCache>(*grid.mesh);
-			meshIndex = std::make_unique<ccMeshIndexCache>(*grid.mesh);
-			subIndex  = std::make_unique<ccMeshIndexCache>(*grid.sub);
+			vertex    = std::make_unique<ccGLCacheList::Listed<ccMeshVertexCache>>(*grid.mesh);
+			meshIndex = std::make_unique<ccGLCacheList::Listed<ccMeshIndexCache>>(*grid.mesh);
+			subIndex  = std::make_unique<ccGLCacheList::Listed<ccMeshIndexCache>>(*grid.sub);
 			return true;
 		}
 
@@ -574,7 +575,8 @@ void TestMeshGLCache::buffersUseTheCacheUsage()
 	QVERIFY(buffers.size() >= 3);
 
 	// control (TestMeshGLCacheUsageControl): one more buffer, with the usage hint that #130 took out of the caches
-	ccGLBufferSlot other;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> otherStore;
+	ccGLBufferSlot& other = otherStore.slot;
 	if (TestControl::Is("buffer-with-another-usage"))
 	{
 		const float values[3] = {1.0f, 2.0f, 3.0f};
@@ -1189,7 +1191,8 @@ void TestMeshGLCache::slotFreshnessFollowsStampsAndEntryCount()
 	const std::vector<float>     data{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
 	const std::size_t            byteCount = data.size() * sizeof(float);
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QVERIFY(!slot.isFresh(stamps, 2));
 	QVERIFY(!slot.bind());
 
@@ -1246,7 +1249,8 @@ void TestMeshGLCache::slotRefusesMoreEntriesThanOneDrawCall()
 	const ccGLBufferSlot::Stamps stamps{11, 0, 0, 0};
 	const unsigned char          bytes[4]{1, 2, 3, 4};
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), ccGLBufferSlot::MaxEntryCount, stamps), ccGLBufferSlot::Result::Ok);
 	QVERIFY(slot.isFresh(stamps, ccGLBufferSlot::MaxEntryCount));
 
@@ -1272,7 +1276,8 @@ void TestMeshGLCache::emptySlotIsFreshWithNoBuffer()
 	const unsigned               indexes[3]{0, 1, 2};
 
 	// a slot with a GL buffer
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, indexes, sizeof(indexes), 3, ccGLBufferSlot::Stamps{1, 0, 0, 0}), ccGLBufferSlot::Result::Ok);
 	QVERIFY(slot.bind());
 	h.gl()->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -1300,7 +1305,8 @@ void TestMeshGLCache::emptySlotIsFreshWithNoBuffer()
 	QCOMPARE(slot.rebuildCount(), 2u);
 
 	// a slot that was never built is not fresh for zero stamps and 0 entries
-	ccGLBufferSlot never;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> neverStore;
+	ccGLBufferSlot& never = neverStore.slot;
 	QVERIFY(!never.isFresh(ccGLBufferSlot::Stamps{}, 0));
 
 	// an upload after an empty state gives a normal buffer

@@ -90,6 +90,7 @@
 	SKIP(m_visibilityCheckEnabled, "for the computations (testVisibility): no draw reads it")                               \
 	SKIP(m_vboManager, "the GPU copy of the data: the draw builds it from the members of this list")                        \
 	SKIP(m_vboReservation, "the GPU copy of the data: the draw builds it from the members of this list")                    \
+	SKIP(m_vboStore, "the place of the VBOs in the list of the GPU stores: no draw reads it")                               \
 	SKIP(m_glCache, "the GPU copy of the data: the draw builds it from the members of this list")                           \
 	SKIP(m_lastDrawPath, "the draw writes it: a result of the picture")                                                     \
 	SKIP(m_vboReleaseCount, "a count for the tests: no draw reads it")                                                      \

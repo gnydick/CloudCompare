@@ -124,9 +124,12 @@ target_link_libraries( TestChangeStamp
 
 add_test( NAME TestChangeStamp COMMAND TestChangeStamp )
 
-# The list of the GPU caches of the process: entries join and leave on any thread, in any order (#33); no GL
+# The list of the GPU stores of the process: entries join and leave on any thread, in any order (#33); a store is in
+# the list while it is whole, and the list releases and measures the stores of given owners (#273); no GL
 add_executable( TestGLCacheList
     TestGLCacheList.cpp
+    ChildProbe.h
+    StoresOfTests.h
 )
 
 set_target_properties( TestGLCacheList PROPERTIES AUTOMOC ON )
@@ -139,10 +142,31 @@ target_link_libraries( TestGLCacheList
 
 add_test( NAME TestGLCacheList COMMAND TestGLCacheList )
 
+# A callback of the list that touches the list (#33, #273): GLCacheListReentryProbe is a program with such a callback.
+# TestGLCacheList runs it as a child process: the list stops the program, it does not hang.
+add_executable( GLCacheListReentryProbe
+    GLCacheListReentryProbe.cpp
+)
+
+target_link_libraries( GLCacheListReentryProbe
+    PRIVATE
+        QCC_DB_LIB
+)
+
+add_dependencies( TestGLCacheList GLCacheListReentryProbe )
+
+# Control (#273): a probe whose callbacks leave the list alone ends with no fault
+cc_add_control_test( TestGLCacheListReentryControl TestGLCacheList callbackThatTouchesTheListStopsTheProgram
+    probe-leaves-the-list-alone "the program did not stop at the callback that touches the list" DATA_TAG "builds an entry" )
+
 # Control (#274): a list that keeps the entries that left gives a release for a dead entry, and the guard of the
 # thread test must see it
 cc_add_control_test( TestGLCacheListDeadEntryControl TestGLCacheList entriesJoinAndLeaveOnOtherThreads
     list-keeps-dead-entries "a release ran for an entry that left the list" )
+# Control (#273): a look-alike of ccGLCacheList::Listed whose entry is built before its store is in the list while
+# the store is not whole, and the check must see it
+cc_add_control_test( TestGLCacheListStoreJoinsFirstControl TestGLCacheList storeIsInTheListOnlyWhileItIsWhole
+    store-joins-first "the store was in the list before the end of its construction" )
 
 # Parallel block loop
 add_executable( TestParallelBlocks
@@ -698,13 +722,14 @@ target_link_libraries( TestMeshGLCacheRelease
 add_test( NAME TestMeshGLCacheRelease COMMAND TestMeshGLCacheRelease )
 
 # Controls (#274, for #33): a release that walks a tree, as the command did before #33, misses an object in no tree;
-# a cache object that is not in the list is seen by the count of the list
+# a store whose release leaves its buffer is seen by the count of the buffer slots (#273: a class with a slot and no
+# place in the list does not compile, see the TestSlotSeat tests)
 cc_add_control_test( TestMeshGLCacheReleaseMissedMeshControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
     release-misses-the-mesh "the mesh in no tree keeps GPU data after the release" )
 cc_add_control_test( TestMeshGLCacheReleaseMissedCloudControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
     release-misses-the-cloud "the cloud in no tree keeps GPU data after the release" )
-cc_add_control_test( TestMeshGLCacheReleaseLooseCacheControl TestMeshGLCacheRelease eachCacheObjectIsInTheListWhileItExists
-    cache-outside-the-list "a cache object that exists is not in the list" )
+cc_add_control_test( TestMeshGLCacheReleaseKeptBufferControl TestMeshGLCacheRelease eachCacheObjectIsInTheListWhileItExists
+    store-keeps-its-buffer "the release of the list left 1 GPU buffer\\(s\\) in the stores" )
 
 # Default of the mesh GPU cache switch (a process of its own, so no other test changes the switch first)
 add_executable( TestMeshCacheDefault
@@ -1243,6 +1268,13 @@ target_link_libraries( TestOctreeCachedDraw
 
 add_test( NAME TestOctreeCachedDraw COMMAND TestOctreeCachedDraw )
 
+# Control (#273): the release of the list of before #273 does not reach the buffers of an octree
+cc_add_control_test( TestOctreeCachedDrawReleaseMissesTheOctreeControl TestOctreeCachedDraw refreshGPUCacheFreesTheBuffersOfTheOctree
+    release-misses-the-octree "the octree keeps [0-9]+ GPU bytes after the release" )
+# Control (#273): a release whose owners include the octree frees its buffers ("Reset all VBOs" must not)
+cc_add_control_test( TestOctreeCachedDrawResetReachesTheOctreeControl TestOctreeCachedDraw resetAllVBOsLeavesTheBuffersOfTheOctree
+    reset-reaches-the-octree "freed [0-9]+ bytes of a cloud that holds only the buffers of its octree" )
+
 # Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshDrawStats
     TestMeshDrawStats.cpp
@@ -1361,6 +1393,16 @@ add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
 cc_add_control_test( TestCloudCachedDrawStaleScaleControl TestCloudCachedDraw visibilityCachedEqualsOld
     scale-with-a-stale-texture "the scalar-field picture shows no colour of its scale" DATA_TAG "SF/1000" )
 
+# Controls (#273): the release of the list of before #273 does not reach the chunk VBOs of a cloud; the release of
+# the GPU memory of a cloud of #269, with its list by hand of two stores, misses another GPU store of the cloud
+cc_add_control_test( TestCloudCachedDrawReleaseMissesTheVBOsControl TestCloudCachedDraw refreshGPUCacheFreesTheVBOsOfTheOldPath
+    release-misses-the-vbos "the cloud keeps [0-9]+ VBO bytes after the release" )
+cc_add_control_test( TestCloudCachedDrawHandListControl TestCloudCachedDraw resetAllVBOsReachesEachGPUStoreOfACloud
+    release-by-hand-list "a GPU store of the cloud keeps 1000 bytes after the release of the cloud" )
+# Control (#273): with no "Reset all VBOs", the failed state of the VBOs of a cloud stays
+cc_add_control_test( TestCloudCachedDrawResetNotRunControl TestCloudCachedDraw resetAllVBOsEndsTheFailedStateOfTheVBOs
+    reset-not-run "the failed state of the VBOs stays after .Reset all VBOs.: the cloud holds 0 VBO bytes after the next draw" )
+
 # A result of the release of the GPU memory of clouds cannot be dropped (#269): the size that "Reset all VBOs" reports
 # is the result of the release. Each probe target is FreedBytesResultProbe.cpp with one dropped result, built with the
 # "dropped result" diagnostic as an error. No build makes these targets: each test builds its own, and the compiler
@@ -1390,6 +1432,122 @@ cc_add_compile_check_test( TestFreedBytesDroppedMessagesRefused FreedBytesProbeD
 cc_add_compile_check_test( TestFreedBytesRefusalControl FreedBytesProbeKept refused )
 set_tests_properties( TestFreedBytesRefusalControl PROPERTIES
     PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# A GL buffer of the fork is built only by a store of the list of the GPU stores (#273): a buffer slot and a
+# ccGLListedBuffer take a seat, and only ccGLCacheList::Listed makes one. So the "Refresh GPU cache" command reaches
+# every class that holds a GL buffer. Each probe target is SlotSeatProbe.cpp with one piece of code: no build makes
+# these targets, each test builds its own. Case 0 (a store of the list) must compile, so a refusal comes from the
+# fault of a case only. The control asks for a refusal of case 8: the class of case 1 with a look-alike of the slot
+# of before #273 (SlotSeatLookAlike.h), which the compiler accepts. So it shows that the check can fail.
+# cc_add_compile_check_test: cmake/DroppedResultAsError.cmake
+function( cc_add_slot_seat_probe target case )
+    add_library( ${target} OBJECT EXCLUDE_FROM_ALL SlotSeatProbe.cpp SlotSeatLookAlike.h )
+    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
+endfunction()
+
+cc_add_slot_seat_probe( SlotSeatProbeStoreOfTheList 0 )
+cc_add_slot_seat_probe( SlotSeatProbeSlotWithNoSeat 1 )
+cc_add_slot_seat_probe( SlotSeatProbeSplitSlotWithNoSeat 2 )
+cc_add_slot_seat_probe( SlotSeatProbeListedBufferWithNoSeat 3 )
+cc_add_slot_seat_probe( SlotSeatProbeSeatByHand 4 )
+cc_add_slot_seat_probe( SlotSeatProbeSeatByBraces 5 )
+cc_add_slot_seat_probe( SlotSeatProbeStoreWithNoVirtualEnd 6 )
+cc_add_slot_seat_probe( SlotSeatProbeStoreWithNoRelease 7 )
+cc_add_slot_seat_probe( SlotSeatProbeSlotOfBefore273 8 )
+
+# the diagnostics: no constructor without a seat (MSVC C2512: no default constructor; C2665: no constructor takes
+# these arguments); the constructor of a seat is private (C2248)
+set( CC_NO_SEAT_PATTERN "C2512|C2665|no matching (function|constructor)|no default constructor" )
+set( CC_PRIVATE_SEAT_PATTERN "C2248|is private|private within" )
+
+cc_add_compile_check_test( TestSlotSeatStoreOfTheListCompiles SlotSeatProbeStoreOfTheList accepted )
+cc_add_compile_check_test( TestSlotSeatSlotWithNoSeatRefused SlotSeatProbeSlotWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
+cc_add_compile_check_test( TestSlotSeatSplitSlotWithNoSeatRefused SlotSeatProbeSplitSlotWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
+cc_add_compile_check_test( TestSlotSeatListedBufferWithNoSeatRefused SlotSeatProbeListedBufferWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
+cc_add_compile_check_test( TestSlotSeatSeatByHandRefused SlotSeatProbeSeatByHand refused "${CC_PRIVATE_SEAT_PATTERN}" )
+cc_add_compile_check_test( TestSlotSeatSeatByBracesRefused SlotSeatProbeSeatByBraces refused "${CC_PRIVATE_SEAT_PATTERN}" )
+cc_add_compile_check_test( TestSlotSeatStoreWithNoVirtualEndRefused SlotSeatProbeStoreWithNoVirtualEnd refused
+    "a store class of ccGLCacheList has a virtual destructor" )
+cc_add_compile_check_test( TestSlotSeatStoreWithNoReleaseRefused SlotSeatProbeStoreWithNoRelease refused "releaseListed" )
+
+cc_add_compile_check_test( TestSlotSeatRefusalControl SlotSeatProbeSlotOfBefore273 refused "${CC_NO_SEAT_PATTERN}" )
+set_tests_properties( TestSlotSeatRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# The state of the VBOs of a cloud leaves NEW only with the VBO store of the cloud (#273): a write of the state with
+# no store does not compile (VBOStateProbe.cpp). MSVC C2679: no assignment takes the state value. The control asks
+# for a refusal of case 0, which only reads the state.
+foreach( case 0 1 )
+    add_library( VBOStateProbe${case} OBJECT EXCLUDE_FROM_ALL VBOStateProbe.cpp )
+    target_compile_definitions( VBOStateProbe${case} PRIVATE CC_PROBE_CASE=${case} )
+    target_link_libraries( VBOStateProbe${case} PRIVATE QCC_DB_LIB )
+endforeach()
+set( CC_NO_STATE_WRITE_PATTERN "C2679|no viable overloaded|no match for .operator=" )
+cc_add_compile_check_test( TestVBOStateReadCompiles VBOStateProbe0 accepted )
+cc_add_compile_check_test( TestVBOStateWriteWithNoStoreRefused VBOStateProbe1 refused "${CC_NO_STATE_WRITE_PATTERN}" )
+cc_add_compile_check_test( TestVBOStateRefusalControl VBOStateProbe0 refused "${CC_NO_STATE_WRITE_PATTERN}" )
+set_tests_properties( TestVBOStateRefusalControl PROPERTIES
+    PASS_REGULAR_EXPRESSION "but it must refuse it"
+)
+
+# No product file makes a GL buffer outside the stores of the list of the GPU stores (#273): the support of the seat
+# rule above for the code that the compiler does not see, a class that holds a QOpenGLBuffer itself or that makes a
+# buffer with a GL call. The check reads the source text only (CheckGLBufferOwners.cmake, with what it does not read).
+# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
+# read them):
+# - member, pointer, vector, glCall: a class that holds a QOpenGLBuffer (as the chunk VBOs of a cloud did before
+#   #273), one that makes one with 'new', one that holds a vector of them, and one that calls glGenBuffers;
+# - twoNames, temporary: two buffers in one declaration ("QOpenGLBuffer a, b;"), and a buffer made as a temporary
+#   ("auto b = QOpenGLBuffer(type);");
+# - otherFile: the line of the buffer of a slot, in a file that is not ccGLBufferSlot.h;
+# - noSlot: a tree with no ccGLBufferSlot.h, so the check shows that it fails when it reads another code than the one
+#   it was written for
+add_test( NAME TestGLBuffersAreInStoresOfTheList
+    COMMAND ${CMAKE_COMMAND}
+        -DROOT=${CMAKE_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLBufferOwners.cmake
+)
+
+set( CC_GL_BUFFER_OWNERS_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestGLBuffersAreInStoresOfTheListControl" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/member/libs/look/include/LookAlikeCache.h"
+    "class LookAlikeCache\n{\n\tQOpenGLBuffer vertexBuffer; //!< vertex buffer\n};\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/pointer/libs/look/src/LookAlikeCache.cpp"
+    "void LookAlikeCache::build()\n{\n\tm_buffer = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);\n}\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/vector/libs/look/include/LookAlikeCache.h"
+    "class LookAlikeCache\n{\n\tstd::vector<QOpenGLBuffer> m_buffers;\n};\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/glCall/libs/look/src/LookAlikeCache.cpp"
+    "void LookAlikeCache::build()\n{\n\tgl->glGenBuffers(1, &m_id);\n}\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/otherFile/libs/look/include/LookAlikeCache.h"
+    "class LookAlikeCache\n{\n\tQOpenGLBuffer m_buffer;\n};\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/twoNames/libs/look/include/LookAlikeCache.h"
+    "class LookAlikeCache\n{\n\tQOpenGLBuffer vertices, colors;\n};\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/temporary/libs/look/src/LookAlikeCache.cpp"
+    "void LookAlikeCache::build(QOpenGLBuffer::Type type)\n{\n\tauto buffer = QOpenGLBuffer(type);\n}\n" )
+file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/noSlot/libs/look/src/LookAlikeCache.cpp"
+    "#include <QOpenGLBuffer>\nvoid LookAlikeCache::build(QOpenGLBuffer& buffer)\n{\n}\n" )
+
+foreach( control member pointer vector glCall otherFile twoNames temporary noSlot )
+    add_test( NAME TestGLBuffersAreInStoresOfTheListControl_${control}
+        COMMAND ${CMAKE_COMMAND}
+            -DROOT=${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/${control}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLBufferOwners.cmake
+    )
+endforeach()
+
+# (cmake breaks the long line of the message at a space)
+set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_member TestGLBuffersAreInStoresOfTheListControl_vector
+    TestGLBuffersAreInStoresOfTheListControl_otherFile TestGLBuffersAreInStoresOfTheListControl_twoNames PROPERTIES
+    PASS_REGULAR_EXPRESSION "make[ \r\n]+a[ \r\n]+GL[ \r\n]+buffer[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/include/LookAlikeCache.h"
+)
+set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_pointer TestGLBuffersAreInStoresOfTheListControl_glCall
+    TestGLBuffersAreInStoresOfTheListControl_temporary PROPERTIES
+    PASS_REGULAR_EXPRESSION "make[ \r\n]+a[ \r\n]+GL[ \r\n]+buffer[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/src/LookAlikeCache.cpp"
+)
+set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_noSlot PROPERTIES
+    PASS_REGULAR_EXPRESSION "is[ \r\n]+not[ \r\n]+there[ \r\n]+one[ \r\n]+time"
 )
 
 # Level 0 of the LOD cycle of a cached cloud: stride draw while the camera moves, LOD pass when still (#65; needs an OpenGL 2.1 compatibility context)

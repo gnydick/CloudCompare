@@ -10,8 +10,9 @@
 # cc_dropped_result_is_error_for( <target>... )
 #   For a target of the fork in a folder with upstream targets above and below it. A CMakeLists.txt calls it: such a
 #   folder is no test folder of the fork, so cc_fork_test_folder does not fit there.
-# cc_add_compile_check_test( <test> <target> <refused|accepted> )
+# cc_add_compile_check_test( <test> <target> <refused|accepted> [<pattern>] )
 #   A test that builds <target> and checks what the compiler does with it (libs/qCC_db/test/CheckCompileRefused.cmake).
+#   <pattern>: the regex of the diagnostic of a refusal. Without it: the one of a dropped result.
 #   No build makes such a target (EXCLUDE_FROM_ALL). The tests build in the build folder: one at a time (RESOURCE_LOCK).
 
 if( MSVC )
@@ -29,12 +30,16 @@ set( CC_DROPPED_RESULT_PROBE "${CMAKE_CURRENT_LIST_DIR}/tests/DroppedResultProbe
 set( CC_CHECK_COMPILE_REFUSED "${CMAKE_CURRENT_LIST_DIR}/../libs/qCC_db/test/CheckCompileRefused.cmake" )
 
 function( cc_add_compile_check_test name target expect )
+    set( pattern "${CC_DROPPED_RESULT_PATTERN}" )
+    if( ARGC GREATER 3 )
+        set( pattern "${ARGV3}" )
+    endif()
     add_test( NAME ${name}
         COMMAND ${CMAKE_COMMAND}
             -DBUILD_DIR=${CMAKE_BINARY_DIR}
             -DPROBE=${target}
             -DEXPECT=${expect}
-            -DPATTERN=${CC_DROPPED_RESULT_PATTERN}
+            "-DPATTERN=${pattern}"
             -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
             -P ${CC_CHECK_COMPILE_REFUSED}
     )

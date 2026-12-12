@@ -273,7 +273,8 @@ ccOctreeGLCache* ccOctree::glCacheForDraw(const CC_DRAW_CONTEXT& context)
 		{
 			return nullptr;
 		}
-		m_glCache.reset(new ccOctreeGLCache(*this, *cloud));
+		// in the list of the GPU stores for its whole life (the "Refresh GPU cache" command, #273)
+		m_glCache.reset(new ccGLCacheList::Listed<ccOctreeGLCache>(*this, *cloud));
 	}
 	return m_glCache.get();
 }

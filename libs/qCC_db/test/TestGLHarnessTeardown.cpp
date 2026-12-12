@@ -24,8 +24,10 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "ChildProbe.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 #include "MeshFixtures.h"
 #include "TestControl.h"
 
@@ -218,20 +220,7 @@ namespace
 	};
 
 	//! One run of GLHarnessNoTestProbe (a program with a harness and no running test)
-	struct ProbeRun
-	{
-		bool       ran          = false; //!< the program started and ended in the time limit
-		bool       endedWithZero = false; //!< it returned 0 from 'main'
-		int        exitCode     = -1;
-		QByteArray out;
-		QByteArray err;
-
-		//! The text of the run, for a failure message
-		QString text() const
-		{
-			return QString("ran %1, exit code %2, output '%3', errors '%4'").arg(ran ? 1 : 0).arg(exitCode).arg(QString::fromLocal8Bit(out).trimmed(), QString::fromLocal8Bit(err).trimmed());
-		}
-	};
+	using ProbeRun = ChildProbe::Run;
 
 	//! The exit code of GLHarnessNoTestProbe with no usable GL context
 	constexpr int ProbeNoGLExitCode = 3;
@@ -239,32 +228,7 @@ namespace
 	//! Runs GLHarnessNoTestProbe (in the folder of this program) with one argument, as a child process
 	ProbeRun RunProbe(const char* argument)
 	{
-		ProbeRun      run;
-		const QString program = QDir(QCoreApplication::applicationDirPath()).filePath("GLHarnessNoTestProbe");
-		// the messages of Qt go to the error stream of the child, with the default text
-		QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
-		environment.insert("QT_FORCE_STDERR_LOGGING", "1");
-		environment.remove("QT_MESSAGE_PATTERN");
-		environment.remove("QT_LOGGING_RULES");
-		environment.remove("QT_LOGGING_CONF");
-		environment.remove("QT_FATAL_WARNINGS");
-		environment.remove("CC_TEST_CONTROL");
-
-		QProcess process;
-		process.setProcessEnvironment(environment);
-		process.start(program, {QString::fromLatin1(argument)});
-		if (!process.waitForStarted(30000) || !process.waitForFinished(60000))
-		{
-			process.kill();
-			process.waitForFinished(5000);
-			return run;
-		}
-		run.ran           = true;
-		run.exitCode      = process.exitCode();
-		run.endedWithZero = (process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0);
-		run.out           = process.readAllStandardOutput();
-		run.err           = process.readAllStandardError();
-		return run;
+		return ChildProbe::RunProgram("GLHarnessNoTestProbe", argument);
 	}
 } // namespace
 
@@ -335,7 +299,8 @@ void TestGLHarnessTeardown::bufferObjectCountFollowsEachBuffer()
 	// a buffer object that a slot of qCC_db holds
 	const std::uint64_t slotsStart = ccGLBufferSlot::LiveBufferCount();
 	{
-		ccGLBufferSlot    slot;
+		StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+		ccGLBufferSlot& slot = slotStore.slot;
 		const float       values[3] = {1.0f, 2.0f, 3.0f};
 		const std::size_t entries   = 3;
 		QCOMPARE(slot.upload(gl, QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, values, sizeof(values), entries, ccGLBufferSlot::Stamps{}), ccGLBufferSlot::Result::Ok);

@@ -30,6 +30,7 @@
 // Local
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 #include "TestControl.h"
 
 // CCCoreLib
@@ -321,7 +322,8 @@ void TestCloudGLCache::slicedUploadKeepsContent()
 		src[i] = static_cast<std::uint32_t>(i * 2654435761u);
 	}
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	const ccGLBufferSlot::Stamps stamps{1, 0, 0, 0};
 	ccGLBufferTestHooks::uploadSliceCount = 12345;
 	// no mapping: the slices alone write the buffer (an upload of 0 bytes maps nothing, and leaves the flag set)
@@ -444,7 +446,8 @@ void TestCloudGLCache::firstPrepareBuildsEachKind()
 
 	// every buffer has the usage hint of the whole-object caches (#130)
 	// control (TestCloudGLCacheUsageControl): one more buffer, with the usage hint that #130 took out of the caches
-	ccGLBufferSlot otherUsage;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> otherUsageStore;
+	ccGLBufferSlot& otherUsage = otherUsageStore.slot;
 	const bool     withOther = TestControl::Is("buffer-with-another-usage");
 	if (withOther)
 	{

@@ -288,8 +288,10 @@ namespace
 // ---------------------------------------------------------------------------
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
-ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(std::uint64_t ownerId)
-    : m_use(ccGLProcessMemoryResidency())
+ccMeshCacheCore<First, SlotCount>::ccMeshCacheCore(ccGLCacheList::Seat seat, std::uint64_t ownerId)
+    : m_slots(ccGLMakeSlots<ccGLBufferSlot, SlotCount>(seat))
+    , m_spare(seat)
+    , m_use(ccGLProcessMemoryResidency())
     , m_reservation(ccGLProcessMemoryResidency(), ownerId)
 {
 	// B-3: the kinds that no draw uses give their room first (no GL call: the slots release through QOpenGLBuffer)
@@ -379,13 +381,20 @@ void ccMeshCacheCore<First, SlotCount>::releaseAll()
 }
 
 template <ccMeshBufferKind First, std::size_t SlotCount>
-void ccMeshCacheCore<First, SlotCount>::settleReservation()
+std::uint64_t ccMeshCacheCore<First, SlotCount>::slotBytes() const
 {
 	std::uint64_t bytes = 0;
 	for (const ccGLBufferSlot& slot : m_slots)
 	{
 		bytes += slot.byteCount();
 	}
+	return bytes;
+}
+
+template <ccMeshBufferKind First, std::size_t SlotCount>
+void ccMeshCacheCore<First, SlotCount>::settleReservation()
+{
+	const std::uint64_t bytes = slotBytes();
 	// a shrink: the reserve of buildStale covered the peak of its builds
 	if (!m_reservation.resize(bytes))
 	{
@@ -610,9 +619,9 @@ struct ccMeshVertexCache::Sources
 	}
 };
 
-ccMeshVertexCache::ccMeshVertexCache(ccMesh& owner)
+ccMeshVertexCache::ccMeshVertexCache(ccGLCacheList::Seat seat, ccMesh& owner)
     : m_owner(owner)
-    , m_core(owner.getUniqueID())
+    , m_core(seat, owner.getUniqueID())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
@@ -620,6 +629,21 @@ ccMeshVertexCache::ccMeshVertexCache(ccMesh& owner)
 
 // the slots free their buffers through QOpenGLBuffer: no GL call is made here
 ccMeshVertexCache::~ccMeshVertexCache() = default;
+
+void ccMeshVertexCache::releaseListed()
+{
+	releaseAll();
+}
+
+std::size_t ccMeshVertexCache::listedBytes() const
+{
+	return static_cast<std::size_t>(m_core.slotBytes());
+}
+
+ccGLCacheList::Owner ccMeshVertexCache::listedOwner() const
+{
+	return ccGLCacheList::Owner(&m_owner);
+}
 
 ccMeshVertexCache::Sources ccMeshVertexCache::readSources() const
 {
@@ -1034,15 +1058,30 @@ struct ccMeshIndexCache::Sources
 	}
 };
 
-ccMeshIndexCache::ccMeshIndexCache(ccGenericMesh& owner)
+ccMeshIndexCache::ccMeshIndexCache(ccGLCacheList::Seat seat, ccGenericMesh& owner)
     : m_owner(owner)
-    , m_core(owner.getUniqueID())
+    , m_core(seat, owner.getUniqueID())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call)
 	m_core.reservation().setOnEvict([this]() { evictIfRequested(); });
 }
 
 ccMeshIndexCache::~ccMeshIndexCache() = default;
+
+void ccMeshIndexCache::releaseListed()
+{
+	releaseAll();
+}
+
+std::size_t ccMeshIndexCache::listedBytes() const
+{
+	return static_cast<std::size_t>(m_core.slotBytes());
+}
+
+ccGLCacheList::Owner ccMeshIndexCache::listedOwner() const
+{
+	return ccGLCacheList::Owner(&m_owner);
+}
 
 ccMeshIndexCache::Sources ccMeshIndexCache::readSources() const
 {

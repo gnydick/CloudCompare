@@ -16,20 +16,73 @@
 
 #include "../include/ccGLCacheList.h"
 
+// Qt
+#include <QtGlobal>
+
 // System
 #include <algorithm>
 #include <iterator>
 #include <mutex>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace
 {
-	//! The entries of the process, and the mutex that guards them
-	struct Entries
+	//! The function of the list whose callbacks run now on this thread (null: none)
+	thread_local const char* s_callbacksOf = nullptr;
+
+	//! The entries of the process. Only an Access reads them
+	class Entries
 	{
-		std::mutex                         mutex;
-		std::vector<ccGLCacheList::Entry*> list;
+	  public:
+		//! The one way to the entries: it holds the mutex of the list for its life
+		/** A callback of the list runs with the mutex held. A callback that builds or ends an entry, or calls a
+		    function of the list, would wait for itself: the GUI would hang, with no text. No code can take the mutex
+		    without the check below, in every build: such a callback stops the program with a text that names it. **/
+		class Access
+		{
+		  public:
+			//! \param what the caller, as the text of the stop says it ("an entry is built", "Count is called")
+			Access(Entries& entries, const char* what)
+			    : m_entries(entries)
+			{
+				if (s_callbacksOf)
+				{
+					qFatal("ccGLCacheList: %s inside a callback of %s. A callback of the list makes no entry, ends none, and calls no function of the list: the list holds its mutex while it runs.", what, s_callbacksOf);
+				}
+				m_entries.m_mutex.lock();
+			}
+			~Access()
+			{
+				s_callbacksOf = nullptr;
+				m_entries.m_mutex.unlock();
+			}
+
+			Access(const Access&)            = delete;
+			Access& operator=(const Access&) = delete;
+
+			std::vector<ccGLCacheList::Entry*>& list()
+			{
+				return m_entries.m_list;
+			}
+
+			//! The entries, for a function that runs their callbacks
+			/** From this call to the end of the access, each Access of this thread is a fault.
+			    \param function the name of the caller, as the text of the stop says it **/
+			const std::vector<ccGLCacheList::Entry*>& listForCallbacksOf(const char* function)
+			{
+				s_callbacksOf = function;
+				return m_entries.m_list;
+			}
+
+		  private:
+			Entries& m_entries;
+		};
+
+	  private:
+		std::mutex                         m_mutex;
+		std::vector<ccGLCacheList::Entry*> m_list;
 	};
 
 	Entries& ProcessEntries()
@@ -43,42 +96,98 @@ namespace
 } // namespace
 
 ccGLCacheList::Entry::Entry(std::function<void()> release)
-    : m_release(std::move(release))
+    : Entry(Owner(), std::move(release), nullptr)
 {
-	Entries&                          entries = ProcessEntries();
-	const std::lock_guard<std::mutex> lock(entries.mutex);
-	entries.list.push_back(this);
+}
+
+ccGLCacheList::Entry::Entry(Owner owner, std::function<void()> release, std::function<std::size_t()> bytes)
+    : m_owner(owner)
+    , m_release(std::move(release))
+    , m_bytes(std::move(bytes))
+{
+	Entries::Access access(ProcessEntries(), "an entry is built");
+	access.list().push_back(this);
 }
 
 ccGLCacheList::Entry::~Entry()
 {
-	Entries&                          entries = ProcessEntries();
-	const std::lock_guard<std::mutex> lock(entries.mutex);
+	Entries::Access                     access(ProcessEntries(), "an entry is ended");
+	std::vector<ccGLCacheList::Entry*>& list = access.list();
 	// the newest entries are at the end, and they are the ones that leave most often
-	const auto it = std::find(entries.list.rbegin(), entries.list.rend(), this);
-	if (it != entries.list.rend())
+	const auto it = std::find(list.rbegin(), list.rend(), this);
+	if (it != list.rend())
 	{
-		entries.list.erase(std::next(it).base());
+		list.erase(std::next(it).base());
 	}
 }
 
 std::size_t ccGLCacheList::ReleaseAll()
 {
-	Entries&                          entries = ProcessEntries();
-	const std::lock_guard<std::mutex> lock(entries.mutex);
-	for (const Entry* entry : entries.list)
+	Entries::Access            access(ProcessEntries(), "ReleaseAll is called");
+	const std::vector<Entry*>& list = access.listForCallbacksOf("ReleaseAll");
+	for (const Entry* entry : list)
 	{
 		if (entry->m_release)
 		{
 			entry->m_release();
 		}
 	}
-	return entries.list.size();
+	return list.size();
+}
+
+std::size_t ccGLCacheList::ReleaseOwnedBy(const std::vector<Owner>& owners)
+{
+	// one pass over the list for any number of owners
+	std::unordered_set<const void*> wanted;
+	for (const Owner& owner : owners)
+	{
+		if (owner.m_address)
+		{
+			wanted.insert(owner.m_address);
+		}
+	}
+
+	// an empty call takes the access too: a callback that makes it is a fault with any argument
+	Entries::Access access(ProcessEntries(), "ReleaseOwnedBy is called");
+	if (wanted.empty())
+	{
+		return 0;
+	}
+	std::size_t freed = 0;
+	for (const Entry* entry : access.listForCallbacksOf("ReleaseOwnedBy"))
+	{
+		if (!entry->m_release || wanted.count(entry->m_owner.m_address) == 0)
+		{
+			continue;
+		}
+		// the bytes freed are measured, not summed by hand: a buffer that a release leaves is not reported as freed
+		const std::size_t before = entry->m_bytes ? entry->m_bytes() : 0;
+		entry->m_release();
+		const std::size_t after = entry->m_bytes ? entry->m_bytes() : 0;
+		if (before > after)
+		{
+			freed += before - after;
+		}
+	}
+	return freed;
+}
+
+std::size_t ccGLCacheList::BytesHeld()
+{
+	Entries::Access access(ProcessEntries(), "BytesHeld is called");
+	std::size_t     bytes = 0;
+	for (const Entry* entry : access.listForCallbacksOf("BytesHeld"))
+	{
+		if (entry->m_bytes)
+		{
+			bytes += entry->m_bytes();
+		}
+	}
+	return bytes;
 }
 
 std::size_t ccGLCacheList::Count()
 {
-	Entries&                          entries = ProcessEntries();
-	const std::lock_guard<std::mutex> lock(entries.mutex);
-	return entries.list.size();
+	Entries::Access access(ProcessEntries(), "Count is called");
+	return access.list().size();
 }

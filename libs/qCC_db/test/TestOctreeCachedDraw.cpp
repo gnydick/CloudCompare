@@ -22,6 +22,7 @@
 #include <ccCameraSensor.h>
 #include <ccColorBasedEntityPicking.h>
 #include <ccGLBufferSlot.h>
+#include <ccGLCacheList.h>
 #include <ccGLDrawContext.h>
 #include <ccGLDrawStats.h>
 #include <ccGLInstancing.h>
@@ -36,6 +37,8 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "ReleaseCommandLookAlike.h"
+#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -585,6 +588,102 @@ class TestOctreeCachedDraw : public QObject
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		QVERIFY(octree->glBufferBuildCount() > builds);
 		QVERIFY(residency.bytesOf(cloud->getUniqueID()) > 0);
+	}
+
+	// --- "Refresh GPU cache": the buffers of the octree go with every other GPU store of the process (#273) ---
+
+	//! The command (ccGLCacheList::ReleaseAll) frees the buffers of a shown octree, with no current context
+	/** Control (TestOctreeCachedDrawReleaseMissesTheOctreeControl): the release of the list of before #273. **/
+	void refreshGPUCacheFreesTheBuffersOfTheOctree()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		std::unique_ptr<ccPointCloud> cloud = MakeTestCloud();
+		QVERIFY(cloud);
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
+		QVERIFY(octree);
+		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		// positive control: the octree holds the bytes of the wire buffer (24 vertices of 3 floats per cell), in a GL buffer
+		const std::uint64_t wireBytes = std::uint64_t(octree->getCellNumber(level)) * 24 * 3 * sizeof(float);
+		QVERIFY(wireBytes > 0);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
+		const unsigned builds = octree->glBufferBuildCount();
+
+		h.doneCurrent();
+		if (TestControl::Is("release-misses-the-octree"))
+		{
+			ReleaseCommandLookAlike::ReleaseOfBefore273(*cloud);
+		}
+		else
+		{
+			ccGLCacheList::ReleaseAll();
+		}
+		const std::uint64_t bytesLeft = residency.bytesOf(cloud->getUniqueID());
+		QVERIFY2(bytesLeft == 0, qPrintable(QString("the octree keeps %1 GPU bytes after the release").arg(bytesLeft)));
+		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
+
+		// the next draw builds the buffer again: the size reports are those of before the command
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QVERIFY(octree->glBufferBuildCount() > builds);
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+	}
+
+	//! "Reset all VBOs" keeps its upstream scope (the clouds of the tree): the buffers of the octree of a cloud stay
+	/** The owner of the buffers of an octree in the list is the octree, not its cloud.
+	    Control (TestOctreeCachedDrawResetReachesTheOctreeControl): a release whose owners include the octree. **/
+	void resetAllVBOsLeavesTheBuffersOfTheOctree()
+	{
+		GLTestHarness h;
+		if (!h.create())
+		{
+			CC_GL_SKIP();
+		}
+		ccHObject                     root("root");
+		std::unique_ptr<ccPointCloud> made = MakeTestCloud();
+		QVERIFY(made && root.addChild(made.get()));
+		ccPointCloud* cloud = made.release(); // the tree owns it
+		ApplyLook(*cloud, h.context(), Look::Plain);
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+		ccOctree::Shared octree = MakeOctree(*cloud, level, ccOctree::WIRE);
+		QVERIFY(octree);
+		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		// positive control: the octree holds the bytes of the wire buffer, in a GL buffer
+		const std::uint64_t wireBytes = residency.bytesOf(cloud->getUniqueID());
+		QVERIFY(wireBytes > 0);
+		const std::uint64_t liveWithTheOctree = ccGLBufferSlot::LiveBufferCount();
+		QVERIFY(liveWithTheOctree > live);
+		const unsigned builds = octree->glBufferBuildCount();
+
+		h.doneCurrent();
+		std::size_t reported = 0;
+		if (TestControl::Is("reset-reaches-the-octree"))
+		{
+			reported = ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(cloud), ccGLCacheList::Owner::OfObject(octree.data())});
+		}
+		else
+		{
+			reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+			reported += cloud->releaseGPUMemory().bytes();
+		}
+		QVERIFY2(reported == 0, qPrintable(QString("\"Reset all VBOs\" freed %1 bytes of a cloud that holds only the buffers of its octree").arg(reported)));
+		QCOMPARE(residency.bytesOf(cloud->getUniqueID()), wireBytes);
+		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveWithTheOctree);
+
+		// the next draw uses the buffer that stayed
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
+		QCOMPARE(octree->glBufferBuildCount(), builds);
 	}
 
 	// --- MEAN_POINTS ---

@@ -19,6 +19,7 @@
 // ##########################################################################
 
 // Local
+#include "ccGLCacheList.h"
 #include "qCC_db.h"
 
 // Qt
@@ -30,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 
 class QOpenGLContextGroup;
 class QOpenGLFunctions_2_1;
@@ -47,6 +49,9 @@ class QOpenGLFunctions_2_1;
     The GL buffer is freed only through its QOpenGLBuffer. The destructor and release()
     need no current context, and never make one current.
     upload(), rebuild() and bind() need a current context, on the calling thread.
+
+    A slot is built only with a seat of the list of the GPU stores (ccGLCacheList::Seat, #273): only a store of
+    that list has one, so the "Refresh GPU cache" command reaches every class that holds a slot.
 **/
 class QCC_DB_LIB_API ccGLBufferSlot
 {
@@ -67,7 +72,9 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	**/
 	static constexpr GLenum CacheUsage = GL_STATIC_DRAW;
 
-	ccGLBufferSlot();
+	//! A slot of a store of the list of the GPU stores
+	/** \param seat the seat of the store (ccGLCacheList::Listed gives it to the constructor of the store) **/
+	explicit ccGLBufferSlot(ccGLCacheList::Seat seat);
 	~ccGLBufferSlot();
 
 	ccGLBufferSlot(const ccGLBufferSlot&)            = delete;
@@ -188,7 +195,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		OneDrawCall, //!< at most MaxEntryCount: one draw call can take every entry
 		None         //!< any count (the byte count is a GLsizeiptr): see ccGLSplitDrawBufferSlot
 	};
-	explicit ccGLBufferSlot(EntryLimit limit);
+	ccGLBufferSlot(ccGLCacheList::Seat seat, EntryLimit limit);
 
   private:
 	//! Destroys the buffer, then creates, binds and sizes a new one (#227). On Ok the new buffer is bound.
@@ -252,10 +259,46 @@ class QCC_DB_LIB_API ccGLBufferSlot
 class QCC_DB_LIB_API ccGLSplitDrawBufferSlot : public ccGLBufferSlot
 {
   public:
-	ccGLSplitDrawBufferSlot()
-	    : ccGLBufferSlot(EntryLimit::None)
+	//! See ccGLBufferSlot::ccGLBufferSlot
+	explicit ccGLSplitDrawBufferSlot(ccGLCacheList::Seat seat)
+	    : ccGLBufferSlot(seat, EntryLimit::None)
 	{
 	}
+};
+
+//! The slots of an array member of a store: 'Count' slots of the class 'Slot', each built with the seat of the store
+/** A slot has no default constructor, so an array of slots is built from this call (no slot is copied or moved). **/
+template <class Slot, std::size_t Count>
+std::array<Slot, Count> ccGLMakeSlots(ccGLCacheList::Seat seat);
+
+//! A QOpenGLBuffer that only a store of the list of the GPU stores can build (#273)
+/** For the code of upstream that works on a QOpenGLBuffer itself: the chunk VBOs of a cloud (ccPointCloud::VBO).
+    Other code holds its buffers in ccGLBufferSlot. The base class is private: no code can copy the handle of the
+    buffer into a QOpenGLBuffer that is outside a store. The functions of QOpenGLBuffer that the VBOs call are here.
+    destroy() needs no current context (QOpenGLBuffer queues the buffer in its share group).
+**/
+class ccGLListedBuffer : private QOpenGLBuffer
+{
+  public:
+	//! \param seat the seat of the store that holds the buffer
+	ccGLListedBuffer(ccGLCacheList::Seat seat, QOpenGLBuffer::Type type)
+	    : QOpenGLBuffer(type)
+	{
+		static_cast<void>(seat);
+	}
+
+	ccGLListedBuffer(const ccGLListedBuffer&)            = delete;
+	ccGLListedBuffer& operator=(const ccGLListedBuffer&) = delete;
+
+	using QOpenGLBuffer::allocate;
+	using QOpenGLBuffer::bind;
+	using QOpenGLBuffer::create;
+	using QOpenGLBuffer::destroy;
+	using QOpenGLBuffer::isCreated;
+	using QOpenGLBuffer::release;
+	using QOpenGLBuffer::setUsagePattern;
+	using QOpenGLBuffer::size;
+	using QOpenGLBuffer::write;
 };
 
 //! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)
@@ -283,6 +326,9 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	//! Chunk VBOs of a cloud (ccPointCloud::updateVBOs) that still build before one fails; -1: no failure (#114)
 	/** N >= 0: the next N builds of a chunk VBO run, then one fails as a GL allocation failure, then the value is -1. **/
 	static int cloudChunkVBOBuildsBeforeFailure;
+	//! The next growth of the table of the chunk VBOs of a cloud (ccPointCloud::updateVBOs) fails as with no memory, then the flag resets (#273)
+	/** The cloud then has the failed state of its VBOs, with no VBO built. **/
+	static bool failNextCloudVBOTableResize;
 	//! Chunk VBO objects of all clouds that exist now: +1 per construction, -1 per destruction (#114)
 	/** A value below 0 shows an object destroyed twice. Atomic: a cloud can go on any thread. **/
 	static std::atomic<int> cloudChunkVBOsAlive;
@@ -307,3 +353,25 @@ class QCC_DB_LIB_API ccGLBindingReset
   private:
 	QOpenGLFunctions_2_1* m_gl;
 };
+
+namespace ccGLBufferSlotDetail
+{
+	//! One slot of ccGLMakeSlots (the index only repeats the call)
+	template <class Slot>
+	Slot MakeSlot(ccGLCacheList::Seat seat, std::size_t)
+	{
+		return Slot(seat);
+	}
+
+	template <class Slot, std::size_t... Index>
+	std::array<Slot, sizeof...(Index)> MakeSlots(ccGLCacheList::Seat seat, std::index_sequence<Index...>)
+	{
+		return {{MakeSlot<Slot>(seat, Index)...}};
+	}
+} // namespace ccGLBufferSlotDetail
+
+template <class Slot, std::size_t Count>
+std::array<Slot, Count> ccGLMakeSlots(ccGLCacheList::Seat seat)
+{
+	return ccGLBufferSlotDetail::MakeSlots<Slot>(seat, std::make_index_sequence<Count>());
+}

@@ -223,7 +223,8 @@ class ccMeshCacheCore
 	using Values = ccGLCacheFailureState::Values;
 
 	//! A core with no buffer, a holder of ccGLProcessMemoryResidency() for the object 'ownerId' (it registers at its first draw)
-	explicit ccMeshCacheCore(std::uint64_t ownerId);
+	/** \param seat the seat of the cache that holds the core: its slots are slots of that store **/
+	ccMeshCacheCore(ccGLCacheList::Seat seat, std::uint64_t ownerId);
 
 	//! The bytes of the built slots in the budget
 	ccGLMemoryReservation& reservation()
@@ -283,6 +284,8 @@ class ccMeshCacheCore
 	void releaseAll();
 	//! Releases every buffer and gives back its bytes (the failed mark stays)
 	void releaseSlots();
+	//! Sum of the byte counts of the built slots
+	std::uint64_t slotBytes() const;
 
   private:
 	//! Sets the reservation to the bytes of the built slots (a shrink: the reserve of buildStale covered the peak)
@@ -324,8 +327,9 @@ class ccMeshCacheCore
 class QCC_DB_LIB_API ccMeshVertexCache
 {
   public:
-	explicit ccMeshVertexCache(ccMesh& owner);
-	~ccMeshVertexCache();
+	//! \param seat the seat of the store: ccGLCacheList::Listed<ccMeshVertexCache> is the only way to an object
+	ccMeshVertexCache(ccGLCacheList::Seat seat, ccMesh& owner);
+	virtual ~ccMeshVertexCache();
 
 	ccMeshVertexCache(const ccMeshVertexCache&)            = delete;
 	ccMeshVertexCache& operator=(const ccMeshVertexCache&) = delete;
@@ -411,6 +415,15 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	**/
 	void releaseFamilyForSlowPath(ccMeshIndexCache& indexes, unsigned memberId, std::uint64_t frame);
 
+  protected:
+	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
+	//! releaseAll()
+	void releaseListed();
+	//! Sum of the byte counts of the built buffers
+	std::size_t listedBytes() const;
+	//! The ccMesh
+	ccGLCacheList::Owner listedOwner() const;
+
   private:
 	//! The body of releaseFamilyAfterBuildFailure and releaseFamilyForSlowPath
 	void releaseFamily(ccMeshIndexCache& indexes);
@@ -438,11 +451,6 @@ class QCC_DB_LIB_API ccMeshVertexCache
 	std::uint64_t m_lastCachedFrame = 0;
 	//! Whether the refusal episode of the family has its log line (cleared by a Taken reserve)
 	bool m_budgetRefusalLogged = false;
-
-	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): releaseAll
-	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
-	ccGLCacheList::Entry m_listEntry{[this]()
-	                                 { releaseAll(); }};
 };
 
 //! Index buffers of one ccMesh or of one ccSubMesh
@@ -470,8 +478,9 @@ class QCC_DB_LIB_API ccMeshVertexCache
 class QCC_DB_LIB_API ccMeshIndexCache
 {
   public:
-	explicit ccMeshIndexCache(ccGenericMesh& owner);
-	~ccMeshIndexCache();
+	//! \param seat the seat of the store: ccGLCacheList::Listed<ccMeshIndexCache> is the only way to an object
+	ccMeshIndexCache(ccGLCacheList::Seat seat, ccGenericMesh& owner);
+	virtual ~ccMeshIndexCache();
 
 	ccMeshIndexCache(const ccMeshIndexCache&)            = delete;
 	ccMeshIndexCache& operator=(const ccMeshIndexCache&) = delete;
@@ -588,6 +597,15 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	**/
 	ccMeshCachePrepare peakBytes(unsigned kindBits, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning);
 
+  protected:
+	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
+	//! releaseAll()
+	void releaseListed();
+	//! Sum of the byte counts of the built buffers
+	std::size_t listedBytes() const;
+	//! The mesh or the sub-mesh
+	ccGLCacheList::Owner listedOwner() const;
+
   private:
 	//! The vertex cache reserves the bytes of the family through the reservation of this cache (reserveForDraw)
 	friend class ccMeshVertexCache;
@@ -692,9 +710,4 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	SequenceTables m_fullTables;
 	SequenceTables m_keptTables;
 	SequenceTables m_movingTables;
-
-	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): releaseAll
-	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
-	ccGLCacheList::Entry m_listEntry{[this]()
-	                                 { releaseAll(); }};
 };

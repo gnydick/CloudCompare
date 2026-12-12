@@ -424,9 +424,10 @@ struct ccOctreeGLCache::Fill
 	}
 };
 
-ccOctreeGLCache::ccOctreeGLCache(ccOctree& octree, ccPointCloud& cloud)
+ccOctreeGLCache::ccOctreeGLCache(ccGLCacheList::Seat seat, ccOctree& octree, ccPointCloud& cloud)
     : m_octree(octree)
     , m_cloud(cloud)
+    , m_slots(ccGLMakeSlots<ccGLBufferSlot, static_cast<std::size_t>(ccOctreeBufferKind::Count)>(seat))
     , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
 {
 	// the cloud is evicted: the buffers of its octree go with it (no GL call: the slots release through QOpenGLBuffer)
@@ -525,6 +526,21 @@ bool ccOctreeGLCache::conclude(DrawEnd end)
 	}
 	assert(false);
 	return false;
+}
+
+void ccOctreeGLCache::releaseListed()
+{
+	release();
+}
+
+std::size_t ccOctreeGLCache::listedBytes() const
+{
+	return byteCount();
+}
+
+ccGLCacheList::Owner ccOctreeGLCache::listedOwner() const
+{
+	return ccGLCacheList::Owner::OfObject(&m_octree);
 }
 
 void ccOctreeGLCache::release()

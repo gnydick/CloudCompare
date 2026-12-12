@@ -1560,7 +1560,7 @@ ccMeshVertexCache* ccMesh::vertexCacheForDraw()
 {
 	if (!m_vertexCache)
 	{
-		m_vertexCache = std::make_unique<ccMeshVertexCache>(*this);
+		m_vertexCache = std::make_unique<ccGLCacheList::Listed<ccMeshVertexCache>>(*this);
 	}
 	return m_vertexCache.get();
 }

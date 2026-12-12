@@ -22,6 +22,7 @@
 #include <ccChunk.h>
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryResidency.h>
 #include <ccLog.h>
 #include <ccGLCacheList.h>
 #include <ccPointCloud.h>
@@ -34,6 +35,8 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "ReleaseCommandLookAlike.h"
+#include "StoresOfTests.h"
 #include "StubDisplay.h"
 #include "TestControl.h"
 #include "ViewFitHelpers.h"
@@ -347,6 +350,9 @@ class TestCloudCachedDraw : public QObject
 	void resetAllVBOsFreesTheVBOsOfTheOldPath();
 	void resetAllVBOsMessagesWhenNothingFreed();
 	void resetAllVBOsMessagesOfFreedBytes();
+	void resetAllVBOsReachesEachGPUStoreOfACloud();
+	void resetAllVBOsEndsTheFailedStateOfTheVBOs();
+	void refreshGPUCacheFreesTheVBOsOfTheOldPath();
 	void cacheAndVboSetNeverBothHold();
 	void enteringDrawFreesVBOsBeforeBuild();
 	void shortSourceDrawsWithoutIt();
@@ -371,8 +377,9 @@ class TestCloudCachedDraw : public QObject
 void TestCloudCachedDraw::cleanup()
 {
 	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
-	ccGLBufferTestHooks::failNextAllocation = false;
-	ccGLBufferTestHooks::onAllocate         = nullptr;
+	ccGLBufferTestHooks::failNextAllocation          = false;
+	ccGLBufferTestHooks::failNextCloudVBOTableResize = false;
+	ccGLBufferTestHooks::onAllocate                  = nullptr;
 }
 
 void TestCloudCachedDraw::imageCompareCanFail()
@@ -824,6 +831,134 @@ void TestCloudCachedDraw::resetAllVBOsMessagesOfFreedBytes()
 
 	QCOMPARE(freed.resetAllVBOsMessages(false), std::vector<Message>{Message::Released});
 	QCOMPARE(freed.resetAllVBOsMessages(true), (std::vector<Message>{Message::Released, Message::SuggestDisableVBOs}));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The release of a cloud reads the list of the GPU stores, not a list by hand (#273): a GPU store of the cloud that
+// ccPointCloud does not name (a store class of a later change) is released and its bytes are reported. No GL.
+// Control (TestCloudCachedDrawHandListControl): the release of #269, with its list by hand of two stores.
+void TestCloudCachedDraw::resetAllVBOsReachesEachGPUStoreOfACloud()
+{
+	using TestStore = ccGLCacheList::Listed<StoresOfTests::StoreOfTests<ccGLCacheList::Seat>>;
+
+	ccHObject                     root("root");
+	std::unique_ptr<ccPointCloud> made = MakeCloud(10);
+	QVERIFY(made && root.addChild(made.get()));
+	ccPointCloud*                 cloud   = made.release(); // the tree owns it
+	std::unique_ptr<ccPointCloud> outside = MakeCloud(10);  // in no tree
+	QVERIFY(outside);
+
+	// a store of the cloud of the tree, and one of the other cloud
+	TestStore ofTheCloud(ccGLCacheList::Owner(cloud), 1000);
+	TestStore ofTheOther(ccGLCacheList::Owner(outside.get()), 77);
+
+	std::size_t reported = 0;
+	if (TestControl::Is("release-by-hand-list"))
+	{
+		reported = ReleaseCommandLookAlike::ReleaseOfCloudByHandList(*cloud);
+	}
+	else
+	{
+		reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+	}
+	QVERIFY2(ofTheCloud.bytes == 0, qPrintable(QString("a GPU store of the cloud keeps %1 bytes after the release of the cloud").arg(ofTheCloud.bytes)));
+	QCOMPARE(ofTheCloud.releases, 1);
+	QCOMPARE(reported, std::size_t(1000));
+	// the scope stays the clouds of the tree
+	QCOMPARE(ofTheOther.releases, 0);
+	QCOMPARE(ofTheOther.bytes, std::size_t(77));
+
+	// one cloud alone: its stores, and their bytes
+	QCOMPARE(outside->releaseGPUMemory().bytes(), std::size_t(77));
+	QCOMPARE(ofTheOther.releases, 1);
+	QCOMPARE(ofTheCloud.releases, 1);
+}
+
+// "Reset all VBOs" ends the failed state of the VBOs of a cloud that holds no VBO, as upstream (#273): releaseVBOs
+// runs on each cloud of the tree, so the next draw tries the VBOs again. The failure here is the one of the table of
+// the chunk VBOs (no memory): the cloud has built no VBO then.
+// Control (TestCloudCachedDrawResetNotRunControl): the same checks with no "Reset all VBOs".
+void TestCloudCachedDraw::resetAllVBOsEndsTheFailedStateOfTheVBOs()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	ccGLBufferTestHooks::failNextCloudVBOTableResize = true;
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	// positive controls: the failure ran; the cloud holds no VBO; the failed state stays: the next draw does not try again
+	QVERIFY(!ccGLBufferTestHooks::failNextCloudVBOTableResize);
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+	const unsigned releases = cloud->vboReleaseCount();
+
+	if (!TestControl::Is("reset-not-run"))
+	{
+		// no byte to report: the command says "nothing allocated", as upstream
+		QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
+	}
+
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QVERIFY2(cloud->vboSize() == ResetCloudBytes, qPrintable(QString("the failed state of the VBOs stays after \"Reset all VBOs\": the cloud holds %1 VBO bytes after the next draw").arg(cloud->vboSize())));
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// "Refresh GPU cache" (ccGLCacheList::ReleaseAll, #273): the VBOs of a cloud of the old path go, with no current context,
+// the budget gets their bytes back, and the next draw builds them again.
+// Control (TestCloudCachedDrawReleaseMissesTheVBOsControl): the release of the list of before #273.
+void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     owner("not the DB tree");
+	ccPointCloud* cloud = AddResetCloud(owner, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+	const QImage first = Render(h, *cloud, false);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	// positive control: the cloud holds its VBOs, and the budget counts them
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(ResetCloudBytes));
+	const unsigned releases = cloud->vboReleaseCount();
+
+	h.doneCurrent();
+	if (TestControl::Is("release-misses-the-vbos"))
+	{
+		ReleaseCommandLookAlike::ReleaseOfBefore273(*cloud);
+	}
+	else
+	{
+		ccGLCacheList::ReleaseAll();
+	}
+	QVERIFY2(cloud->vboSize() == 0, qPrintable(QString("the cloud keeps %1 VBO bytes after the release").arg(cloud->vboSize())));
+	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+
+	// the next draw builds the VBOs again: the same picture, the same sizes
+	QCOMPARE(DifferingPixels(Render(h, *cloud, false), first), 0);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+	QCOMPARE(residency.bytesOf(cloud->getUniqueID()), std::uint64_t(ResetCloudBytes));
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;

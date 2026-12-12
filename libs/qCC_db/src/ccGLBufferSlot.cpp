@@ -38,6 +38,7 @@ bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
 std::function<void()> ccGLBufferTestHooks::onAllocate;
 int      ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = -1;
+bool     ccGLBufferTestHooks::failNextCloudVBOTableResize      = false;
 std::atomic<int> ccGLBufferTestHooks::cloudChunkVBOsAlive{0};
 
 ccGLBindingReset::~ccGLBindingReset()
@@ -177,12 +178,13 @@ void ccGLBufferSlot::CountedBuffer::destroy()
 	}
 }
 
-ccGLBufferSlot::ccGLBufferSlot()
-    : ccGLBufferSlot(EntryLimit::OneDrawCall)
+ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat seat)
+    : ccGLBufferSlot(seat, EntryLimit::OneDrawCall)
 {
 }
 
-ccGLBufferSlot::ccGLBufferSlot(EntryLimit limit)
+// the seat is a proof only: it has no value to keep
+ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat, EntryLimit limit)
     : m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
     , m_shareGroup(nullptr)
     , m_stamps{}

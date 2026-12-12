@@ -20,6 +20,7 @@
 // Local
 #include "ccChangeStamp.h"
 #include "ccColorScale.h"
+#include "ccGLCacheList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccNormalVectors.h"
 #include "ccScalarField.h"
@@ -1023,8 +1024,10 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	};
 
 	//! Releases all the GPU memory of the cloud: its VBOs and its whole-cloud GPU cache
-	/** As releaseVBOs() and releaseGLCache().
-	    \return the bytes freed: the bytes held before the release, minus the bytes held after it
+	/** The stores of the list of the GPU stores whose owner is this cloud (ccGLCacheList::ReleaseOwnedBy, #273):
+	    no list by hand, so a later GPU store of a cloud is released and counted here too. As releaseVBOs() and
+	    releaseGLCache() for the two stores of today.
+	    \return the bytes freed: for each store, the bytes held before its release minus the bytes held after it
 	 **/
 	[[nodiscard]] FreedGPUBytes releaseGPUMemory();
 
@@ -1184,6 +1187,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Composite VBO structure
 	class VBO;
+	class VBOStore;
 
 	//! VBO set
 	struct vboSet
@@ -1212,7 +1216,6 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		    , hasNormals(false)
 		    , updateFlags(0)
 		    , shareGroup(nullptr)
-		    , state(NEW)
 		{
 		}
 
@@ -1241,8 +1244,36 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		//! The GL share group of the context that built the VBOs (compared only, never read through; #112)
 		const QOpenGLContextGroup* shareGroup;
 
+		//! The state of the VBOs: it leaves NEW only with the VBO store of the cloud (#273)
+		/** A cloud whose state is not NEW is in the list of the GPU stores. So "Reset all VBOs" and "Refresh GPU
+		    cache" reach releaseVBOs for it, as upstream: for a failed state with no VBO built too. It reads as a
+		    STATES value. A write of a STATES value does not compile (VBOStateProbe.cpp). **/
+		class State
+		{
+		  public:
+			operator STATES() const
+			{
+				return m_value;
+			}
+			//! Sets INITIALIZED or FAILED
+			/** \param listed the VBO store of the cloud (ccPointCloud::vboStore): the proof that the list reaches the cloud **/
+			void set(STATES value, const ccGLCacheList::Listed<VBOStore>& listed)
+			{
+				(void)listed;
+				m_value = value;
+			}
+			//! Sets NEW (releaseVBOs)
+			void reset()
+			{
+				m_value = NEW;
+			}
+
+		  private:
+			STATES m_value = NEW;
+		};
+
 		//! Current state
-		STATES state;
+		State state;
 	};
 
 	//! Set of VBOs attached to this cloud
@@ -1254,12 +1285,58 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	**/
 	ccGLMemoryReservation m_vboReservation;
 
-	//! Whole-cloud GPU buffers (null until the first call of glCache)
-	std::unique_ptr<ccPointCloudGLCache> m_glCache;
+	//! The VBOs of the cloud (m_vboManager) as a store of the list of the GPU stores (#273)
+	/** A VBO is built only with the seat of this store. So the "Refresh GPU cache" command reaches the VBOs of each
+	    cloud that holds one (releaseVBOs), and the release of the GPU memory of the cloud counts them.
+	**/
+	class VBOStore
+	{
+	  public:
+		VBOStore(ccGLCacheList::Seat seat, ccPointCloud& cloud)
+		    : m_seat(seat)
+		    , m_cloud(cloud)
+		{
+		}
+		virtual ~VBOStore() = default;
 
-	//! The bytes of GPU memory that the cloud holds: its VBOs (vboSize()) and the buffers of m_glCache
-	/** The one count that releaseGPUMemory reads, before and after its release. **/
-	size_t gpuBytesHeld() const;
+		//! The seat that a new VBO takes
+		ccGLCacheList::Seat seat() const
+		{
+			return m_seat;
+		}
+
+	  protected:
+		// The store of ccGLCacheList::Listed: only the list calls these
+		void releaseListed()
+		{
+			m_cloud.releaseVBOs();
+		}
+		std::size_t listedBytes() const
+		{
+			return m_cloud.vboSize();
+		}
+		ccGLCacheList::Owner listedOwner() const
+		{
+			return ccGLCacheList::Owner(&m_cloud);
+		}
+
+	  private:
+		const ccGLCacheList::Seat m_seat;
+		ccPointCloud&             m_cloud;
+	};
+
+	//! The place of the VBOs in the list (null until vboStore() makes it: a cloud whose VBO state never left NEW is not in the list)
+	/** Declared after m_vboManager and m_vboReservation, which its release works on. The destructor of the cloud ends
+	    it first: the list never runs releaseVBOs on a cloud that is going.
+	**/
+	std::unique_ptr<ccGLCacheList::Listed<VBOStore>> m_vboStore;
+
+	//! The VBO store of the cloud, made at the first call: a new VBO takes its seat, and a VBO state other than NEW takes it
+	ccGLCacheList::Listed<VBOStore>& vboStore();
+
+	//! Whole-cloud GPU buffers (null until the first call of glCache)
+	/** A ccGLCacheList::Listed<ccPointCloudGLCache>: in the list of the GPU stores for its whole life. **/
+	std::unique_ptr<ccPointCloudGLCache> m_glCache;
 
 	//! The mark of one 3D draw of the cloud in the residency (#112, #207 review): "the cloud is shown in this paint"
 	/** The only caller of markDrawn of the two holders of the cloud (m_glCache, m_vboReservation). drawMeOnly makes one

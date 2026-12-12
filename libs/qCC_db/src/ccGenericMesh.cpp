@@ -456,7 +456,7 @@ ccMeshIndexCache& ccGenericMesh::indexCache()
 {
 	if (!m_indexCache)
 	{
-		m_indexCache = std::make_unique<ccMeshIndexCache>(*this);
+		m_indexCache = std::make_unique<ccGLCacheList::Listed<ccMeshIndexCache>>(*this);
 	}
 	return *m_indexCache;
 }

@@ -109,15 +109,16 @@ static std::uint64_t PlannedVBOBytes(unsigned pointCount, bool withColors, bool 
 class ccPointCloud::VBO
 {
   public:
-	QOpenGLBuffer vertexBuffer;      //!< vertex buffer
-	QOpenGLBuffer colorBuffer;       //!< color buffer
-	QOpenGLBuffer normalIndexBuffer; //!< normal indexes buffer
+	// buffers of a store of the list of the GPU stores (#273): the "Refresh GPU cache" command reaches them
+	ccGLListedBuffer vertexBuffer;      //!< vertex buffer
+	ccGLListedBuffer colorBuffer;       //!< color buffer
+	ccGLListedBuffer normalIndexBuffer; //!< normal indexes buffer
 
-	//! Default constructor
-	VBO()
-	    : vertexBuffer(QOpenGLBuffer::VertexBuffer)
-	    , colorBuffer(QOpenGLBuffer::VertexBuffer)
-	    , normalIndexBuffer(QOpenGLBuffer::VertexBuffer)
+	//! \param seat the seat of the VBO store of the cloud (ccPointCloud::VBOStore)
+	explicit VBO(ccGLCacheList::Seat seat)
+	    : vertexBuffer(seat, QOpenGLBuffer::VertexBuffer)
+	    , colorBuffer(seat, QOpenGLBuffer::VertexBuffer)
+	    , normalIndexBuffer(seat, QOpenGLBuffer::VertexBuffer)
 	{
 		++ccGLBufferTestHooks::cloudChunkVBOsAlive;
 	}
@@ -167,7 +168,7 @@ class ccPointCloud::VBO
 			return -1;
 		}
 
-		auto resizeVBO = [allocationFlags](QOpenGLBuffer& buffer, int sizeBytes, int flag) -> bool
+		auto resizeVBO = [allocationFlags](ccGLListedBuffer& buffer, int sizeBytes, int flag) -> bool
 		{
 			if (!buffer.isCreated())
 			{
@@ -765,6 +766,9 @@ ccPointCloud* ccPointCloud::partialClone(const CCCoreLib::ReferenceCloud* select
 
 ccPointCloud::~ccPointCloud()
 {
+	// the VBOs leave the list of the GPU stores first: its release (releaseVBOs) works on this cloud
+	m_vboStore.reset();
+
 	// the whole-cloud GPU cache (m_glCache) frees its buffers when the member goes, with no GL call
 	clear();
 
@@ -3342,7 +3346,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkVertexPointer(context, chunkIndex, decimStep, false, useProg);
 		}
@@ -3432,7 +3436,7 @@ void ccPointCloud::glChunkNormalPointer(const CC_DRAW_CONTEXT& context, size_t c
 			else
 			{
 				ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-				m_vboManager.state = vboSet::FAILED;
+				m_vboManager.state.set(vboSet::FAILED, vboStore());
 				// call the method again
 				glChunkNormalPointer(context, chunkIndex, decimStep, false, useProg);
 			}
@@ -3522,7 +3526,7 @@ void ccPointCloud::glChunkColorPointer(const CC_DRAW_CONTEXT& context, size_t ch
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkColorPointer(context, chunkIndex, decimStep, false, useProg);
 		}
@@ -3580,7 +3584,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkSFPointer(context, chunkIndex, decimStep, false);
 		}
@@ -6978,12 +6982,18 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		// resize the container (a handle that is not needed anymore destroys its VBO)
 		try
 		{
+			// failure injection of the tests (#273)
+			if (ccGLBufferTestHooks::failNextCloudVBOTableResize)
+			{
+				ccGLBufferTestHooks::failNextCloudVBOTableResize = false;
+				throw std::bad_alloc();
+			}
 			m_vboManager.vbos.resize(chunksCount);
 		}
 		catch (const std::bad_alloc&)
 		{
 			ccLog::Warning(QString("[ccPointCloud::updateVBOs] Not enough memory! (cloud '%1')").arg(getName()));
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			return false;
 		}
 	}
@@ -7025,7 +7035,8 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 
 			if (!m_vboManager.vbos[chunkIndex])
 			{
-				m_vboManager.vbos[chunkIndex].reset(new VBO);
+				// a VBO takes the seat of the VBO store of the cloud, which is in the list of the GPU stores (#273)
+				m_vboManager.vbos[chunkIndex].reset(new VBO(vboStore().seat()));
 			}
 
 			VBO* currentVBO = m_vboManager.vbos[chunkIndex].get();
@@ -7163,7 +7174,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	if (firstChunkFailed)
 	{
 		ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
-		m_vboManager.state = vboSet::FAILED;
+		m_vboManager.state.set(vboSet::FAILED, vboStore());
 		m_vboManager.vbos.clear();               // no VBO is held: dropFrom(0) emptied every handle
 		m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
 		return false;
@@ -7186,7 +7197,7 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		                 .arg(static_cast<double>(pointsInVBOs) / size() * 100.0, 0, 'f', 2));
 #endif
 
-	m_vboManager.state       = vboSet::INITIALIZED;
+	m_vboManager.state.set(vboSet::INITIALIZED, vboStore());
 	m_vboManager.updateFlags = 0;
 
 	return true;
@@ -7227,7 +7238,7 @@ ccPointCloudGLCache& ccPointCloud::glCache()
 {
 	if (!m_glCache)
 	{
-		m_glCache = std::make_unique<ccPointCloudGLCache>(*this);
+		m_glCache = std::make_unique<ccGLCacheList::Listed<ccPointCloudGLCache>>(*this);
 	}
 	return *m_glCache;
 }
@@ -7242,11 +7253,9 @@ void ccPointCloud::releaseGLCache()
 
 ccPointCloud::FreedGPUBytes ccPointCloud::releaseGPUMemory()
 {
-	// the bytes freed are measured, not summed by hand: a buffer that a release leaves is not reported as freed
-	const size_t before = gpuBytesHeld();
-	releaseVBOs();
-	releaseGLCache();
-	return FreedGPUBytes(before - gpuBytesHeld());
+	// the GPU stores of the cloud are the stores of the list with this owner (#273): none is named here.
+	// The list measures the bytes freed: a buffer that a release leaves is not reported as freed
+	return FreedGPUBytes(ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(this)}));
 }
 
 std::vector<ccPointCloud::FreedGPUBytes::ResetVBOsMessage> ccPointCloud::FreedGPUBytes::resetAllVBOsMessages(bool useVBOsOption) const
@@ -7263,26 +7272,32 @@ std::vector<ccPointCloud::FreedGPUBytes::ResetVBOsMessage> ccPointCloud::FreedGP
 	return {ResetVBOsMessage::Released};
 }
 
-size_t ccPointCloud::gpuBytesHeld() const
-{
-	return vboSize() + (m_glCache ? m_glCache->byteCount() : 0);
-}
-
 ccPointCloud::FreedGPUBytes ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root)
 {
 	ccHObject::Container clouds;
 	root.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
 
-	size_t bytes = 0;
+	// one pass over the list of the GPU stores for all the clouds
+	std::vector<ccGLCacheList::Owner> owners;
+	owners.reserve(clouds.size());
 	for (ccHObject* entity : clouds)
 	{
-		ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
+		const ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
 		if (cloud)
 		{
-			bytes += cloud->releaseGPUMemory().bytes();
+			owners.push_back(ccGLCacheList::Owner(cloud));
 		}
 	}
-	return FreedGPUBytes(bytes);
+	return FreedGPUBytes(ccGLCacheList::ReleaseOwnedBy(owners));
+}
+
+ccGLCacheList::Listed<ccPointCloud::VBOStore>& ccPointCloud::vboStore()
+{
+	if (!m_vboStore)
+	{
+		m_vboStore = std::make_unique<ccGLCacheList::Listed<VBOStore>>(*this);
+	}
+	return *m_vboStore;
 }
 
 void ccPointCloud::releaseVBOs()
@@ -7305,7 +7320,7 @@ void ccPointCloud::releaseVBOs()
 	m_vboManager.colorIsSF  = false;
 	m_vboManager.sourceSF   = nullptr;
 	m_vboManager.shareGroup = nullptr;
-	m_vboManager.state      = vboSet::NEW;
+	m_vboManager.state.reset();
 }
 
 void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)

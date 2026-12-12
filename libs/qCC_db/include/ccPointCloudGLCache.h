@@ -129,8 +129,9 @@ enum class ccCloudCachePrepare
 class QCC_DB_LIB_API ccPointCloudGLCache
 {
   public:
-	explicit ccPointCloudGLCache(ccPointCloud& cloud);
-	~ccPointCloudGLCache();
+	//! \param seat the seat of the store: ccGLCacheList::Listed<ccPointCloudGLCache> is the only way to an object
+	ccPointCloudGLCache(ccGLCacheList::Seat seat, ccPointCloud& cloud);
+	virtual ~ccPointCloudGLCache();
 
 	ccPointCloudGLCache(const ccPointCloudGLCache&)            = delete;
 	ccPointCloudGLCache& operator=(const ccPointCloudGLCache&) = delete;
@@ -229,6 +230,15 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! Number of successful builds of the buffer of a kind (kept across release())
 	unsigned rebuildCount(ccCloudBufferKind kind) const;
 
+  protected:
+	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
+	//! release()
+	void releaseListed();
+	//! byteCount()
+	std::size_t listedBytes() const;
+	//! The cloud
+	ccGLCacheList::Owner listedOwner() const;
+
   private:
 	struct Sources;
 	//! The sequence of a visible kind: its key (the stamps of its buffer), its block starts, and the index list until the upload
@@ -286,9 +296,4 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! The sequences of VisibleIndex and VisibleStepIndex (#202)
 	std::array<VisibleSequence, 2> m_visible;
 	unsigned                       m_boxRebuilds = 0;
-
-	//! This cache in the list of the GPU caches of the process (the "Refresh GPU cache" command): release
-	/** The last member: the cache joins the list when every other member is built, and leaves it before any of them goes. **/
-	ccGLCacheList::Entry m_listEntry{[this]()
-	                                 { release(); }};
 };

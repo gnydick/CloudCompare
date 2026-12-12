@@ -24,6 +24,7 @@
 
 // Local
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 
 // Qt
 #include <QObject>
@@ -173,7 +174,8 @@ void TestGLBufferUpload::mappedRouteKeepsContent()
 
 	const std::vector<std::uint32_t> src = Pattern(static_cast<std::size_t>(byteCount) / 4, 0);
 
-	ccGLBufferSlot    slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	const RouteCounts before;
 	ccGLBufferTestHooks::uploadSliceCount = 12345;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, src.data(), byteCount, src.size(), ccGLBufferSlot::Stamps{1, 0, 0, 0}), ccGLBufferSlot::Result::Ok);
@@ -202,7 +204,8 @@ void TestGLBufferUpload::differentInputReadsBackDifferent()
 	const std::vector<std::uint32_t> second = Pattern(words, 7);
 	QVERIFY(first != second);
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, first.data(), words * 4, words, ccGLBufferSlot::Stamps{1, 0, 0, 0}), ccGLBufferSlot::Result::Ok);
 	const std::vector<std::uint32_t> firstBack = ReadBack(h, slot);
 	QVERIFY(firstBack == first);
@@ -238,7 +241,8 @@ void TestGLBufferUpload::failedMapFallsBackToSlices()
 
 	const std::vector<std::uint32_t> src = Pattern(static_cast<std::size_t>(byteCount) / 4, 3);
 
-	ccGLBufferSlot    slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	const RouteCounts before;
 	bool&             hook = (failure == MapFailure::NoPointer ? ccGLBufferTestHooks::failNextUploadMap : ccGLBufferTestHooks::failNextUploadUnmap);
 	hook                   = true;
@@ -269,7 +273,8 @@ void TestGLBufferUpload::emptyUploadTakesNoRoute()
 	if (!h.create())
 		CC_GL_SKIP();
 
-	ccGLBufferSlot    slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	const RouteCounts before;
 	// nothing to map: a set failure stays for the next upload that writes
 	ccGLBufferTestHooks::failNextUploadMap = true;
@@ -294,7 +299,8 @@ void TestGLBufferUpload::firstBuildCreatesOneBufferObject()
 	const std::uint64_t created = ccGLBufferSlot::CreatedBufferCount();
 	const std::uint64_t live    = ccGLBufferSlot::LiveBufferCount();
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(Build(h, slot, BuildCall::Upload, Pattern(64, 0), 1), ccGLBufferSlot::Result::Ok);
 	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), created + 1);
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live + 1);
@@ -337,7 +343,8 @@ void TestGLBufferUpload::secondBuildReplacesBufferObject()
 	const std::vector<std::uint32_t> first  = Pattern(static_cast<std::size_t>(firstWords), 0);
 	const std::vector<std::uint32_t> second = Pattern(static_cast<std::size_t>(secondWords), 7);
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(Build(h, slot, call, first, 1), ccGLBufferSlot::Result::Ok);
 	const GLuint firstName = BufferName(h, slot);
 	QVERIFY(firstName != 0);
@@ -379,7 +386,8 @@ void TestGLBufferUpload::secondBuildAfterFailedMapReplacesBufferObject()
 	const std::vector<std::uint32_t> first  = Pattern(1024, 0);
 	const std::vector<std::uint32_t> second = Pattern(1024, 7);
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(Build(h, slot, BuildCall::Upload, first, 1), ccGLBufferSlot::Result::Ok);
 
 	const std::uint64_t created = ccGLBufferSlot::CreatedBufferCount();
