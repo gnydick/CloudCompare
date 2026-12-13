@@ -18,11 +18,18 @@
 #include "ccLODFrameRateTestObjectState.h"
 
 // qCC_db
+#include <cc2DLabel.h>
 #include <ccDataMemberList.h>
 #include <ccDrawableObject.h>
+#include <ccGenericMesh.h>
 #include <ccHObject.h>
+#include <ccMesh.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccScalarField.h>
+
+// Local
+#include "ccLODFrameRateTestViewMembers.h"
 
 // System
 #include <vector>
@@ -37,9 +44,12 @@
 //   is not here (also a flag that keeps the size of the class).
 // The members of CCCoreLib::PointCloudTpl (the points, the scalar field table) have no list: the scene reads the
 // change stamps of the cloud for them (m_pointsStamp, m_currentDisplayedScalarField).
+// The members of CCCoreLib::Polyline (the vertex indexes, the closed flag) have no list either (#280). The materials
+// of a mesh are read as the identity of their set: a change inside the set (a texture) is not seen.
+// The list of the view itself: ccLODFrameRateTestViewMembers.h (its reads run in ccGLWindowInterface).
 
-#define CC_LOD_SCENE_MEMBERS_OF_ccObject(READ, SKIP)                                              \
-	READ(m_name, if (object.nameShownIn3D()) { AddText(scene, object.getName()); })                \
+#define CC_LOD_SCENE_MEMBERS_OF_ccObject(READ, SKIP)                                                                              \
+	READ(m_name, if (NameIsShown(object)) { AddText(scene, object.getName()); })                                                    \
 	READ(m_flags, scene.add(object.isEnabled()))                                                  \
 	SKIP(m_metaData, "no draw of the listed classes reads the meta-data")                         \
 	READ(m_uniqueID, scene.add(object.getUniqueID()))
@@ -106,6 +116,59 @@
 	READ(m_normalsDrawnAsLines, scene.add(cloud.normalsAreDrawn()))                                                         \
 	SKIP(m_warnedShortNormalLines, "one warning per cloud: no draw reads it for the picture")
 
+// #280: the classes of a mesh, of a polyline and of a label (their base classes have the lists above)
+#define CC_LOD_SCENE_MEMBERS_OF_ccGenericMesh(READ, SKIP)                                                               \
+	READ(m_triNormsShown, scene.add(mesh.triNormsShown()))                                                              \
+	READ(m_materialsShown, scene.add(mesh.materialsShown()))                                                            \
+	READ(m_showWired, scene.add(mesh.isShownAsWire()))                                                                  \
+	READ(m_stippling, scene.add(mesh.stipplingEnabled()))                                                               \
+	READ(m_forceSunLightOn, scene.add(GenericMeshMembers::ForceSunLightOn(mesh)))                                       \
+	SKIP(m_warnedShortTables, "the tables that a warning already named: no draw reads it for the picture")              \
+	SKIP(m_indexCache, "the GPU copy of the data: the draw builds it from the members of the lists")                    \
+	SKIP(m_drawCuts, "the draw writes it: a result of the picture")                                                     \
+	SKIP(m_cachedDrawWarnings, "one warning per mesh: no draw reads it for the picture")                                \
+	SKIP(m_hasUniqueMaterial, "computed from the material indexes (m_triMtlIndexes of ccMesh)")                         \
+	SKIP(m_lastDrawPath, "the draw writes it: a result of the picture")
+
+#define CC_LOD_SCENE_MEMBERS_OF_ccMesh(READ, SKIP)                                                                      \
+	READ(m_associatedCloud, scene.add(mesh.getAssociatedCloud()))                                                       \
+	READ(m_triNormals, scene.add(mesh.getTriNormsTable().get()); scene.add(mesh.triNormalsStamp().current()))           \
+	READ(m_texCoords, scene.add(mesh.getTexCoordinatesTable().get()); scene.add(mesh.texCoordsStamp().current()))       \
+	READ(m_materials, scene.add(mesh.getMaterialSet().get()))                                                           \
+	READ(m_triVertIndexes, scene.add(mesh.size()); scene.add(mesh.trianglesStamp().current()))                          \
+	SKIP(m_globalIterator, "the place of a walk of the triangles: no draw reads it for the picture")                    \
+	SKIP(m_currentTriangle, "the triangle of a walk of the triangles: no draw reads it for the picture")                \
+	SKIP(m_bBox, "computed from the vertices (the lists of their cloud)")                                               \
+	READ(m_triMtlIndexes, scene.add(mesh.getTriangleMtlIndexesTable().get()); scene.add(mesh.materialIndexStamp().current())) \
+	SKIP(m_texCoordIndexes, "its change stamp is m_texCoordsStamp: read at m_texCoords")                                \
+	SKIP(m_triNormalIndexes, "its change stamp is m_triNormalsStamp: read at m_triNormals")                             \
+	SKIP(m_trianglesStamp, "the change stamp of m_triVertIndexes: read there")                                          \
+	SKIP(m_triNormalsStamp, "the change stamp of m_triNormals and m_triNormalIndexes: read at m_triNormals")            \
+	SKIP(m_texCoordsStamp, "the change stamp of m_texCoords and m_texCoordIndexes: read at m_texCoords")                \
+	SKIP(m_materialIndexStamp, "the change stamp of m_triMtlIndexes: read there")                                       \
+	SKIP(m_vertexCache, "the GPU copy of the data: the draw builds it from the members of the lists")
+
+#define CC_LOD_SCENE_MEMBERS_OF_ccPolyline(READ, SKIP)                                       \
+	READ(m_rgbColor, scene.add(polyline.getColor()))                                         \
+	READ(m_width, scene.add(polyline.getWidth()))                                            \
+	READ(m_mode2D, scene.add(polyline.is2DMode()))                                           \
+	READ(m_foreground, scene.add(PolylineMembers::Foreground(polyline)))                     \
+	READ(m_showVertices, scene.add(polyline.verticesShown()))                                \
+	READ(m_vertMarkWidth, scene.add(polyline.getVertexMarkerWidth()))                        \
+	READ(m_showArrow, PolylineMembers::AddArrow(scene, polyline))                            \
+	SKIP(m_arrowLength, "read at m_showArrow")                                               \
+	SKIP(m_arrowIndex, "read at m_showArrow")
+
+#define CC_LOD_SCENE_MEMBERS_OF_cc2DLabel(READ, SKIP)                                                       \
+	READ(m_pickedPoints, AddPickedPoints(scene, label))                                                     \
+	READ(m_showFullBody, scene.add(label.isCollapsed()))                                                    \
+	SKIP(m_labelROI, "the draw writes it: a result of the picture")                                         \
+	READ(m_screenPos, scene.add(label.getPosition()))                                                       \
+	SKIP(m_lastScreenPos, "the draw writes it: a result of the picture")                                    \
+	READ(m_dispPointsLegend, scene.add(label.isPointLegendDisplayed()))                                     \
+	READ(m_dispIn2D, scene.add(label.isDisplayedIn2D()))                                                    \
+	READ(m_relMarkerScale, scene.add(LabelMembers::RelativeMarkerScale(label)))
+
 namespace
 {
 	// the compile checks of the list of ccDrawableObject: its size, then the type of each member
@@ -128,22 +191,78 @@ namespace
 		}
 	};
 
+	//! Whether the picture of an object shows its name
+	/** The name in 3D, or the name of a label of 1 point: its 2D title and its point legend show it (cc2DLabel::getTitle,
+	    cc2DLabel::drawMeOnly3D). The title of a point with a scalar field shows the value: the name is read then too
+	    (the safe side). **/
+	bool NameIsShown(const ccHObject& object)
+	{
+		if (object.nameShownIn3D())
+		{
+			return true;
+		}
+		// the type bits first: a cast per object costs time in each read of the scene
+		const cc2DLabel* const label = object.isKindOf(CC_TYPES::LABEL_2D) ? dynamic_cast<const cc2DLabel*>(&object) : nullptr;
+		return label && label->size() == 1 && (label->isDisplayedIn2D() || label->isPointLegendDisplayed());
+	}
+
+	//! The members of ccGenericMesh with no getter
+	struct GenericMeshMembers : ccGenericMesh
+	{
+		static bool ForceSunLightOn(const ccGenericMesh& mesh)
+		{
+			return mesh.*(&GenericMeshMembers::m_forceSunLightOn);
+		}
+	};
+
+	//! The members of ccPolyline with no getter
+	struct PolylineMembers : ccPolyline
+	{
+		static bool Foreground(const ccPolyline& polyline)
+		{
+			return polyline.*(&PolylineMembers::m_foreground);
+		}
+
+		//! The arrow of a polyline: whether it shows one, its length and its vertex
+		static void AddArrow(ccStateSnapshot& scene, const ccPolyline& polyline)
+		{
+			scene.add(polyline.*(&PolylineMembers::m_showArrow));
+			scene.add(polyline.*(&PolylineMembers::m_arrowLength));
+			scene.add(polyline.*(&PolylineMembers::m_arrowIndex));
+		}
+	};
+
+	//! The members of cc2DLabel with no getter
+	struct LabelMembers : cc2DLabel
+	{
+		static float RelativeMarkerScale(const cc2DLabel& label)
+		{
+			return label.*(&LabelMembers::m_relMarkerScale);
+		}
+	};
+
+	//! The picked points of a label: their number, then the object, the index and the place of each one
+	/** Not pos2D and markerScale: the draw writes them (a result of the picture). **/
+	void AddPickedPoints(ccStateSnapshot& scene, const cc2DLabel& label)
+	{
+		scene.add(label.size());
+		for (unsigned i = 0; i < label.size(); ++i)
+		{
+			const cc2DLabel::PickedPoint& point = label.getPickedPoint(i);
+			scene.add(point._cloud);
+			scene.add(point._mesh);
+			scene.add(point.index);
+			scene.add(point.uv);
+			scene.add(point.entityCenterPoint);
+		}
+	}
+
 	//! The 16 values of a matrix
 	void AddMatrix(ccStateSnapshot& scene, const ccGLMatrix& matrix)
 	{
 		for (int i = 0; i < 16; ++i)
 		{
 			scene.add(matrix.data()[i]);
-		}
-	}
-
-	//! A text: its length, then each character
-	void AddText(ccStateSnapshot& scene, const QString& text)
-	{
-		scene.add(text.size());
-		for (const QChar c : text)
-		{
-			scene.add(c.unicode());
 		}
 	}
 
@@ -168,7 +287,17 @@ namespace
 			ccLODFrameRateTestObjectState::AddTo(scene, *object.getChild(i));
 		}
 	}
+
 } // namespace
+
+void ccLODFrameRateTestObjectState::AddText(ccStateSnapshot& scene, const QString& text)
+{
+	scene.add(text.size());
+	for (const QChar c : text)
+	{
+		scene.add(c.unicode());
+	}
+}
 
 // the code of a list for the scene: the read of each member that has one
 #define CC_LOD_SCENE_READ(name, ...) __VA_ARGS__;
@@ -191,6 +320,29 @@ void ccLODFrameRateTestObjectState::AddTo(ccStateSnapshot& scene, const ccHObjec
 		const ccPointCloud& cloud = static_cast<const ccPointCloud&>(object);
 		CC_LOD_SCENE_MEMBERS_OF_ccPointCloud(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
 	}
+	// #280: the class of the object picks the lists (a class derived from one of them has its lists too). The type
+	// bits come first: they keep the bits of the base class, and a cast per object costs time in each read of the scene
+	const bool aMesh = object.isKindOf(CC_TYPES::MESH);
+	if (const ccGenericMesh* const genericMesh = aMesh ? dynamic_cast<const ccGenericMesh*>(&object) : nullptr)
+	{
+		const ccGenericMesh& mesh = *genericMesh;
+		CC_LOD_SCENE_MEMBERS_OF_ccGenericMesh(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
+	if (const ccMesh* const fullMesh = aMesh ? dynamic_cast<const ccMesh*>(&object) : nullptr)
+	{
+		const ccMesh& mesh = *fullMesh;
+		CC_LOD_SCENE_MEMBERS_OF_ccMesh(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
+	if (const ccPolyline* const anyPolyline = object.isKindOf(CC_TYPES::POLY_LINE) ? dynamic_cast<const ccPolyline*>(&object) : nullptr)
+	{
+		const ccPolyline& polyline = *anyPolyline;
+		CC_LOD_SCENE_MEMBERS_OF_ccPolyline(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
+	if (const cc2DLabel* const anyLabel = object.isKindOf(CC_TYPES::LABEL_2D) ? dynamic_cast<const cc2DLabel*>(&object) : nullptr)
+	{
+		const cc2DLabel& label = *anyLabel;
+		CC_LOD_SCENE_MEMBERS_OF_cc2DLabel(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
 	// the children come last: the state of an object, then the objects below it
 	CC_LOD_SCENE_MEMBERS_OF_ccHObject(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
 }
@@ -206,7 +358,12 @@ void ccLODFrameRateTestObjectState::AddTo(ccStateSnapshot& scene, const ccHObjec
 	CLASS(ccHObject, CC_LOD_SCENE_MEMBERS_OF_ccHObject(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                         \
 	CLASS(ccShiftedObject, CC_LOD_SCENE_MEMBERS_OF_ccShiftedObject(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                             \
 	CLASS(ccGenericPointCloud, CC_LOD_SCENE_MEMBERS_OF_ccGenericPointCloud(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                     \
-	CLASS(ccPointCloud, CC_LOD_SCENE_MEMBERS_OF_ccPointCloud(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))
+	CLASS(ccPointCloud, CC_LOD_SCENE_MEMBERS_OF_ccPointCloud(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                   \
+	CLASS(ccGenericMesh, CC_LOD_SCENE_MEMBERS_OF_ccGenericMesh(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                 \
+	CLASS(ccMesh, CC_LOD_SCENE_MEMBERS_OF_ccMesh(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                               \
+	CLASS(ccPolyline, CC_LOD_SCENE_MEMBERS_OF_ccPolyline(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                       \
+	CLASS(cc2DLabel, CC_LOD_SCENE_MEMBERS_OF_cc2DLabel(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                         \
+	CLASS(ccGLWindowInterface, CC_LOD_SCENE_MEMBERS_OF_ccGLWindowInterface(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))
 
 QStringList ccLODFrameRateTestObjectState::ListedClasses()
 {

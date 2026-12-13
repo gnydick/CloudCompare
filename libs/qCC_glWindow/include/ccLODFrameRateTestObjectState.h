@@ -32,14 +32,18 @@ class ccHObject;
     For the objects, the state comes from one list per class: each data member of the class is in the list, with
     the read that puts it into the scene, or with the reason why no picture depends on it. The read of a member is
     its entry: a member with no entry has no read, and the checks of the lists find it (see the source file).
-    The classes with a list: ListedClasses. A class of another object (a mesh, a polyline, a label) has no list:
-    the scene holds the state of its base classes only.
+    The classes with a list: ListedClasses (the classes of a cloud, of a mesh, of a polyline and of a label, and the
+    view itself: #280). A class of another object (a sub-mesh, a primitive, a facet) has no list: the scene holds
+    the state of its base classes only.
 **/
 class CCGLWINDOW_LIB_API ccLODFrameRateTestObjectState
 {
   public:
 	//! Adds the display state of an object and of its children to a scene
 	static void AddTo(ccStateSnapshot& scene, const ccHObject& object);
+
+	//! Adds a text to a scene: its length, then each character
+	static void AddText(ccStateSnapshot& scene, const QString& text);
 
 	//! The classes with a list of data members
 	static QStringList ListedClasses();

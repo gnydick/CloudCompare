@@ -29,8 +29,11 @@
 #include <ccShader.h>
 
 // qCC_db
+#include <cc2DLabel.h>
 #include <ccGLDrawStats.h>
+#include <ccMesh.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccPointCloudLOD.h>
 #include <ccScalarField.h>
 
@@ -46,11 +49,13 @@
 #include "WindowTestHelpers.h"
 
 // Qt
+#include <QElapsedTimer>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
 
 // System
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -75,6 +80,59 @@ namespace
 	std::unique_ptr<ccPointCloud> MainCloud()
 	{
 		return GridCloud("lodTestCloud", 250, 32);
+	}
+
+	//! A cloud of 'count' points on the x axis (the vertices of a small shown object)
+	ccPointCloud* PointsOnX(const QString& name, unsigned count)
+	{
+		ccPointCloud* vertices = new ccPointCloud(name);
+		if (!vertices->reserve(count))
+		{
+			delete vertices;
+			return nullptr;
+		}
+		for (unsigned i = 0; i < count; ++i)
+		{
+			vertices->addPoint(CCVector3(static_cast<PointCoordinateType>(i), static_cast<PointCoordinateType>(i % 2), 0));
+		}
+		return vertices;
+	}
+
+	//! A mesh of one triangle; it owns its vertices (a child) (#280)
+	std::unique_ptr<ccMesh> OneTriangleMesh()
+	{
+		ccPointCloud* vertices = PointsOnX("mesh vertices", 3);
+		if (!vertices)
+		{
+			return {};
+		}
+		std::unique_ptr<ccMesh> mesh = std::make_unique<ccMesh>(vertices);
+		mesh->setName("mesh of the test");
+		mesh->addChild(vertices);
+		if (!mesh->reserve(1))
+		{
+			return {};
+		}
+		mesh->addTriangle(0, 1, 2);
+		return mesh;
+	}
+
+	//! A polyline of two points; it owns its vertices (a child) (#280)
+	std::unique_ptr<ccPolyline> TwoPointPolyline()
+	{
+		ccPointCloud* vertices = PointsOnX("polyline vertices", 2);
+		if (!vertices)
+		{
+			return {};
+		}
+		std::unique_ptr<ccPolyline> polyline = std::make_unique<ccPolyline>(vertices);
+		polyline->setName("polyline of the test");
+		polyline->addChild(vertices);
+		if (!polyline->addPointIndex(0, 2))
+		{
+			return {};
+		}
+		return polyline;
 	}
 
 	//! A cloud whose LOD structure a test can mark as broken: the state after a build that failed (no memory)
@@ -176,6 +234,13 @@ namespace
 		SFValuesChanged,        //!< the notice of new values of the displayed scalar field
 		SFDisplayedChanged,     //!< another displayed scalar field
 		SFColorScale,           //!< the colour scale of the displayed scalar field
+		// #280: the classes of a mesh, a polyline, a label, and the view itself
+		MeshWireframe,   //!< the property 'Wireframe' of a mesh
+		PolylineWidth,   //!< the property 'Line width' of a polyline
+		LabelIn2D,       //!< the property 'Show 2D label' of a label
+		LabelName,       //!< another name of a label (a rename in the DB tree): its title shows the name
+		PivotVisibility, //!< the pivot visibility of the view (the toolbar button 'Pivot always visible')
+		InteractionMode, //!< the interaction mode of the view (Edit > Translate/Rotate: the labels draw nothing then)
 		//! Control only (TestWindowLODFrameRateStateOutsideControl): a state that the scene of the view does not hold
 		//! (the name of an object that does not show its name). It is the look-alike of a display state that the scene misses
 		StateOutsideTheScene
@@ -290,6 +355,12 @@ namespace
 		QString refusal() const
 		{
 			return lodFrameRateTestRefusal();
+		}
+
+		//! The scene of the view for the LOD test (each turn of the moving phase and each paint read it)
+		ccStateSnapshot scene() const
+		{
+			return lodFrameRateTestScene();
 		}
 
 		const std::optional<ccLODFrameRateTestResult>& lastResult() const
@@ -1117,6 +1188,12 @@ class TestWindowLODFrameRate : public QObject
 		QTest::newRow("scalar field values changed") << static_cast<int>(SceneChange::SFValuesChanged);
 		QTest::newRow("scalar field displayed changed") << static_cast<int>(SceneChange::SFDisplayedChanged);
 		QTest::newRow("scalar field colour scale") << static_cast<int>(SceneChange::SFColorScale);
+		QTest::newRow("mesh wireframe") << static_cast<int>(SceneChange::MeshWireframe);
+		QTest::newRow("polyline width") << static_cast<int>(SceneChange::PolylineWidth);
+		QTest::newRow("label shown in 2D") << static_cast<int>(SceneChange::LabelIn2D);
+		QTest::newRow("label name") << static_cast<int>(SceneChange::LabelName);
+		QTest::newRow("pivot visibility") << static_cast<int>(SceneChange::PivotVisibility);
+		QTest::newRow("interaction mode") << static_cast<int>(SceneChange::InteractionMode);
 		if (TestControl::Is("state-outside-the-scene"))
 		{
 			QTest::newRow("state outside the scene") << static_cast<int>(SceneChange::StateOutsideTheScene);
@@ -1167,6 +1244,47 @@ class TestWindowLODFrameRate : public QObject
 			added->showNormals(true);
 			added->showSF(true);
 			m_win->addToOwnDB(added.get());
+		}
+		// #280: the shown mesh, polyline or label of a change of one of them, in the view before the start
+		std::unique_ptr<ccHObject> shown;
+		ccMesh*                    mesh            = nullptr;
+		ccPolyline*                polyline        = nullptr;
+		cc2DLabel*                 label           = nullptr;
+		const auto                 pivotVisibility = m_win->getPivotVisibility();
+		const auto                 interactionMode = m_win->getInteractionMode();
+		switch (kind)
+		{
+		case SceneChange::MeshWireframe:
+		{
+			std::unique_ptr<ccMesh> made = OneTriangleMesh();
+			mesh                         = made.get();
+			shown                        = std::move(made);
+			break;
+		}
+		case SceneChange::PolylineWidth:
+		{
+			std::unique_ptr<ccPolyline> made = TwoPointPolyline();
+			polyline                         = made.get();
+			shown                            = std::move(made);
+			break;
+		}
+		case SceneChange::LabelIn2D:
+		case SceneChange::LabelName:
+		{
+			std::unique_ptr<cc2DLabel> made = std::make_unique<cc2DLabel>("label of the test");
+			setUp                           = setUp && made->addPickedPoint(m_cloud.get(), 0);
+			made->setDisplayedIn2D(true);
+			label = made.get();
+			shown = std::move(made);
+			break;
+		}
+		default:
+			break;
+		}
+		if (shown)
+		{
+			setUp = setUp && (mesh || polyline || label);
+			m_win->addToOwnDB(shown.get());
 		}
 		switch (kind)
 		{
@@ -1341,6 +1459,27 @@ class TestWindowLODFrameRate : public QObject
 			added->showSFColorsScale(true);
 			changeDone = added->sfColorScaleShown();
 			break;
+		case SceneChange::MeshWireframe:
+			mesh->showWired(!mesh->isShownAsWire());
+			break;
+		case SceneChange::PolylineWidth:
+			polyline->setWidth(polyline->getWidth() + 2);
+			break;
+		case SceneChange::LabelIn2D:
+			label->setDisplayedIn2D(false);
+			break;
+		case SceneChange::LabelName:
+			label->setName("label of the test (renamed)");
+			break;
+		case SceneChange::PivotVisibility:
+			m_win->setPivotVisibility(pivotVisibility == ccGLWindowInterface::PIVOT_ALWAYS_SHOW ? ccGLWindowInterface::PIVOT_HIDE : ccGLWindowInterface::PIVOT_ALWAYS_SHOW);
+			changeDone = (m_win->getPivotVisibility() != pivotVisibility);
+			break;
+		case SceneChange::InteractionMode:
+			// what ccGraphicalTransformationTool::start sets
+			m_win->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_ENTITIES);
+			changeDone = (m_win->getInteractionMode() != interactionMode);
+			break;
 		case SceneChange::StateOutsideTheScene:
 			m_cloud->setName(name + " (control)");
 			break;
@@ -1384,6 +1523,13 @@ class TestWindowLODFrameRate : public QObject
 		{
 			m_win->removeFromOwnDB(added.get());
 		}
+		if (shown)
+		{
+			m_win->removeFromOwnDB(shown.get());
+			shown.reset();
+		}
+		m_win->setPivotVisibility(pivotVisibility);
+		m_win->setInteractionMode(interactionMode);
 		// the LOD structure of the main cloud, for the other tests (the draw builds it again)
 		const bool lodBack = WaitForLOD(*m_win, *m_cloud, WaitMs);
 		m_win->setLODParameters(true);
@@ -1405,6 +1551,43 @@ class TestWindowLODFrameRate : public QObject
 		QVERIFY2(matrixBack, "the start matrix is not back");
 		QVERIFY(!m_win->mouseMovedState());
 		QVERIFY2(m_win->refusal().isEmpty(), qPrintable(m_win->refusal()));
+	}
+
+	//! The share of the read of the scene in a moving frame of a usual LOD scene (a number for the report, no limit: #280 review)
+	/** The scene: the main cloud (2 million points), a mesh, a polyline and a label. The moving phase reads the scene
+	    twice per frame (the turn and the paint), inside the measured frame time. **/
+	void sceneReadShareOfAMovingFrame()
+	{
+		QVERIFY(m_win);
+		std::unique_ptr<ccMesh>     mesh     = OneTriangleMesh();
+		std::unique_ptr<ccPolyline> polyline = TwoPointPolyline();
+		cc2DLabel                   label("label of the test");
+		QVERIFY(mesh && polyline && label.addPickedPoint(m_cloud.get(), 0));
+		m_win->addToOwnDB(mesh.get());
+		m_win->addToOwnDB(polyline.get());
+		m_win->addToOwnDB(&label);
+
+		std::vector<std::int64_t> ns;
+		for (int run = 0; run < 201; ++run)
+		{
+			QElapsedTimer timer;
+			timer.start();
+			const ccStateSnapshot scene = m_win->scene();
+			ns.push_back(timer.nsecsElapsed());
+		}
+		std::sort(ns.begin(), ns.end());
+		const QString why = runTest();
+
+		m_win->doMakeCurrent();
+		m_win->removeFromOwnDB(&label);
+		m_win->removeFromOwnDB(polyline.get());
+		m_win->removeFromOwnDB(mesh.get());
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+
+		const double readMs   = ns[ns.size() / 2] / 1.0e6;
+		const double movingMs = m_win->lastResult()->moving.median() / 1.0e6;
+		qInfo("sceneReadShareOfAMovingFrame: scene read median %.4f ms (201 reads); moving frame median %.3f ms; 2 reads = %.3f %% of a frame",
+		      readMs, movingMs, 200.0 * readMs / movingMs);
 	}
 
 	//! The changes of the view itself during a test cancel nothing: the test reaches the full picture (#94)

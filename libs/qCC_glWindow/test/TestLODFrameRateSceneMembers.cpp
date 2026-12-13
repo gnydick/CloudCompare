@@ -19,8 +19,11 @@
 #include <ccLODFrameRateTestObjectState.h>
 
 // qCC_db
+#include <cc2DLabel.h>
 #include <ccHObject.h>
+#include <ccMesh.h>
 #include <ccPointCloud.h>
+#include <ccPolyline.h>
 #include <ccScalarField.h>
 #include <ccStateSnapshot.h>
 
@@ -31,6 +34,7 @@
 // Qt
 #include <QElapsedTimer>
 #include <QFile>
+#include <QMap>
 #include <QTest>
 
 // System
@@ -40,10 +44,24 @@
 
 namespace
 {
-	//! The text of the header of a class of qCC_db (a null string: no such file)
+	//! The path of the header of a class of qCC_db or of qCC_glWindow (#280: the view)
+	QString HeaderPathOf(const QString& className)
+	{
+		for (const char* dir : {CC_QCC_DB_INCLUDE_DIR, CC_QCC_GLWINDOW_INCLUDE_DIR})
+		{
+			const QString path = QString(dir) + "/" + className + ".h";
+			if (QFile::exists(path))
+			{
+				return path;
+			}
+		}
+		return QString(CC_QCC_DB_INCLUDE_DIR) + "/" + className + ".h";
+	}
+
+	//! The text of the header of a class (a null string: no such file)
 	QString HeaderOf(const QString& className)
 	{
-		QFile file(QString(CC_QCC_DB_INCLUDE_DIR) + "/" + className + ".h");
+		QFile file(HeaderPathOf(className));
 		if (!file.open(QIODevice::ReadOnly))
 		{
 			return {};
@@ -53,13 +71,27 @@ namespace
 
 	//! The header text that a test reads for a class
 	/** Control (TestLODFrameRateSceneMembersOneMoreFlagControl): the look-alike of ccDrawableObject with one more
-	    display flag, a 'bool' next to the others (it does not change the size of the class). **/
+	    display flag, a 'bool' next to the others (it does not change the size of the class).
+	    Controls (TestLODFrameRateSceneMembersOneMoreMember*Control, #280): the look-alike of a class of a mesh, of a
+	    polyline, of a label or of the view, with one more member after a member of the class. **/
 	QString HeaderTextOf(const QString& className)
 	{
 		QString text = HeaderOf(className);
 		if (TestControl::Is("one-more-flag") && className == "ccDrawableObject")
 		{
 			text.replace("bool m_sfDisplayed;", "bool m_sfDisplayed;\n\tbool m_oneMoreFlag;");
+		}
+		if (TestControl::Is("one-more-member"))
+		{
+			const QMap<QString, QString> after{{"ccGenericMesh", "bool m_stippling;"},
+			                                   {"ccMesh", "std::unique_ptr<ccMeshVertexCache> m_vertexCache;"},
+			                                   {"ccPolyline", "bool m_showVertices;"},
+			                                   {"cc2DLabel", "bool m_dispIn2D;"},
+			                                   {"ccGLWindowInterface", "bool m_showDebugTraces;"}};
+			if (after.contains(className))
+			{
+				text.replace(after[className], after[className] + "\n\tbool m_oneMoreMember;");
+			}
 		}
 		return text;
 	}
@@ -183,19 +215,21 @@ class EXPORT Sample : public Base
 		QVERIFY(!defined);
 	}
 
-	//! The classes that the scene has a list for: the classes of a cloud, from its own class up to the first classes of qCC_db
+	//! The classes that the scene has a list for: the classes of a cloud, from its own class up to the first classes of
+	//! qCC_db (#264); the classes of a mesh, of a polyline and of a label, and the view itself (#280)
 	/** Control (TestLODFrameRateSceneMembersClassWithNoListControl): one more row, a class that the scene has no
-	    list for (a mesh: the scene holds the state of its base classes only). **/
+	    list for (a sub-mesh: the scene holds the state of its base classes only). **/
 	void eachDataMemberOfAClassIsInItsList_data()
 	{
 		QTest::addColumn<QString>("className");
-		for (const char* className : {"ccObject", "ccDrawableObject", "ccHObject", "ccShiftedObject", "ccGenericPointCloud", "ccPointCloud"})
+		for (const char* className : {"ccObject", "ccDrawableObject", "ccHObject", "ccShiftedObject", "ccGenericPointCloud", "ccPointCloud",
+		                              "ccGenericMesh", "ccMesh", "ccPolyline", "cc2DLabel", "ccGLWindowInterface"})
 		{
 			QTest::newRow(className) << QString(className);
 		}
 		if (TestControl::Is("class-with-no-list"))
 		{
-			QTest::newRow("ccMesh") << QString("ccMesh");
+			QTest::newRow("ccSubMesh") << QString("ccSubMesh");
 		}
 	}
 
@@ -211,12 +245,13 @@ class EXPORT Sample : public Base
 		const QStringList declared = HeaderDataMembers::Of(HeaderTextOf(className), className, &defined);
 		const QStringList listed   = ccLODFrameRateTestObjectState::ListedMembers(className);
 		QVERIFY2(ccLODFrameRateTestObjectState::ListedClasses().contains(className), qPrintable("the scene of the LOD frame-rate test has no list of data members for " + className));
-		QVERIFY2(defined, qPrintable("no definition of the class in " + QString(CC_QCC_DB_INCLUDE_DIR) + "/" + className + ".h"));
+		QVERIFY2(defined, qPrintable("no definition of the class in " + HeaderPathOf(className)));
 		QVERIFY2(!declared.isEmpty(), "the scan found no data member: the test proves nothing");
 
 		const QStringList notListed = NotIn(declared, listed);
 		QVERIFY2(notListed.isEmpty(),
-		         qPrintable(QString("data member(s) of %1 with no entry in the list of the scene of the LOD frame-rate test (ccLODFrameRateTestObjectState.cpp): %2").arg(className, notListed.join(", "))));
+		         qPrintable(QString("data member(s) of %1 with no entry in the list of the scene of the LOD frame-rate test (%2): %3")
+		                        .arg(className, className == "ccGLWindowInterface" ? "ccLODFrameRateTestViewMembers.h" : "ccLODFrameRateTestObjectState.cpp", notListed.join(", "))));
 		const QStringList notDeclared = NotIn(listed, declared);
 		QVERIFY2(notDeclared.isEmpty(),
 		         qPrintable(QString("the list of %1 has name(s) that the class does not declare: %2").arg(className, notDeclared.join(", "))));
@@ -233,6 +268,23 @@ class EXPORT Sample : public Base
 		ccPointCloud* cloud = DataCloud("cloud", 100).release();
 		QVERIFY(cloud);
 		root.addChild(cloud);
+		// #280: a mesh, a polyline and a label (each with the reads of its own list)
+		ccPointCloud* vertices = DataCloud("vertices", 3).release();
+		QVERIFY(vertices);
+		ccMesh* mesh = new ccMesh(vertices);
+		mesh->addChild(vertices);
+		QVERIFY(mesh->reserve(1));
+		mesh->addTriangle(0, 1, 2);
+		root.addChild(mesh);
+		ccPointCloud* lineVertices = DataCloud("line vertices", 2).release();
+		QVERIFY(lineVertices);
+		ccPolyline* polyline = new ccPolyline(lineVertices);
+		polyline->addChild(lineVertices);
+		QVERIFY(polyline->addPointIndex(0, 2));
+		root.addChild(polyline);
+		cc2DLabel* label = new cc2DLabel("label");
+		QVERIFY(label->addPickedPoint(cloud, 0));
+		root.addChild(label);
 
 		const ccStateSnapshot first = SceneOf(root);
 		if (TestControl::Is("read-that-touches-a-stamp"))
@@ -240,9 +292,66 @@ class EXPORT Sample : public Base
 			cloud->pointsHaveChanged();
 		}
 		QVERIFY2(first == SceneOf(root), "a second read of the same state gives another scene");
-		// positive control: the scene sees a change
+		// positive controls: the scene sees a change, of an object of each class with a list
 		root.getChild(0)->setVisible(!root.getChild(0)->isVisible());
 		QVERIFY(first != SceneOf(root));
+		const ccStateSnapshot second = SceneOf(root);
+		mesh->showWired(!mesh->isShownAsWire());
+		QVERIFY2(second != SceneOf(root), "the scene does not see the wireframe of a mesh");
+		const ccStateSnapshot third = SceneOf(root);
+		polyline->setWidth(polyline->getWidth() + 2);
+		QVERIFY2(third != SceneOf(root), "the scene does not see the width of a polyline");
+		const ccStateSnapshot fourth = SceneOf(root);
+		label->setDisplayedIn2D(!label->isDisplayedIn2D());
+		QVERIFY2(fourth != SceneOf(root), "the scene does not see the 2D display of a label");
+	}
+
+	//! A label is in the scene by its name only while its picture shows the name (the #264 rule; #280 review)
+	/** A label shows its name when it has one point: in its 2D title, or in its point legend. A label of 2 or 3
+	    points shows "Distance" or "Area", and "A", "B", "C". The expectations come from cc2DLabel::getTitle and
+	    cc2DLabel::drawMeOnly3D. **/
+	void labelNameIsInTheSceneOnlyWhileShown()
+	{
+		// a cloud with no scalar field: the 2D title of a label of 1 point shows its name (not a value of the field)
+		ccHObject     root("root");
+		ccPointCloud* cloud = new ccPointCloud("cloud");
+		root.addChild(cloud);
+		QVERIFY(cloud->reserve(2));
+		cloud->addPoint(CCVector3(0, 0, 0));
+		cloud->addPoint(CCVector3(1, 0, 0));
+		cc2DLabel* onePoint = new cc2DLabel("one point");
+		QVERIFY(onePoint->addPickedPoint(cloud, 0));
+		root.addChild(onePoint);
+		cc2DLabel* twoPoints = new cc2DLabel("two points");
+		QVERIFY(twoPoints->addPickedPoint(cloud, 0) && twoPoints->addPickedPoint(cloud, 1));
+		twoPoints->setDisplayedIn2D(true);
+		twoPoints->displayPointLegend(true);
+		root.addChild(twoPoints);
+
+		// a label of 2 points never shows its name
+		ccStateSnapshot before = SceneOf(root);
+		twoPoints->setName("two points (renamed)");
+		QVERIFY2(before == SceneOf(root), "the name of a label of 2 points is in the scene: its picture does not show it");
+
+		// a label of 1 point shows its name in its 2D title
+		onePoint->setDisplayedIn2D(true);
+		onePoint->displayPointLegend(false);
+		before = SceneOf(root);
+		onePoint->setName("one point (title)");
+		QVERIFY2(before != SceneOf(root), "the scene does not see the name in the 2D title of a label");
+
+		// ... and in its point legend
+		onePoint->setDisplayedIn2D(false);
+		onePoint->displayPointLegend(true);
+		before = SceneOf(root);
+		onePoint->setName("one point (legend)");
+		QVERIFY2(before != SceneOf(root), "the scene does not see the name in the point legend of a label");
+
+		// ... and nowhere when both are off
+		onePoint->displayPointLegend(false);
+		before = SceneOf(root);
+		onePoint->setName("one point (hidden)");
+		QVERIFY2(before == SceneOf(root), "the name of a label that shows no title and no legend is in the scene");
 	}
 
 	//! The time of the read of the scene of 10,000 objects (a number for the report, no limit: #264)

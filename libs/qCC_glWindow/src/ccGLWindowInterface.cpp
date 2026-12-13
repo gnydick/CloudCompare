@@ -19,6 +19,7 @@
 #include "ccGLWindow.h"
 #include "ccGLWindowStereo.h"
 #include "ccLODFrameRateTestObjectState.h"
+#include "ccLODFrameRateTestViewMembers.h"
 #include "ccPaintedFrameHit.h"
 #include "ccRenderingTools.h"
 #include "ccViewVolume.h"
@@ -5470,25 +5471,24 @@ ccLODFrameRateTestSceneFacts ccGLWindowInterface::lodFrameRateTestSceneFacts() c
 
 ccStateSnapshot ccGLWindowInterface::lodFrameRateTestScene() const
 {
-	ccStateSnapshot scene;
-	scene.add(m_glViewport);
-	// every display setting (the bytes of the structure: a new setting is in the copy with no change here)
-	scene.add(getDisplayParameters());
-	scene.add(m_activeShader);
-	scene.add(m_activeGLFilter);
-	scene.add(m_sunLightEnabled);
-	scene.add(m_sunLightPos);
-	scene.add(m_customLightEnabled);
-	scene.add(m_customLightPos);
-
-	for (const ccHObject* root : dbRoots())
+	//! A root of the objects of the view: whether it is there, then its objects (their member lists: #264, #280)
+	const auto AddRoot = [](ccStateSnapshot& scene, const ccHObject* root)
 	{
 		scene.add(root != nullptr);
 		if (root)
 		{
 			ccLODFrameRateTestObjectState::AddTo(scene, *root);
 		}
-	}
+	};
+
+	// the state of the view: the list of its data members (ccLODFrameRateTestViewMembers.h, #280); the display
+	// settings are the bytes of the structure (a new setting is in the copy with no change here)
+	ccStateSnapshot scene;
+#define CC_LOD_VIEW_READ(name, ...) __VA_ARGS__;
+#define CC_LOD_VIEW_SKIP(name, why)
+	CC_LOD_SCENE_MEMBERS_OF_ccGLWindowInterface(CC_LOD_VIEW_READ, CC_LOD_VIEW_SKIP)
+#undef CC_LOD_VIEW_READ
+#undef CC_LOD_VIEW_SKIP
 
 	return scene;
 }

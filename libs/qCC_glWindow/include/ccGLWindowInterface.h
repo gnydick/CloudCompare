@@ -1506,7 +1506,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! The scene of this view for the LOD frame-rate test: what the view shows, and how (the one place that reads it)
 	/** Not the view parameters (the test has them apart). A change of one of these values during a test is a change
 	    from outside: the view changes none of them by itself.
-	    The state of the objects comes from the member lists of ccLODFrameRateTestObjectState (#264).
+	    The state of the objects comes from the member lists of ccLODFrameRateTestObjectState (#264, #280); the state
+	    of the view from the list of its own data members (ccLODFrameRateTestViewMembers.h, #280).
 	**/
 	ccStateSnapshot lodFrameRateTestScene() const;
 
