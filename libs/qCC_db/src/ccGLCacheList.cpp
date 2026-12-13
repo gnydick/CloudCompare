@@ -131,6 +131,14 @@ ccGLCacheList::Owner::Owner(const ccHObject* entity)
 {
 }
 
+ccGLCacheList::Owner ccGLCacheList::Owner::OfObject(const void* object, const ccHObject& shownBy)
+{
+	Owner owner;
+	owner.m_address = object;
+	owner.m_shownBy = shownBy.glResidencyKey().id().value();
+	return owner;
+}
+
 bool ccGLCacheList::Groups::holds(const QOpenGLContextGroup* group) const
 {
 	for (const auto& entry : m_buffers)
@@ -331,8 +339,21 @@ std::size_t ccGLCacheList::ReleaseOwnedBy(const std::vector<Owner>& owners)
 	{
 		return 0;
 	}
+	return ReleaseSelected(access.listForCallbacksOf("ReleaseOwnedBy"), wanted);
+}
+
+std::size_t ccGLCacheList::ReleaseShownBy(const ccHObject& entity)
+{
+	const std::uint64_t key = entity.glResidencyKey().id().value();
+	Entries::Access     access(ProcessEntries(), "ReleaseShownBy is called");
+	return ReleaseSelected(access.listForCallbacksOf("ReleaseShownBy"), [key](const Owner& owner)
+	                       { return owner.shownByKey() == key; });
+}
+
+std::size_t ccGLCacheList::ReleaseSelected(const std::vector<Entry*>& entries, const std::function<bool(const Owner&)>& wanted)
+{
 	std::size_t freed = 0;
-	for (const Entry* entry : access.listForCallbacksOf("ReleaseOwnedBy"))
+	for (const Entry* entry : entries)
 	{
 		if (!entry->m_release || !wanted(entry->m_owner))
 		{

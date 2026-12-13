@@ -59,17 +59,14 @@ class QCC_DB_LIB_API ccGLCacheList
 		/** Every class of one entity gives the same owner. A key is never made twice: an entity that is made at the
 		    address of a gone one is another owner (#262). A null entity is no object. **/
 		explicit Owner(const ccHObject* entity);
-		//! An object that is no ccHObject (an octree): its address
-		static Owner OfObject(const void* object)
-		{
-			Owner owner;
-			owner.m_address = object;
-			return owner;
-		}
+		//! An object that is no ccHObject (an octree): its address, and the entity that shows it (alive at this call)
+		/** The close of the view of 'shownBy' releases the stores of the object (ReleaseShownBy, #284): no store
+		    of an object can be made with no entity whose view close reaches it. **/
+		static Owner OfObject(const void* object, const ccHObject& shownBy);
 
 		bool operator==(const Owner& other) const
 		{
-			return m_key == other.m_key && m_address == other.m_address;
+			return m_key == other.m_key && m_address == other.m_address && m_shownBy == other.m_shownBy;
 		}
 		bool operator!=(const Owner& other) const
 		{
@@ -82,6 +79,14 @@ class QCC_DB_LIB_API ccGLCacheList
 		std::uint64_t m_key = 0;
 		//! The address of an object that is no entity (null: none)
 		const void* m_address = nullptr;
+		//! The number of the residency key of the entity that shows the object of 'm_address' (0: an entity, or no object)
+		std::uint64_t m_shownBy = 0;
+
+		//! The number of the residency key of the entity whose view close releases the store (0: none)
+		std::uint64_t shownByKey() const
+		{
+			return m_key != 0 ? m_key : m_shownBy;
+		}
 	};
 
 	class Groups;
@@ -244,6 +249,13 @@ class QCC_DB_LIB_API ccGLCacheList
 	 **/
 	[[nodiscard]] static std::size_t ReleaseOwnedBy(const std::vector<Owner>& owners);
 
+	//! Releases the stores that an entity shows, and no other: the stores that it owns, and those of the objects
+	//! that it shows (Owner::OfObject). The removal of an entity from its view calls it (ccHObject::removeFromDisplay, #284)
+	/** As ReleaseAll for those stores. An entry with no owner is never one of them.
+	    \return the bytes freed, as ReleaseOwnedBy
+	 **/
+	static std::size_t ReleaseShownBy(const ccHObject& entity);
+
 	//! The bytes of GPU memory that the stores of the list hold now
 	static std::size_t BytesHeld();
 
@@ -260,4 +272,10 @@ class QCC_DB_LIB_API ccGLCacheList
 	static void WatchedContextEnds(QOpenGLContext* context);
 	//! Releases the stores that hold a buffer of a share group. No GL call, no current context needed.
 	static void ReleaseStoresOf(const QOpenGLContextGroup* group);
+	//! Releases the stores whose owner is 'wanted', with the access to the list that the caller holds
+	/** The one release of a selection of stores (ReleaseOwnedBy, ReleaseShownBy).
+	    \param entries the entries, from Access::listForCallbacksOf
+	    \return the bytes freed: for each store, the bytes held before its release minus the bytes held after it
+	 **/
+	static std::size_t ReleaseSelected(const std::vector<Entry*>& entries, const std::function<bool(const Owner&)>& wanted);
 };

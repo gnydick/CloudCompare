@@ -693,7 +693,7 @@ class TestOctreeCachedDraw : public QObject
 		std::size_t reported = 0;
 		if (TestControl::Is("reset-reaches-the-octree"))
 		{
-			reported = ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(cloud), ccGLCacheList::Owner::OfObject(octree.data())});
+			reported = ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(cloud), ccGLCacheList::Owner::OfObject(octree.data(), *cloud)});
 		}
 		else
 		{

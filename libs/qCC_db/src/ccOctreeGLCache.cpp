@@ -542,7 +542,8 @@ std::size_t ccOctreeGLCache::listedBytes() const
 
 ccGLCacheList::Owner ccOctreeGLCache::listedOwner() const
 {
-	return ccGLCacheList::Owner::OfObject(&m_octree);
+	// the octree is a display of its cloud: the close of the view of the cloud releases it (#284)
+	return ccGLCacheList::Owner::OfObject(&m_octree, m_cloud);
 }
 
 void ccOctreeGLCache::release()

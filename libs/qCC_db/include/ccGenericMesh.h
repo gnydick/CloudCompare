@@ -77,7 +77,6 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	// inherited methods (ccDrawableObject)
 	void showNormals(bool state) override;
 	void setDisplay(ccGenericGLDisplay* win) override;            // releases the GPU caches
-	void removeFromDisplay(const ccGenericGLDisplay* win) override; // releases the GPU caches
 
 	//! Releases the GPU buffers that this mesh owns, and clears the failed marks of their caches
 	/** Here: the index buffers. The next draw that needs a buffer builds it again.

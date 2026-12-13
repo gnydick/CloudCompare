@@ -350,6 +350,11 @@ class QCC_DB_LIB_API ccHObject : public ccObject
 	//! Returns whether the object is actually displayed (visible) in a given display or not
 	virtual bool isDisplayedIn(const ccGenericGLDisplay* display) const;
 
+	//! Removes the object from its display: every GPU store that it shows goes first, whatever its class (#284)
+	/** The stores of the list of the GPU stores whose owner is the object, or an object that it shows
+	    (ccGLCacheList::ReleaseShownBy): no class names its stores here. **/
+	void removeFromDisplay(const ccGenericGLDisplay* win) override;
+
 	//! Returns whether the object and all its ancestors are enabled
 	virtual bool isBranchEnabled() const;
 

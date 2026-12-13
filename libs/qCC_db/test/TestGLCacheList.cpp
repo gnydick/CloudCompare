@@ -336,9 +336,10 @@ class TestGLCacheList : public QObject
 	void releaseOwnedByReachesTheStoresOfTheOwnersOnly()
 	{
 		const int                  objects[3] = {0, 0, 0};
-		const ccGLCacheList::Owner ownerA     = ccGLCacheList::Owner::OfObject(&objects[0]);
-		const ccGLCacheList::Owner ownerB     = ccGLCacheList::Owner::OfObject(&objects[1]);
-		const ccGLCacheList::Owner ownerC     = ccGLCacheList::Owner::OfObject(&objects[2]);
+		const ccHObject            shows("shows the objects");
+		const ccGLCacheList::Owner ownerA = ccGLCacheList::Owner::OfObject(&objects[0], shows);
+		const ccGLCacheList::Owner ownerB = ccGLCacheList::Owner::OfObject(&objects[1], shows);
+		const ccGLCacheList::Owner ownerC = ccGLCacheList::Owner::OfObject(&objects[2], shows);
 
 		Store   a1(ownerA, 100);
 		Store   a2(ownerA, 20, 5); // a release leaves 5 bytes: it frees 15
@@ -368,6 +369,46 @@ class TestGLCacheList : public QObject
 		QCOMPARE(a1.releases, 2);
 	}
 
+	//! The release of what an entity shows (the close of its view, #284) reaches the stores that the entity owns and
+	//! the stores of the objects that it shows, and no other
+	/** Control (TestGLCacheListShownByIsOwnedByControl): the release of the owners with the entity alone. **/
+	void releaseShownByReachesTheStoresThatTheEntityShows()
+	{
+		const ccHObject            shows("shows");
+		const ccHObject            other("other");
+		const int                  object      = 0;
+		const int                  otherObject = 0;
+		const ccGLCacheList::Owner ofOther(&other);
+
+		Store   ofEntity(ccGLCacheList::Owner(&shows), 100);
+		Store   ofEntityKeeps(ccGLCacheList::Owner(&shows), 20, 5); // a release leaves 5 bytes: it frees 15
+		Store   ofObject(ccGLCacheList::Owner::OfObject(&object, shows), 30);
+		Store   ofOtherEntity(ofOther, 40);
+		Store   ofOtherObject(ccGLCacheList::Owner::OfObject(&otherObject, other), 7);
+		Store   noOwner(ccGLCacheList::Owner(), 9);
+		Counted plainEntry;
+
+		// control (TestGLCacheListShownByIsOwnedByControl): the release of the owner alone, which misses the object
+		const std::size_t freed = TestControl::Is("shown-by-is-owned-by") ? ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(&shows)})
+		                                                                  : ccGLCacheList::ReleaseShownBy(shows);
+		QVERIFY2(freed == 100 + 15 + 30, qPrintable(QString("the release of what an entity shows freed %1 bytes of 145").arg(freed)));
+		QCOMPARE(ofEntity.releases, 1);
+		QCOMPARE(ofEntityKeeps.releases, 1);
+		QCOMPARE(ofObject.releases, 1);
+		QCOMPARE(ofObject.bytes, std::size_t(0));
+		// the others keep their bytes
+		QCOMPARE(ofOtherEntity.releases, 0);
+		QCOMPARE(ofOtherObject.releases, 0);
+		QCOMPARE(ofOtherObject.bytes, std::size_t(7));
+		QCOMPARE(noOwner.releases, 0);
+		QCOMPARE(plainEntry.releases, 0);
+
+		// the release of the owners keeps its scope ("Reset all VBOs"): an entity does not own the objects that it shows
+		QCOMPARE(ccGLCacheList::ReleaseOwnedBy({ofOther}), std::size_t(40));
+		QCOMPARE(ofOtherObject.releases, 0);
+		QCOMPARE(ofOtherObject.bytes, std::size_t(7));
+	}
+
 	//! The owner of an entity is the same value from each of its classes (its ccHObject part)
 	void ownerOfAnEntityIsTheSameFromEachOfItsClasses()
 	{
@@ -385,7 +426,7 @@ class TestGLCacheList : public QObject
 		ccMesh                mesh(nullptr);
 		const ccGenericMesh*  meshAsGeneric = &mesh;
 		const ccHObject*      meshAsObject  = &mesh;
-		QVERIFY(ccGLCacheList::Owner::OfObject(&mesh) != ccGLCacheList::Owner::OfObject(meshAsObject));
+		QVERIFY(ccGLCacheList::Owner::OfObject(&mesh, mesh) != ccGLCacheList::Owner::OfObject(meshAsObject, mesh));
 		QVERIFY(ccGLCacheList::Owner(&mesh) == ccGLCacheList::Owner(meshAsGeneric));
 		QVERIFY(ccGLCacheList::Owner(&mesh) == ccGLCacheList::Owner(meshAsObject));
 	}

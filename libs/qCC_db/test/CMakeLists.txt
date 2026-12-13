@@ -168,6 +168,9 @@ cc_add_control_test( TestGLCacheListDeadEntryControl TestGLCacheList entriesJoin
 # Control (#274, for #262): the owner of one entity, taken two times, is one owner
 cc_add_control_test( TestGLCacheListOwnerOfSameObjectControl TestGLCacheList ownerOfAnEntityAtTheAddressOfAGoneOneIsNew
     owner-of-the-same-object "an entity made at the address of a gone one has the owner of the gone one" )
+# Control (#274, for #284): the release of the owners with the entity alone misses the object that the entity shows
+cc_add_control_test( TestGLCacheListShownByIsOwnedByControl TestGLCacheList releaseShownByReachesTheStoresThatTheEntityShows
+    shown-by-is-owned-by "the release of what an entity shows freed [0-9]+ bytes of 145" )
 cc_add_control_test( TestGLCacheListStoreJoinsFirstControl TestGLCacheList storeIsInTheListOnlyWhileItIsWhole
     store-joins-first "the store was in the list before the end of its construction" )
 

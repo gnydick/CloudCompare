@@ -7323,7 +7323,6 @@ void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)
 	if (win == m_currentDisplay)
 	{
 		releaseVBOs();
-		releaseGLCache();
 	}
 
 	// call parent's method

@@ -630,3 +630,15 @@ cc_add_control_test( TestWindowRefreshGPUCacheTreeWalkControl TestWindowRefreshG
     release-walks-the-trees "the mesh in no DB and no view keeps GPU data after the command" )
 cc_add_control_test( TestWindowRefreshGPUCacheBuiltTwiceControl TestWindowRefreshGPUCache staticHelperMeshIsReleased
     helper-builds-twice "buffer builds in the paint after the command" )
+# Controls (#274, for #284): the close of a view of before #284 released hand lists of stores (the VBOs and the cache
+# of a cloud, the caches of a mesh): the octree of a cloud and a store of another class keep their bytes. A close that
+# releases every store of the process takes the bytes of an object of another view
+cc_add_control_test( TestWindowCloseOctreeHandListControl TestWindowRefreshGPUCache
+    closingAViewFreesTheGPUBuffersOfACloudAndItsOctree view-close-of-before-284
+    "the cloud of a closed view keeps [0-9]+ GPU bytes" )
+cc_add_control_test( TestWindowCloseNewStoreHandListControl TestWindowRefreshGPUCache
+    closingAViewFreesAGPUStoreOfAnyClassOfItsObjects view-close-of-before-284
+    "a store of an object of a closed view keeps [0-9]+ GPU bytes" )
+cc_add_control_test( TestWindowCloseReleasesAllControl TestWindowRefreshGPUCache
+    closingAViewLeavesTheGPUBuffersOfAnotherView view-close-releases-all
+    "the cloud of an open view holds [0-9]+ GPU bytes after the close of another view" )

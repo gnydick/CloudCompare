@@ -15,7 +15,8 @@
 
 // The "Refresh GPU cache" command (ccGLCacheList::ReleaseAll) reaches every GPU cache of the process (#33): the caches of
 // the objects of the main DB, of the scene DB and of the own DB of each 3D view, of the sphere of the pivot symbol of a
-// view, and of the helper meshes that the process keeps for every draw
+// view, and of the helper meshes that the process keeps for every draw.
+// The close of a view releases every GPU store of the objects that it showed, and only those (#284)
 // (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 // The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
 
@@ -33,12 +34,15 @@
 #include <ccHObject.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
+#include <ccOctree.h>
+#include <ccOctreeProxy.h>
 #include <ccPlane.h>
 #include <ccPointCloud.h>
 #include <ccSphere.h>
 
 // qCC_db tests
 #include <CachedDrawTestHelpers.h>
+#include <CloudFixtures.h>
 #include <GLTestHarness.h>
 #include <MeshFixtures.h>
 #include <ReleaseCommandLookAlike.h>
@@ -155,6 +159,10 @@ namespace
 		~View()
 		{
 			m_spy.reset();
+			if (!win)
+			{
+				return; // closed
+			}
 			if (win->getOpenGLContext())
 			{
 				win->doMakeCurrent(); // the meshes own GL objects
@@ -198,6 +206,18 @@ namespace
 		void detachScene()
 		{
 			win->setSceneDB(nullptr);
+		}
+
+		//! The user closes the view: the view ends with its scene and its own DB, as in the application
+		/** The destructor of the view takes the objects out of it (ccGLWindowInterface::~ccGLWindowInterface). **/
+		void close()
+		{
+			m_spy.reset();
+			m_ownObjects.clear();
+			m_scene = nullptr;
+			shown.reset();
+			delete win;
+			win = nullptr;
 		}
 
 		bool showAndPaint()
@@ -300,6 +320,144 @@ namespace
 		};
 		ccGLCacheList::Listed<Store> m_store;
 	};
+
+	//! An object of a class that no code of the view close names, with a GPU store of its own (owner: the object)
+	/** It builds one GPU buffer at its first draw, as a cache does, and it draws nothing. A new class of GPU store of
+	    an entity is this case: the close of its view must release it with no list that names it (#284). **/
+	class ObjectWithAStoreOfItsOwn : public ccHObject
+	{
+	  public:
+		ObjectWithAStoreOfItsOwn()
+		    : ccHObject("object with a store of its own")
+		    , m_store(static_cast<const ccHObject&>(*this))
+		{
+			setVisible(true);
+		}
+
+		//! The bytes of GPU memory that its store holds now
+		std::size_t storeBytes() const
+		{
+			return m_store.slot.byteCount();
+		}
+
+	  protected:
+		void drawMeOnly(CC_DRAW_CONTEXT& context) override
+		{
+			QOpenGLFunctions_2_1* gl = context.glFunctions<QOpenGLFunctions_2_1>();
+			if (!MACRO_Draw3D(context) || !gl || m_store.slot.byteCount() != 0)
+			{
+				return;
+			}
+			const float values[3] = {1.0f, 2.0f, 3.0f};
+			m_store.slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{});
+		}
+
+	  private:
+		class Store
+		{
+		  public:
+			Store(ccGLCacheList::Seat seat, const ccHObject& owner)
+			    : slot(seat)
+			    , m_owner(owner)
+			{
+			}
+			virtual ~Store() = default;
+
+			ccGLBufferSlot slot;
+
+		  protected:
+			void releaseListed()
+			{
+				slot.release();
+			}
+			std::size_t listedBytes() const
+			{
+				return slot.byteCount();
+			}
+			ccGLCacheList::Owner listedOwner() const
+			{
+				return ccGLCacheList::Owner(&m_owner);
+			}
+
+		  private:
+			const ccHObject& m_owner;
+		};
+		ccGLCacheList::Listed<Store> m_store;
+	};
+
+	//! Look-alike of the close of a view of before #284 (the controls of #274): a list by hand of the GPU stores of
+	//! each class, the VBOs and the whole-cloud cache of a cloud and the GPU caches of a mesh, and no other store
+	/** The objects of the scene that the view shows leave it as they did (each takes no display), then the view
+	    ends with no scene. The octree of a cloud and a store of another class keep their bytes. **/
+	void CloseOfBefore284(View& view, ccHObject& scene)
+	{
+		ccHObject::Container objects;
+		scene.filterChildren(objects, true, CC_TYPES::OBJECT, false);
+		objects.push_back(&scene);
+		for (ccHObject* object : objects)
+		{
+			if (object->getDisplay() != view.win)
+			{
+				continue;
+			}
+			if (object->isA(CC_TYPES::POINT_CLOUD))
+			{
+				static_cast<ccPointCloud*>(object)->releaseVBOs();
+				static_cast<ccPointCloud*>(object)->releaseGLCache();
+			}
+			else if (object->isKindOf(CC_TYPES::MESH))
+			{
+				static_cast<ccGenericMesh*>(object)->releaseGLCache();
+			}
+			object->setDisplay(nullptr);
+		}
+		view.win->setSceneDB(nullptr);
+		view.close();
+	}
+
+	//! Look-alike of a close of a view that releases every GPU store of the process (the controls of #274)
+	void CloseThatReleasesAll(View& view)
+	{
+		ccGLCacheList::ReleaseAll();
+		view.close();
+	}
+
+	//! A cloud in 'tree', with an octree that the view draws from its GPU buffers (the user ticks the octree)
+	/** \return the cloud (the tree owns it), or null **/
+	ccPointCloud* AddCloudWithShownOctree(ccHObject& tree, int level)
+	{
+		std::unique_ptr<ccPointCloud> made = CloudFixtures::MakeCloud(20000);
+		if (!made)
+		{
+			return nullptr;
+		}
+		ccPointCloud* cloud = made.get();
+		if (!tree.addChild(made.release()))
+		{
+			return nullptr;
+		}
+		cloud->setVisible(true);
+		if (!cloud->computeOctree())
+		{
+			return nullptr;
+		}
+		ccOctreeProxy* proxy = cloud->getOctreeProxy();
+		if (!proxy)
+		{
+			return nullptr;
+		}
+		proxy->setEnabled(true);
+		ccOctree::Shared octree = cloud->getOctree();
+		octree->setDisplayedLevel(level);
+		octree->setDisplayMode(ccOctree::WIRE);
+		return cloud;
+	}
+
+	//! The bytes of the wire buffer of an octree at a level, from the structure: 24 vertices of 3 floats per cell
+	std::uint64_t WireBytes(ccPointCloud& cloud, int level)
+	{
+		return std::uint64_t(cloud.getOctree()->getCellNumber(level)) * 24 * 3 * sizeof(float);
+	}
 
 	//! A grid mesh that draws as a mesh only (its vertices are hidden, as in the application)
 	bool MakeMesh(MeshFixtures::Grid& grid)
@@ -583,6 +741,120 @@ class TestWindowRefreshGPUCache : public QObject
 
 		view.setScene(nullptr);
 		scene.removeChild(&cloud);
+	}
+
+	// --- The close of a view (#284): every GPU store of the objects that it showed goes, and only those ---
+
+	//! The user closes a view that showed a cloud and its octree: no GPU byte of the cloud stays, its octree included
+	/** The main DB is the scene of the view, as in the application. Every view shares one GL share group, so the end
+	    of the context of the view releases nothing (#262): the close itself must.
+	    Control (TestWindowCloseOctreeHandListControl): the close of before #284, with its hand lists. **/
+	void closingAViewFreesTheGPUBuffersOfACloudAndItsOctree()
+	{
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccHObject            mainDB("main DB");
+		ccPointCloud*        cloud = AddCloudWithShownOctree(mainDB, level);
+		QVERIFY(cloud);
+
+		View view;
+		view.setScene(&mainDB);
+		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
+		QVERIFY(view.paintNow());
+		// positive control: the octree draws from its GPU buffers, and the cloud holds those bytes and more (its VBOs)
+		QCOMPARE(cloud->getOctree()->lastDrawPath(), ccOctree::DrawPath::Cached);
+		const std::uint64_t wireBytes = WireBytes(*cloud, level);
+		QVERIFY(wireBytes > 0);
+		QVERIFY(residency.bytesOf(cloud->glResidencyKey()) > wireBytes);
+
+		if (TestControl::Is("view-close-of-before-284"))
+		{
+			CloseOfBefore284(view, mainDB);
+		}
+		else
+		{
+			view.close();
+		}
+
+		QCOMPARE(cloud->getDisplay(), static_cast<ccGenericGLDisplay*>(nullptr));
+		const std::uint64_t left = residency.bytesOf(cloud->glResidencyKey());
+		QVERIFY2(left == 0, qPrintable(QString("the cloud of a closed view keeps %1 GPU bytes (the wire buffer of its octree: %2)").arg(left).arg(wireBytes)));
+	}
+
+	//! The close of a view releases a GPU store of a class that no code of the close names (a new store cannot be missed)
+	/** Control (TestWindowCloseNewStoreHandListControl): the close of before #284, with its hand lists. **/
+	void closingAViewFreesAGPUStoreOfAnyClassOfItsObjects()
+	{
+		ccHObject                mainDB("main DB");
+		ObjectWithAStoreOfItsOwn* object = new ObjectWithAStoreOfItsOwn;
+		QVERIFY(mainDB.addChild(object));
+
+		View view;
+		view.setScene(&mainDB);
+		QVERIFY2(view.showAndPaint(), "No 3D paint of a view with Qt::WA_DontShowOnScreen");
+		QVERIFY(view.paintAsIs());
+		// positive control: the store holds the bytes of its buffer (3 floats)
+		QCOMPARE(object->storeBytes(), 3 * sizeof(float));
+
+		if (TestControl::Is("view-close-of-before-284"))
+		{
+			CloseOfBefore284(view, mainDB);
+		}
+		else
+		{
+			view.close();
+		}
+
+		const std::size_t left = object->storeBytes();
+		QVERIFY2(left == 0, qPrintable(QString("a store of an object of a closed view keeps %1 GPU bytes").arg(left)));
+	}
+
+	//! The close of a view leaves the GPU stores of the objects of another view (both views show the main DB)
+	/** Control (TestWindowCloseReleasesAllControl): a close that releases every store of the process. **/
+	void closingAViewLeavesTheGPUBuffersOfAnotherView()
+	{
+		constexpr int        level     = 4;
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccHObject            mainDB("main DB");
+		ccPointCloud*        closed = AddCloudWithShownOctree(mainDB, level);
+		ccPointCloud*        kept   = AddCloudWithShownOctree(mainDB, level);
+		QVERIFY(closed && kept);
+
+		// as in the application: each view shows the main DB, and each object is in one view
+		View a;
+		View b;
+		a.win->setSceneDB(&mainDB);
+		b.win->setSceneDB(&mainDB);
+		closed->setDisplay_recursive(a.win);
+		kept->setDisplay_recursive(b.win);
+		QVERIFY2(a.showAndPaint(), "No 3D paint of view A");
+		QVERIFY2(b.showAndPaint(), "No 3D paint of view B");
+		QVERIFY(a.paintNow());
+		QVERIFY(b.paintNow());
+		// positive control: the cloud of view B and its octree hold GPU bytes
+		QCOMPARE(kept->getOctree()->lastDrawPath(), ccOctree::DrawPath::Cached);
+		const std::uint64_t keptBytes = residency.bytesOf(kept->glResidencyKey());
+		QVERIFY(keptBytes > WireBytes(*kept, level));
+		const unsigned keptBuilds = kept->getOctree()->glBufferBuildCount();
+
+		if (TestControl::Is("view-close-releases-all"))
+		{
+			CloseThatReleasesAll(a);
+		}
+		else
+		{
+			a.close();
+		}
+
+		QCOMPARE(residency.bytesOf(closed->glResidencyKey()), std::uint64_t(0));
+		const std::uint64_t keptAfter = residency.bytesOf(kept->glResidencyKey());
+		QVERIFY2(keptAfter == keptBytes, qPrintable(QString("the cloud of an open view holds %1 GPU bytes after the close of another view, %2 before").arg(keptAfter).arg(keptBytes)));
+		// the next paint of view B builds nothing
+		QVERIFY(b.paintAsIs());
+		QCOMPARE(kept->getOctree()->glBufferBuildCount(), keptBuilds);
+
+		b.win->setSceneDB(nullptr);
+		kept->setDisplay_recursive(nullptr);
 	}
 };
 

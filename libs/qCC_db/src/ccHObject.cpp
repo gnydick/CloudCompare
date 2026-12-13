@@ -43,6 +43,7 @@
 #include "../include/ccSphere.h"
 #include "../include/ccSubMesh.h"
 #include "../include/ccTorus.h"
+#include "../include/ccGLCacheList.h"
 #include "../include/ccGLMemoryResidency.h"
 
 // Qt
@@ -667,6 +668,17 @@ bool ccHObject::isDisplayed() const
 bool ccHObject::isDisplayedIn(const ccGenericGLDisplay* display) const
 {
 	return (getDisplay() == display) && isVisible() && isBranchEnabled();
+}
+
+void ccHObject::removeFromDisplay(const ccGenericGLDisplay* win)
+{
+	if (getDisplay() && win == getDisplay())
+	{
+		// the object leaves its view (the view closes): the GPU memory that it holds there goes (no GL call)
+		static_cast<void>(ccGLCacheList::ReleaseShownBy(*this));
+	}
+
+	ccDrawableObject::removeFromDisplay(win);
 }
 
 bool ccHObject::isBranchEnabled() const

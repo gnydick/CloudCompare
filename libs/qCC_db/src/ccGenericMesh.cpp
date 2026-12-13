@@ -480,16 +480,6 @@ void ccGenericMesh::setDisplay(ccGenericGLDisplay* win)
 	ccShiftedObject::setDisplay(win);
 }
 
-void ccGenericMesh::removeFromDisplay(const ccGenericGLDisplay* win)
-{
-	if (win == m_currentDisplay)
-	{
-		releaseGLCache();
-	}
-
-	ccShiftedObject::removeFromDisplay(win);
-}
-
 ccMeshBufferFill::Layout ccGenericMesh::PerTriangleShown::layout() const
 {
 	return (triNormals || textures) ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
