@@ -33,8 +33,9 @@ class ccHObject;
     the read that puts it into the scene, or with the reason why no picture depends on it. The read of a member is
     its entry: a member with no entry has no read, and the checks of the lists find it (see the source file).
     The classes with a list: ListedClasses (the classes of a cloud, of a mesh, of a polyline and of a label, and the
-    view itself: #280). A class of another object (a sub-mesh, a primitive, a facet) has no list: the scene holds
-    the state of its base classes only.
+    view itself: #280; the class of a coordinate system, and the normal vector of a plane and of a facet: #288).
+    A class of another object (a sub-mesh, a sphere, a circle, the own members of a plane or of a facet) has no list:
+    the scene holds the state of its base classes only.
 **/
 class CCGLWINDOW_LIB_API ccLODFrameRateTestObjectState
 {

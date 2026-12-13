@@ -19,11 +19,15 @@
 
 // qCC_db
 #include <cc2DLabel.h>
+#include <ccCoordinateSystem.h>
 #include <ccDataMemberList.h>
 #include <ccDrawableObject.h>
 #include <ccGenericMesh.h>
 #include <ccHObject.h>
+#include <ccMaterial.h>
+#include <ccMaterialSet.h>
 #include <ccMesh.h>
+#include <ccPlanarEntityInterface.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
@@ -45,7 +49,11 @@
 // The members of CCCoreLib::PointCloudTpl (the points, the scalar field table) have no list: the scene reads the
 // change stamps of the cloud for them (m_pointsStamp, m_currentDisplayedScalarField).
 // The members of CCCoreLib::Polyline (the vertex indexes, the closed flag) have no list either (#280). The materials
-// of a mesh are read as the identity of their set: a change inside the set (a texture) is not seen.
+// of a mesh are read as the identity of their set, and, while the mesh shows them, as the image of the texture of each
+// material: the texture DB holds the image by file name, and its file watcher loads a new image when the file changes
+// (ccMaterialDB::onFileChanged; #288 review). The other values of a material (its colours) are not read: no user path
+// changes a material of a set in place (the one in-place writer of a set, the qSRA map dialog, writes the objects of its
+// own view only).
 // The list of the view itself: ccLODFrameRateTestViewMembers.h (its reads run in ccGLWindowInterface).
 
 #define CC_LOD_SCENE_MEMBERS_OF_ccObject(READ, SKIP)                                                                              \
@@ -134,7 +142,7 @@
 	READ(m_associatedCloud, scene.add(mesh.getAssociatedCloud()))                                                       \
 	READ(m_triNormals, scene.add(mesh.getTriNormsTable().get()); scene.add(mesh.triNormalsStamp().current()))           \
 	READ(m_texCoords, scene.add(mesh.getTexCoordinatesTable().get()); scene.add(mesh.texCoordsStamp().current()))       \
-	READ(m_materials, scene.add(mesh.getMaterialSet().get()))                                                           \
+	READ(m_materials, AddMaterials(scene, mesh))                                                                        \
 	READ(m_triVertIndexes, scene.add(mesh.size()); scene.add(mesh.trianglesStamp().current()))                          \
 	SKIP(m_globalIterator, "the place of a walk of the triangles: no draw reads it for the picture")                    \
 	SKIP(m_currentTriangle, "the triangle of a walk of the triangles: no draw reads it for the picture")                \
@@ -168,6 +176,17 @@
 	READ(m_dispPointsLegend, scene.add(label.isPointLegendDisplayed()))                                     \
 	READ(m_dispIn2D, scene.add(label.isDisplayedIn2D()))                                                    \
 	READ(m_relMarkerScale, scene.add(LabelMembers::RelativeMarkerScale(label)))
+
+// #288: the class of a coordinate system (its base classes are mesh classes), and the class of the normal vector of a
+// plane and of a facet. Each draw reads each member: ccCoordinateSystem::drawMeOnly, ccPlane::drawMeOnly, ccFacet::drawMeOnly
+#define CC_LOD_SCENE_MEMBERS_OF_ccCoordinateSystem(READ, SKIP)                     \
+	READ(m_DisplayScale, scene.add(coordinateSystem.getDisplayScale()))            \
+	READ(m_width, scene.add(coordinateSystem.getAxisWidth()))                      \
+	READ(m_showAxisPlanes, scene.add(coordinateSystem.axisPlanesAreShown()))       \
+	READ(m_showAxisLines, scene.add(coordinateSystem.axisLinesAreShown()))
+
+#define CC_LOD_SCENE_MEMBERS_OF_ccPlanarEntityInterface(READ, SKIP) \
+	READ(m_showNormalVector, scene.add(planar.normalVectorIsShown()))
 
 namespace
 {
@@ -257,6 +276,24 @@ namespace
 		}
 	}
 
+	//! The materials of a mesh: their set, then, while the mesh shows them, the image of the texture of each one
+	/** The image comes from the texture DB by the file name of the material (ccMaterial::getTexture): a new image of
+	    the file (the file watcher of the DB) has another cache key. **/
+	void AddMaterials(ccStateSnapshot& scene, const ccMesh& mesh)
+	{
+		const ccMaterialSet::Shared set = mesh.getMaterialSet();
+		scene.add(set.get());
+		if (!set || !mesh.materialsShown())
+		{
+			return;
+		}
+		scene.add(set->size());
+		for (const ccMaterial::CShared& material : *set)
+		{
+			scene.add(material ? material->getTexture().cacheKey() : 0);
+		}
+	}
+
 	//! The 16 values of a matrix
 	void AddMatrix(ccStateSnapshot& scene, const ccGLMatrix& matrix)
 	{
@@ -343,6 +380,19 @@ void ccLODFrameRateTestObjectState::AddTo(ccStateSnapshot& scene, const ccHObjec
 		const cc2DLabel& label = *anyLabel;
 		CC_LOD_SCENE_MEMBERS_OF_cc2DLabel(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
 	}
+	// #288
+	if (const ccCoordinateSystem* const anyCoordinateSystem = object.isKindOf(CC_TYPES::COORDINATESYSTEM) ? dynamic_cast<const ccCoordinateSystem*>(&object) : nullptr)
+	{
+		const ccCoordinateSystem& coordinateSystem = *anyCoordinateSystem;
+		CC_LOD_SCENE_MEMBERS_OF_ccCoordinateSystem(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
+	// the planar classes are a plane and a facet (ccHObjectCaster::ToPlanarEntity); the interface is not a ccHObject
+	const bool aPlanarEntity = object.isKindOf(CC_TYPES::PLANE) || object.isKindOf(CC_TYPES::FACET);
+	if (const ccPlanarEntityInterface* const anyPlanar = aPlanarEntity ? dynamic_cast<const ccPlanarEntityInterface*>(&object) : nullptr)
+	{
+		const ccPlanarEntityInterface& planar = *anyPlanar;
+		CC_LOD_SCENE_MEMBERS_OF_ccPlanarEntityInterface(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
+	}
 	// the children come last: the state of an object, then the objects below it
 	CC_LOD_SCENE_MEMBERS_OF_ccHObject(CC_LOD_SCENE_READ, CC_LOD_SCENE_SKIP)
 }
@@ -363,6 +413,8 @@ void ccLODFrameRateTestObjectState::AddTo(ccStateSnapshot& scene, const ccHObjec
 	CLASS(ccMesh, CC_LOD_SCENE_MEMBERS_OF_ccMesh(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                               \
 	CLASS(ccPolyline, CC_LOD_SCENE_MEMBERS_OF_ccPolyline(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                       \
 	CLASS(cc2DLabel, CC_LOD_SCENE_MEMBERS_OF_cc2DLabel(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                                         \
+	CLASS(ccCoordinateSystem, CC_LOD_SCENE_MEMBERS_OF_ccCoordinateSystem(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))                       \
+	CLASS(ccPlanarEntityInterface, CC_LOD_SCENE_MEMBERS_OF_ccPlanarEntityInterface(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))             \
 	CLASS(ccGLWindowInterface, CC_LOD_SCENE_MEMBERS_OF_ccGLWindowInterface(CC_LOD_SCENE_NAME, CC_LOD_SCENE_NAME))
 
 QStringList ccLODFrameRateTestObjectState::ListedClasses()

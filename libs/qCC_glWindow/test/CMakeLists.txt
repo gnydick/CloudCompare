@@ -217,9 +217,9 @@ add_test( NAME TestLODFrameRateSceneMembers COMMAND TestLODFrameRateSceneMembers
 cc_add_control_test( TestLODFrameRateSceneMembersOneMoreFlagControl TestLODFrameRateSceneMembers eachDataMemberOfAClassIsInItsList
     one-more-flag "data member.s. of ccDrawableObject with no entry in the list of the scene of the LOD frame-rate test .ccLODFrameRateTestObjectState.cpp.: m_oneMoreFlag" DATA_TAG "ccDrawableObject" )
 
-# - (#280) a look-alike of a class of a mesh, of a polyline, of a label or of the view, with one more member, fails
-#   the scan of the header text of its row;
-foreach( listedClass ccGenericMesh ccMesh ccPolyline cc2DLabel ccGLWindowInterface )
+# - (#280, #288) a look-alike of a class of a mesh, of a polyline, of a label, of the view, of a coordinate system or
+#   of a planar entity, with one more member, fails the scan of the header text of its row;
+foreach( listedClass ccGenericMesh ccMesh ccPolyline cc2DLabel ccGLWindowInterface ccCoordinateSystem ccPlanarEntityInterface )
     cc_add_control_test( TestLODFrameRateSceneMembersOneMoreMember_${listedClass}_Control TestLODFrameRateSceneMembers eachDataMemberOfAClassIsInItsList
         one-more-member "data member.s. of ${listedClass} with no entry in the list of the scene of the LOD frame-rate test .[A-Za-z.]+.: m_oneMoreMember" DATA_TAG "${listedClass}" )
 endforeach()

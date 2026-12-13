@@ -30,12 +30,20 @@
 
 // qCC_db
 #include <cc2DLabel.h>
+#include <ccCircle.h>
+#include <ccCoordinateSystem.h>
+#include <ccFacet.h>
 #include <ccGLDrawStats.h>
+#include <ccMaterial.h>
+#include <ccMaterialDB.h>
+#include <ccMaterialSet.h>
 #include <ccMesh.h>
+#include <ccPlane.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccPointCloudLOD.h>
 #include <ccScalarField.h>
+#include <ccSphere.h>
 
 // qCC_db tests
 #include <GLCacheTestAccess.h>
@@ -241,6 +249,17 @@ namespace
 		LabelName,       //!< another name of a label (a rename in the DB tree): its title shows the name
 		PivotVisibility, //!< the pivot visibility of the view (the toolbar button 'Pivot always visible')
 		InteractionMode, //!< the interaction mode of the view (Edit > Translate/Rotate: the labels draw nothing then)
+		// #288: the classes of a coordinate system, of a plane and of a facet; the primitives and the circles (pins)
+		CoordinateSystemAxisLines,    //!< the property 'Axis Lines Visible' of a coordinate system
+		CoordinateSystemAxisPlanes,   //!< the property 'Planes Visible' of a coordinate system
+		CoordinateSystemAxisWidth,    //!< the property 'Axis width' of a coordinate system
+		CoordinateSystemDisplayScale, //!< the property 'Display scale' of a coordinate system
+		PlaneNormalVector,            //!< the property 'Show normal vector' of a plane
+		FacetNormalVector,            //!< the property 'Show normal vector' of a facet
+		PrimitivePrecision,           //!< the property 'Drawing precision' of a primitive (a sphere)
+		CircleRadius,                 //!< the property 'Radius' of a circle
+		CircleResolution,             //!< the property 'Drawing precision' of a circle (its resolution)
+		MeshTextureFile,              //!< a new image in the texture file of a shown mesh (the file watcher of ccMaterialDB: #288 review)
 		//! Control only (TestWindowLODFrameRateStateOutsideControl): a state that the scene of the view does not hold
 		//! (the name of an object that does not show its name). It is the look-alike of a display state that the scene misses
 		StateOutsideTheScene
@@ -1194,6 +1213,16 @@ class TestWindowLODFrameRate : public QObject
 		QTest::newRow("label name") << static_cast<int>(SceneChange::LabelName);
 		QTest::newRow("pivot visibility") << static_cast<int>(SceneChange::PivotVisibility);
 		QTest::newRow("interaction mode") << static_cast<int>(SceneChange::InteractionMode);
+		QTest::newRow("coordinate system axis lines") << static_cast<int>(SceneChange::CoordinateSystemAxisLines);
+		QTest::newRow("coordinate system axis planes") << static_cast<int>(SceneChange::CoordinateSystemAxisPlanes);
+		QTest::newRow("coordinate system axis width") << static_cast<int>(SceneChange::CoordinateSystemAxisWidth);
+		QTest::newRow("coordinate system display scale") << static_cast<int>(SceneChange::CoordinateSystemDisplayScale);
+		QTest::newRow("plane normal vector") << static_cast<int>(SceneChange::PlaneNormalVector);
+		QTest::newRow("facet normal vector") << static_cast<int>(SceneChange::FacetNormalVector);
+		QTest::newRow("primitive drawing precision") << static_cast<int>(SceneChange::PrimitivePrecision);
+		QTest::newRow("circle radius") << static_cast<int>(SceneChange::CircleRadius);
+		QTest::newRow("circle resolution") << static_cast<int>(SceneChange::CircleResolution);
+		QTest::newRow("mesh texture file") << static_cast<int>(SceneChange::MeshTextureFile);
 		if (TestControl::Is("state-outside-the-scene"))
 		{
 			QTest::newRow("state outside the scene") << static_cast<int>(SceneChange::StateOutsideTheScene);
@@ -1250,6 +1279,12 @@ class TestWindowLODFrameRate : public QObject
 		ccMesh*                    mesh            = nullptr;
 		ccPolyline*                polyline        = nullptr;
 		cc2DLabel*                 label           = nullptr;
+		ccCoordinateSystem*        coordinates     = nullptr;
+		ccPlanarEntityInterface*   planar          = nullptr;
+		ccSphere*                  sphere          = nullptr;
+		ccCircle*                  circle          = nullptr;
+		QTemporaryDir              textureDir;
+		const QString              textureFile = textureDir.filePath("texture of the test.png");
 		const auto                 pivotVisibility = m_win->getPivotVisibility();
 		const auto                 interactionMode = m_win->getInteractionMode();
 		switch (kind)
@@ -1278,12 +1313,93 @@ class TestWindowLODFrameRate : public QObject
 			shown = std::move(made);
 			break;
 		}
+		// #288
+		case SceneChange::CoordinateSystemAxisLines:
+		case SceneChange::CoordinateSystemAxisPlanes:
+		case SceneChange::CoordinateSystemAxisWidth:
+		case SceneChange::CoordinateSystemDisplayScale:
+		{
+			std::unique_ptr<ccCoordinateSystem> made = std::make_unique<ccCoordinateSystem>(1, ccCoordinateSystem::AXIS_DEFAULT_WIDTH);
+			setUp                                    = setUp && made->axisLinesAreShown() && made->axisPlanesAreShown();
+			coordinates                              = made.get();
+			shown                                    = std::move(made);
+			break;
+		}
+		case SceneChange::PlaneNormalVector:
+		{
+			std::unique_ptr<ccPlane> made = std::make_unique<ccPlane>(1, 1);
+			planar                        = made.get();
+			shown                         = std::move(made);
+			break;
+		}
+		case SceneChange::FacetNormalVector:
+		{
+			// 4 points in the plane z = 0, not on one line; the facet owns them
+			ccPointCloud* points = PointsOnX("facet points", 4);
+			setUp                = setUp && points;
+			ccFacet* made        = points ? ccFacet::Create(points, 0, true) : nullptr;
+			setUp                = setUp && made && made->getContour();
+			planar               = made;
+			shown.reset(made);
+			break;
+		}
+		case SceneChange::PrimitivePrecision:
+		{
+			std::unique_ptr<ccSphere> made = std::make_unique<ccSphere>(1);
+			sphere                         = made.get();
+			shown                          = std::move(made);
+			break;
+		}
+		case SceneChange::MeshTextureFile:
+		{
+			// a mesh of one triangle with a texture that comes from a file (as an OBJ file with a texture gives one)
+			std::unique_ptr<ccMesh> made = OneTriangleMesh();
+			QImage                  red(4, 4, QImage::Format_RGB32);
+			red.fill(Qt::red);
+			setUp = setUp && made && textureDir.isValid() && red.save(textureFile);
+			if (setUp)
+			{
+				auto material = std::make_shared<ccMaterial>("material of the test");
+				setUp         = material->loadAndSetTexture(textureFile);
+				auto set      = std::make_shared<ccMaterialSet>("materials of the test");
+				set->addMaterial(material);
+				made->setMaterialSet(set);
+				TextureCoordsContainer::Shared texCoords = std::make_shared<TextureCoordsContainer>();
+				setUp                                    = setUp && texCoords->reserveSafe(3);
+				if (setUp)
+				{
+					texCoords->emplace_back(TexCoords2D(0, 0));
+					texCoords->emplace_back(TexCoords2D(1, 0));
+					texCoords->emplace_back(TexCoords2D(0, 1));
+					made->setTexCoordinatesTable(texCoords);
+				}
+				setUp = setUp && made->reservePerTriangleTexCoordIndexes() && made->reservePerTriangleMtlIndexes();
+				if (setUp)
+				{
+					made->addTriangleTexCoordIndexes(0, 1, 2);
+					made->addTriangleMtlIndex(0);
+					made->showMaterials(true);
+				}
+				setUp = setUp && made->hasMaterials() && made->hasTextures();
+			}
+			mesh  = made.get();
+			shown = std::move(made);
+			break;
+		}
+		case SceneChange::CircleRadius:
+		case SceneChange::CircleResolution:
+		{
+			std::unique_ptr<ccCircle> made = std::make_unique<ccCircle>(1.0, 48);
+			circle                         = made.get();
+			shown                          = std::move(made);
+			break;
+		}
 		default:
 			break;
 		}
 		if (shown)
 		{
-			setUp = setUp && (mesh || polyline || label);
+			setUp = setUp && (mesh || polyline || label || coordinates || planar || sphere || circle);
 			m_win->addToOwnDB(shown.get());
 		}
 		switch (kind)
@@ -1480,6 +1596,50 @@ class TestWindowLODFrameRate : public QObject
 			m_win->setInteractionMode(ccGLWindowInterface::MODE_TRANSFORM_ENTITIES);
 			changeDone = (m_win->getInteractionMode() != interactionMode);
 			break;
+		case SceneChange::CoordinateSystemAxisLines:
+			coordinates->showAxisLines(false);
+			break;
+		case SceneChange::CoordinateSystemAxisPlanes:
+			coordinates->showAxisPlanes(false);
+			break;
+		case SceneChange::CoordinateSystemAxisWidth:
+			coordinates->setAxisWidth(ccCoordinateSystem::AXIS_DEFAULT_WIDTH + 2);
+			changeDone = (coordinates->getAxisWidth() == ccCoordinateSystem::AXIS_DEFAULT_WIDTH + 2);
+			break;
+		case SceneChange::CoordinateSystemDisplayScale:
+			coordinates->setDisplayScale(2);
+			changeDone = (coordinates->getDisplayScale() == 2);
+			break;
+		case SceneChange::PlaneNormalVector:
+		case SceneChange::FacetNormalVector:
+			planar->showNormalVector(true);
+			break;
+		case SceneChange::PrimitivePrecision:
+		{
+			const unsigned precision = sphere->getDrawingPrecision();
+			changeDone               = sphere->setDrawingPrecision(precision / 2) && sphere->getDrawingPrecision() != precision;
+			break;
+		}
+		case SceneChange::CircleRadius:
+			circle->setRadius(2.0);
+			changeDone = (circle->getRadius() == 2.0);
+			break;
+		case SceneChange::CircleResolution:
+			circle->setResolution(24);
+			changeDone = (circle->getResolution() == 24);
+			break;
+		case SceneChange::MeshTextureFile:
+		{
+			// the user saves an edited image into the file; the slot of the file watcher of the texture DB loads it.
+			// The slot is called here: the signal of the watcher comes at a time that the test does not set
+			const QImage before = mesh->getMaterialSet()->at(0)->getTexture();
+			QImage       blue(4, 4, QImage::Format_RGB32);
+			blue.fill(Qt::blue);
+			changeDone = blue.save(textureFile);
+			ccMaterial::GetTextureDB()->onFileChanged(textureFile);
+			changeDone = changeDone && mesh->getMaterialSet()->at(0)->getTexture() != before;
+			break;
+		}
 		case SceneChange::StateOutsideTheScene:
 			m_cloud->setName(name + " (control)");
 			break;

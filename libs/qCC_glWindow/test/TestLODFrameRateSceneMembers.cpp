@@ -20,8 +20,13 @@
 
 // qCC_db
 #include <cc2DLabel.h>
+#include <ccCoordinateSystem.h>
 #include <ccHObject.h>
+#include <ccMaterial.h>
+#include <ccMaterialDB.h>
+#include <ccMaterialSet.h>
 #include <ccMesh.h>
+#include <ccPlane.h>
 #include <ccPointCloud.h>
 #include <ccPolyline.h>
 #include <ccScalarField.h>
@@ -34,7 +39,9 @@
 // Qt
 #include <QElapsedTimer>
 #include <QFile>
+#include <QImage>
 #include <QMap>
+#include <QTemporaryDir>
 #include <QTest>
 
 // System
@@ -72,8 +79,9 @@ namespace
 	//! The header text that a test reads for a class
 	/** Control (TestLODFrameRateSceneMembersOneMoreFlagControl): the look-alike of ccDrawableObject with one more
 	    display flag, a 'bool' next to the others (it does not change the size of the class).
-	    Controls (TestLODFrameRateSceneMembersOneMoreMember*Control, #280): the look-alike of a class of a mesh, of a
-	    polyline, of a label or of the view, with one more member after a member of the class. **/
+	    Controls (TestLODFrameRateSceneMembersOneMoreMember*Control, #280, #288): the look-alike of a class of a mesh,
+	    of a polyline, of a label, of the view, of a coordinate system or of a planar entity, with one more member after
+	    a member of the class. **/
 	QString HeaderTextOf(const QString& className)
 	{
 		QString text = HeaderOf(className);
@@ -87,7 +95,9 @@ namespace
 			                                   {"ccMesh", "std::unique_ptr<ccMeshVertexCache> m_vertexCache;"},
 			                                   {"ccPolyline", "bool m_showVertices;"},
 			                                   {"cc2DLabel", "bool m_dispIn2D;"},
-			                                   {"ccGLWindowInterface", "bool m_showDebugTraces;"}};
+			                                   {"ccGLWindowInterface", "bool m_showDebugTraces;"},
+			                                   {"ccCoordinateSystem", "bool                m_showAxisLines;"},
+			                                   {"ccPlanarEntityInterface", "bool m_showNormalVector;"}};
 			if (after.contains(className))
 			{
 				text.replace(after[className], after[className] + "\n\tbool m_oneMoreMember;");
@@ -216,14 +226,16 @@ class EXPORT Sample : public Base
 	}
 
 	//! The classes that the scene has a list for: the classes of a cloud, from its own class up to the first classes of
-	//! qCC_db (#264); the classes of a mesh, of a polyline and of a label, and the view itself (#280)
+	//! qCC_db (#264); the classes of a mesh, of a polyline and of a label, and the view itself (#280); the class of a
+	//! coordinate system, and the class of the normal vector of a plane and of a facet (#288)
 	/** Control (TestLODFrameRateSceneMembersClassWithNoListControl): one more row, a class that the scene has no
 	    list for (a sub-mesh: the scene holds the state of its base classes only). **/
 	void eachDataMemberOfAClassIsInItsList_data()
 	{
 		QTest::addColumn<QString>("className");
 		for (const char* className : {"ccObject", "ccDrawableObject", "ccHObject", "ccShiftedObject", "ccGenericPointCloud", "ccPointCloud",
-		                              "ccGenericMesh", "ccMesh", "ccPolyline", "cc2DLabel", "ccGLWindowInterface"})
+		                              "ccGenericMesh", "ccMesh", "ccPolyline", "cc2DLabel", "ccGLWindowInterface",
+		                              "ccCoordinateSystem", "ccPlanarEntityInterface"})
 		{
 			QTest::newRow(className) << QString(className);
 		}
@@ -285,6 +297,11 @@ class EXPORT Sample : public Base
 		cc2DLabel* label = new cc2DLabel("label");
 		QVERIFY(label->addPickedPoint(cloud, 0));
 		root.addChild(label);
+		// #288: a coordinate system and a plane
+		ccCoordinateSystem* coordinates = new ccCoordinateSystem(1, ccCoordinateSystem::AXIS_DEFAULT_WIDTH);
+		root.addChild(coordinates);
+		ccPlane* plane = new ccPlane(1, 1);
+		root.addChild(plane);
 
 		const ccStateSnapshot first = SceneOf(root);
 		if (TestControl::Is("read-that-touches-a-stamp"))
@@ -304,6 +321,12 @@ class EXPORT Sample : public Base
 		const ccStateSnapshot fourth = SceneOf(root);
 		label->setDisplayedIn2D(!label->isDisplayedIn2D());
 		QVERIFY2(fourth != SceneOf(root), "the scene does not see the 2D display of a label");
+		const ccStateSnapshot fifth = SceneOf(root);
+		coordinates->showAxisLines(!coordinates->axisLinesAreShown());
+		QVERIFY2(fifth != SceneOf(root), "the scene does not see the axis lines of a coordinate system");
+		const ccStateSnapshot sixth = SceneOf(root);
+		plane->showNormalVector(!plane->normalVectorIsShown());
+		QVERIFY2(sixth != SceneOf(root), "the scene does not see the normal vector of a plane");
 	}
 
 	//! A label is in the scene by its name only while its picture shows the name (the #264 rule; #280 review)
@@ -352,6 +375,49 @@ class EXPORT Sample : public Base
 		before = SceneOf(root);
 		onePoint->setName("one point (hidden)");
 		QVERIFY2(before == SceneOf(root), "the name of a label that shows no title and no legend is in the scene");
+	}
+
+	//! The texture image of a mesh is in the scene while the mesh shows its materials (#288 review)
+	/** The image is not in the material: the texture DB holds it by file name, and its file watcher loads a new
+	    image when the file changes (ccMaterialDB::onFileChanged). The set, its materials and the stamps stay. **/
+	void textureOfAMeshIsInTheSceneOnlyWhileShown()
+	{
+		QTemporaryDir dir;
+		QVERIFY(dir.isValid());
+		const QString file = dir.filePath("texture.png");
+		QImage        image(4, 4, QImage::Format_RGB32);
+		image.fill(Qt::red);
+		QVERIFY(image.save(file));
+
+		ccHObject     root("root");
+		ccPointCloud* vertices = DataCloud("vertices", 3).release();
+		QVERIFY(vertices);
+		ccMesh* mesh = new ccMesh(vertices);
+		mesh->addChild(vertices);
+		QVERIFY(mesh->reserve(1));
+		mesh->addTriangle(0, 1, 2);
+		root.addChild(mesh);
+		auto material = std::make_shared<ccMaterial>("material");
+		QVERIFY(material->loadAndSetTexture(file));
+		auto set = std::make_shared<ccMaterialSet>("materials");
+		set->addMaterial(material);
+		mesh->setMaterialSet(set);
+		mesh->showMaterials(true);
+
+		// a new image in the file, while the mesh shows its materials
+		ccStateSnapshot before = SceneOf(root);
+		image.fill(Qt::blue);
+		QVERIFY(image.save(file));
+		ccMaterial::GetTextureDB()->onFileChanged(file);
+		QVERIFY2(before != SceneOf(root), "the scene does not see a new image in the texture file of a mesh that shows its materials");
+
+		// ... and while it does not: the picture shows no texture
+		mesh->showMaterials(false);
+		before = SceneOf(root);
+		image.fill(Qt::green);
+		QVERIFY(image.save(file));
+		ccMaterial::GetTextureDB()->onFileChanged(file);
+		QVERIFY2(before == SceneOf(root), "the texture of a mesh that does not show its materials is in the scene");
 	}
 
 	//! The time of the read of the scene of 10,000 objects (a number for the report, no limit: #264)
