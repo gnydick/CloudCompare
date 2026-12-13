@@ -39,16 +39,9 @@ target_link_libraries( TestCoreIOFilters
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
 
-# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268),
-# and ctest shows the QTest text of each test of the folder (#27)
-# (the two targets above the line have upstream code)
-cc_fork_test_folder( QCoreIOTest )
-
-# the upstream test above the call keeps the upstream output: it has no switch of cc_fork_test_folder (#27)
-cc_add_qtest_switch_check( TestCoreIOFiltersKeepsUpstreamOutput TestCoreIOFilters )
-set_tests_properties( TestCoreIOFiltersKeepsUpstreamOutput PROPERTIES
-    PASS_REGULAR_EXPRESSION "the[ \r\n]+test[ \r\n]+'TestCoreIOFilters'[ \r\n]+has[ \r\n]+no[ \r\n]+QT_FORCE_STDERR_LOGGING=1"
-)
+# a test folder of the fork: ctest shows the QTest text of each test of the folder below this line (#27)
+# (the upstream test above the line keeps the upstream output)
+cc_fork_test_folder()
 
 # Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
 add_executable( BenchObjLoad
@@ -101,7 +94,7 @@ target_link_libraries( TestObjReadFailure
 
 add_test( NAME TestObjReadFailure COMMAND TestObjReadFailure )
 
-# The work of the OBJ reader per line: lines read as text (every platform), heap allocations (Windows) (#188)
+# The OBJ load reads the numbers from the bytes of the file: less than one heap allocation per line (#188; Windows)
 add_executable( TestObjParseWork
     ${CMAKE_CURRENT_LIST_DIR}/TestObjParseWork.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
@@ -120,7 +113,7 @@ target_link_libraries( TestObjParseWork
 
 add_test( NAME TestObjParseWork COMMAND TestObjParseWork )
 
-# The growth of the mesh tables during an OBJ load: growth steps (every platform), large heap allocations (Windows) (#190)
+# The triangle tables of the mesh grow in few steps during an OBJ load: few heap allocations of 1 MB or more (#190; Windows)
 add_executable( TestObjMeshGrowth
     ${CMAKE_CURRENT_LIST_DIR}/TestObjMeshGrowth.cpp
     ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h

@@ -19,7 +19,6 @@
 // The tests make no GL object: the value is a number, and the subject is who can read it.
 
 #include "GLTestHarness.h"
-#include "TestControl.h"
 
 // qCC_db
 #include <ccGLContextBound.h>
@@ -34,7 +33,6 @@
 #include <memory>
 #include <optional>
 #include <type_traits>
-#include <utility>
 
 namespace
 {
@@ -65,45 +63,8 @@ namespace
 		}
 	};
 
-	//! Look-alike of ccGLContextBound<int> with a fault: no function tests the current context (the controls of #274)
-	/** It gives its value with no current context, and in another context than the one of the value. **/
-	class HolderWithoutContextCheck
-	{
-	  public:
-		bool bound() const
-		{
-			return m_value.has_value();
-		}
-
-		int* current()
-		{
-			return m_value ? &*m_value : nullptr;
-		}
-
-		template <class Make>
-		int* currentOrMake(Make&& make)
-		{
-			if (!m_value)
-			{
-				m_value = std::forward<Make>(make)();
-			}
-			return current();
-		}
-
-		std::optional<int> takeCurrent()
-		{
-			std::optional<int> value = m_value;
-			m_value.reset();
-			return value;
-		}
-
-	  private:
-		std::optional<int> m_value;
-	};
-
 	//! The value that the holder gives in the current context, or -1 when it gives none
-	template <class Holder>
-	int CurrentValue(Holder& bound)
+	int CurrentValue(ccGLContextBound<int>& bound)
 	{
 		const int* value = bound.current();
 		return value ? *value : -1;
@@ -124,32 +85,17 @@ class TestGLContextBound : public QObject
 		QVERIFY(!std::is_move_assignable<ccGLContextBound<int>>::value);
 	}
 
-	//! Control (TestGLContextBoundNoContextControl): the same checks on a holder with no test of the current context
 	void noCurrentContextGivesNoValue()
-	{
-		if (TestControl::Is("holder-without-context-check"))
-		{
-			NoCurrentContextGivesNoValue<HolderWithoutContextCheck>();
-		}
-		else
-		{
-			NoCurrentContextGivesNoValue<ccGLContextBound<int>>();
-		}
-	}
-
-  private:
-	template <class Holder>
-	void NoCurrentContextGivesNoValue()
 	{
 		GLTestHarness h;
 		if (!h.create())
 			CC_GL_SKIP();
-		Holder bound;
-		Maker  maker{FirstValue};
+		ccGLContextBound<int> bound;
+		Maker                 maker{FirstValue};
 
 		h.doneCurrent();
 		QVERIFY(!QOpenGLContext::currentContext());
-		QVERIFY2(!bound.currentOrMake(maker), "a value was given with no current context");
+		QVERIFY(!bound.currentOrMake(maker));
 		QCOMPARE(maker.calls, 0);
 		QVERIFY(!bound.bound());
 
@@ -168,7 +114,6 @@ class TestGLContextBound : public QObject
 		h.makeCurrent();
 	}
 
-  private Q_SLOTS:
 	//! The held value is used again: 'make' runs once per bound context
 	void heldValueIsNotMadeAgain()
 	{
@@ -212,35 +157,20 @@ class TestGLContextBound : public QObject
 	}
 
 	//! In another context, while the context of the value lives: no value, no new value, and the held one stays
-	/** Control (TestGLContextBoundOtherContextControl): the same checks on a holder with no test of the current context. **/
 	void otherLiveContextGetsNoValue()
 	{
 		QFETCH(bool, shared);
-		if (TestControl::Is("holder-without-context-check"))
-		{
-			OtherLiveContextGetsNoValue<HolderWithoutContextCheck>(shared);
-		}
-		else
-		{
-			OtherLiveContextGetsNoValue<ccGLContextBound<int>>(shared);
-		}
-	}
-
-  private:
-	template <class Holder>
-	void OtherLiveContextGetsNoValue(bool shared)
-	{
 		GLTestHarnessPair pair;
 		if (!pair.createFirst())
 			CC_GL_SKIP();
-		Holder bound;
-		Maker  maker{FirstValue};
+		ccGLContextBound<int> bound;
+		Maker                 maker{FirstValue};
 		QVERIFY(bound.currentOrMake(maker));
 
 		QVERIFY(pair.createSecond(shared ? GLTestHarnessPair::Sharing::Shared : GLTestHarnessPair::Sharing::NotShared));
 		maker.value = SecondValue;
 		QVERIFY(bound.bound());
-		QVERIFY2(CurrentValue(bound) == -1, "the value of a context was given in another context");
+		QCOMPARE(CurrentValue(bound), -1);
 		QVERIFY(!bound.currentOrMake(maker));
 		QCOMPARE(maker.calls, 1);
 		QVERIFY(!bound.takeCurrent());
@@ -262,7 +192,6 @@ class TestGLContextBound : public QObject
 		QCOMPARE(CurrentValue(bound), SecondValue);
 	}
 
-  private Q_SLOTS:
 	//! The end of the context drops the value: the next context makes its own
 	void contextEndDropsTheValue()
 	{

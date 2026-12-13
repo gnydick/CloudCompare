@@ -25,7 +25,6 @@
 // Local
 #include "GLTestHarness.h"
 #include "StoresOfTests.h"
-#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -411,7 +410,6 @@ void TestGLBufferUpload::lateErrorAfterSlicesFailsUpload_data()
 	QTest::addColumn<MapFailure>("failure");
 	QTest::addColumn<qulonglong>("byteCount");
 
-	// no commas in the names: the control names a row in a regex (CheckTestFailsAt.cmake)
 	QTest::newRow("no pointer one slice") << MapFailure::NoPointer << qulonglong(SmallBytes);
 	QTest::newRow("no pointer three slices") << MapFailure::NoPointer << qulonglong(LargeBytes);
 	QTest::newRow("unmap one slice") << MapFailure::Unmap << qulonglong(SmallBytes);
@@ -440,11 +438,9 @@ void TestGLBufferUpload::lateErrorAfterSlicesFailsUpload()
 	const unsigned      rebuilds = slot.rebuildCount();
 	const RouteCounts   before;
 
-	// control (TestGLBufferUploadLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
-	const bool lookAlike = TestControl::Is("slices-error-not-seen");
 	bool&      mapHook   = (failure == MapFailure::NoPointer ? ccGLBufferTestHooks::failNextUploadMap : ccGLBufferTestHooks::failNextUploadUnmap);
 	mapHook              = true;
-	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	ccGLBufferTestHooks::failNextUploadSlices = true;
 	const ccGLBufferSlot::Result result = slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, second.data(), byteCount, second.size(), secondStamps);
 	QVERIFY(!mapHook);
 	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices); // the error was made

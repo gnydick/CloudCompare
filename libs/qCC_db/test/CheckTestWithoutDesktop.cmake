@@ -4,9 +4,9 @@
 # Run: cmake -DTEST_PROGRAM=<program> -DREQUIRED=<0|1> -DANSWER=<regex of the text of the lack>
 #      -P CheckTestWithoutDesktop.cmake
 # The machine with no desktop: the run has QT_QPA_PLATFORM=offscreen, the Qt platform that shows no window on a
-# screen. On Windows that platform has no OpenGL context either. The run has CC_TEST_REQUIRE_GL=<REQUIRED> and no
-# CC_TEST_CONTROL. The rest of the environment is the one of the caller: the folder of the test gives the switch that
-# makes QTest print with no console window (#27, cmake/QTestDetail.cmake). A run by hand: set QT_FORCE_STDERR_LOGGING=1.
+# screen. On Windows that platform has no OpenGL context either. The run has CC_TEST_REQUIRE_GL=<REQUIRED>.
+# The rest of the environment is the one of the caller: the folder of the test gives the switch that makes QTest
+# print with no console window (#27, cmake/QTestDetail.cmake). A run by hand: set QT_FORCE_STDERR_LOGGING=1.
 # REQUIRED=0: no function fails, and one function at least is skipped with ANSWER.
 # REQUIRED=1: one function at least fails with ANSWER and ", and CC_TEST_REQUIRE_GL is 1", and no function fails
 #             with another text.
@@ -20,7 +20,6 @@ endif()
 
 set( ENV{QT_QPA_PLATFORM} offscreen )
 set( ENV{CC_TEST_REQUIRE_GL} ${REQUIRED} )
-unset( ENV{CC_TEST_CONTROL} )
 
 execute_process(
     COMMAND "${TEST_PROGRAM}"

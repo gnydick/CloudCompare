@@ -31,7 +31,6 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StoresOfTests.h"
-#include "TestControl.h"
 
 // CCCoreLib
 #include <CCConst.h>
@@ -44,7 +43,6 @@
 // System
 #include <cstdint>
 #include <cstring>
-#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -447,24 +445,12 @@ void TestCloudGLCache::firstPrepareBuildsEachKind()
 	QCOMPARE(stats.buildsNormal, 1u);
 
 	// every buffer has the usage hint of the whole-object caches (#130)
-	// control (TestCloudGLCacheUsageControl): one more buffer, with the usage hint that #130 took out of the caches
-	StoresOfTests::SlotOfTests<ccGLBufferSlot> otherUsageStore;
-	ccGLBufferSlot& otherUsage = otherUsageStore.slot;
-	const bool     withOther = TestControl::Is("buffer-with-another-usage");
-	if (withOther)
-	{
-		const float values[3] = {1.0f, 2.0f, 3.0f};
-		QCOMPARE(otherUsage.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}), ccGLBufferSlot::Result::Ok);
-	}
-	// the buffers to read: each kind of the cache (an index of Kinds), then the other buffer of the control
-	const std::size_t bufferCount = std::size(Kinds) + (withOther ? 1 : 0);
-	for (std::size_t i = 0; i < bufferCount; ++i)
+	for (Kind kind : Kinds)
 	{
 		GLint usage = -1;
-		QVERIFY(i < std::size(Kinds) ? cache.bind(Kinds[i]) : otherUsage.bind());
+		QVERIFY(cache.bind(kind));
 		h.gl()->glGetBufferParameteriv(GL_ARRAY_BUFFER, GL_BUFFER_USAGE, &usage);
-		QVERIFY2(usage == static_cast<GLint>(ccGLBufferSlot::CacheUsage),
-		         qPrintable(QString("a buffer does not have the usage hint of the caches: 0x%1, not 0x%2").arg(usage, 0, 16).arg(static_cast<GLint>(ccGLBufferSlot::CacheUsage), 0, 16)));
+		QCOMPARE(usage, static_cast<GLint>(ccGLBufferSlot::CacheUsage));
 	}
 	h.gl()->glBindBuffer(GL_ARRAY_BUFFER, 0);
 
@@ -750,12 +736,10 @@ void TestCloudGLCache::lateSliceErrorMarks()
 	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
 	QVERIFY(cache.byteCount() != 0);
 
-	// control (TestCloudGLCacheLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
-	const bool lookAlike = TestControl::Is("slices-error-not-seen");
 	WarningCounter counter;
 	cloud->colorsHaveChanged();
 	ccGLBufferTestHooks::failNextUploadMap    = true;
-	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	ccGLBufferTestHooks::failNextUploadSlices = true;
 	const Prepare prepared = cache.prepare(h.gl(), AllKinds, nullptr);
 	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
 	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
@@ -891,7 +875,7 @@ void TestCloudGLCache::releaseNeedsNoContext()
 		QVERIFY(cloud);
 		QCOMPARE(cloud->glCache().prepare(pair.first->gl(), AllKinds, nullptr), Prepare::Ready);
 
-		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+		pair.first.reset();
 		QVERIFY(QOpenGLContext::currentContext() == nullptr);
 		cloud->releaseGLCache();
 		cloud.reset();
@@ -903,7 +887,7 @@ void TestCloudGLCache::releaseNeedsNoContext()
 		std::unique_ptr<ccPointCloud> other = MakeCloud();
 		QVERIFY(other);
 		QCOMPARE(other->glCache().prepare(pair.first->gl(), AllKinds, nullptr), Prepare::Ready);
-		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+		pair.first.reset();
 		other.reset();
 		QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	}

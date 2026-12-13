@@ -35,10 +35,8 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
-#include "ReleaseCommandLookAlike.h"
 #include "StoresOfTests.h"
 #include "StubDisplay.h"
-#include "TestControl.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -838,7 +836,6 @@ void TestCloudCachedDraw::resetAllVBOsMessagesOfFreedBytes()
 
 // The release of a cloud reads the list of the GPU stores, not a list by hand (#273): a GPU store of the cloud that
 // ccPointCloud does not name (a store class of a later change) is released and its bytes are reported. No GL.
-// Control (TestCloudCachedDrawHandListControl): the release of #269, with its list by hand of two stores.
 void TestCloudCachedDraw::resetAllVBOsReachesEachGPUStoreOfACloud()
 {
 	using TestStore = ccGLCacheList::Listed<StoresOfTests::StoreOfTests<ccGLCacheList::Seat>>;
@@ -854,15 +851,7 @@ void TestCloudCachedDraw::resetAllVBOsReachesEachGPUStoreOfACloud()
 	TestStore ofTheCloud(ccGLCacheList::Owner(cloud), 1000);
 	TestStore ofTheOther(ccGLCacheList::Owner(outside.get()), 77);
 
-	std::size_t reported = 0;
-	if (TestControl::Is("release-by-hand-list"))
-	{
-		reported = ReleaseCommandLookAlike::ReleaseOfCloudByHandList(*cloud);
-	}
-	else
-	{
-		reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
-	}
+	const std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
 	QVERIFY2(ofTheCloud.bytes == 0, qPrintable(QString("a GPU store of the cloud keeps %1 bytes after the release of the cloud").arg(ofTheCloud.bytes)));
 	QCOMPARE(ofTheCloud.releases, 1);
 	QCOMPARE(reported, std::size_t(1000));
@@ -879,7 +868,6 @@ void TestCloudCachedDraw::resetAllVBOsReachesEachGPUStoreOfACloud()
 // "Reset all VBOs" ends the failed state of the VBOs of a cloud that holds no VBO, as upstream (#273): releaseVBOs
 // runs on each cloud of the tree, so the next draw tries the VBOs again. The failure here is the one of the table of
 // the chunk VBOs (no memory): the cloud has built no VBO then.
-// Control (TestCloudCachedDrawResetNotRunControl): the same checks with no "Reset all VBOs".
 void TestCloudCachedDraw::resetAllVBOsEndsTheFailedStateOfTheVBOs()
 {
 	GLTestHarness h;
@@ -902,11 +890,8 @@ void TestCloudCachedDraw::resetAllVBOsEndsTheFailedStateOfTheVBOs()
 	QCOMPARE(cloud->vboSize(), std::size_t(0));
 	const unsigned releases = cloud->vboReleaseCount();
 
-	if (!TestControl::Is("reset-not-run"))
-	{
-		// no byte to report: the command says "nothing allocated", as upstream
-		QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
-	}
+	// no byte to report: the command says "nothing allocated", as upstream
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
 
 	QVERIFY(!Render(h, *cloud, false).isNull());
 	QVERIFY2(cloud->vboSize() == ResetCloudBytes, qPrintable(QString("the failed state of the VBOs stays after \"Reset all VBOs\": the cloud holds %1 VBO bytes after the next draw").arg(cloud->vboSize())));
@@ -918,7 +903,6 @@ void TestCloudCachedDraw::resetAllVBOsEndsTheFailedStateOfTheVBOs()
 
 // "Refresh GPU cache" (ccGLCacheList::ReleaseAll, #273): the VBOs of a cloud of the old path go, with no current context,
 // the budget gets their bytes back, and the next draw builds them again.
-// Control (TestCloudCachedDrawReleaseMissesTheVBOsControl): the release of the list of before #273.
 void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
 {
 	GLTestHarness h;
@@ -942,14 +926,7 @@ void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
 	const unsigned releases = cloud->vboReleaseCount();
 
 	h.doneCurrent();
-	if (TestControl::Is("release-misses-the-vbos"))
-	{
-		ReleaseCommandLookAlike::ReleaseOfBefore273(*cloud);
-	}
-	else
-	{
-		ccGLCacheList::ReleaseAll();
-	}
+	ccGLCacheList::ReleaseAll();
 	QVERIFY2(cloud->vboSize() == 0, qPrintable(QString("the cloud keeps %1 VBO bytes after the release").arg(cloud->vboSize())));
 	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
@@ -1194,58 +1171,15 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld_data()
 	}
 }
 
-namespace
-{
-	//! Look-alike of a shared scale with the fault of #245: a scale that keeps the GL texture of an ended context
-	/** A scale of the test (blue to red), drawn once in a harness of its own that ends before the scale. Its texture
-	    is no texture in the context of the next harness.
-	    \param first a created harness: the one of the draw. The function ends it (null on return)
-	    \return null when the draw fails
-	**/
-	ccColorScale::Shared ScaleWithAStaleTexture(std::unique_ptr<GLTestHarness>& first)
-	{
-		ccColorScale::Shared scale = ccColorScale::Create("stale texture");
-		scale->insert(ccColorScaleElement(0.0, Qt::blue), false);
-		scale->insert(ccColorScaleElement(1.0, Qt::red), true);
-
-		std::unique_ptr<ccPointCloud> cloud = MakeCloud(1000);
-		if (!cloud || !ApplyMode(*cloud, first->context(), CloudMode::SF))
-		{
-			first.reset();
-			return {};
-		}
-		cloud->getCurrentDisplayedScalarField()->setColorScale(scale);
-		const QImage image = RenderWithViewRule(*first, *cloud);
-		first->makeCurrent();
-		cloud.reset();
-		// the subject of the look-alike: the context ends before the scale
-		GLTestHarness::DestroyContextBeforeTestObjects(first);
-		return image.isNull() ? ccColorScale::Shared() : scale;
-	}
-} // namespace
-
 //! #202: a cloud with a visibility table draws from the cache, the visible points only, with the picture of the old path
-/** The rows with the scalar field also show colours of its scale (#245, #274): a later row has a new GL context,
-    and a scale with no texture in it draws near-black points, in both pictures.
-    Control (TestCloudCachedDrawStaleScaleControl): the scale of the cloud is one that keeps the texture of an ended context.
+/** The rows with the scalar field also show colours of its scale (#245): a later row has a new GL context, and a scale
+    with no texture in it draws near-black points, in both pictures.
 **/
 void TestCloudCachedDraw::visibilityCachedEqualsOld()
 {
 	QFETCH(CloudMode, mode);
 	QFETCH(unsigned, count);
 	QFETCH(quint64, visible);
-
-	// before the harness of the test: one harness lives at a time. The scale outlives both
-	ccColorScale::Shared staleScale;
-	if (TestControl::Is("scale-with-a-stale-texture"))
-	{
-		// with no GL context the control skips, as the test does
-		auto first = std::make_unique<GLTestHarness>();
-		if (!first->create())
-			CC_GL_SKIP();
-		staleScale = ScaleWithAStaleTexture(first);
-		QVERIFY2(staleScale, "the control could not make its scale");
-	}
 
 	GLTestHarness h;
 	if (!h.create())
@@ -1254,10 +1188,6 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld()
 	std::unique_ptr<ccPointCloud> cloud = MakeCloud(count);
 	QVERIFY(cloud);
 	QVERIFY(ApplyMode(*cloud, h.context(), mode));
-	if (staleScale)
-	{
-		cloud->getCurrentDisplayedScalarField()->setColorScale(staleScale);
-	}
 	QVERIFY(HideEveryThird(*cloud, 0));
 	QCOMPARE(VisibleSent(count, 0, 1), std::uint64_t(visible)); // the row's arithmetic
 

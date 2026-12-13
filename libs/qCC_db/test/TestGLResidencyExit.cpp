@@ -32,9 +32,6 @@
 #include <QObject>
 #include <QTest>
 
-// System
-#include <memory>
-
 class TestGLResidencyExit : public QObject
 {
 	Q_OBJECT
@@ -43,8 +40,8 @@ class TestGLResidencyExit : public QObject
 	//! A plane drawn with its normal: the normal symbol (a static mesh of qCC_db) holds reservations until the exit
 	void planeNormalSymbolHoldsReservationsAtExit()
 	{
-		auto h = std::make_unique<GLTestHarness>();
-		if (!h->create())
+		GLTestHarness h;
+		if (!h.create())
 		{
 			CC_GL_SKIP();
 		}
@@ -52,14 +49,11 @@ class TestGLResidencyExit : public QObject
 		plane.showNormalVector(true);
 		plane.setVisible(true);
 		plane.setEnabled(true);
-		const QImage image = RenderWithViewRule(*h, plane);
+		const QImage image = RenderWithViewRule(h, plane);
 		QVERIFY(!image.isNull());
 		QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
 		// the normal symbol drew: its holders are in the process residency
 		QVERIFY(!ccGLProcessMemoryResidency().snapshot().empty());
-
-		// the subject: the normal symbol keeps its GL buffers until the exit, so the context ends before it
-		GLTestHarness::DestroyContextBeforeTestObjects(h);
 	}
 };
 

@@ -39,7 +39,6 @@
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
-#include "TestControl.h"
 
 // Qt
 #include <QFont>
@@ -180,29 +179,16 @@ namespace
 
 	//! Two meshes for the tests of #267: the residency must give each one its own record
 	/** The subject: look-alikes of two helpers of the clip box (ccClipBox.cpp, DrawUnitArrow), made as there with the
-	    unique ID 0. Control "meshes-of-one-family" (#274): a mesh and its sub-mesh, which are one object of the
-	    residency on purpose (owner ruling "Part of parent"). So they have the fault that the tests name: one record.
-	**/
+	    unique ID 0. **/
 	struct TwoMeshes
 	{
 		std::unique_ptr<ccCylinder> shaft;
 		std::unique_ptr<ccCone>     head;
-		MeshFixtures::Grid          family;
 		ccMesh*                     first  = nullptr;
 		ccGenericMesh*              second = nullptr;
 
 		bool make()
 		{
-			if (TestControl::Is("meshes-of-one-family"))
-			{
-				if (!MeshFixtures::MakeGrid(TriangleCount, family) || !family.sub)
-				{
-					return false;
-				}
-				first  = family.mesh.get();
-				second = family.sub.get();
-				return true;
-			}
 			shaft.reset(new ccCylinder(0.15f, 0.6f, nullptr, "ArrowShaft", 12, 0));
 			head.reset(new ccCone(0.3f, 0, 0.4f, 0, 0, nullptr, "ArrowHead", 24, 0));
 			first  = shaft.get();

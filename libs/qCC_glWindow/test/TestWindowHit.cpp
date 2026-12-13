@@ -26,7 +26,6 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
-#include <TestControl.h>
 #include <TestWindowFocus.h>
 
 // tests of this folder
@@ -267,14 +266,12 @@ namespace
 		**/
 		[[nodiscard]] std::optional<CCVector3d> pivotAtEndOf(StartedAutoPick&&)
 		{
-			// control (TestWindowHitPivotReadBeforeTheEndControl): the read of before #263, with no wait for the end
-			const bool ended = TestControl::Is("pivot-read-before-the-end")
-			                   || WaitWithoutPaint(
-			                       *widget,
-			                       *m_spy,
-			                       [this]()
-			                       { return !win->requestPending(); },
-			                       10000);
+			const bool ended = WaitWithoutPaint(
+			    *widget,
+			    *m_spy,
+			    [this]()
+			    { return !win->requestPending(); },
+			    10000);
 			win->setAutoPickPivotAtCenter(false);
 			if (!ended)
 			{

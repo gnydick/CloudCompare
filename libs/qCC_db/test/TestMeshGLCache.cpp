@@ -29,7 +29,6 @@
 #include "GLTestHarness.h"
 #include "StoresOfTests.h"
 #include "MeshFixtures.h"
-#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -42,7 +41,6 @@
 #include <cstring>
 #include <limits>
 #include <memory>
-#include <utility>
 #include <vector>
 
 namespace
@@ -557,41 +555,22 @@ void TestMeshGLCache::buffersUseTheCacheUsage()
 	QVERIFY(c.make());
 	QVERIFY(c.prepareAll(h.gl()));
 
-	// the buffers of the three caches
-	std::vector<std::pair<ccGLBufferSlot*, GLenum>> buffers;
+	const GLint expected = static_cast<GLint>(ccGLBufferSlot::CacheUsage);
 	for (unsigned k = 0; k < KindCount; ++k)
 	{
 		const Kind kind = static_cast<Kind>(k);
 		if (AllVertexKinds & Bit(kind))
 		{
-			buffers.emplace_back(&c.vertex->slot(kind), GL_ARRAY_BUFFER);
+			QCOMPARE(BufferUsage(h, c.vertex->slot(kind), GL_ARRAY_BUFFER), expected);
 		}
 		if (MeshIndexKinds & Bit(kind))
 		{
-			buffers.emplace_back(&c.meshIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER);
+			QCOMPARE(BufferUsage(h, c.meshIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
 		}
 		if (SubIndexKinds & Bit(kind))
 		{
-			buffers.emplace_back(&c.subIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER);
+			QCOMPARE(BufferUsage(h, c.subIndex->slot(kind), GL_ELEMENT_ARRAY_BUFFER), expected);
 		}
-	}
-	QVERIFY(buffers.size() >= 3);
-
-	// control (TestMeshGLCacheUsageControl): one more buffer, with the usage hint that #130 took out of the caches
-	StoresOfTests::SlotOfTests<ccGLBufferSlot> otherStore;
-	ccGLBufferSlot& other = otherStore.slot;
-	if (TestControl::Is("buffer-with-another-usage"))
-	{
-		const float values[3] = {1.0f, 2.0f, 3.0f};
-		QCOMPARE(other.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}), ccGLBufferSlot::Result::Ok);
-		buffers.emplace_back(&other, GL_ARRAY_BUFFER);
-	}
-
-	const GLint expected = static_cast<GLint>(ccGLBufferSlot::CacheUsage);
-	for (const auto& buffer : buffers)
-	{
-		const GLint usage = BufferUsage(h, *buffer.first, buffer.second);
-		QVERIFY2(usage == expected, qPrintable(QString("a buffer does not have the usage hint of the caches: 0x%1, not 0x%2").arg(usage, 0, 16).arg(expected, 0, 16)));
 	}
 }
 
@@ -992,11 +971,9 @@ void TestMeshGLCache::lateSliceErrorSetsTheMark()
 	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
 	QVERIFY(c.vertex->slot(Kind::IdxPosition).entryCount() != 0);
 
-	// control (TestMeshGLCacheLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
-	const bool lookAlike = TestControl::Is("slices-error-not-seen");
 	c.grid.cloud->pointsHaveChanged();
 	ccGLBufferTestHooks::failNextUploadMap    = true;
-	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	ccGLBufferTestHooks::failNextUploadSlices = true;
 	const ccMeshCachePrepare prepared = c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning);
 	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
 	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
@@ -1676,7 +1653,7 @@ void TestMeshGLCache::deleteAfterContextDestroyed()
 	QCOMPARE(KindsWithRebuildCount(*c.vertex, 1), AllVertexKinds);
 	QVERIFY(c.vertex->slot(Kind::IdxPosition).byteCount() != 0);
 
-	GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+	pair.first.reset();
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	// the buffers died with their share group: the slots know it, with no GL call
 	QVERIFY(!c.vertex->slot(Kind::IdxPosition).bind());

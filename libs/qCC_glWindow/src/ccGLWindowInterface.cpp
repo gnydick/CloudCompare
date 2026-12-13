@@ -5679,8 +5679,7 @@ void ccGLWindowInterface::doPaintGL()
 
 	if (CONTEXT.drawStats)
 	{
-		// to the statistics sink, never to the log: the console lays out each line of the log at each refresh (#275)
-		ccGLDrawStatsSink::Write(*CONTEXT.drawStats);
+		ccLog::Print(CONTEXT.drawStats->toLogLine());
 	}
 
 	m_shouldBeRefreshed = false;

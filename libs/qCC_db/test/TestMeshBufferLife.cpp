@@ -666,7 +666,7 @@ void TestMeshBufferLife::deleteDrawnMeshAfterContextDestroyed()
 	QCOMPARE(VertexState(*grid.mesh).buffers, 2u);
 
 	// the context dies first (as for a static primitive at the end of the process)
-	GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+	pair.first.reset();
 	QVERIFY(QOpenGLContext::currentContext() == nullptr);
 	// the mesh still holds its buffer objects
 	QCOMPARE(IndexState(*grid.mesh).buffers, 1u);

@@ -29,10 +29,6 @@
 // ccGLWindowInterface::renderText (the textures of its texts are of the former context). So no test of a view
 // can paint after its context is created again. The GL objects of the auto-pick after the end of their context:
 // TestGLAsyncDepthRead and TestGLContextBound.
-//
-// This test is a pin (#274): it holds a state that has no defect. With the attribute set, the view keeps its context,
-// and the auto-pick works after the view left its parent. No fault of the product is known that makes it fail, and
-// it has no control. It fails when that state changes (the attribute goes, or Qt creates the context again anyway).
 
 // qCC_glWindow
 #include <ccGLWindow.h>
@@ -451,7 +447,7 @@ class TestWindowLeavesParent : public QObject
 		}
 		CC_NEED_DESKTOP(desktop);
 
-		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
+		ccGLDrawStats::SetEnabled(true);
 		m_view.reset(new HostedView(desktop));
 		m_view->setScene();
 		QVERIFY2(m_view->showHostAndPaint(), "No 3D paint of the view");
@@ -460,7 +456,7 @@ class TestWindowLeavesParent : public QObject
 	void cleanupTestCase()
 	{
 		m_view.reset();
-		ccGLDrawStatsSink::Close();
+		ccGLDrawStats::SetEnabled(false);
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
 	}
 

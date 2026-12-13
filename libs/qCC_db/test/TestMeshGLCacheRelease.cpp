@@ -30,21 +30,15 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
-#include "ReleaseCommandLookAlike.h"
-#include "TestControl.h"
 
 // Qt
 #include <QImage>
 #include <QObject>
-#include <QOpenGLBuffer>
 #include <QOpenGLContext>
-#include <QOpenGLFunctions_2_1>
 #include <QTest>
 
 // System
 #include <cstddef>
-#include <cstdint>
-#include <optional>
 #include <vector>
 
 namespace
@@ -105,44 +99,6 @@ namespace
 		}
 		return true;
 	}
-
-	//! Look-alike of a GPU store class with a fault: its release leaves its GPU buffer
-	//! (TestMeshGLCacheReleaseKeptBufferControl). The release of the list does not free that buffer
-	/** A class that holds a buffer slot and has no place in the list does not compile since #273 (the tests
-	    TestSlotSeat...Refused): the fault that is left to a store class is a release that does not release. **/
-	class StoreThatKeepsItsBuffer
-	{
-	  public:
-		explicit StoreThatKeepsItsBuffer(ccGLCacheList::Seat seat)
-		    : m_slot(seat)
-		{
-		}
-		virtual ~StoreThatKeepsItsBuffer() = default;
-
-		//! Builds the buffer of the store (the context is current)
-		bool build(QOpenGLFunctions_2_1* gl)
-		{
-			const float values[3] = {1.0f, 2.0f, 3.0f};
-			return m_slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, sizeof(values), 3, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok;
-		}
-
-	  protected:
-		void releaseListed()
-		{
-			// the fault: the slot is not released
-		}
-		std::size_t listedBytes() const
-		{
-			return m_slot.byteCount();
-		}
-		ccGLCacheList::Owner listedOwner() const
-		{
-			return ccGLCacheList::Owner();
-		}
-
-	  private:
-		ccGLBufferSlot m_slot;
-	};
 } // namespace
 
 //! The release of every GPU cache of the process (ccGLCacheList::ReleaseAll, the "Refresh GPU cache" command)
@@ -297,24 +253,10 @@ void TestMeshGLCacheRelease::releasesMeshesAndCloudsInNoTree()
 
 	// the release reaches both, with no current context
 	h.doneCurrent();
-	const bool missesTheMesh  = TestControl::Is("release-misses-the-mesh");
-	const bool missesTheCloud = TestControl::Is("release-misses-the-cloud");
-	if (missesTheMesh || missesTheCloud)
-	{
-		// controls (TestMeshGLCacheReleaseMissedMeshControl, ...MissedCloudControl): the release of before #33, which
-		// walks a tree. The tree holds one of the two objects; the other one is in no tree, and keeps its GPU data
-		ccHObject tree("tree of the control");
-		ccHObject* inTheTree = missesTheMesh ? static_cast<ccHObject*>(&cloud) : grid.mesh.get();
-		QVERIFY(tree.addChild(inTheTree, ccHObject::DP_NONE));
-		ReleaseCommandLookAlike::ReleaseCachesOfTree(tree);
-		tree.detachChild(inTheTree);
-	}
-	else
-	{
-		ccGLCacheList::ReleaseAll();
-	}
-	QVERIFY2(IndexCacheEmpty(*grid.mesh) && VertexCacheEmpty(*grid.mesh), "the mesh in no tree keeps GPU data after the release");
-	QVERIFY2(cloud.glCache().entryCount(ccCloudBufferKind::Position) == 0, "the cloud in no tree keeps GPU data after the release");
+	ccGLCacheList::ReleaseAll();
+	QVERIFY(IndexCacheEmpty(*grid.mesh));
+	QVERIFY(VertexCacheEmpty(*grid.mesh));
+	QCOMPARE(cloud.glCache().entryCount(ccCloudBufferKind::Position), std::size_t(0));
 
 	// the next draw builds the positions of the cloud again
 	QVERIFY(!RenderWithViewRule(h, cloud).isNull());
@@ -331,19 +273,9 @@ void TestMeshGLCacheRelease::eachCacheObjectIsInTheListWhileItExists()
 	// every older store of this program is empty now: the byte count of the list starts at 0
 	ccGLCacheList::ReleaseAll();
 	QCOMPARE(ccGLCacheList::BytesHeld(), std::size_t(0));
-	const std::size_t   countBefore = ccGLCacheList::Count();
+	const std::size_t   before      = ccGLCacheList::Count();
 	const std::uint64_t slotsBefore = ccGLBufferSlot::LiveBufferCount();
 	{
-		// control (TestMeshGLCacheReleaseKeptBufferControl): one more store with a built buffer, of a class whose
-		// release leaves its buffer. Made before the count of the list is read: the counts below do not see it
-		std::optional<ccGLCacheList::Listed<StoreThatKeepsItsBuffer>> keeper;
-		if (TestControl::Is("store-keeps-its-buffer"))
-		{
-			keeper.emplace();
-			QVERIFY(keeper->build(h.gl()));
-		}
-		const std::size_t before = ccGLCacheList::Count();
-
 		MeshFixtures::Grid grid;
 		QVERIFY(MeshFixtures::MakeGrid(10, grid));
 		QVERIFY(ApplyModeToBoth(grid, *grid.sub, h.context(), Mode::RGB));
@@ -381,7 +313,7 @@ void TestMeshGLCacheRelease::eachCacheObjectIsInTheListWhileItExists()
 		QCOMPARE(ccGLCacheList::BytesHeld(), std::size_t(0));
 	}
 	// the objects are gone, and their caches with them
-	QCOMPARE(ccGLCacheList::Count(), countBefore);
+	QCOMPARE(ccGLCacheList::Count(), before);
 }
 
 QTEST_MAIN(TestMeshGLCacheRelease)

@@ -23,14 +23,12 @@
 // Qt
 #include <QElapsedTimer>
 #include <QString>
-#include <QStringList>
 
 // System
-#include <cstddef>
 #include <cstdint>
 
-//! The counters of ccGLDrawStats, as X(type, name), in the order of the statistics line
-/** The one list of the fields: the members and the line of ccGLDrawStatsSink are generated from it.
+//! The counters of ccGLDrawStats, as X(type, name), in the order of the log line
+/** The one list of the fields: the members and toLogLine() are generated from it.
     Keep the list without padding (the 8-byte fields, then the 4-byte fields in pairs, then the 8-byte fields):
     then the size check below the struct sees every member that is not in the list.
 **/
@@ -75,7 +73,6 @@
     The draw path counts only when the display context points at a record
     (ccGLDrawContext::drawStats), which the window sets only when IsEnabled().
     The fields come from CC_GL_DRAW_STATS_FIELDS; add a field there, never here.
-    The record has no text form: only ccGLDrawStatsSink::Write makes the line of a record (#275).
 **/
 struct QCC_DB_LIB_API ccGLDrawStats
 {
@@ -83,67 +80,13 @@ struct QCC_DB_LIB_API ccGLDrawStats
 	CC_GL_DRAW_STATS_FIELDS(CC_GL_DRAW_STATS_MEMBER)
 #undef CC_GL_DRAW_STATS_MEMBER
 
-	//! Whether the statistics are on: whether the sink of the lines is open (ccGLDrawStatsSink::IsOpen)
+	//! One log line: prefix "[DrawStats]", then every field as name=value (zeros included)
+	QString toLogLine() const;
+
+	//! Turns the statistics on or off for the whole process (default: off)
+	static void SetEnabled(bool enabled);
+	//! Whether the statistics are on
 	static bool IsEnabled();
-};
-
-//! The sink of the per-paint statistics lines of the process (#275)
-/** The one route of a statistics line out of a paint. A line never goes through the log of the application: the
-    console lays out each line of the log again at each refresh, so one line per paint slows a long run.
-    The statistics are on exactly while a sink is open (default: none). A file sink is the one of the application;
-    its writes are buffered: a paint formats one line into the buffer of the process, with no widget work, and the
-    buffer goes to the disk at most one time per second, at Flush, at Close and at the end of the process.
-    One line: the mark "[DrawStats]", paint=<number of the line since the sink opened>, ms=<time since the sink
-    opened>, then every field of the record as name=value (zeros included).
-    The functions can be called from any thread.
-**/
-class QCC_DB_LIB_API ccGLDrawStatsSink
-{
-  public:
-	ccGLDrawStatsSink() = delete;
-
-	//! What the start-up switch did
-	struct StartUp
-	{
-		bool    asked = false; //!< the switch asks for the statistics
-		bool    open  = false; //!< the file is open: the statistics are on
-		QString path;          //!< the file that the switch asked for ("" when not asked)
-	};
-
-	//! The start-up switch CC_DIAG_CLOUD_DRAW_STATS: the value "1" opens the file sink; any other value does nothing
-	/** \param switchValue the value of CC_DIAG_CLOUD_DRAW_STATS
-	    \param fileValue the value of CC_DIAG_CLOUD_DRAW_STATS_FILE: the file ("": DefaultFilePath())
-	 **/
-	static StartUp OpenFromSwitch(const QString& switchValue, const QString& fileValue);
-
-	//! The default file: CloudCompare_DrawStats_<process id>.log in the temporary folder of the user
-	static QString DefaultFilePath();
-
-	//! Opens a file sink (a new, empty file; its folder must exist), in the place of the former sink
-	/** \return whether the file is open. If not, no sink is open: the statistics are off.
-	 **/
-	static bool OpenFile(const QString& path);
-
-	//! Ends the sink (a file sink writes its buffer first): the statistics are off
-	static void Close();
-
-	//! Whether a sink is open
-	static bool IsOpen();
-
-	//! Gives the line of one paint to the sink (nothing with no sink)
-	static void Write(const ccGLDrawStats& record);
-
-	//! Writes the buffer of a file sink to the disk now
-	static void Flush();
-
-	//! Lines given to the sink since it opened, with those that a memory sink dropped (0 with no sink)
-	static std::uint64_t LinesWritten();
-
-	//! For tests: opens a memory sink that keeps its last 'capacity' lines, in the place of the former sink
-	static void OpenMemory(std::size_t capacity);
-
-	//! For tests: the lines that a memory sink keeps, oldest first (none for a file sink)
-	static QStringList MemoryLines();
 };
 
 //! Adds the time of its scope to a time field of a record (ns)
@@ -157,7 +100,7 @@ class ccGLScopedNsTimer
 	//! A clock: the time now (ns), from any fixed origin
 	using Clock = std::int64_t (*)();
 
-	//! Test seam (#229): for its life, the timers that start, and ccGLDrawStatsSink, read 'clock' and not the real clock
+	//! Test seam (#229): for its life, the timers that start read 'clock' and not the real clock
 	/** The only way to set a clock: no setter exists, and the destructor puts back the clock it replaced.
 	    So a timer reads a test clock only inside the scope of one of these objects.
 	    Process-wide: a test keeps it on the stack, and no timer runs on another thread during its life.
@@ -216,7 +159,7 @@ class ccGLScopedNsTimer
 	std::int64_t  m_testStart = 0;
 };
 
-// A member declared outside CC_GL_DRAW_STATS_FIELDS would be missing from the statistics line: the size of the struct
+// A member declared outside CC_GL_DRAW_STATS_FIELDS would be missing from the log line: the size of the struct
 // is the sum of the sizes in the list (the list has no padding), so such a member fails the build here.
 #define CC_GL_DRAW_STATS_SIZE(type, name) +sizeof(type)
 static_assert(sizeof(ccGLDrawStats) == 0 CC_GL_DRAW_STATS_FIELDS(CC_GL_DRAW_STATS_SIZE),

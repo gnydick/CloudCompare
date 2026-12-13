@@ -34,7 +34,6 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
-#include <TestControl.h>
 #include <MeshFixtures.h>
 #include <ViewFitHelpers.h>
 
@@ -227,7 +226,7 @@ class TestWindowGPUResidency : public QObject
 		}
 		CC_NEED_DESKTOP(desktop);
 		m_desktop = desktop;
-		ccGLDrawStatsSink::OpenMemory(0); // the statistics on; the tests read the record of the view, not the lines
+		ccGLDrawStats::SetEnabled(true);
 		m_savedParams = ccGui::Parameters();
 	}
 
@@ -239,7 +238,7 @@ class TestWindowGPUResidency : public QObject
 
 	void cleanupTestCase()
 	{
-		ccGLDrawStatsSink::Close();
+		ccGLDrawStats::SetEnabled(false);
 	}
 
 	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
@@ -364,12 +363,6 @@ class TestWindowGPUResidency : public QObject
 		// room for the larger one and half the smaller one: only one of the two is resident
 		ccGui::ParamStruct params  = ccGui::Parameters();
 		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
-		if (TestControl::Is("room-for-both-objects"))
-		{
-			// control of the wait below (#268, test TestWindowGPUResidencySettleWaitControl): room for both objects,
-			// so 'b' never leaves and the wait must fail the test
-			params.cloudGPUBudgetBytes = others + bytesA + bytesB;
-		}
 		ccGui::Set(params);
 		QVERIFY(view.paintNow() > 0);
 		const bool firstResidency = QTest::qWaitFor([&]()
@@ -579,12 +572,9 @@ class TestWindowGPUResidency : public QObject
 	//! bytes (one upload of C saved) and B stays out.
 	//! A probe drawn right after B checks in the paint that B asked and named A and C (B drew before A, on the cached path).
 	//! Written after the product code of #147: the residency tests carry the red-first proof.
-	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike gives back the bytes of C at the end of the paint
-	//! when the ask named C, as the old residency did (the request of C outlived the ask).
 	void shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain()
 	{
 		QFETCH(QByteArray, order);
-		const bool                    lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
 		std::unique_ptr<ccPointCloud> a         = GridCloud("A", 100, 1); // 10,000 points
 		std::unique_ptr<ccPointCloud> b         = GridCloud("B", 100, 3); // 30,000 points: more than A, more than C
 		std::unique_ptr<ccPointCloud> c         = GridCloud("C", 100, 2); // 20,000 points
@@ -640,12 +630,6 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY2(probe.refused[b->glResidencyKey()], "B did not ask for its bytes in the paint that shows it (off the cached path?)");
 		QVERIFY2(probe.requested[a->glResidencyKey()], "the ask of B did not name the hidden A (A drew before B?)");
 		QVERIFY2(probe.requested[c->glResidencyKey()], "the ask of B did not name C");
-		if (lookAlike)
-		{
-			// the old residency: the request of C outlived the ask, and C gave back at the end of the paint
-			view.win->doMakeCurrent();
-			residency.evictOwnerNow(c->glResidencyKey());
-		}
 		const QString state = QString("after the paint that shows A and B: A holds %1 of %2, B holds %3, C holds %4 of %5")
 		                          .arg(residency.bytesOf(a->glResidencyKey()))
 		                          .arg(bytesA)

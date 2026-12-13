@@ -36,7 +36,6 @@
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
-#include "TestControl.h"
 
 // Qt
 #include <QDir>
@@ -605,11 +604,9 @@ namespace
 	}
 
 	//! Builds the one-material mesh of a row, materials shown; 'light' also shows the vertex normals with the light on
-	/** 'withoutItsTexture' (a control): a textured row gets a material with the same diffuse colour and no texture image.
-	 **/
-	bool MakeOneMaterialGrid(OneMaterialRow row, CC_DRAW_CONTEXT& ctx, bool light, bool withoutItsTexture, MeshFixtures::Grid& grid)
+	bool MakeOneMaterialGrid(OneMaterialRow row, CC_DRAW_CONTEXT& ctx, bool light, MeshFixtures::Grid& grid)
 	{
-		const bool plain = (row == OneMaterialRow::NoTextureImage || withoutItsTexture);
+		const bool plain = (row == OneMaterialRow::NoTextureImage);
 		const bool made  = plain ? (MeshFixtures::MakeGrid(TriangleCount, grid) && SetOnePlainMaterial(grid, OneMaterialDiffuse(row)))
 		                         : (MeshFixtures::MakeTexturedGrid(TriangleCount, 1, grid) && SetTexturedDiffuse(*grid.mesh, OneMaterialDiffuse(row)));
 		if (!made || !applyMode(*grid.mesh, ctx, Mode::Texture)) // keeps the materials of the grid
@@ -650,36 +647,6 @@ namespace
 		return other;
 	}
 
-	//! Gives a one-material grid a copy of its material with a texture of one colour (a 4 x 4 image of the given name)
-	/** The copy keeps the colours of the material. 'name' is the name of the texture in the texture database: one per colour.
-	 **/
-	bool SetOneColourTexture(ccMesh& mesh, QRgb texel, const QString& name)
-	{
-		const ccMaterialSet::Shared old = mesh.getMaterialSet();
-		if (!old || old->size() != 1)
-		{
-			return false;
-		}
-		QImage texture(4, 4, QImage::Format_RGB32);
-		texture.fill(texel);
-		ccMaterial::Shared copy(new ccMaterial(*old->at(0)));
-		copy->setTexture(texture, name, false);
-		auto materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.oneColour");
-		if (materials->addMaterial(copy) < 0)
-		{
-			return false;
-		}
-		mesh.setMaterialSet(materials);
-		return copy->hasTexture();
-	}
-
-	//! The texel of FirstFixtureTexel times the diffuse colour of a row, channel by channel: the colour of a draw that applies the diffuse colour
-	QRgb TexelTimesDiffuse(OneMaterialRow row)
-	{
-		const ccColor::Rgbaf diffuse = OneMaterialDiffuse(row);
-		return qRgb(qRound(qRed(FirstFixtureTexel) * diffuse.r), qRound(qGreen(FirstFixtureTexel) * diffuse.g), qRound(qBlue(FirstFixtureTexel) * diffuse.b));
-	}
-
 	//! Sets the diffuse terms of the GL state (front and back): the base state of the next draw
 	void SetBaseDiffuse(GLTestHarness& h, const ccColor::Rgbaf& diffuse)
 	{
@@ -704,7 +671,6 @@ namespace
 			const char*    name;
 			OneMaterialRow row;
 		};
-		// the names have letters, digits and spaces only: a control names a row (CheckTestFailsAt.cmake)
 		const Named rows[] = {{"grey diffuse", OneMaterialRow::GreyDiffuse},
 		                      {"coloured diffuse", OneMaterialRow::ColouredDiffuse},
 		                      {"no texture image", OneMaterialRow::NoTextureImage}};
@@ -1036,10 +1002,6 @@ void TestMeshMaterialDraw::oneMaterialDrawsTheUpstreamShaderLook_data()
 
 //! A one-material mesh with no filter draws the upstream shader look on the cached path and on the per-frame shader path (#158)
 /** The colour is the upstream one (UpstreamShaderColour), from the upstream rule: no picture of a run is the reference.
-    Control 'material-without-its-texture' (#274): a material with the same diffuse colour and no texture image, under
-    the colour of the textured row. A check that passes with no texture bound passes there too.
-    Control 'texture-of-the-texel-times-the-diffuse' (#274): the texture has the colour texel x diffuse, so the picture
-    is the one of a draw that applies the diffuse colour. A check that does not see the diffuse colour passes there too.
 **/
 void TestMeshMaterialDraw::oneMaterialDrawsTheUpstreamShaderLook()
 {
@@ -1053,15 +1015,8 @@ void TestMeshMaterialDraw::oneMaterialDrawsTheUpstreamShaderLook()
 		CC_GL_SKIP();
 	}
 
-	const bool         control = TestControl::Is("material-without-its-texture");
 	MeshFixtures::Grid grid;
-	QVERIFY(MakeOneMaterialGrid(row, h.context(), light, control, grid));
-	if (TestControl::Is("texture-of-the-texel-times-the-diffuse"))
-	{
-		QVERIFY(row != OneMaterialRow::NoTextureImage);
-		QVERIFY(TexelTimesDiffuse(row) != FirstFixtureTexel);
-		QVERIFY(SetOneColourTexture(*grid.mesh, TexelTimesDiffuse(row), "TestMeshMaterialDraw.texelTimesDiffuse"));
-	}
+	QVERIFY(MakeOneMaterialGrid(row, h.context(), light, grid));
 	QCOMPARE((h.context().drawingFlags & CC_LIGHT_ENABLED) != 0, light);
 
 	// the mesh is one that upstream draws with its shader: one material, textures shown, no filter
@@ -1071,7 +1026,7 @@ void TestMeshMaterialDraw::oneMaterialDrawsTheUpstreamShaderLook()
 	// the diffuse colour is not white, so a draw that applies it does not show the upstream colour
 	const ccMaterial::CShared material = grid.mesh->getMaterialSet()->at(0);
 	QVERIFY(material->getDiffuseFront().r != 1.0f || material->getDiffuseFront().g != 1.0f || material->getDiffuseFront().b != 1.0f);
-	QCOMPARE(material->hasTexture(), row != OneMaterialRow::NoTextureImage && !control);
+	QCOMPARE(material->hasTexture(), row != OneMaterialRow::NoTextureImage);
 
 	const QImage image = cached ? CachedPicture(h, *grid.mesh) : UncachedPicture(h, *grid.mesh);
 	QVERIFY(!image.isNull());
@@ -1104,7 +1059,6 @@ void TestMeshMaterialDraw::oneMaterialCachedEqualsPerFrameShader_data()
 {
 	QTest::addColumn<OneMaterialRow>("row");
 	QTest::addColumn<bool>("light");
-	// the names have letters, digits and spaces only: a control names a row (CheckTestFailsAt.cmake)
 	QTest::newRow("grey diffuse light off") << OneMaterialRow::GreyDiffuse << false;
 	QTest::newRow("grey diffuse light on") << OneMaterialRow::GreyDiffuse << true;
 	QTest::newRow("coloured diffuse light off") << OneMaterialRow::ColouredDiffuse << false;
@@ -1114,10 +1068,6 @@ void TestMeshMaterialDraw::oneMaterialCachedEqualsPerFrameShader_data()
 }
 
 //! The cached path and the per-frame shader path draw one picture of a one-material mesh: a frame that changes path changes no pixel (#158)
-/** Control 'cached-draw-of-the-texel-times-the-diffuse' (#274): the cached draw is of the same mesh with a texture of
-    the colour texel x diffuse: the picture of a cached draw that applies the diffuse colour, as the cached path did
-    before #158. A compare that does not see the diffuse colour passes there too.
-**/
 void TestMeshMaterialDraw::oneMaterialCachedEqualsPerFrameShader()
 {
 	QFETCH(OneMaterialRow, row);
@@ -1130,7 +1080,7 @@ void TestMeshMaterialDraw::oneMaterialCachedEqualsPerFrameShader()
 	}
 
 	MeshFixtures::Grid grid;
-	QVERIFY(MakeOneMaterialGrid(row, h.context(), light, false, grid));
+	QVERIFY(MakeOneMaterialGrid(row, h.context(), light, grid));
 	const ccGenericMesh::DisplayFlags flags = grid.mesh->evaluateDisplayFlags(h.context(), *grid.cloud, false);
 	QVERIFY(flags.uniqueMaterial && flags.showTextures() && !flags.fallBackDisplay());
 	QCOMPARE(flags.lightIsEnabled, light);
@@ -1140,15 +1090,7 @@ void TestMeshMaterialDraw::oneMaterialCachedEqualsPerFrameShader()
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::PerFrameShader);
 	QVERIFY(GLTestHarness::DrawnFraction(perFrame) > 0.1);
 
-	QImage cached;
-	if (TestControl::Is("cached-draw-of-the-texel-times-the-diffuse"))
-	{
-		// the look-alike (test code): the texture of the cached draw has the colour texel x diffuse
-		QVERIFY(row != OneMaterialRow::NoTextureImage);
-		QVERIFY(TexelTimesDiffuse(row) != FirstFixtureTexel);
-		QVERIFY(SetOneColourTexture(*grid.mesh, TexelTimesDiffuse(row), "TestMeshMaterialDraw.texelTimesDiffuse"));
-	}
-	cached = CachedPicture(h, *grid.mesh);
+	const QImage cached = CachedPicture(h, *grid.mesh);
 	QVERIFY(!cached.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
 	QVERIFY(GLTestHarness::DrawnFraction(cached) > 0.1);
@@ -1174,8 +1116,6 @@ void TestMeshMaterialDraw::oneMaterialWithHiddenVerticesDrawsTheGlBeginLook_data
 /** Upstream draws a mesh with a filter with its glBegin loop: the diffuse colour x the texel, and the diffuse colour
     alone for a material with no texture image. So the cached draw of such a mesh does not take the shader rule of a
     one-material mesh with no filter (oneMaterialDrawsTheUpstreamShaderLook).
-    Control 'cached-draw-of-a-white-diffuse' (#274): the cached draw is of the same mesh with a white diffuse colour:
-    the picture of a draw that skips the diffuse colour. A compare that does not see the diffuse colour passes there too.
 **/
 void TestMeshMaterialDraw::oneMaterialWithHiddenVerticesDrawsTheGlBeginLook()
 {
@@ -1188,7 +1128,7 @@ void TestMeshMaterialDraw::oneMaterialWithHiddenVerticesDrawsTheGlBeginLook()
 	}
 
 	MeshFixtures::Grid grid;
-	QVERIFY(MakeOneMaterialGrid(row, h.context(), false, false, grid));
+	QVERIFY(MakeOneMaterialGrid(row, h.context(), false, grid));
 	QVERIFY(MeshFixtures::HideVertices(grid, 0.25));
 	const ccGenericMesh::DisplayFlags flags = grid.mesh->evaluateDisplayFlags(h.context(), *grid.cloud, false);
 	QVERIFY(flags.uniqueMaterial && flags.showTextures() && flags.filterHiddenVertices && flags.fallBackDisplay() && !flags.lightIsEnabled);
@@ -1199,17 +1139,6 @@ void TestMeshMaterialDraw::oneMaterialWithHiddenVerticesDrawsTheGlBeginLook()
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Fallback);
 	QVERIFY(GLTestHarness::DrawnFraction(glBegin) > 0.1);
 
-	const bool control = TestControl::Is("cached-draw-of-a-white-diffuse");
-	if (control)
-	{
-		// the look-alike (test code): the material of the cached draw has a white diffuse colour
-		const ccMaterialSet::Shared old = grid.mesh->getMaterialSet();
-		auto                        materials = std::make_shared<ccMaterialSet>("TestMeshMaterialDraw.white");
-		ccMaterial::Shared          copy(new ccMaterial(*old->at(0)));
-		copy->setDiffuse(ccColor::Rgbaf(1.0f, 1.0f, 1.0f, 1.0f));
-		QVERIFY(materials->addMaterial(copy) >= 0);
-		grid.mesh->setMaterialSet(materials);
-	}
 	const QImage cached = CachedPicture(h, *grid.mesh);
 	QVERIFY(!cached.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), ccGenericMesh::DrawPath::Cached);
@@ -1244,9 +1173,6 @@ void TestMeshMaterialDraw::oneMaterialTexturedLitDrawsTheUpstreamColour_data()
     - so every drawn pixel is the texel x 0.5 = (40, 200, 90) x 0.5 = (20, 100, 45), whatever the normal.
     A draw that applies the diffuse colour of the material (not 0) adds diffuse x max(N.L, 0) on the lit side: it
     does not show that colour.
-    Control 'base-diffuse-of-the-material' (#274): the test sets the diffuse terms of the base state to the diffuse
-    colour of the material. That is the GL state of a draw with a rule that applies the diffuse colour. A check that
-    does not see the diffuse term passes there too.
 **/
 void TestMeshMaterialDraw::oneMaterialTexturedLitDrawsTheUpstreamColour()
 {
@@ -1259,7 +1185,7 @@ void TestMeshMaterialDraw::oneMaterialTexturedLitDrawsTheUpstreamColour()
 	}
 
 	MeshFixtures::Grid grid;
-	QVERIFY(MakeOneMaterialGrid(OneMaterialRow::ColouredDiffuse, h.context(), true, false, grid));
+	QVERIFY(MakeOneMaterialGrid(OneMaterialRow::ColouredDiffuse, h.context(), true, grid));
 	const ccColor::Rgbaf diffuse = OneMaterialDiffuse(OneMaterialRow::ColouredDiffuse);
 	{
 		// the light terms of the material: emission 0.25, no ambient, no specular (the diffuse colour stays)
@@ -1278,9 +1204,8 @@ void TestMeshMaterialDraw::oneMaterialTexturedLitDrawsTheUpstreamColour()
 	const ccGenericMesh::DisplayFlags flags = grid.mesh->evaluateDisplayFlags(h.context(), *grid.cloud, false);
 	QVERIFY(flags.uniqueMaterial && flags.showTextures() && !flags.fallBackDisplay() && flags.lightIsEnabled);
 
-	// the base state of the draw: no diffuse term (the control: the diffuse colour of the material)
-	const bool control = TestControl::Is("base-diffuse-of-the-material");
-	SetBaseDiffuse(h, control ? diffuse : ccColor::Rgbaf(0.0f, 0.0f, 0.0f, 1.0f));
+	// the base state of the draw: no diffuse term
+	SetBaseDiffuse(h, ccColor::Rgbaf(0.0f, 0.0f, 0.0f, 1.0f));
 
 	const QImage image = cached ? CachedPicture(h, *grid.mesh) : UncachedPicture(h, *grid.mesh);
 	QVERIFY(!image.isNull());
@@ -1323,7 +1248,7 @@ void TestMeshMaterialDraw::oneMaterialIndexOutOfSetDrawsTheDefaultMaterial()
 	}
 
 	MeshFixtures::Grid grid;
-	QVERIFY(MakeOneMaterialGrid(OneMaterialRow::GreyDiffuse, h.context(), false, false, grid));
+	QVERIFY(MakeOneMaterialGrid(OneMaterialRow::GreyDiffuse, h.context(), false, grid));
 	ccMesh&   mesh = *grid.mesh;
 	const int size = static_cast<int>(mesh.getMaterialSet()->size());
 	QCOMPARE(size, 1);

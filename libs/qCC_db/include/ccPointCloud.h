@@ -1247,7 +1247,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		//! The state of the VBOs: it leaves NEW only with the VBO store of the cloud (#273)
 		/** A cloud whose state is not NEW is in the list of the GPU stores. So "Reset all VBOs" and "Refresh GPU
 		    cache" reach releaseVBOs for it, as upstream: for a failed state with no VBO built too. It reads as a
-		    STATES value. A write of a STATES value does not compile (VBOStateProbe.cpp). **/
+		    STATES value. A write of a STATES value does not compile. **/
 		class State
 		{
 		  public:

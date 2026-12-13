@@ -36,7 +36,7 @@ namespace StoresOfTests
 	};
 
 	//! A store class of the tests: it holds 'bytes' until a release, which leaves 'keptBytes'; it counts its releases
-	/** 'SeatType' is ccGLCacheList::Seat, or the seat of a look-alike of ccGLCacheList::Listed. **/
+	/** 'SeatType' is ccGLCacheList::Seat. **/
 	template <class SeatType>
 	class StoreOfTests
 	{
@@ -63,7 +63,7 @@ namespace StoresOfTests
 		int         releases = 0;
 		std::size_t bytes;
 
-		// public here, so a look-alike of Listed can call them (a store class of the product keeps them protected)
+		// public here (a store class of the product keeps them protected)
 		void releaseListed()
 		{
 			++releases;

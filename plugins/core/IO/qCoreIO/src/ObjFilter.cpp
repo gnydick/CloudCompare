@@ -551,32 +551,18 @@ struct facetElement
 
 CC_FILE_ERROR ObjFilter::loadFile(const QString& filename, ccHObject& container, LoadParameters& parameters)
 {
-	return loadFileCounted(filename, container, parameters).error;
-}
-
-ObjLoadResult ObjFilter::loadFileCounted(const QString& filename, ccHObject& container, LoadParameters& parameters)
-{
 	ccLog::Print(QString("[OBJ] Loading ") + filename);
 
 	QFile file(filename);
 	if (!file.open(QFile::ReadOnly))
 	{
-		return {CC_FERR_READING, {}};
+		return CC_FERR_READING;
 	}
 	return loadDevice(file, filename, container, parameters);
 }
 
-ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters)
+CC_FILE_ERROR ObjFilter::loadDevice(QIODevice& device, const QString& filename, ccHObject& container, LoadParameters& parameters)
 {
-	// the work of this load: the lines read, and those made into a QString (returned with the result) (#188)
-	ObjLoadWork work;
-	// the only way from a line to a QString: a rare line ('g', 'o', 'usemtl', 'mtllib'), counted
-	const auto lineAsText = [&work](std::string_view line)
-	{
-		++work.linesReadAsText;
-		return QString::fromUtf8(line.data(), static_cast<qsizetype>(line.size()));
-	};
-
 	// the lines of the text, read in blocks with ordinary read calls: no QString per line, bounded memory, and a read
 	// error ends the text (no memory mapping: a failing page would crash) (#188)
 	ccUtf8LineStream reader(device);
@@ -601,19 +587,8 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 	if (!baseMesh->reserve(128))
 	{
 		ccLog::Error("Not engouh memory!");
-		return {CC_FERR_NOT_ENOUGH_MEMORY, work};
+		return CC_FERR_NOT_ENOUGH_MEMORY;
 	}
-	// the loader's way to more room for triangles: geometric growth (#190); a change of capacity is one growth step, counted
-	const auto reserveMoreTriangles = [&work](ccMesh& mesh, size_t count)
-	{
-		const unsigned capacity = mesh.capacity();
-		const bool     reserved = mesh.reserveMore(count);
-		if (mesh.capacity() != capacity)
-		{
-			++work.meshTableGrowths;
-		}
-		return reserved;
-	};
 
 	// groups (starting index + name)
 	std::vector<std::pair<unsigned, QString>> groups;
@@ -663,7 +638,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 
 	try
 	{
-		quint64&                  lineCount = work.lines;
+		unsigned                  lineCount = 0;
 		unsigned                  polyCount = 0;
 		std::string_view          currentLine;
 		std::string               joinedLine;  // a line continued with '\' (its pieces joined)
@@ -841,7 +816,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				// update new group index
 				facesRead = 0;
 				// a rare line: the tokens of the QString reader
-				const QStringList tokens = lineAsText(currentLine).simplified().split(QChar(' '), Qt::SkipEmptyParts);
+				const QStringList tokens = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).simplified().split(QChar(' '), Qt::SkipEmptyParts);
 				// get the group name
 				QString groupName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "default");
 				for (int i = 2; i < tokens.size(); ++i) // multiple parts?
@@ -889,7 +864,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 
 				if (currentFace.size() < 3)
 				{
-					ccLog::Warningf("[OBJ] Malformed file: polygon on line %i has less than 3 vertices!", static_cast<unsigned>(lineCount));
+					ccLog::Warningf("[OBJ] Malformed file: polygon on line %i has less than 3 vertices!", lineCount);
 					error = true;
 					break;
 				}
@@ -1021,7 +996,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 						{
 							// need more space?
 							unsigned triCount = dMesh->size();
-							if (!reserveMoreTriangles(*baseMesh, triCount))
+							if (!baseMesh->reserveMore(triCount))
 							{
 								objWarnings[NOT_ENOUGH_MEMORY] = true;
 								error                          = true;
@@ -1102,7 +1077,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					for (; C != currentFace.end(); ++B, ++C)
 					{
 						// need more space? (geometric growth: #190)
-						if (!reserveMoreTriangles(*baseMesh, 1))
+						if (!baseMesh->reserveMore(1))
 						{
 							objWarnings[NOT_ENOUGH_MEMORY] = true;
 							error                          = true;
@@ -1184,7 +1159,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 				if (materials) // otherwise we have failed to load MTL file!!!
 				{
 					// a rare line: the text of the QString reader
-					QString mtlName = lineAsText(currentLine).mid(7).trimmed();
+					QString mtlName = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
 					// DGM: in case there's space characters in the material name, we must read it again from the original line buffer
 					// QString mtlName = (tokens.size() > 1 && !tokens[1].isEmpty() ? tokens[1] : "");
 					currentMaterial        = (!mtlName.isEmpty() ? materials->findMaterialByName(mtlName) : -1);
@@ -1204,7 +1179,7 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 					// we build the whole MTL filename + path
 					// DGM: in case there's space characters in the filename, we must read it again from the original line buffer
 					// QString mtlFilename = tokens[1];
-					QString mtlFilename = lineAsText(currentLine).mid(7).trimmed();
+					QString mtlFilename = QString::fromUtf8(currentLine.data(), static_cast<qsizetype>(currentLine.size())).mid(7).trimmed();
 					// remove any quotes around the filename (Photoscan 1.4 bug)
 					if (mtlFilename.startsWith("\""))
 					{
@@ -1478,10 +1453,10 @@ ObjLoadResult ObjFilter::loadDevice(QIODevice& device, const QString& filename, 
 	if (error)
 	{
 		if (objWarnings[NOT_ENOUGH_MEMORY])
-			return {CC_FERR_NOT_ENOUGH_MEMORY, work};
+			return CC_FERR_NOT_ENOUGH_MEMORY;
 		if (objWarnings[CANCELLED_BY_USER])
-			return {CC_FERR_CANCELED_BY_USER, work};
-		return {CC_FERR_MALFORMED_FILE, work};
+			return CC_FERR_CANCELED_BY_USER;
+		return CC_FERR_MALFORMED_FILE;
 	}
-	return {CC_FERR_NO_ERROR, work};
+	return CC_FERR_NO_ERROR;
 }

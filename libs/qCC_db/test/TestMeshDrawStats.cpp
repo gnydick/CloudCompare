@@ -331,12 +331,9 @@ class TestMeshDrawStats : public QObject
 		QCOMPARE(after.meshBlocksTotal, std::uint64_t(runs));
 	}
 
-	void statisticsLineNamesMeshFields()
+	void logLineNamesMeshFields()
 	{
-		ccGLDrawStatsSink::OpenMemory(1);
-		ccGLDrawStatsSink::Write(ccGLDrawStats{});
-		const QString line = ccGLDrawStatsSink::MemoryLines().value(0);
-		ccGLDrawStatsSink::Close();
+		const QString line = ccGLDrawStats{}.toLogLine();
 		QVERIFY(line.contains(" meshDrawCalls=0"));
 		QVERIFY(line.contains(" trianglesSent=0"));
 		QVERIFY(line.contains(" meshBlocksDrawn=0"));

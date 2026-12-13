@@ -27,8 +27,6 @@
 // the screen (ShownTestWindow::OffScreen, WatchedTestPopup) needs no desktop.
 // A popup that the tested code shows by itself (the menu of a button) is a window of the test too (#257):
 // WatchedTestPopup keeps it off the screen, and counts its shows at the Show event.
-// The test TestWindowShowRoute (CheckTestWindowShow.cmake) reads the test files for a call of QWidget::show by
-// another route. It is a check of the source text: its file says what it does not read.
 // Qt only: a test of any library can include this file.
 
 // Local (TestDesktop)

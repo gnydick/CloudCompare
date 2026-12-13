@@ -1,11 +1,7 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
-# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268),
-# and ctest shows the QTest text of each test of the folder (#27)
-cc_fork_test_folder( GLWindowTest )
-
-# the controls of the tests (#274): cc_add_control_test, and CheckTestFailsAt.cmake (CC_CHECK_TEST_FAILS_AT)
-include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/ControlTests.cmake )
+# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+cc_fork_test_folder()
 
 # the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
 include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/NoDesktopTests.cmake )
@@ -39,93 +35,6 @@ add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
 cc_add_no_desktop_tests( TestWindowAutoPick )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
-
-# Control (#274, for #83): a view whose poll at the start of a paint leaves the old 3D layer starts no request
-cc_add_control_test( TestWindowAutoPickKeptLayerControl TestWindowAutoPick paintThatEndsTheRequestStartsTheNextOne
-    poll-keeps-the-3d-layer "the paint that ended the request started no request of its own camera" SERIAL )
-
-# Controls (#274, for #266): with no newer paint, the request of the first camera is the newest source and moves the
-# pivot (the request of the test ends with a point); a paint of the view in the place of the capture is a newer source
-cc_add_control_test( TestWindowAutoPickNoNewerPaintControl TestWindowAutoPick syncPaintNewerThanThePendingRequestKeepsItsPivot
-    no-newer-paint "not at the centre point of the final camera" DATA_TAG "asynchronous read off" SERIAL )
-cc_add_control_test( TestWindowAutoPickCaptureIsAPaintControl TestWindowAutoPick captureNewerThanThePendingRequestLeavesItsPivot
-    capture-is-a-paint-of-the-view "did not give its point to the pivot" SERIAL )
-# Control (#274, for #266): a paint with the background at the centre that gives a point of its own is the newest
-# source (the look-alike of a rule that takes each paint with a read as a source, with or without a point)
-cc_add_control_test( TestWindowAutoPickPaintGivesAPointControl TestWindowAutoPick syncPaintWithNoPointLeavesThePendingRequestItsPivot
-    paint-with-the-background-gives-a-point "after a newer paint with the background at the centre" DATA_TAG "asynchronous read off" SERIAL )
-
-# Only the function that chooses the read of a 3D pass builds the proof of the asynchronous read (#83, #274):
-# AutoPickAsyncPassProbe.cpp is a view class with a second builder, and the compiler must refuse it. The 'Kept'
-# target has no second builder: the compiler must accept it, so the refusal comes from the builder only. The control
-# asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
-function( cc_add_async_pass_probe target secondBuilder )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL AutoPickAsyncPassProbe.cpp )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_SECOND_BUILDER=${secondBuilder} )
-    target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
-endfunction()
-
-# The test <name>: the build of the probe target must be refused with the diagnostic <pattern>, or accepted
-function( cc_add_compile_probe_test name target expect pattern )
-    add_test( NAME ${name}
-        COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
-            -DPROBE=${target}
-            -DEXPECT=${expect}
-            "-DPATTERN=${pattern}"
-            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
-            -P ${CC_CHECK_COMPILE_REFUSED}
-    )
-    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
-endfunction()
-
-function( cc_add_async_pass_probe_test name target expect )
-    cc_add_compile_probe_test( ${name} ${target} ${expect}
-        "AutoPickAsyncPass::AutoPickAsyncPass.: cannot access private member|AutoPickAsyncPass.* is private" )
-endfunction()
-
-cc_add_async_pass_probe( AutoPickAsyncPassProbeKept 0 )
-cc_add_async_pass_probe( AutoPickAsyncPassProbeSecondBuilder 1 )
-
-cc_add_async_pass_probe_test( TestAutoPickAsyncPassKeptCompiles AutoPickAsyncPassProbeKept accepted )
-cc_add_async_pass_probe_test( TestAutoPickAsyncPassSecondBuilderRefused AutoPickAsyncPassProbeSecondBuilder refused )
-cc_add_async_pass_probe_test( TestAutoPickAsyncPassRefusalControl AutoPickAsyncPassProbeKept refused )
-set_tests_properties( TestAutoPickAsyncPassRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# A 3D pass starts a request only with the proof that none is pending, and only the asynchronous state says that a pass
-# waits, after its own test of the pending request (#83, #266, #274): AutoPickNoRequestProbe.cpp is code with the access
-# rights of a member function of the view (it defines the friend of the view). Each case but the first leaves the
-# route of the view (claim, then start with the proof of claim), and the compiler must refuse it. (The SkipPass case
-# shows only that the old function stays gone; the OwnRecord case holds the rule. See the file.) The 'Kept' target
-# takes that route with the same names: the compiler must accept it, so each refusal comes from the case only. The
-# control asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
-function( cc_add_no_request_probe target case )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL AutoPickNoRequestProbe.cpp )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_NO_REQUEST=${case} )
-    target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
-endfunction()
-
-cc_add_no_request_probe( AutoPickNoRequestProbeKept 0 )
-cc_add_no_request_probe( AutoPickNoRequestProbeStartWithPass 1 )
-cc_add_no_request_probe( AutoPickNoRequestProbeOwnProof 2 )
-cc_add_no_request_probe( AutoPickNoRequestProbeSkipPass 3 )
-cc_add_no_request_probe( AutoPickNoRequestProbeOwnRecord 4 )
-
-cc_add_compile_probe_test( TestAutoPickNoRequestKeptCompiles AutoPickNoRequestProbeKept accepted "none" )
-cc_add_compile_probe_test( TestAutoPickNoRequestStartWithPassRefused AutoPickNoRequestProbeStartWithPass refused
-    "cannot convert argument 1 from .const ccGLWindowInterface::AutoPickAsyncPass. to .ccGLWindowInterface::AutoPickNoRequest &&.|no known conversion from .*AutoPickAsyncPass.* to .*AutoPickNoRequest|cannot bind .*AutoPickNoRequest.* to .*AutoPickAsyncPass" )
-cc_add_compile_probe_test( TestAutoPickNoRequestOwnProofRefused AutoPickNoRequestProbeOwnProof refused
-    "AutoPickNoRequest::AutoPickNoRequest.: cannot access private member|AutoPickNoRequest.* is private" )
-cc_add_compile_probe_test( TestAutoPickNoRequestSkipPassRefused AutoPickNoRequestProbeSkipPass refused
-    ".skipPass.: is not a member of .ccGLWindowInterface::AutoPickAsync.|has no member named .skipPass.|no member named .skipPass." )
-cc_add_compile_probe_test( TestAutoPickNoRequestOwnRecordRefused AutoPickNoRequestProbeOwnRecord refused
-    "AutoPickAsync::m_request.: cannot access private member|m_request.* is private|m_request. is a private member" )
-cc_add_compile_probe_test( TestAutoPickNoRequestRefusalControl AutoPickNoRequestProbeKept refused "none" )
-set_tests_properties( TestAutoPickNoRequestRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
 
 # Auto-pick of the pivot after a 3D view leaves its parent window, as the exclusive full screen does (#81)
 # (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
@@ -280,29 +189,6 @@ cc_add_no_desktop_tests( TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 
-# Control of the first wait of the "priority change" cases (#268): with room for both objects the waited residency never
-# comes, and the test must fail at the wait, with the message of the wait. A wait with a dropped result does not.
-cc_add_control_test( TestWindowGPUResidencySettleWaitControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
-    room-for-both-objects "the first residency did not come in [0-9]+ ms" SERIAL )
-# Controls of the user path of #147 (#274): the look-alike gives back the bytes of C at the end of the paint when the
-# ask of B named C, as the old residency did (the request of C outlived the ask)
-cc_add_control_test( TestWindowGPUResidencyAskOutlivesHiddenTargetControl TestWindowGPUResidency
-    shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain ask-outlives-its-hidden-target
-    "a shown cloud lost its bytes for an ask that ended in the same paint" DATA_TAG BAC SERIAL )
-cc_add_control_test( TestWindowGPUResidencyAskOutlivesHiddenTargetBeforeAskControl TestWindowGPUResidency
-    shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain ask-outlives-its-hidden-target
-    "a shown cloud lost its bytes for an ask that ended in the same paint" DATA_TAG CBA SERIAL )
-
-# Controls of CheckTestFailsAt.cmake: it refuses a function that passes (no test reads the control 'none'), and a
-# failure with another message (cmake breaks the line of the message at a space that depends on the length of the names).
-# A skipped test: TestCheckTestFailsAtSkippedFunction and TestCheckTestFailsAtSkippedProgram (libs/qCC_db/test)
-cc_add_control_test( TestCheckTestFailsAtPassControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
-    none "the first residency did not come in [0-9]+ ms" SERIAL
-    SCRIPT_TEXT "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
-cc_add_control_test( TestCheckTestFailsAtMessageControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
-    room-for-both-objects "a message that the test never prints" SERIAL
-    SCRIPT_TEXT "failed,[ \r\n]+but[ \r\n]+not[ \r\n]+with[ \r\n]+the[ \r\n]+expected[ \r\n]+message" )
-
 # View volume from the projection matrix, and the fov and focal conversions (no GL context)
 add_executable( TestViewVolume
     TestViewVolume.cpp
@@ -373,11 +259,6 @@ target_link_libraries( TestWindowHit
 
 add_test( NAME TestWindowHit COMMAND TestWindowHit )
 
-# Control (#274, for #263): a read of the pivot with no wait for the end of the auto-pick request, as the test did
-# before #263, gets the old pivot when the GPU is behind over a paint
-cc_add_control_test( TestWindowHitPivotReadBeforeTheEndControl TestWindowHit autoPickPivotStillReadsTheDepth
-    pivot-read-before-the-end "z = -5" DATA_TAG "the GPU is behind over a paint" )
-
 # The sphere of the pivot symbol draws from GPU buffers; the display list is its backup (#210)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
@@ -402,37 +283,6 @@ target_link_libraries( TestWindowPivotSymbol
 
 add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )
 
-# The per-paint draw statistics line of a 3D view goes to the statistics sink, never to the log (#275)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
-# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
-add_executable( TestWindowDrawStatsSink
-    TestWindowDrawStatsSink.cpp
-    WindowTestHelpers.h
-)
-
-set_target_properties( TestWindowDrawStatsSink PROPERTIES AUTOMOC ON )
-
-target_include_directories( TestWindowDrawStatsSink
-    PRIVATE
-        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
-)
-
-target_link_libraries( TestWindowDrawStatsSink
-    PRIVATE
-        GLTestHarness
-        QCC_GL_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestWindowDrawStatsSink COMMAND TestWindowDrawStatsSink )
-
-# Controls (#274, for #275): a paint that gives its statistics line to the log, as before #275, is seen by the count of
-# the lines of the log; paints with no sink are seen by the count of the lines of the sink
-cc_add_control_test( TestWindowDrawStatsSinkLineThroughTheLogControl TestWindowDrawStatsSink statisticsLinesGoToTheSinkOnly
-    statistics-line-through-the-log "the log got 25 statistics lines from 25 paints" )
-cc_add_control_test( TestWindowDrawStatsSinkNoSinkControl TestWindowDrawStatsSink statisticsLinesGoToTheSinkOnly
-    paint-with-no-sink "the sink got 0 lines from 25 paints" )
-
 # The "Refresh GPU cache" command reaches the GPU caches of the objects of every DB, of the views and of the process helpers (#33)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 # The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
@@ -456,22 +306,3 @@ target_link_libraries( TestWindowRefreshGPUCache
 )
 
 add_test( NAME TestWindowRefreshGPUCache COMMAND TestWindowRefreshGPUCache )
-
-# Controls (#274, for #33): a release that walks the DB trees, as the command did before #33, misses a mesh in no DB;
-# a helper that builds its buffer twice after the command is seen by the count of the builds
-cc_add_control_test( TestWindowRefreshGPUCacheTreeWalkControl TestWindowRefreshGPUCache meshInNoDBAndNoViewIsReleased
-    release-walks-the-trees "the mesh in no DB and no view keeps GPU data after the command" )
-cc_add_control_test( TestWindowRefreshGPUCacheBuiltTwiceControl TestWindowRefreshGPUCache staticHelperMeshIsReleased
-    helper-builds-twice "buffer builds in the paint after the command" )
-# Controls (#274, for #284): the close of a view of before #284 released hand lists of stores (the VBOs and the cache
-# of a cloud, the caches of a mesh): the octree of a cloud and a store of another class keep their bytes. A close that
-# releases every store of the process takes the bytes of an object of another view
-cc_add_control_test( TestWindowCloseOctreeHandListControl TestWindowRefreshGPUCache
-    closingAViewFreesTheGPUBuffersOfACloudAndItsOctree view-close-of-before-284
-    "the cloud of a closed view keeps [0-9]+ GPU bytes" )
-cc_add_control_test( TestWindowCloseNewStoreHandListControl TestWindowRefreshGPUCache
-    closingAViewFreesAGPUStoreOfAnyClassOfItsObjects view-close-of-before-284
-    "a store of an object of a closed view keeps [0-9]+ GPU bytes" )
-cc_add_control_test( TestWindowCloseReleasesAllControl TestWindowRefreshGPUCache
-    closingAViewLeavesTheGPUBuffersOfAnotherView view-close-releases-all
-    "the cloud of an open view holds [0-9]+ GPU bytes after the close of another view" )

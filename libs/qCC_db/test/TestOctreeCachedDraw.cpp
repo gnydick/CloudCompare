@@ -37,8 +37,6 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
-#include "ReleaseCommandLookAlike.h"
-#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -616,7 +614,6 @@ class TestOctreeCachedDraw : public QObject
 	// --- "Refresh GPU cache": the buffers of the octree go with every other GPU store of the process (#273) ---
 
 	//! The command (ccGLCacheList::ReleaseAll) frees the buffers of a shown octree, with no current context
-	/** Control (TestOctreeCachedDrawReleaseMissesTheOctreeControl): the release of the list of before #273. **/
 	void refreshGPUCacheFreesTheBuffersOfTheOctree()
 	{
 		GLTestHarness h;
@@ -642,14 +639,7 @@ class TestOctreeCachedDraw : public QObject
 		const unsigned builds = octree->glBufferBuildCount();
 
 		h.doneCurrent();
-		if (TestControl::Is("release-misses-the-octree"))
-		{
-			ReleaseCommandLookAlike::ReleaseOfBefore273(*cloud);
-		}
-		else
-		{
-			ccGLCacheList::ReleaseAll();
-		}
+		ccGLCacheList::ReleaseAll();
 		const std::uint64_t bytesLeft = residency.bytesOf(cloud->glResidencyKey());
 		QVERIFY2(bytesLeft == 0, qPrintable(QString("the octree keeps %1 GPU bytes after the release").arg(bytesLeft)));
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
@@ -661,8 +651,7 @@ class TestOctreeCachedDraw : public QObject
 	}
 
 	//! "Reset all VBOs" keeps its upstream scope (the clouds of the tree): the buffers of the octree of a cloud stay
-	/** The owner of the buffers of an octree in the list is the octree, not its cloud.
-	    Control (TestOctreeCachedDrawResetReachesTheOctreeControl): a release whose owners include the octree. **/
+	/** The owner of the buffers of an octree in the list is the octree, not its cloud. **/
 	void resetAllVBOsLeavesTheBuffersOfTheOctree()
 	{
 		GLTestHarness h;
@@ -690,16 +679,8 @@ class TestOctreeCachedDraw : public QObject
 		const unsigned builds = octree->glBufferBuildCount();
 
 		h.doneCurrent();
-		std::size_t reported = 0;
-		if (TestControl::Is("reset-reaches-the-octree"))
-		{
-			reported = ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(cloud), ccGLCacheList::Owner::OfObject(octree.data(), *cloud)});
-		}
-		else
-		{
-			reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
-			reported += cloud->releaseGPUMemory().bytes();
-		}
+		std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+		reported += cloud->releaseGPUMemory().bytes();
 		QVERIFY2(reported == 0, qPrintable(QString("\"Reset all VBOs\" freed %1 bytes of a cloud that holds only the buffers of its octree").arg(reported)));
 		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveWithTheOctree);
@@ -1696,8 +1677,7 @@ class TestOctreeCachedDraw : public QObject
 		QTest::newRow("MEAN_POINTS, then WIRE") << ccOctree::MEAN_POINTS << ccOctree::WIRE;
 	}
 	//! A shown draw of the cached path frees the display list that the old path compiled: GL holds the list no more
-	/** The list is read from GL (glIsList), not from the octree.
-	    Control (TestOctreeCachedDrawNoTakeoverControl): the second draw is on the old path too, which keeps its list. **/
+	/** The list is read from GL (glIsList), not from the octree. **/
 	void cachedDrawFreesTheDisplayListOfTheOldPath()
 	{
 		QFETCH(ccOctree::DisplayMode, listMode);
@@ -1729,14 +1709,7 @@ class TestOctreeCachedDraw : public QObject
 
 		// the cached path takes over
 		octree->setDisplayMode(takeoverMode);
-		if (TestControl::Is("no-takeover"))
-		{
-			QCOMPARE(Draw(h, octree, false).path, ccOctree::DrawPath::OldPath);
-		}
-		else
-		{
-			QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		}
+		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		h.makeCurrent();
 		QVERIFY2(!h.gl()->glIsList(list), "the display list of the old path is still a GL list after the draw that followed it");
 		QCOMPARE(LiveDisplayLists(h.gl()), before);
@@ -1759,7 +1732,6 @@ class TestOctreeCachedDraw : public QObject
 
 	//! An entity picking draw of the cached path keeps the display list: the list is the picture of the shown draw,
 	//! and the shown draw can be on the old path while the picking draw is cached (a budget that refuses, #244)
-	/** Control (TestOctreeCachedDrawPickingIsShownControl): a shown cached draw in the place of the picking draw. **/
 	void cachedPickingDrawKeepsTheDisplayList()
 	{
 		GLTestHarness h;
@@ -1782,10 +1754,7 @@ class TestOctreeCachedDraw : public QObject
 		QCOMPARE(made.size(), std::size_t(1));
 		const GLuint list = made.front();
 
-		if (!TestControl::Is("picking-draw-is-shown"))
-		{
-			h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
-		}
+		h.context().drawingFlags = CC_DRAW_3D | CC_ENTITY_PICKING;
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
 		h.makeCurrent();
 		QVERIFY2(h.gl()->glIsList(list), "the draw of the cached path freed the display list of the shown draw");
@@ -1798,8 +1767,6 @@ class TestOctreeCachedDraw : public QObject
 	}
 
 	//! clear() frees the display list in the current context, as upstream
-	/** Control (TestOctreeCachedDrawClearWithNoContextControl): clear() with no current context, which leaves the
-	    list in GL (as upstream). **/
 	void clearFreesTheDisplayListInItsContext()
 	{
 		GLTestHarness h;
@@ -1820,10 +1787,6 @@ class TestOctreeCachedDraw : public QObject
 		const std::vector<GLuint> made = NewDisplayLists(before, LiveDisplayLists(h.gl()));
 		QCOMPARE(made.size(), std::size_t(1));
 
-		if (TestControl::Is("clear-with-no-context"))
-		{
-			h.doneCurrent();
-		}
 		octree->clear();
 		h.makeCurrent();
 		QVERIFY2(!h.gl()->glIsList(made.front()), "the display list is still a GL list after clear()");

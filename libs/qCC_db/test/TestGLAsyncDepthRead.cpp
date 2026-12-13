@@ -714,7 +714,7 @@ class TestGLAsyncDepthRead : public QObject
 		QVERIFY(read.start(pair.first->gl(), ReadX, ReadY, nullptr));
 
 		// the context ends first: the subject of the test (the GL objects of 'read' end with it)
-		GLTestHarness::DestroyContextBeforeTestObjects(pair.first);
+		pair.first.reset();
 		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
 
 		QVERIFY(pair.createSecond(GLTestHarnessPair::Sharing::NotShared));

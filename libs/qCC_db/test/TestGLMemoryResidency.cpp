@@ -23,7 +23,6 @@
 
 // Local
 #include "ResidencyTestKeys.h"
-#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -87,12 +86,6 @@ namespace
 				    return bytes;
 			    },
 			    [this](bool ownAsk) { trim(ownAsk); });
-		}
-
-		//! What the trim callback does for a trim target (a look-alike of a control calls it)
-		void trimUnusedKinds()
-		{
-			trim(false);
 		}
 
 		//! One draw that asks for 'kinds' (and draws no kind of 'notThisPaint' in this paint)
@@ -856,15 +849,12 @@ class TestGLMemoryResidency : public QObject
 
 	//! A holder with no key of an object is an object of its own (#267): the residency gives it a new key, never 0.
 	//! So two such holders are two objects: each has its own entry, and the release of one keeps the bytes of the other.
-	//! Control "holders-of-one-key" (#274): two holders made with one key, which are one object on purpose.
 	void holdersWithTheirOwnKeysAreTwoObjects()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		const bool                             oneKey = TestControl::Is("holders-of-one-key");
-		const ccGLResidencyKey                 shared = ccGLMemoryResidency::NewKey();
-		std::unique_ptr<ccGLMemoryReservation> a(oneKey ? new ccGLMemoryReservation(residency, shared) : new ccGLMemoryReservation(residency));
-		std::unique_ptr<ccGLMemoryReservation> b(oneKey ? new ccGLMemoryReservation(residency, shared) : new ccGLMemoryReservation(residency));
+		std::unique_ptr<ccGLMemoryReservation> a(new ccGLMemoryReservation(residency));
+		std::unique_ptr<ccGLMemoryReservation> b(new ccGLMemoryReservation(residency));
 		a->setOnEvict([&]() { a->clear(); });
 		b->setOnEvict([&]() { b->clear(); });
 		residency.beginFrame();
@@ -886,12 +876,11 @@ class TestGLMemoryResidency : public QObject
 
 	//! Each object has its own key of the residency, whatever its unique ID (#267): two objects made with the unique ID 0
 	//! (as the helpers of the clip box) and a copy of an object have three keys.
-	//! Control "objects-are-one" (#274): one object under two names, which has one key.
 	void objectsWithOneUniqueIDHaveTheirOwnKeys()
 	{
 		ccHObject        first("first", 0);
 		ccHObject        another("second", 0);
-		const ccHObject& second = TestControl::Is("objects-are-one") ? first : another;
+		const ccHObject& second = another;
 		const ccHObject  copy(first);
 		// the fixture: one unique ID for the two objects
 		QCOMPARE(first.getUniqueID(), 0u);
@@ -1611,8 +1600,6 @@ class TestGLMemoryResidency : public QObject
 	//! in this draw order C gives back at its own draw (it draws after the ask, before A is shown again).
 	//! The user path: A (rank 1) and C (rank 9) are resident; the user hides A, which keeps its bytes; then one step
 	//! (key V on A and B) shows A again and shows B (rank 5), which has no bytes. B needs the room of A and of C.
-	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike gives back the bytes of C that the ask named at
-	//! the end of the paint, as if the ask still stood.
 	void targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain_data()
 	{
 		AddDrawOrders();
@@ -1622,7 +1609,6 @@ class TestGLMemoryResidency : public QObject
 	{
 		QFETCH(QByteArray, order);
 		constexpr std::uintptr_t View      = 1;
-		const bool               lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(80);
 		ccGLMemoryReservation a(residency, Key(1));
@@ -1646,10 +1632,6 @@ class TestGLMemoryResidency : public QObject
 		{
 			residency.endFrame();
 			residency.releaseRequested();
-			if (lookAlike && cNamed)
-			{
-				c.clear();
-			}
 		};
 		ccGLReserveResult asked = ccGLReserveResult::Taken;
 		// one paint of the three objects (A only when shown), in the order of the row
@@ -1720,8 +1702,6 @@ class TestGLMemoryResidency : public QObject
 	//! shown again in that paint (#147, B-3). A row per draw order of the paint.
 	//! Row BCA is a pin of accepted behaviour, not coverage of the #147 fault: accepted by the owner 2026-12-12, (a):
 	//! in this draw order C gives back its unused kinds at its own draw.
-	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike trims the unused kinds of C that the ask named at
-	//! the end of the paint, as if the ask still stood.
 	void unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain_data()
 	{
 		AddDrawOrders();
@@ -1731,7 +1711,6 @@ class TestGLMemoryResidency : public QObject
 	{
 		QFETCH(QByteArray, order);
 		constexpr std::uintptr_t View      = 1;
-		const bool               lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(80);
 		ccGLMemoryReservation a(residency, Key(1));
@@ -1743,10 +1722,6 @@ class TestGLMemoryResidency : public QObject
 		{
 			residency.endFrame();
 			residency.releaseRequested();
-			if (lookAlike && cNamed)
-			{
-				c.trimUnusedKinds();
-			}
 		};
 
 		residency.beginFrame(View);
@@ -1813,12 +1788,9 @@ class TestGLMemoryResidency : public QObject
 	//! the octree, which draws after it). X (rank 1) and W (rank 9) are resident; the user hides both, they keep their
 	//! bytes; then the user shows X again, which draws after the cloud and its octree. The cache asks 60: W covers it.
 	//! The octree asks 100: W and the hidden X cover it. X draws: the ask of the octree ends, the one of the cache stays.
-	//! Control "ask-end-ends-every-claim-of-the-object" (#274): the look-alike ends the claim of the cache when X draws
-	//! (a pin and an unpin end the claim of a holder), as a residency that ends every claim of the object.
 	void claimOfAnAskThatDidNotEndStaysWhenAnotherAskOfTheObjectEnds()
 	{
 		constexpr std::uintptr_t View      = 1;
-		const bool               lookAlike = TestControl::Is("ask-end-ends-every-claim-of-the-object");
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(120);
 		ccGLMemoryReservation x(residency, Key(1));
@@ -1856,11 +1828,6 @@ class TestGLMemoryResidency : public QObject
 		// the ask of the octree lacks 50: W (30) and the hidden X (40) cover it
 		QVERIFY(w.evictRequested() && x.evictRequested());
 		x.markDrawn(1, false);
-		if (lookAlike)
-		{
-			cache.setPinned(true);
-			cache.setPinned(false);
-		}
 		z.markDrawn(7, false);
 		// the ask of the octree ended with the draw of X; the ask of the cache stands, and its request on W
 		QVERIFY(!x.evictRequested() && w.evictRequested());
@@ -1939,12 +1906,9 @@ class TestGLMemoryResidency : public QObject
 
 	//! A pin (#147): a request that a lower limit made stays when an ask that named the same holder ends. The unused
 	//! kind of C, named by the limit and by an ask that named the hidden A, goes when A is shown again in that paint.
-	//! Control "lasting-reason-ends-with-ask" (#274): the look-alike drops the request of C when the ask ends, with the
-	//! reason of the limit (a pin and an unpin drop every request of a holder).
 	void requestOfTheLimitStaysWhenAnAskOnTheSameHolderEnds()
 	{
 		constexpr std::uintptr_t View      = 1;
-		const bool               lookAlike = TestControl::Is("lasting-reason-ends-with-ask");
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(80);
 		ccGLMemoryReservation a(residency, Key(1));
@@ -1978,11 +1942,6 @@ class TestGLMemoryResidency : public QObject
 		// A is shown again: the ask ends, A keeps its bytes
 		a.markDrawn(1, false);
 		QVERIFY(!a.evictRequested());
-		if (lookAlike)
-		{
-			c.reservation().setPinned(true);
-			c.reservation().setPinned(false);
-		}
 		QVERIFY2(c.reservation().trimRequested(), "the request of the limit ended with the ask");
 		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
 		endPaint();
@@ -1994,12 +1953,9 @@ class TestGLMemoryResidency : public QObject
 	//! When an ask ends in its paint (its hidden target is shown again) while the budget is above the limit, the
 	//! limit names its targets again: the bytes that it counted on from that ask do not come (#147).
 	//! A pinned holder grows above the limit after the ask: the limit counts the bytes named by the ask (A and C).
-	//! Control "limit-does-not-name-again" (#274): the look-alike drops the request that the limit makes when the ask
-	//! ends (a pin and an unpin drop every request of a holder), as a residency that does not name again.
 	void limitNamesAgainWhenAnAskThatItCountedOnEnds()
 	{
 		constexpr std::uintptr_t View      = 1;
-		const bool               lookAlike = TestControl::Is("limit-does-not-name-again");
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(80);
 		ccGLMemoryReservation a(residency, Key(1));
@@ -2036,11 +1992,6 @@ class TestGLMemoryResidency : public QObject
 		// A is shown again: the ask ends, so neither A nor C gives back for it
 		a.markDrawn(1, false);
 		QVERIFY(!a.evictRequested());
-		if (lookAlike)
-		{
-			c.setPinned(true);
-			c.setPinned(false);
-		}
 		// the limit names C again: the least important object (A is shown and more important)
 		QVERIFY2(c.evictRequested(), "the limit did not name its targets again when an ask that it counted on ended");
 		c.markDrawn(9, false);

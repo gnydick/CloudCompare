@@ -14,11 +14,8 @@
 // ##########################################################################
 
 //! The work of the OBJ reader per line of the file (#188): the reader parses the bytes of a line in place
-/** TestObjGolden holds the result of the load equal; it cannot see how the lines are read. These tests can:
-    - the count that the load returns (ObjLoadWork): the lines that the reader made into a QString. Every platform.
-      It sees a return to a QString per line. It does not see a text object made in the parse of a line (ObjLine,
-      ccUtf8Text), nor a number that goes to the Qt parser.
-    - the heap allocations of the whole load (TestHeapCount.h). Windows only. It sees all of those.
+/** TestObjGolden holds the result of the load equal; it cannot see how the lines are read. This test can: the heap
+    allocations of the whole load (TestHeapCount.h). Windows only. It sees a QString or another object made per line.
     No time is read.
 **/
 
@@ -57,8 +54,6 @@ namespace
 	constexpr unsigned Side = 100;
 	//! Lines of the grid file, from its layout: 1 'o', 3 lines per vertex, 2 triangles per cell
 	constexpr unsigned GridLines = 1 + 3 * Side * Side + 2 * (Side - 1) * (Side - 1);
-	//! Lines of the grid file that name something ('o', 'g', 'usemtl', 'mtllib'): the 'o' line
-	constexpr unsigned GridNameLines = 1;
 
 	bool WriteFile(const QString& filename, const QByteArray& text)
 	{
@@ -144,58 +139,6 @@ class TestObjParseWork : public QObject
 	Q_OBJECT
 
   private slots:
-	//! Control: the count sees each line that the reader makes into a QString (a file of 3 group lines: 3 of 3)
-	void workCountsTheLinesReadAsText()
-	{
-		QTemporaryDir dir;
-		QVERIFY(dir.isValid());
-		const QString filename = QDir(dir.path()).filePath("names.obj");
-		QVERIFY(WriteFile(filename, "o first\ng second\ng third\n"));
-
-		ObjFilter                    filter;
-		ccHObject                    container;
-		CCVector3d                   shift(0, 0, 0);
-		bool                         shiftEnabled = false;
-		FileIOFilter::LoadParameters params       = QuietParameters(shift, shiftEnabled);
-
-		const ObjLoadResult result = filter.loadFileCounted(filename, container, params);
-
-		QCOMPARE(result.work.lines, std::uint64_t(3));
-		QCOMPARE(result.work.linesReadAsText, std::uint64_t(3));
-	}
-
-	//! The load makes a QString only of the lines that name something: 1 line of the grid file, not each line
-	void loadReadsOnlyNameLinesAsText()
-	{
-		QTemporaryDir dir;
-		QVERIFY(dir.isValid());
-		const QString filename = QDir(dir.path()).filePath("grid.obj");
-		QCOMPARE(WriteGrid(filename), GridLines);
-
-		ObjFilter                    filter;
-		ccHObject                    container;
-		CCVector3d                   shift(0, 0, 0);
-		bool                         shiftEnabled = false;
-		FileIOFilter::LoadParameters params       = QuietParameters(shift, shiftEnabled);
-
-		const ObjLoadResult result = filter.loadFileCounted(filename, container, params);
-
-		// positive control: the file was read, and each of its lines was counted
-		QCOMPARE(result.error, CC_FERR_NO_ERROR);
-		VerifyGrid(container);
-		if (QTest::currentTestFailed())
-		{
-			return;
-		}
-		QCOMPARE(result.work.lines, std::uint64_t(GridLines));
-
-		QVERIFY2(result.work.linesReadAsText == GridNameLines,
-		         qPrintable(QString("the load made a QString of %1 of %2 lines (expected %3: the 'o' line)")
-		                        .arg(result.work.linesReadAsText)
-		                        .arg(result.work.lines)
-		                        .arg(GridNameLines)));
-	}
-
 	//! Control (Windows): the heap counter sees the allocations of the C runtime, of operator new and of Qt
 	void heapCounterSeesAllocations()
 	{

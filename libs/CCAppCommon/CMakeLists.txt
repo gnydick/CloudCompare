@@ -56,10 +56,8 @@ if( BUILD_TESTING )
 
 	find_package( Qt6 REQUIRED COMPONENTS Test )
 
-	# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target below this line (#268),
-	# and ctest shows the QTest text of each test of the folder (#27)
-	# (the library of this folder is above the line: it has upstream code)
-	cc_fork_test_folder( CCAppCommonTest )
+	# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+	cc_fork_test_folder()
 
 	# the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
 	include( ${CMAKE_CURRENT_SOURCE_DIR}/../qCC_db/test/NoDesktopTests.cmake )

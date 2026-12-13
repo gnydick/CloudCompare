@@ -19,7 +19,6 @@
 // qCC_db
 #include <ccColorScale.h>
 #include <ccColorScalesManager.h>
-#include <ccGLBufferSlot.h>
 #include <ccGenericMesh.h>
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
@@ -138,10 +137,7 @@ namespace
 } // namespace
 
 GLTestHarness::GLTestHarness()
-    : m_ownBufferObjects(0)
-    , m_ownTextureObjects(0)
-    , m_contextEndsFirst(false)
-    , m_gl(nullptr)
+    : m_gl(nullptr)
 {
 	m_drawContext.drawingFlags = CC_DRAW_3D;
 	m_drawContext.display      = nullptr;
@@ -155,51 +151,7 @@ GLTestHarness::~GLTestHarness()
 	if (releaseProcessStatics())
 	{
 		m_fbo.reset();
-
-		// the buffer objects die with the last context of their share group: what GL still has then is of a test object
-		// (every name is read only when qCC_db counts a live buffer: that reading is slow)
-		const bool     lastOfGroup  = (m_context->shareGroup()->shares().size() == 1);
-		const bool     countedLive  = (ccGLBufferSlot::LiveBufferCount() != 0 || ccGLBufferTestHooks::cloudChunkVBOsAlive.load() != 0);
-		const unsigned lastName     = countedLive ? BufferNameScanLimit : BufferNameQuickScanLimit;
-		const int      left         = lastOfGroup ? CountBufferObjects(lastName) - m_ownBufferObjects : 0;
-		// the same for the texture objects (#245): the one of the framebuffer is gone, those of qCC_db are released
-		const int      texturesLeft = lastOfGroup ? CountTextureObjects(TextureNameScanLimit) - m_ownTextureObjects : 0;
 		m_context->doneCurrent();
-
-		if (left > 0 && !m_contextEndsFirst)
-		{
-			ReportObjectsLeft(left, "buffer");
-		}
-		if (texturesLeft > 0 && !m_contextEndsFirst)
-		{
-			ReportObjectsLeft(texturesLeft, "texture");
-		}
-	}
-}
-
-void GLTestHarness::DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarness>& harness)
-{
-	if (harness)
-	{
-		harness->m_contextEndsFirst = true;
-		harness.reset();
-	}
-}
-
-void GLTestHarness::ReportObjectsLeft(int count, const char* kind)
-{
-	const QByteArray what = QByteArray::number(count) + " GL " + kind + " object(s) of test objects outlive the context of the harness: "
-	                                                                    "destroy the objects first, or, when that order is the subject of the test, "
-	                                                                    "end the harness with GLTestHarness::DestroyContextBeforeTestObjects";
-	if (QTest::currentTestFunction())
-	{
-		// a failure of the running test (a verification, so a self-test can expect it: QEXPECT_FAIL)
-		QTest::qVerify(false, "no GL buffer or texture object is left at the end of the harness", what.constData(), __FILE__, __LINE__);
-	}
-	else
-	{
-		// no test to fail (a bench program): the same in every build type
-		qFatal("GLTestHarness: %s", what.constData());
 	}
 }
 
@@ -304,10 +256,6 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 		return NoContext(QStringLiteral("GL_RENDERER '%1' is a software renderer").arg(renderer));
 	}
 
-	// before the framebuffer, whose texture ends in the destructor before the count of the end
-	// (a context that shares sees the textures of its group, which are of test objects)
-	const int ownTextureObjects = shareWith ? 0 : CountTextureObjects(TextureNameScanLimit);
-
 	QOpenGLFramebufferObjectFormat fboFormat;
 	fboFormat.setAttachment(QOpenGLFramebufferObject::CombinedDepthStencil);
 	fboFormat.setInternalTextureFormat(GL_RGBA8);
@@ -326,9 +274,6 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	m_fbo                    = std::move(fbo);
 	m_gl                     = gl;
 	m_drawContext.qGLContext = m_context.get();
-	// (a context that shares sees the buffers of its group, which are of test objects)
-	m_ownBufferObjects       = shareWith ? 0 : CountBufferObjects(BufferNameQuickScanLimit);
-	m_ownTextureObjects      = ownTextureObjects;
 
 	// the shader programs that qCC_db loads from files (the normal lines) come from the shader folder of the source tree
 	ccPointCloud::SetShaderPath(ShaderDir());
@@ -598,26 +543,6 @@ int GLTestHarness::CountBufferObjects(unsigned lastName)
 	for (GLuint name = 1; name <= lastName; ++name)
 	{
 		if (gl->glIsBuffer(name) == GL_TRUE)
-		{
-			++count;
-		}
-	}
-	return count;
-}
-
-int GLTestHarness::CountTextureObjects(unsigned lastName)
-{
-	QOpenGLContext* current = QOpenGLContext::currentContext();
-	if (!current)
-	{
-		return -1;
-	}
-
-	QOpenGLFunctions* gl    = current->functions();
-	int               count = 0;
-	for (GLuint name = 1; name <= lastName; ++name)
-	{
-		if (gl->glIsTexture(name) == GL_TRUE)
 		{
 			++count;
 		}

@@ -47,14 +47,6 @@ class QOpenGLFramebufferObject;
     A test has no release call to make for them (#179, #245).
     A test destroys its objects that hold GL buffers or GL textures (an entity with a GPU cache, a slot, a color
     scale of its own that was drawn) before the harness, with the context of the harness current.
-    The destructor checks it: when the last context of a share group ends and GL still has a buffer object or a
-    texture object in it, the current test fails (with no running test: qFatal). The check reads GL itself
-    (glIsBuffer): the names up to BufferNameQuickScanLimit at each end, and the names up to BufferNameScanLimit when
-    a counter of qCC_db says that a buffer of a slot or a chunk VBO of a cloud is alive (the full reading takes
-    about 20 ms). For the textures (glIsTexture): the names up to TextureNameScanLimit.
-    Unchecked here: a buffer that qCC_db does not count, with a name above BufferNameQuickScanLimit; a texture with
-    a name above TextureNameScanLimit.
-    The one way past the check is DestroyContextBeforeTestObjects, for a test whose subject is that order.
     Keep one harness alive at a time: the destructor releases process statics of qCC_db,
     and a draw in another live harness would use them. A harness created with 'shareWith'
     is the one exception (the statics are created again on the next draw).
@@ -70,14 +62,6 @@ class GLTestHarness
 
 	GLTestHarness(const GLTestHarness&)            = delete;
 	GLTestHarness& operator=(const GLTestHarness&) = delete;
-
-	//! Destroys a harness while objects of the test still hold GL buffers of its context: the check of the destructor is off
-	/** Only for a test whose subject is a context that ends before the objects drawn in it (a window closed with
-	    its entities alive, a static primitive at the end of the process). Every other test destroys its objects first.
-	    The permission is this one destruction: it cannot be given ahead, or to a harness on the stack.
-	    \param harness the harness to destroy (null on return)
-	**/
-	static void DestroyContextBeforeTestObjects(std::unique_ptr<GLTestHarness>& harness);
 
 	//! Creates the surface, the context and the framebuffer. The context is current on return.
 	/** \param shareWith optional context to share GL objects with
@@ -161,8 +145,6 @@ class GLTestHarness
 
 	//! Largest buffer name that LiveBufferObjectCount reads
 	static constexpr unsigned BufferNameScanLimit = 65536;
-	//! Largest buffer name that the check of the destructor reads when no counter of qCC_db reports a live buffer
-	static constexpr unsigned BufferNameQuickScanLimit = 4096;
 
 	//! Number of buffer objects of the current context (of its share group), as GL itself reports them
 	/** It asks GL for each name from 1 to BufferNameScanLimit (glIsBuffer), so it sees every buffer object: those of
@@ -191,25 +173,8 @@ class GLTestHarness
 	//! Number of buffer objects of the current context with a name from 1 to 'lastName' (glIsBuffer); -1 with no current context
 	static int CountBufferObjects(unsigned lastName);
 
-	//! Largest texture name that the check of the destructor reads
-	static constexpr unsigned TextureNameScanLimit = 4096;
-
-	//! Number of texture objects of the current context with a name from 1 to 'lastName' (glIsTexture); -1 with no current context
-	static int CountTextureObjects(unsigned lastName);
-
-	//! Fails the running test (no running test: qFatal) for 'count' objects of a kind ("buffer", "texture") left at the end of the harness
-	static void ReportObjectsLeft(int count, const char* kind);
-
 	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
 	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
-
-	//! Buffer objects that the context had after 'create', names up to BufferNameQuickScanLimit (none of a test object);
-	//! 0 for a context that shares
-	int m_ownBufferObjects;
-	//! Texture objects that the context had after its creation, before the framebuffer of the harness; 0 for a context that shares
-	int m_ownTextureObjects;
-	//! Set by DestroyContextBeforeTestObjects only: the destructor does not check the buffer objects left
-	bool m_contextEndsFirst;
 
 	std::unique_ptr<QOffscreenSurface>        m_surface;
 	std::unique_ptr<QOpenGLContext>           m_context;

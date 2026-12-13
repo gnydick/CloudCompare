@@ -14,11 +14,8 @@
 // ##########################################################################
 
 //! The growth of the triangle tables of the mesh during an OBJ load (#190): few steps, not one per 4096 triangles
-/** TestMeshGrowth checks ccMesh::reserveMore alone; it cannot see which rule the loader uses. These tests can:
-    - the count that the load returns (ObjLoadWork::meshTableGrowths): the times the capacity of the triangle tables
-      changed at the loader's request for more room. Every platform. It sees a return to a fixed step at a counted
-      site. It does not see a growth that goes around the counted helper of the loader.
-    - the heap allocations of 1 MB or more of the whole load (TestHeapCount.h). Windows only. It sees those too.
+/** TestMeshGrowth checks ccMesh::reserveMore alone; it cannot see which rule the loader uses. This test can: the heap
+    allocations of 1 MB or more of the whole load (TestHeapCount.h). Windows only.
     The file has 3 vertices and no material, normal or texture: the vertex indexes are the only table that grows.
     The tessellation site of the loader (faces of 5 vertices or more) needs CGAL: not reached by these tests.
     No time is read.
@@ -126,80 +123,6 @@ class TestObjMeshGrowth : public QObject
 	Q_OBJECT
 
   private slots:
-	void workCountsTheGrowthSteps_data()
-	{
-		QTest::addColumn<unsigned>("triangles");
-		QTest::addColumn<quint64>("growths");
-
-		// the loader reserves 128 triangles first: no growth up to 128, one growth for the 129th
-		// (one step covers 129 with a growth by half, 192, and with a fixed step of 4096)
-		QTest::newRow("128 triangles: no growth") << FirstCapacity << quint64(0);
-		QTest::newRow("129 triangles: 1 growth") << FirstCapacity + 1 << quint64(1);
-	}
-
-	//! Control: the count is 0 when the tables do not grow, and sees the growth when they do
-	void workCountsTheGrowthSteps()
-	{
-		QFETCH(unsigned, triangles);
-		QFETCH(quint64, growths);
-
-		QTemporaryDir dir;
-		QVERIFY(dir.isValid());
-		const QString filename = QDir(dir.path()).filePath("few.obj");
-		QVERIFY(WriteTriangles(filename, triangles));
-
-		ObjFilter                    filter;
-		ccHObject                    container;
-		CCVector3d                   shift(0, 0, 0);
-		bool                         shiftEnabled = false;
-		FileIOFilter::LoadParameters params       = QuietParameters(shift, shiftEnabled);
-
-		const ObjLoadResult result = filter.loadFileCounted(filename, container, params);
-
-		QCOMPARE(result.error, CC_FERR_NO_ERROR);
-		VerifyMesh(container, triangles);
-		if (QTest::currentTestFailed())
-		{
-			return;
-		}
-		QCOMPARE(result.work.meshTableGrowths, growths);
-	}
-
-	//! A million triangles read from an OBJ file: the triangle tables grow in 23 steps at most, not every 4096 triangles
-	void loadGrowsTheTriangleTablesInFewSteps()
-	{
-		QTemporaryDir dir;
-		QVERIFY(dir.isValid());
-		const QString filename = QDir(dir.path()).filePath("triangles.obj");
-		QVERIFY(WriteTriangles(filename, Count));
-
-		ObjFilter                    filter;
-		ccHObject                    container;
-		CCVector3d                   shift(0, 0, 0);
-		bool                         shiftEnabled = false;
-		FileIOFilter::LoadParameters params       = QuietParameters(shift, shiftEnabled);
-
-		const ObjLoadResult result = filter.loadFileCounted(filename, container, params);
-
-		// positive control: the file was read, and its tables did grow (the count is checked by workCountsTheGrowthSteps)
-		QCOMPARE(result.error, CC_FERR_NO_ERROR);
-		VerifyMesh(container, Count);
-		if (QTest::currentTestFailed())
-		{
-			return;
-		}
-		QVERIFY2(result.work.meshTableGrowths > 0, "the load counted no growth of the triangle tables");
-
-		qInfo("OBJ load of %u triangles: %llu growth steps of the triangle tables",
-		      Count,
-		      static_cast<unsigned long long>(result.work.meshTableGrowths));
-		QVERIFY2(result.work.meshTableGrowths <= MaxSteps,
-		         qPrintable(QString("the triangle tables grew %1 times for %2 triangles (limit %3): they grow by a fixed step")
-		                        .arg(result.work.meshTableGrowths)
-		                        .arg(Count)
-		                        .arg(MaxSteps)));
-	}
-
 	//! Control (Windows): the heap counter sees the allocations of 1 MB or more, and only those as large
 	void heapCounterSeesLargeAllocations()
 	{

@@ -217,7 +217,7 @@ namespace
 		params._coordinatesShiftEnabled           = &shiftEnabled;
 		params._coordinatesShift                  = &shift;
 		params.parentWidget                       = nullptr;
-		const CC_FILE_ERROR result                = filter.loadDevice(device, filename, container, params).error;
+		const CC_FILE_ERROR result                = filter.loadDevice(device, filename, container, params);
 
 		QStringList out;
 		out << QString("result=%1").arg(static_cast<int>(result));

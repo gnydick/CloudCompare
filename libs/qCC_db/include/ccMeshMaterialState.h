@@ -39,7 +39,7 @@ class QOpenGLTexture;
     counted draw call cannot be written before a call of 'apply' of some state object. The proof is not tied to a run:
     unchecked, a draw can take one proof before its run loop and give it to the draw call of every run.
     No other product code calls ccMaterial::applyGL or ccMaterial::getTextureID for a material of a mesh, but the
-    glBegin loop: the source check CheckMeshMaterialStateOwner.cmake reads it (a check of the text, not of the types).
+    glBegin loop (unchecked: no check reads the text).
 
     The look is the upstream one (owner: "don't change the behavior from upstream"). Upstream has two rules, one per
     path, and its path depends on the flags (DisplayFlags::materialLook):

@@ -53,9 +53,6 @@ if( BUILD_TESTING OR OPTION_SUPPORT_3DMOUSE_WITH_HIDAPI OR OPTION_SUPPORT_3DMOUS
 	# cc3DMouseSupervisor and ccNavSessionCore are Q_OBJECTs
 	set_target_properties( CC3DMouseCore PROPERTIES AUTOMOC ON )
 
-	# the code of the fork only: a dropped [[nodiscard]] result is an error (#268)
-	cc_dropped_result_is_error_for( CC3DMouseCore )
-
 	# CCAppCommon is a shared library: the static core goes into it
 	set_target_properties( CC3DMouseCore PROPERTIES POSITION_INDEPENDENT_CODE ON )
 

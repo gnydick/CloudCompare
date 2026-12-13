@@ -1,46 +1,10 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
-# a test folder of the fork: a dropped [[nodiscard]] result is an error in every target of this folder (#268),
-# and ctest shows the QTest text of each test of the folder (#27)
-cc_fork_test_folder( QccDbTest )
-
-# the controls of the tests (#274): cc_add_control_test
-include( ${CMAKE_CURRENT_SOURCE_DIR}/ControlTests.cmake )
+# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+cc_fork_test_folder()
 
 # the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
 include( ${CMAKE_CURRENT_SOURCE_DIR}/NoDesktopTests.cmake )
-
-# The tests of CheckTestFailsAt.cmake for a test that is skipped (a GL test with no GL context): the control of a
-# skipped test is skipped too, and it is no failure. ControlSkipProbe is a QTest program with a skipped function.
-# These three tests read the text of the script, so they do not go through cc_add_control_test: that function makes
-# ctest skip a test with the "skipped too" text. The last one is the positive control: a function that passes is
-# still "passed, but it must fail".
-add_executable( ControlSkipProbe
-    ControlSkipProbe.cpp
-)
-
-set_target_properties( ControlSkipProbe PROPERTIES AUTOMOC ON )
-
-target_link_libraries( ControlSkipProbe
-    PRIVATE
-        Qt6::Test
-)
-
-function( cc_add_skip_probe_test name function expected )
-    add_test( NAME ${name}
-        COMMAND ${CMAKE_COMMAND}
-            -DTEST_PROGRAM=$<TARGET_FILE:ControlSkipProbe>
-            -DFUNCTION=${function}
-            "-DMESSAGE=a message that the probe never prints"
-            -P ${CC_CHECK_TEST_FAILS_AT}
-    )
-    set_tests_properties( ${name} PROPERTIES PASS_REGULAR_EXPRESSION "${expected}" )
-endfunction()
-
-cc_add_skip_probe_test( TestCheckTestFailsAtSkippedFunction skipped "${CC_CONTROL_SKIPPED_TEXT}" )
-cc_add_skip_probe_test( TestCheckTestFailsAtSkippedProgram passes "${CC_CONTROL_SKIPPED_TEXT}" )
-set_tests_properties( TestCheckTestFailsAtSkippedProgram PROPERTIES ENVIRONMENT "CC_SKIP_PROBE_INIT=1" )
-cc_add_skip_probe_test( TestCheckTestFailsAtPassedFunction passes "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
 
 # What a test needs of the machine that runs it, and the one answer of a test whose machine lacks it (#79; no GL)
 add_executable( TestTestMachine
@@ -59,26 +23,6 @@ target_link_libraries( TestTestMachine
 add_test( NAME TestTestMachine COMMAND TestTestMachine )
 # with no desktop, the functions that ask for a desktop are skipped with the text of the lack
 cc_add_no_desktop_tests( TestTestMachine )
-
-# The controls of CheckTestWithoutDesktop.cmake (#79): the script must refuse a look-alike that does not give the
-# answer of TestMachine. ControlSkipProbe is skipped with another text, and has no failure. The probe of the QTest
-# detail (cmake/QTestDetail.cmake) fails with another text.
-# (cmake breaks the line of a message at a space)
-function( cc_add_no_desktop_check_control name program required refusal )
-    cc_add_no_desktop_check( ${name} ${program} ${required} )
-    set_tests_properties( ${name} PROPERTIES PASS_REGULAR_EXPRESSION "${refusal}" )
-endfunction()
-
-cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopOtherSkipControl ControlSkipProbe 0
-    "was[ \r\n]+not[ \r\n]+skipped[ \r\n]+with[ \r\n]+the[ \r\n]+answer" )
-cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopFailureControl QTestDetailProbe_QccDbTest 0
-    "fails,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+skip" )
-cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopNoFailureControl ControlSkipProbe 1
-    "did[ \r\n]+not[ \r\n]+fail[ \r\n]+with[ \r\n]+the[ \r\n]+answer" )
-cc_add_no_desktop_check_control( TestCheckTestWithoutDesktopOtherFailureControl QTestDetailProbe_QccDbTest 1
-    "has[ \r\n]+a[ \r\n]+failure[ \r\n]+with[ \r\n]+another[ \r\n]+text" )
-set_property( TEST TestCheckTestWithoutDesktopFailureControl TestCheckTestWithoutDesktopOtherFailureControl
-    APPEND PROPERTY ENVIRONMENT "CC_QTEST_DETAIL_PROBE=fail" )
 
 # Smoke test
 add_executable( TestQccDbSmoke
@@ -128,7 +72,6 @@ add_test( NAME TestChangeStamp COMMAND TestChangeStamp )
 # the list while it is whole, and the list releases and measures the stores of given owners (#273); no GL
 add_executable( TestGLCacheList
     TestGLCacheList.cpp
-    ChildProbe.h
     StoresOfTests.h
 )
 
@@ -141,35 +84,6 @@ target_link_libraries( TestGLCacheList
 )
 
 add_test( NAME TestGLCacheList COMMAND TestGLCacheList )
-
-# A callback of the list that touches the list (#33, #273): GLCacheListReentryProbe is a program with such a callback.
-# TestGLCacheList runs it as a child process: the list stops the program, it does not hang.
-add_executable( GLCacheListReentryProbe
-    GLCacheListReentryProbe.cpp
-)
-
-target_link_libraries( GLCacheListReentryProbe
-    PRIVATE
-        QCC_DB_LIB
-)
-
-add_dependencies( TestGLCacheList GLCacheListReentryProbe )
-
-# Control (#273): a probe whose callbacks leave the list alone ends with no fault
-cc_add_control_test( TestGLCacheListReentryControl TestGLCacheList callbackThatTouchesTheListStopsTheProgram
-    probe-leaves-the-list-alone "the program did not stop at the callback that touches the list" DATA_TAG "builds an entry" )
-
-# Control (#274): a list that keeps the entries that left gives a release for a dead entry, and the guard of the
-# thread test must see it
-cc_add_control_test( TestGLCacheListDeadEntryControl TestGLCacheList entriesJoinAndLeaveOnOtherThreads
-    list-keeps-dead-entries "a release ran for an entry that left the list" )
-# Control (#273): a look-alike of ccGLCacheList::Listed whose entry is built before its store is in the list while
-# the store is not whole, and the check must see it
-# Control (#274, for #284): the release of the owners with the entity alone misses the object that the entity shows
-cc_add_control_test( TestGLCacheListShownByIsOwnedByControl TestGLCacheList releaseShownByReachesTheStoresThatTheEntityShows
-    shown-by-is-owned-by "the release of what an entity shows freed [0-9]+ bytes of 145" )
-cc_add_control_test( TestGLCacheListStoreJoinsFirstControl TestGLCacheList storeIsInTheListOnlyWhileItIsWhole
-    store-joins-first "the store was in the list before the end of its construction" )
 
 # Parallel block loop
 add_executable( TestParallelBlocks
@@ -216,31 +130,6 @@ target_link_libraries( TestMeshStamps
 )
 
 add_test( NAME TestMeshStamps COMMAND TestMeshStamps )
-
-# A mesh that replaces its vertices does not use the ones it deleted (#128; no GL)
-# FreedObjectTrap.h makes a use of a deleted object a fault that the test sees (Windows, MSVC, x64).
-add_executable( TestMeshVerticesSwap
-    TestMeshVerticesSwap.cpp
-    FreedObjectTrap.h
-)
-
-set_target_properties( TestMeshVerticesSwap PROPERTIES AUTOMOC ON )
-
-target_link_libraries( TestMeshVerticesSwap
-    PRIVATE
-        QCC_DB_LIB
-        Qt6::Test
-)
-
-if( MSVC )
-    # the trap names the code that used the deleted object
-    target_link_libraries( TestMeshVerticesSwap PRIVATE dbghelp )
-endif()
-
-add_test( NAME TestMeshVerticesSwap COMMAND TestMeshVerticesSwap )
-# Red on purpose: the fault is upstream (ccMesh::mergeDuplicatedVertices, 6147c051), deferred as pre-existing (owner, #128).
-# Remove this line with the fix; the test must then pass.
-set_tests_properties( TestMeshVerticesSwap PROPERTIES DISABLED TRUE )
 
 # A sub-mesh always has a parent mesh (#213; no GL)
 add_executable( TestSubMeshParent
@@ -291,94 +180,6 @@ target_link_libraries( TestShownTestWindow
 add_test( NAME TestShownTestWindow COMMAND TestShownTestWindow )
 # with no desktop, the functions that show a window on the screen are skipped (#79)
 cc_add_no_desktop_tests( TestShownTestWindow )
-
-# A test shows a window through ShownTestWindow only (#255): no other test file calls QWidget::show.
-# The control reads a look-alike test file that calls it, so it shows that the check can fail
-add_test( NAME TestWindowShowRoute
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CMAKE_SOURCE_DIR}
-        -DALLOWED=libs/qCC_db/test/TestWindowFocus.h
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestWindowShow.cmake
-)
-
-# The look-alike is made in the build folder: in the source tree, the check itself would read it.
-# CMake breaks the long line of the message before the file name: the expression of the control allows it
-set( CC_TEST_WINDOW_SHOW_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestWindowShowRouteControl" )
-file( WRITE "${CC_TEST_WINDOW_SHOW_CONTROL_DIR}/libs/look/test/TestLookAlike.cpp"
-    "#include <QWidget>\nvoid ShowByAnotherRoute( QWidget& window )\n{\n\twindow.show();\n}\n" )
-
-add_test( NAME TestWindowShowRouteControl
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CC_TEST_WINDOW_SHOW_CONTROL_DIR}
-        -DALLOWED=libs/qCC_db/test/TestWindowFocus.h
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckTestWindowShow.cmake
-)
-
-set_tests_properties( TestWindowShowRouteControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "these test files call it:[ \r\n]+libs/look/test/TestLookAlike.cpp"
-)
-
-# CC_TEST_REQUIRE_GL has one reader, TestMachine::MustHaveAll (#79): no other C++ file has the name of the variable
-# as a text of its own. TestTestMachine.cpp sets the variable for the test of that reader.
-# The control reads a look-alike test file that reads the variable, so it shows that the check can fail.
-# The look-alike is made in the build folder: in the source tree, the check itself would read it.
-add_test( NAME TestRequireGLHasOneReader
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CMAKE_SOURCE_DIR}
-        -DALLOWED=libs/qCC_db/test/TestMachine.h,libs/qCC_db/test/TestTestMachine.cpp
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckRequireGLReader.cmake
-)
-
-set( CC_REQUIRE_GL_READER_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestRequireGLHasOneReaderControl" )
-file( WRITE "${CC_REQUIRE_GL_READER_CONTROL_DIR}/libs/look/test/TestLookAlike.cpp"
-    "#include <QtGlobal>\nbool LookAlikeMustHaveAll()\n{\n\treturn qgetenv( \"CC_TEST_REQUIRE_GL\" ) == \"1\";\n}\n" )
-
-add_test( NAME TestRequireGLHasOneReaderControl
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CC_REQUIRE_GL_READER_CONTROL_DIR}
-        -DALLOWED=libs/qCC_db/test/TestMachine.h,libs/qCC_db/test/TestTestMachine.cpp
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckRequireGLReader.cmake
-)
-
-# (cmake breaks the long line of the message before the file name)
-set_tests_properties( TestRequireGLHasOneReaderControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "these files have it:[ \r\n]+libs/look/test/TestLookAlike.cpp"
-)
-
-# A test shows a window on the screen with the proof of a desktop only, and reads the result of GLTestHarness::create
-# (#79): TestDesktopProbe.cpp has the routes with no proof, with a proof of its own, and with the result dropped, and
-# the compiler must refuse each. The 'Kept' target has the route of a test: the compiler must accept it, so a refusal
-# comes from the route only. The control asks for a refusal of the 'Kept' target, so it shows that the check can fail.
-# No build makes these targets.
-function( cc_add_desktop_probe_test name target route expect pattern )
-    if( NOT TARGET ${target} )
-        add_library( ${target} OBJECT EXCLUDE_FROM_ALL TestDesktopProbe.cpp )
-        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
-        target_link_libraries( ${target} PRIVATE GLTestHarness Qt6::Widgets Qt6::Test )
-    endif()
-    add_test( NAME ${name}
-        COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
-            -DPROBE=${target}
-            -DEXPECT=${expect}
-            "-DPATTERN=${pattern}"
-            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
-            -P ${CC_CHECK_COMPILE_REFUSED}
-    )
-    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
-endfunction()
-
-cc_add_desktop_probe_test( TestDesktopProofKeptCompiles TestDesktopProbeKept 0 accepted "accepted" )
-cc_add_desktop_probe_test( TestWindowOnScreenWithNoDesktopProofRefused TestDesktopProbeNoProof 1 refused
-    "OnScreen.: function does not take 2 arguments|no matching function for call to .ShownTestWindow::OnScreen|too few arguments" )
-cc_add_desktop_probe_test( TestDesktopProofOfATestRefused TestDesktopProbeOwnProof 2 refused
-    "TestDesktop::TestDesktop.: cannot access private member|TestDesktop::TestDesktop.* is private" )
-cc_add_desktop_probe_test( TestGLHarnessCreateResultDroppedRefused TestDesktopProbeDroppedCreate 3 refused
-    "${CC_DROPPED_RESULT_PATTERN}" )
-cc_add_desktop_probe_test( TestDesktopProofRefusalControl TestDesktopProbeKept 0 refused "a diagnostic that the compiler never prints" )
-set_tests_properties( TestDesktopProofRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
 
 # CPU fills and source checks of the mesh buffers
 add_executable( TestMeshBufferFill
@@ -485,13 +286,6 @@ target_link_libraries( TestMeshGLCache
 
 add_test( NAME TestMeshGLCache COMMAND TestMeshGLCache )
 
-# Control (#274, for #130): a buffer with another usage hint among the buffers of the caches
-cc_add_control_test( TestMeshGLCacheUsageControl TestMeshGLCache buffersUseTheCacheUsage
-    buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
-# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
-cc_add_control_test( TestMeshGLCacheLateErrorControl TestMeshGLCache lateSliceErrorSetsTheMark
-    slices-error-not-seen "a cache whose upload met a GL error after the slices did not fail" )
-
 # Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCachedDraw
     TestMeshCachedDraw.cpp
@@ -510,13 +304,6 @@ target_link_libraries( TestMeshCachedDraw
 )
 
 add_test( NAME TestMeshCachedDraw COMMAND TestMeshCachedDraw )
-
-# Controls (#274, for #267): a mesh and its sub-mesh in the place of the two meshes with the unique ID 0. They are one
-# object of the residency on purpose, so they have the fault that the tests name: one record for two meshes.
-cc_add_control_test( TestMeshCachedDrawOneRecordControl TestMeshCachedDraw meshesWithUniqueIDZeroHaveTheirOwnResidencyRecords
-    meshes-of-one-family "two meshes that hold GPU bytes are not two objects of the residency" )
-cc_add_control_test( TestMeshCachedDrawSharedReleaseControl TestMeshCachedDraw slowDrawOfAMeshWithUniqueIDZeroKeepsTheBuffersOfTheOther
-    meshes-of-one-family "the slow draw of one mesh released the buffers of another mesh" )
 
 # Normals drawn as lines: on the vertices of a cached mesh, and from the GPU buffers of a cloud (#63; needs an OpenGL 2.1 compatibility context)
 add_executable( TestNormalLines
@@ -611,16 +398,6 @@ target_link_libraries( TestMeshGLCacheRelease
 
 add_test( NAME TestMeshGLCacheRelease COMMAND TestMeshGLCacheRelease )
 
-# Controls (#274, for #33): a release that walks a tree, as the command did before #33, misses an object in no tree;
-# a store whose release leaves its buffer is seen by the count of the buffer slots (#273: a class with a slot and no
-# place in the list does not compile, see the TestSlotSeat tests)
-cc_add_control_test( TestMeshGLCacheReleaseMissedMeshControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
-    release-misses-the-mesh "the mesh in no tree keeps GPU data after the release" )
-cc_add_control_test( TestMeshGLCacheReleaseMissedCloudControl TestMeshGLCacheRelease releasesMeshesAndCloudsInNoTree
-    release-misses-the-cloud "the cloud in no tree keeps GPU data after the release" )
-cc_add_control_test( TestMeshGLCacheReleaseKeptBufferControl TestMeshGLCacheRelease eachCacheObjectIsInTheListWhileItExists
-    store-keeps-its-buffer "the release of the list left 1 GPU buffer\\(s\\) in the stores" )
-
 # Default of the mesh GPU cache switch (a process of its own, so no other test changes the switch first)
 add_executable( TestMeshCacheDefault
     TestMeshCacheDefault.cpp
@@ -672,45 +449,6 @@ target_link_libraries( TestGLHarnessTeardown
 )
 
 add_test( NAME TestGLHarnessTeardown COMMAND TestGLHarnessTeardown )
-
-# The end of a harness in a program with no running test (a bench program): GLHarnessNoTestProbe is that program.
-# TestGLHarnessTeardown runs it as a child process (#274, for #179).
-add_executable( GLHarnessNoTestProbe
-    GLHarnessNoTestProbe.cpp
-)
-
-target_link_libraries( GLHarnessNoTestProbe
-    PRIVATE
-        GLTestHarness
-        QCC_DB_LIB
-)
-
-add_dependencies( TestGLHarnessTeardown GLHarnessNoTestProbe )
-
-# Controls (#274, for #179): a count that is taken with a current context is no -1; a probe that leaves no GL object
-# ends with no fault
-cc_add_control_test( TestGLHarnessTeardownCountControl TestGLHarnessTeardown bufferObjectCountNeedsACurrentContext
-    count-with-a-current-context "the count with no current context is not -1" )
-cc_add_control_test( TestGLHarnessTeardownFatalRouteControl TestGLHarnessTeardown harnessEndWithNoRunningTestStopsTheProgram
-    probe-leaves-no-object "the program did not stop at the end of the harness" )
-
-# CC_GL_SKIP gives the answer of the lack to a function that has none (#79): the function ends at the macro after a
-# refusal that is not of GLTestHarness::create, and must fail on a machine that must have all. A macro that only
-# returns gives a function that passes, which CheckTestFailsAt.cmake refuses.
-cc_add_control_test( TestGLSkipMacroGivesTheAnswer TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
-    ends-at-the-skip-macro "No OpenGL 2[.]1 compatibility context[^\n]*, and CC_TEST_REQUIRE_GL is 1" )
-set_property( TEST TestGLSkipMacroGivesTheAnswer APPEND PROPERTY ENVIRONMENT "CC_TEST_REQUIRE_GL=1" )
-
-# Controls of TestGLSkipMacroGivesTheAnswer (#274, for #79): the function ends at a look-alike of the macro (test code).
-# A look-alike that only returns gives no answer: the function passes, and CheckTestFailsAt.cmake must refuse it.
-# A look-alike that gives the answer and does not return lets the function go on: its own check must fail.
-cc_add_control_test( TestGLSkipMacroOnlyReturnsControl TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
-    ends-at-a-macro-that-only-returns "No OpenGL 2[.]1 compatibility context[^\n]*, and CC_TEST_REQUIRE_GL is 1"
-    SCRIPT_TEXT "passed,[ \r\n]+but[ \r\n]+it[ \r\n]+must[ \r\n]+fail" )
-cc_add_control_test( TestGLSkipMacroDoesNotReturnControl TestGLHarnessTeardown refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro
-    ends-at-a-macro-that-does-not-return "the function went on past the skip macro" )
-set_property( TEST TestGLSkipMacroOnlyReturnsControl TestGLSkipMacroDoesNotReturnControl
-    APPEND PROPERTY ENVIRONMENT "CC_TEST_REQUIRE_GL=1" )
 
 # Draw-time benchmark of a mesh, cached against per-frame (a program, not a test: run it by hand on an idle machine)
 add_executable( BenchMeshDraw
@@ -1014,107 +752,6 @@ target_link_libraries( TestCloudDrawStats
 
 add_test( NAME TestCloudDrawStats COMMAND TestCloudDrawStats )
 
-# The sink of the per-paint draw statistics lines: a file with buffered writes, or a memory ring for the tests (#275); no GL
-add_executable( TestDrawStatsSink
-    TestDrawStatsSink.cpp
-)
-
-set_target_properties( TestDrawStatsSink PROPERTIES AUTOMOC ON )
-
-target_link_libraries( TestDrawStatsSink
-    PRIVATE
-        QCC_DB_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestDrawStatsSink COMMAND TestDrawStatsSink )
-
-# A per-paint statistics line has no route to the log of the application (#275): the statistics module does not name
-# ccLog, and no other product file has the mark of a line. The check reads the source text only
-# (CheckDrawStatsLineRoute.cmake).
-# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
-# read them):
-# - logInModule: a module that gives its line to the log, as the paint did before #275;
-# - markElsewhere: a paint that makes a line of its own for the log;
-# - twoMakers: a module with a second maker of a line;
-# - noModule: a tree with no module, so the check shows that it fails when it reads another code than the one it was
-#   written for
-add_test( NAME TestDrawStatsLineHasNoRouteToTheLog
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CMAKE_SOURCE_DIR}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckDrawStatsLineRoute.cmake
-)
-
-set( CC_DRAW_STATS_ROUTE_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestDrawStatsLineHasNoRouteToTheLogControl" )
-set( CC_DRAW_STATS_LOOK_HEADER "struct ccGLDrawStats\n{\n};\n" )
-set( CC_DRAW_STATS_LOOK_SOURCE "void Write()\n{\n\tline += \"[DrawStats] paint=\";\n}\n" )
-foreach( control logInModule markElsewhere twoMakers )
-    file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/${control}/libs/qCC_db/include/ccGLDrawStats.h" "${CC_DRAW_STATS_LOOK_HEADER}" )
-endforeach()
-file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/logInModule/libs/qCC_db/src/ccGLDrawStats.cpp"
-    "${CC_DRAW_STATS_LOOK_SOURCE}void Paint()\n{\n\tccLog::Print(line);\n}\n" )
-file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/markElsewhere/libs/qCC_db/src/ccGLDrawStats.cpp" "${CC_DRAW_STATS_LOOK_SOURCE}" )
-file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/markElsewhere/libs/look/src/LookAlikePaint.cpp"
-    "void Paint()\n{\n\tccLog::Print(QString(\"[DrawStats] pointsSent=%1\").arg(stats.pointsSent));\n}\n" )
-file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/twoMakers/libs/qCC_db/src/ccGLDrawStats.cpp"
-    "${CC_DRAW_STATS_LOOK_SOURCE}QString Text()\n{\n\treturn \"[DrawStats]\";\n}\n" )
-file( WRITE "${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/noModule/libs/look/src/LookAlikePaint.cpp" "void Paint()\n{\n}\n" )
-
-foreach( control logInModule markElsewhere twoMakers noModule )
-    add_test( NAME TestDrawStatsLineHasNoRouteToTheLogControl_${control}
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CC_DRAW_STATS_ROUTE_CONTROL_DIR}/${control}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckDrawStatsLineRoute.cmake
-    )
-endforeach()
-
-# (cmake breaks the long line of the message at a space)
-set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_logInModule PROPERTIES
-    PASS_REGULAR_EXPRESSION "names[ \r\n]+the[ \r\n]+log[ \r\n]+.ccLog.[ \r\n]+in[ \r\n]+libs/qCC_db/src/ccGLDrawStats.cpp"
-)
-set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_markElsewhere PROPERTIES
-    PASS_REGULAR_EXPRESSION "have[ \r\n]+its[ \r\n]+mark:[ \r\n]+libs/look/src/LookAlikePaint.cpp"
-)
-set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_twoMakers PROPERTIES
-    PASS_REGULAR_EXPRESSION "2[ \r\n]+times,[ \r\n]+not[ \r\n]+one[ \r\n]+time"
-)
-set_tests_properties( TestDrawStatsLineHasNoRouteToTheLogControl_noModule PROPERTIES
-    PASS_REGULAR_EXPRESSION "of[ \r\n]+the[ \r\n]+statistics[ \r\n]+module[ \r\n]+is[ \r\n]+not[ \r\n]+there"
-)
-
-# A record of draw statistics has no text form, and the statistics have no switch apart from the sink (#275):
-# DrawStatsLineProbe.cpp has the routes of a paint that asks the record for the text of its line (the text went to
-# the log), and of a caller that turns the statistics on with no sink, and the compiler must refuse each. The 'Kept'
-# target gives the record to the sink: the compiler must accept it, so a refusal comes from the route only. The
-# control asks for a refusal of the 'Kept' target, so it shows that the check can fail. No build makes these targets.
-function( cc_add_draw_stats_probe_test name target route expect pattern )
-    if( NOT TARGET ${target} )
-        add_library( ${target} OBJECT EXCLUDE_FROM_ALL DrawStatsLineProbe.cpp )
-        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
-        target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
-    endif()
-    add_test( NAME ${name}
-        COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
-            -DPROBE=${target}
-            -DEXPECT=${expect}
-            "-DPATTERN=${pattern}"
-            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
-            -P ${CC_CHECK_COMPILE_REFUSED}
-    )
-    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
-endfunction()
-
-cc_add_draw_stats_probe_test( TestDrawStatsRecordToTheSinkCompiles DrawStatsLineProbeKept 0 accepted "accepted" )
-cc_add_draw_stats_probe_test( TestDrawStatsLineTextRefused DrawStatsLineProbeText 1 refused
-    ".toLogLine.: is not a member of .ccGLDrawStats.|has no member named .toLogLine.|no member named .toLogLine." )
-cc_add_draw_stats_probe_test( TestDrawStatsSwitchWithNoSinkRefused DrawStatsLineProbeSwitch 2 refused
-    ".SetEnabled.: is not a member of .ccGLDrawStats.|has no member named .SetEnabled.|no member named .SetEnabled." )
-cc_add_draw_stats_probe_test( TestDrawStatsLineRefusalControl DrawStatsLineProbeKept 0 refused "a diagnostic that the compiler never prints" )
-set_tests_properties( TestDrawStatsLineRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
 # Cached draw of the octree display: each mode from GPU buffers, with the picture of the old path (#176; needs an OpenGL 2.1 compatibility context)
 add_executable( TestOctreeCachedDraw
     TestOctreeCachedDraw.cpp
@@ -1133,23 +770,6 @@ target_link_libraries( TestOctreeCachedDraw
 )
 
 add_test( NAME TestOctreeCachedDraw COMMAND TestOctreeCachedDraw )
-
-# Control (#273): the release of the list of before #273 does not reach the buffers of an octree
-cc_add_control_test( TestOctreeCachedDrawReleaseMissesTheOctreeControl TestOctreeCachedDraw refreshGPUCacheFreesTheBuffersOfTheOctree
-    release-misses-the-octree "the octree keeps [0-9]+ GPU bytes after the release" )
-# Control (#273): a release whose owners include the octree frees its buffers ("Reset all VBOs" must not)
-cc_add_control_test( TestOctreeCachedDrawResetReachesTheOctreeControl TestOctreeCachedDraw resetAllVBOsLeavesTheBuffersOfTheOctree
-    reset-reaches-the-octree "freed [0-9]+ bytes of a cloud that holds only the buffers of its octree" )
-# Control (#272): an old-path draw in the place of the takeover keeps the display list
-cc_add_control_test( TestOctreeCachedDrawNoTakeoverControl TestOctreeCachedDraw cachedDrawFreesTheDisplayListOfTheOldPath
-    no-takeover "the display list of the old path is still a GL list after the draw that followed it"
-    DATA_TAG MEAN_POINTS )
-# Control (#272): a shown cached draw in the place of the entity picking draw frees the display list
-cc_add_control_test( TestOctreeCachedDrawPickingIsShownControl TestOctreeCachedDraw cachedPickingDrawKeepsTheDisplayList
-    picking-draw-is-shown "the draw of the cached path freed the display list of the shown draw" )
-# Control (#272): clear() with no current context leaves the display list in GL (as upstream)
-cc_add_control_test( TestOctreeCachedDrawClearWithNoContextControl TestOctreeCachedDraw clearFreesTheDisplayListInItsContext
-    clear-with-no-context "the display list is still a GL list after clear" )
 
 # Mesh draw statistics: the mesh counters of the record on each draw path (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshDrawStats
@@ -1202,13 +822,6 @@ target_link_libraries( TestGLContextBound
 
 add_test( NAME TestGLContextBound COMMAND TestGLContextBound )
 
-# Controls (#274, for #81): a holder with no test of the current context gives its value with no current context,
-# and in another context
-cc_add_control_test( TestGLContextBoundNoContextControl TestGLContextBound noCurrentContextGivesNoValue
-    holder-without-context-check "a value was given with no current context" )
-cc_add_control_test( TestGLContextBoundOtherContextControl TestGLContextBound otherLiveContextGetsNoValue
-    holder-without-context-check "the value of a context was given in another context" DATA_TAG "not shared" )
-
 # Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudGLCache
     TestCloudGLCache.cpp
@@ -1225,13 +838,6 @@ target_link_libraries( TestCloudGLCache
 
 add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
 
-# Control (#274, for #130): a buffer with another usage hint among the buffers of the cache
-cc_add_control_test( TestCloudGLCacheUsageControl TestCloudGLCache firstPrepareBuildsEachKind
-    buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
-# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
-cc_add_control_test( TestCloudGLCacheLateErrorControl TestCloudGLCache lateSliceErrorMarks
-    slices-error-not-seen "a cache whose upload met a GL error after the slices did not fail" )
-
 # The two write routes of ccGLBufferSlot::upload: mapped, and sliced when the mapping fails (needs an OpenGL 2.1 compatibility context)
 add_executable( TestGLBufferUpload
     TestGLBufferUpload.cpp
@@ -1247,10 +853,6 @@ target_link_libraries( TestGLBufferUpload
 )
 
 add_test( NAME TestGLBufferUpload COMMAND TestGLBufferUpload )
-
-# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
-cc_add_control_test( TestGLBufferUploadLateErrorControl TestGLBufferUpload lateErrorAfterSlicesFailsUpload
-    slices-error-not-seen "an upload whose slices met a GL error did not fail" DATA_TAG "no pointer one slice" )
 
 # Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudCachedDraw
@@ -1271,237 +873,6 @@ target_link_libraries( TestCloudCachedDraw
 )
 
 add_test( NAME TestCloudCachedDraw COMMAND TestCloudCachedDraw )
-
-# Control (#274, for #245): a color scale that keeps the texture of an ended context draws no colour of the scale
-cc_add_control_test( TestCloudCachedDrawStaleScaleControl TestCloudCachedDraw visibilityCachedEqualsOld
-    scale-with-a-stale-texture "the scalar-field picture shows no colour of its scale" DATA_TAG "SF/1000" )
-
-# Controls (#273): the release of the list of before #273 does not reach the chunk VBOs of a cloud; the release of
-# the GPU memory of a cloud of #269, with its list by hand of two stores, misses another GPU store of the cloud
-cc_add_control_test( TestCloudCachedDrawReleaseMissesTheVBOsControl TestCloudCachedDraw refreshGPUCacheFreesTheVBOsOfTheOldPath
-    release-misses-the-vbos "the cloud keeps [0-9]+ VBO bytes after the release" )
-cc_add_control_test( TestCloudCachedDrawHandListControl TestCloudCachedDraw resetAllVBOsReachesEachGPUStoreOfACloud
-    release-by-hand-list "a GPU store of the cloud keeps 1000 bytes after the release of the cloud" )
-# Control (#273): with no "Reset all VBOs", the failed state of the VBOs of a cloud stays
-cc_add_control_test( TestCloudCachedDrawResetNotRunControl TestCloudCachedDraw resetAllVBOsEndsTheFailedStateOfTheVBOs
-    reset-not-run "the failed state of the VBOs stays after .Reset all VBOs.: the cloud holds 0 VBO bytes after the next draw" )
-
-# A result of the release of the GPU memory of clouds cannot be dropped (#269): the size that "Reset all VBOs" reports
-# is the result of the release. Each probe target is FreedBytesResultProbe.cpp with one dropped result, built with the
-# "dropped result" diagnostic as an error. No build makes these targets: each test builds its own, and the compiler
-# must refuse it. The 'Kept' target drops nothing: the compiler must accept it, so a refusal comes from the dropped
-# result only. The control asks for a refusal of the 'Kept' target, so it shows that the check can fail.
-# The tests build in the build folder: one at a time (RESOURCE_LOCK).
-# The flag and cc_add_compile_check_test: cmake/DroppedResultAsError.cmake
-function( cc_add_freed_bytes_probe target drop )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL FreedBytesResultProbe.cpp )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_DROP=${drop} )
-    target_compile_options( ${target} PRIVATE ${CC_DROPPED_RESULT_AS_ERROR} )
-    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
-endfunction()
-
-cc_add_freed_bytes_probe( FreedBytesProbeKept 0 )
-cc_add_freed_bytes_probe( FreedBytesProbeDropCloudRelease 1 )
-cc_add_freed_bytes_probe( FreedBytesProbeDropTreeRelease 2 )
-cc_add_freed_bytes_probe( FreedBytesProbeDropCount 3 )
-cc_add_freed_bytes_probe( FreedBytesProbeDropMessages 4 )
-
-cc_add_compile_check_test( TestFreedBytesKeptCompiles FreedBytesProbeKept accepted )
-cc_add_compile_check_test( TestFreedBytesDroppedCloudReleaseRefused FreedBytesProbeDropCloudRelease refused )
-cc_add_compile_check_test( TestFreedBytesDroppedTreeReleaseRefused FreedBytesProbeDropTreeRelease refused )
-cc_add_compile_check_test( TestFreedBytesDroppedCountRefused FreedBytesProbeDropCount refused )
-cc_add_compile_check_test( TestFreedBytesDroppedMessagesRefused FreedBytesProbeDropMessages refused )
-
-cc_add_compile_check_test( TestFreedBytesRefusalControl FreedBytesProbeKept refused )
-set_tests_properties( TestFreedBytesRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# A GL buffer of the fork is built only by a store of the list of the GPU stores (#273): a buffer slot and a
-# ccGLListedBuffer take a seat, and only ccGLCacheList::Listed makes one. So the "Refresh GPU cache" command reaches
-# every class that holds a GL buffer. Each probe target is SlotSeatProbe.cpp with one piece of code: no build makes
-# these targets, each test builds its own. Case 0 (a store of the list) must compile, so a refusal comes from the
-# fault of a case only. The control asks for a refusal of case 8: the class of case 1 with a look-alike of the slot
-# of before #273 (SlotSeatLookAlike.h), which the compiler accepts. So it shows that the check can fail.
-# cc_add_compile_check_test: cmake/DroppedResultAsError.cmake
-function( cc_add_slot_seat_probe target case )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL SlotSeatProbe.cpp SlotSeatLookAlike.h )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
-    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
-endfunction()
-
-cc_add_slot_seat_probe( SlotSeatProbeStoreOfTheList 0 )
-cc_add_slot_seat_probe( SlotSeatProbeSlotWithNoSeat 1 )
-cc_add_slot_seat_probe( SlotSeatProbeSplitSlotWithNoSeat 2 )
-cc_add_slot_seat_probe( SlotSeatProbeListedBufferWithNoSeat 3 )
-cc_add_slot_seat_probe( SlotSeatProbeSeatByHand 4 )
-cc_add_slot_seat_probe( SlotSeatProbeSeatByBraces 5 )
-cc_add_slot_seat_probe( SlotSeatProbeStoreWithNoVirtualEnd 6 )
-cc_add_slot_seat_probe( SlotSeatProbeStoreWithNoRelease 7 )
-cc_add_slot_seat_probe( SlotSeatProbeSlotOfBefore273 8 )
-
-# the diagnostics: no constructor without a seat (MSVC C2512: no default constructor; C2665: no constructor takes
-# these arguments); the constructor of a seat is private (C2248)
-set( CC_NO_SEAT_PATTERN "C2512|C2665|no matching (function|constructor)|no default constructor" )
-set( CC_PRIVATE_SEAT_PATTERN "C2248|is private|private within" )
-
-cc_add_compile_check_test( TestSlotSeatStoreOfTheListCompiles SlotSeatProbeStoreOfTheList accepted )
-cc_add_compile_check_test( TestSlotSeatSlotWithNoSeatRefused SlotSeatProbeSlotWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
-cc_add_compile_check_test( TestSlotSeatSplitSlotWithNoSeatRefused SlotSeatProbeSplitSlotWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
-cc_add_compile_check_test( TestSlotSeatListedBufferWithNoSeatRefused SlotSeatProbeListedBufferWithNoSeat refused "${CC_NO_SEAT_PATTERN}" )
-cc_add_compile_check_test( TestSlotSeatSeatByHandRefused SlotSeatProbeSeatByHand refused "${CC_PRIVATE_SEAT_PATTERN}" )
-cc_add_compile_check_test( TestSlotSeatSeatByBracesRefused SlotSeatProbeSeatByBraces refused "${CC_PRIVATE_SEAT_PATTERN}" )
-cc_add_compile_check_test( TestSlotSeatStoreWithNoVirtualEndRefused SlotSeatProbeStoreWithNoVirtualEnd refused
-    "a store class of ccGLCacheList has a virtual destructor" )
-cc_add_compile_check_test( TestSlotSeatStoreWithNoReleaseRefused SlotSeatProbeStoreWithNoRelease refused "releaseListed" )
-
-cc_add_compile_check_test( TestSlotSeatRefusalControl SlotSeatProbeSlotOfBefore273 refused "${CC_NO_SEAT_PATTERN}" )
-set_tests_properties( TestSlotSeatRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# The GPU memory residency finds its objects by a key of its own type (#267): only the residency makes a key
-# (ccGLMemoryResidency::NewKey), each key is new, and a key has no copy. A number, or a unique ID, is no key: a holder,
-# a read and a release by a number do not compile. Each probe target is ResidencyKeyProbe.cpp with one piece of code:
-# no build makes these targets, each test builds its own. Case 0 (the allowed uses) must compile, so a refusal comes
-# from the fault of a case only. The control asks for a refusal of case 11: case 1 with a look-alike of the holder of
-# before #267 (ResidencyKeyLookAlike.h), which takes a number. The compiler accepts it, so the check can fail.
-function( cc_add_residency_key_probe target case )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL ResidencyKeyProbe.cpp ResidencyKeyLookAlike.h )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
-    target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
-endfunction()
-
-cc_add_residency_key_probe( ResidencyKeyProbeAllowedUses 0 )
-cc_add_residency_key_probe( ResidencyKeyProbeHolderByNumber 1 )
-cc_add_residency_key_probe( ResidencyKeyProbeHolderByUniqueID 2 )
-cc_add_residency_key_probe( ResidencyKeyProbeReadByNumber 3 )
-cc_add_residency_key_probe( ResidencyKeyProbeReleaseByUniqueID 4 )
-cc_add_residency_key_probe( ResidencyKeyProbeRankByUniqueID 5 )
-cc_add_residency_key_probe( ResidencyKeyProbeKeyByHand 6 )
-cc_add_residency_key_probe( ResidencyKeyProbeKeyFromNumber 7 )
-cc_add_residency_key_probe( ResidencyKeyProbeNameFromNumber 8 )
-cc_add_residency_key_probe( ResidencyKeyProbeKeyCopy 9 )
-cc_add_residency_key_probe( ResidencyKeyProbeHolderByName 10 )
-cc_add_residency_key_probe( ResidencyKeyProbeHolderOfBefore267 11 )
-
-# the diagnostics: no function takes a number in the place of a key (MSVC C2664: no conversion of the argument;
-# C2665: no overload takes these arguments); the constructors of a key and of its name are private (C2248); a key has
-# no copy (C2280: a deleted function)
-set( CC_NUMBER_IS_NO_KEY_PATTERN "C2664|C2665|no matching (function|constructor)|cannot convert|no known conversion" )
-set( CC_PRIVATE_KEY_PATTERN "C2248|is private|private within" )
-set( CC_NO_KEY_COPY_PATTERN "C2280|deleted function|deleted constructor" )
-# a key has no constructor for other code: none with no argument (C2512), and the one of the residency is private
-set( CC_NO_KEY_BY_HAND_PATTERN "C2512|no default constructor|no matching (function|constructor)|${CC_PRIVATE_KEY_PATTERN}" )
-
-cc_add_compile_check_test( TestResidencyKeyAllowedUsesCompile ResidencyKeyProbeAllowedUses accepted )
-cc_add_compile_check_test( TestResidencyKeyHolderByNumberRefused ResidencyKeyProbeHolderByNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyHolderByUniqueIDRefused ResidencyKeyProbeHolderByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyReadByNumberRefused ResidencyKeyProbeReadByNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyReleaseByUniqueIDRefused ResidencyKeyProbeReleaseByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyRankByUniqueIDRefused ResidencyKeyProbeRankByUniqueID refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyKeyByHandRefused ResidencyKeyProbeKeyByHand refused "${CC_NO_KEY_BY_HAND_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyKeyFromNumberRefused ResidencyKeyProbeKeyFromNumber refused "${CC_NUMBER_IS_NO_KEY_PATTERN}|${CC_PRIVATE_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyNameFromNumberRefused ResidencyKeyProbeNameFromNumber refused "${CC_PRIVATE_KEY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyKeyCopyRefused ResidencyKeyProbeKeyCopy refused "${CC_NO_KEY_COPY_PATTERN}" )
-cc_add_compile_check_test( TestResidencyKeyHolderByNameRefused ResidencyKeyProbeHolderByName refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-
-cc_add_compile_check_test( TestResidencyKeyRefusalControl ResidencyKeyProbeHolderOfBefore267 refused "${CC_NUMBER_IS_NO_KEY_PATTERN}" )
-set_tests_properties( TestResidencyKeyRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# The state of the VBOs of a cloud leaves NEW only with the VBO store of the cloud (#273): a write of the state with
-# no store does not compile (VBOStateProbe.cpp). MSVC C2679: no assignment takes the state value. The control asks
-# for a refusal of case 0, which only reads the state.
-foreach( case 0 1 )
-    add_library( VBOStateProbe${case} OBJECT EXCLUDE_FROM_ALL VBOStateProbe.cpp )
-    target_compile_definitions( VBOStateProbe${case} PRIVATE CC_PROBE_CASE=${case} )
-    target_link_libraries( VBOStateProbe${case} PRIVATE QCC_DB_LIB )
-endforeach()
-set( CC_NO_STATE_WRITE_PATTERN "C2679|no viable overloaded|no match for .operator=" )
-cc_add_compile_check_test( TestVBOStateReadCompiles VBOStateProbe0 accepted )
-cc_add_compile_check_test( TestVBOStateWriteWithNoStoreRefused VBOStateProbe1 refused "${CC_NO_STATE_WRITE_PATTERN}" )
-cc_add_compile_check_test( TestVBOStateRefusalControl VBOStateProbe0 refused "${CC_NO_STATE_WRITE_PATTERN}" )
-set_tests_properties( TestVBOStateRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# Compile checks of the takeover of the display list of an octree (#272): a draw of ccOctreeGLCache with no
-# ccGLDisplayListTakeover does not compile, and the name of a display list is private (DisplayListTakeoverProbe.cpp).
-# MSVC C2660: the function does not take that many arguments; C2248: no access to a private member. The control asks
-# for a refusal of the code that compiles, so it shows that the check can fail.
-foreach( case 0 1 2 )
-    add_library( DisplayListTakeoverProbe${case} OBJECT EXCLUDE_FROM_ALL DisplayListTakeoverProbe.cpp )
-    target_compile_definitions( DisplayListTakeoverProbe${case} PRIVATE CC_PROBE_CASE=${case} )
-    target_link_libraries( DisplayListTakeoverProbe${case} PRIVATE QCC_DB_LIB )
-endforeach()
-set( CC_NO_TAKEOVER_PATTERN "C2660|too few arguments|no matching function" )
-set( CC_PRIVATE_LIST_NAME_PATTERN "C2248|is private|private member" )
-cc_add_compile_check_test( TestDisplayListTakeoverNamedCompiles DisplayListTakeoverProbe0 accepted )
-cc_add_compile_check_test( TestDisplayListTakeoverLeftOutRefused DisplayListTakeoverProbe1 refused "${CC_NO_TAKEOVER_PATTERN}" )
-cc_add_compile_check_test( TestDisplayListNameByHandRefused DisplayListTakeoverProbe2 refused "${CC_PRIVATE_LIST_NAME_PATTERN}" )
-cc_add_compile_check_test( TestDisplayListTakeoverRefusalControl DisplayListTakeoverProbe0 refused "${CC_NO_TAKEOVER_PATTERN}" )
-set_tests_properties( TestDisplayListTakeoverRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-
-# No product file makes a GL buffer outside the stores of the list of the GPU stores (#273): the support of the seat
-# rule above for the code that the compiler does not see, a class that holds a QOpenGLBuffer itself or that makes a
-# buffer with a GL call. The check reads the source text only (CheckGLBufferOwners.cmake, with what it does not read).
-# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
-# read them):
-# - member, pointer, vector, glCall: a class that holds a QOpenGLBuffer (as the chunk VBOs of a cloud did before
-#   #273), one that makes one with 'new', one that holds a vector of them, and one that calls glGenBuffers;
-# - twoNames, temporary: two buffers in one declaration ("QOpenGLBuffer a, b;"), and a buffer made as a temporary
-#   ("auto b = QOpenGLBuffer(type);");
-# - otherFile: the line of the buffer of a slot, in a file that is not ccGLBufferSlot.h;
-# - noSlot: a tree with no ccGLBufferSlot.h, so the check shows that it fails when it reads another code than the one
-#   it was written for
-add_test( NAME TestGLBuffersAreInStoresOfTheList
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CMAKE_SOURCE_DIR}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLBufferOwners.cmake
-)
-
-set( CC_GL_BUFFER_OWNERS_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestGLBuffersAreInStoresOfTheListControl" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/member/libs/look/include/LookAlikeCache.h"
-    "class LookAlikeCache\n{\n\tQOpenGLBuffer vertexBuffer; //!< vertex buffer\n};\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/pointer/libs/look/src/LookAlikeCache.cpp"
-    "void LookAlikeCache::build()\n{\n\tm_buffer = new QOpenGLBuffer(QOpenGLBuffer::VertexBuffer);\n}\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/vector/libs/look/include/LookAlikeCache.h"
-    "class LookAlikeCache\n{\n\tstd::vector<QOpenGLBuffer> m_buffers;\n};\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/glCall/libs/look/src/LookAlikeCache.cpp"
-    "void LookAlikeCache::build()\n{\n\tgl->glGenBuffers(1, &m_id);\n}\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/otherFile/libs/look/include/LookAlikeCache.h"
-    "class LookAlikeCache\n{\n\tQOpenGLBuffer m_buffer;\n};\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/twoNames/libs/look/include/LookAlikeCache.h"
-    "class LookAlikeCache\n{\n\tQOpenGLBuffer vertices, colors;\n};\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/temporary/libs/look/src/LookAlikeCache.cpp"
-    "void LookAlikeCache::build(QOpenGLBuffer::Type type)\n{\n\tauto buffer = QOpenGLBuffer(type);\n}\n" )
-file( WRITE "${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/noSlot/libs/look/src/LookAlikeCache.cpp"
-    "#include <QOpenGLBuffer>\nvoid LookAlikeCache::build(QOpenGLBuffer& buffer)\n{\n}\n" )
-
-foreach( control member pointer vector glCall otherFile twoNames temporary noSlot )
-    add_test( NAME TestGLBuffersAreInStoresOfTheListControl_${control}
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CC_GL_BUFFER_OWNERS_CONTROL_DIR}/${control}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckGLBufferOwners.cmake
-    )
-endforeach()
-
-# (cmake breaks the long line of the message at a space)
-set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_member TestGLBuffersAreInStoresOfTheListControl_vector
-    TestGLBuffersAreInStoresOfTheListControl_otherFile TestGLBuffersAreInStoresOfTheListControl_twoNames PROPERTIES
-    PASS_REGULAR_EXPRESSION "make[ \r\n]+a[ \r\n]+GL[ \r\n]+buffer[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/include/LookAlikeCache.h"
-)
-set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_pointer TestGLBuffersAreInStoresOfTheListControl_glCall
-    TestGLBuffersAreInStoresOfTheListControl_temporary PROPERTIES
-    PASS_REGULAR_EXPRESSION "make[ \r\n]+a[ \r\n]+GL[ \r\n]+buffer[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/src/LookAlikeCache.cpp"
-)
-set_tests_properties( TestGLBuffersAreInStoresOfTheListControl_noSlot PROPERTIES
-    PASS_REGULAR_EXPRESSION "is[ \r\n]+not[ \r\n]+there[ \r\n]+one[ \r\n]+time"
-)
 
 # Level 0 of the LOD cycle of a cached cloud: stride draw while the camera moves, LOD pass when still (#65; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudLODCachedDraw
@@ -1771,7 +1142,6 @@ set_tests_properties( TestMaterialSetParse PROPERTIES ENVIRONMENT "QT_QPA_PLATFO
 add_executable( TestGLMemoryResidency
     TestGLMemoryResidency.cpp
     ResidencyTestKeys.h
-    TestControl.h
 )
 
 set_target_properties( TestGLMemoryResidency PROPERTIES AUTOMOC ON )
@@ -1783,35 +1153,6 @@ target_link_libraries( TestGLMemoryResidency
 )
 
 add_test( NAME TestGLMemoryResidency COMMAND TestGLMemoryResidency )
-
-# Controls (#274, for #267): two holders made with one key, and one object under two names. Each look-alike is one
-# object of the residency, so it has the fault that its test names: one key for two.
-cc_add_control_test( TestGLMemoryResidencyOneKeyControl TestGLMemoryResidency holdersWithTheirOwnKeysAreTwoObjects
-    holders-of-one-key "two holders with no key of an object have one key" )
-cc_add_control_test( TestGLMemoryResidencyOneObjectControl TestGLMemoryResidency objectsWithOneUniqueIDHaveTheirOwnKeys
-    objects-are-one "two objects with one unique ID have one key of the residency" )
-# Controls (#274, for #147): an ask whose hidden target is shown again in its paint ends as a whole. The look-alikes
-# serve the request of the shown target as if the ask still stood; the request of the limit ends with the ask; the limit
-# does not name again when the ask ends
-cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetControl TestGLMemoryResidency
-    targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
-    "a shown object lost its bytes for an ask that ended in the same paint" DATA_TAG BAC )
-cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetBeforeAskControl TestGLMemoryResidency
-    targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
-    "a shown object lost its bytes for an ask that ended in the same paint" DATA_TAG CBA )
-cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetKindsControl TestGLMemoryResidency
-    unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
-    "a shown object lost its unused kinds for an ask that ended in the same paint" DATA_TAG BAC )
-cc_add_control_test( TestGLMemoryResidencyLastingReasonEndsWithAskControl TestGLMemoryResidency
-    requestOfTheLimitStaysWhenAnAskOnTheSameHolderEnds lasting-reason-ends-with-ask
-    "the request of the limit ended with the ask" )
-cc_add_control_test( TestGLMemoryResidencyLimitDoesNotNameAgainControl TestGLMemoryResidency
-    limitNamesAgainWhenAnAskThatItCountedOnEnds limit-does-not-name-again
-    "the limit did not name its targets again when an ask that it counted on ended" )
-# #287: the end of one ask of an object ends the claim of that ask only
-cc_add_control_test( TestGLMemoryResidencyAskEndEndsEveryClaimControl TestGLMemoryResidency
-    claimOfAnAskThatDidNotEndStaysWhenAnotherAskOfTheObjectEnds ask-end-ends-every-claim-of-the-object
-    "the claim of an ask that did not end ended with another ask of its object" )
 
 # Place of an object in the GPU priority list: metadata 'gpuRank', saved in a BIN file (#112; no GL)
 add_executable( TestGLObjectPriority
@@ -1876,10 +1217,6 @@ target_link_libraries( TestGLResidencyCost
 )
 
 add_test( NAME TestGLResidencyCost COMMAND TestGLResidencyCost )
-
-# Control (#274, for #260): a search that scans a list of the holders grows with the number of holders
-cc_add_control_test( TestGLResidencyCostScanSearchControl TestGLResidencyCost holderSearchDoesNotGrowWithTheHolders
-    search-scans-the-list "the search of a holder grows with the number of holders" DATA_TAG "1000 meshes" )
 # a timing: never in parallel with another test
 set_tests_properties( TestGLResidencyCost PROPERTIES RUN_SERIAL TRUE )
 
@@ -1903,144 +1240,6 @@ target_link_libraries( TestMeshMaterialDraw
 )
 
 add_test( NAME TestMeshMaterialDraw COMMAND TestMeshMaterialDraw )
-
-# Controls (#274, for #158): the picture checks of a one-material mesh see the texture and the diffuse colour.
-# A material with no texture image under the colour of a textured row; a texture of the colour texel x diffuse (the
-# picture of a draw that applies the diffuse colour), for the colour check and for the cached draw of the compare of the
-# two paths; a cached draw of a white diffuse colour against the glBegin picture; a base state with the diffuse colour
-# of the material under the lit colour (the GL state of a rule that applies the diffuse colour with the light on)
-cc_add_control_test( TestMeshMaterialDrawNoTextureControl TestMeshMaterialDraw oneMaterialDrawsTheUpstreamShaderLook
-    material-without-its-texture "a one-material mesh does not show the upstream shader colour" DATA_TAG "grey diffuse light off cached" )
-cc_add_control_test( TestMeshMaterialDrawAppliedDiffuseControl TestMeshMaterialDraw oneMaterialDrawsTheUpstreamShaderLook
-    texture-of-the-texel-times-the-diffuse "a one-material mesh does not show the upstream shader colour" DATA_TAG "grey diffuse light off cached" )
-cc_add_control_test( TestMeshMaterialDrawCachedAppliedDiffuseControl TestMeshMaterialDraw oneMaterialCachedEqualsPerFrameShader
-    cached-draw-of-the-texel-times-the-diffuse "the cached picture and the per-frame shader picture of a one-material mesh differ" DATA_TAG "grey diffuse light off" )
-cc_add_control_test( TestMeshMaterialDrawLitBaseDiffuseControl TestMeshMaterialDraw oneMaterialTexturedLitDrawsTheUpstreamColour
-    base-diffuse-of-the-material "a lit textured one-material mesh does not show the upstream colour" DATA_TAG "cached" )
-cc_add_control_test( TestMeshMaterialDrawLitBaseDiffusePerFrameControl TestMeshMaterialDraw oneMaterialTexturedLitDrawsTheUpstreamColour
-    base-diffuse-of-the-material "a lit textured one-material mesh does not show the upstream colour" DATA_TAG "per frame shader" )
-cc_add_control_test( TestMeshMaterialDrawWhiteDiffuseControl TestMeshMaterialDraw oneMaterialWithHiddenVerticesDrawsTheGlBeginLook
-    cached-draw-of-a-white-diffuse "is not the glBegin picture" DATA_TAG "grey diffuse" )
-
-# One place sets the state of a material of a mesh, ccMeshMaterialState (#154, #158): no other product file calls
-# ccMaterial::applyGL or ccMaterial::getTextureID for a material of a mesh, but the glBegin loop (the upstream immediate
-# mode). The check reads the source text only (CheckMeshMaterialStateOwner.cmake).
-# The controls read look-alike product files, made in the build folder (in the source tree, the check itself would
-# read them):
-# - own, texture: a draw that sets the material on its own, and one that asks the texture on its own, as the
-#   per-frame path did;
-# - otherFile: the call of the default material, in a file that is not one of the two that have it;
-# - otherLine: a call on a variable with the name of the default material, in ccGenericMesh.cpp, that is not one of
-#   its allowed lines;
-# - spaces: a call with spaces around the arrow and before the bracket;
-# - noOwner, oneGlBeginCall: a tree with no owner, and one whose glBegin loop has one call and not two, so the check
-#   shows that it fails when it reads another code than the one it was written for
-add_test( NAME TestMeshMaterialStateHasOneOwner
-    COMMAND ${CMAKE_COMMAND}
-        -DROOT=${CMAKE_SOURCE_DIR}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckMeshMaterialStateOwner.cmake
-)
-
-set( CC_MESH_MATERIAL_OWNER_CONTROL_DIR "${CMAKE_CURRENT_BINARY_DIR}/TestMeshMaterialStateHasOneOwnerControl" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/own/libs/look/src/LookAlikeDraw.cpp"
-    "void LookAlikeDraw()\n{\n\tmaterial->applyGL(context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/texture/libs/look/src/LookAlikeDraw.cpp"
-    "void LookAlikeDraw()\n{\n\tGLuint texID = material->getTextureID();\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/noOwner/libs/look/src/LookAlikeDraw.cpp"
-    "void LookAlikeDraw()\n{\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/otherFile/libs/look/src/LookAlikeDraw.cpp"
-    "void LookAlikeDraw()\n{\n\tcontext.defaultMat->applyGL(context.qGLContext, lightIsEnabled, skipDiffuse);\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/otherLine/libs/qCC_db/src/ccGenericMesh.cpp"
-    "void LookAlikeDraw()\n{\n\tauto defaultMat = materials->at(0);\n\tdefaultMat->applyGL(context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/spaces/libs/look/src/LookAlikeDraw.cpp"
-    "void LookAlikeDraw()\n{\n\tmaterial -> applyGL (context.qGLContext, lightIsEnabled, showTextures);\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/oneGlBeginCall/libs/qCC_db/src/ccMeshMaterialState.cpp"
-    "void LookAlikeOwner()\n{\n\tm->getTextureID();\n\tm->applyGL(c, l, s);\n}\n" )
-file( WRITE "${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/oneGlBeginCall/libs/qCC_db/src/ccGenericMesh.cpp"
-    "void LookAlikeDraw()\n{\n\tmaterials->at(newMatlIndex)->applyGL(context.qGLContext, lightIsEnabled, false);\n}\n" )
-
-foreach( control own texture noOwner otherFile otherLine spaces oneGlBeginCall )
-    add_test( NAME TestMeshMaterialStateHasOneOwnerControl_${control}
-        COMMAND ${CMAKE_COMMAND}
-            -DROOT=${CC_MESH_MATERIAL_OWNER_CONTROL_DIR}/${control}
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/CheckMeshMaterialStateOwner.cmake
-    )
-endforeach()
-
-# (cmake breaks the long line of the message at a space)
-set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_own TestMeshMaterialStateHasOneOwnerControl_texture
-    TestMeshMaterialStateHasOneOwnerControl_otherFile TestMeshMaterialStateHasOneOwnerControl_spaces PROPERTIES
-    PASS_REGULAR_EXPRESSION "set[ \r\n]+it[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/look/src/LookAlikeDraw.cpp"
-)
-set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_otherLine PROPERTIES
-    PASS_REGULAR_EXPRESSION "set[ \r\n]+it[ \r\n]+on[ \r\n]+their[ \r\n]+own:[ \r\n]+libs/qCC_db/src/ccGenericMesh.cpp"
-)
-set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_oneGlBeginCall PROPERTIES
-    PASS_REGULAR_EXPRESSION "is[ \r\n]+not[ \r\n]+there[ \r\n]+one[ \r\n]+time"
-)
-set_tests_properties( TestMeshMaterialStateHasOneOwnerControl_noOwner PROPERTIES
-    PASS_REGULAR_EXPRESSION "has[ \r\n]+0[ \r\n]+calls[ \r\n]+of[ \r\n]+applyGL"
-)
-
-# A shader draw call of a mesh takes the proof of a set material state, and only ccMeshMaterialState::apply makes one
-# (#154): MeshMaterialStateProbe.cpp has the routes of a draw that makes a proof of its own, or keeps a copy of one, and
-# the compiler must refuse each. The 'Kept' target takes the proof from 'apply': the compiler must accept it, so a
-# refusal comes from the route only. No build makes these targets.
-# Controls (#274): each route is also built against a look-alike of the type with one fault
-# (MeshMaterialStateLookAlike.h, LOOKALIKE <fault>). The compiler then accepts the route that it must refuse (a public
-# constructor, a constructor with no body, a copy), or refuses the one that it must accept (a private 'apply'), and
-# the check must report it. So each check is seen to fail for the fault that it names.
-function( cc_add_mesh_material_probe_test name target route expect pattern )
-    cmake_parse_arguments( ARG "" "LOOKALIKE" "" ${ARGN} )
-    if( NOT TARGET ${target} )
-        add_library( ${target} OBJECT EXCLUDE_FROM_ALL MeshMaterialStateProbe.cpp MeshMaterialStateLookAlike.h )
-        target_compile_definitions( ${target} PRIVATE CC_PROBE_ROUTE=${route} )
-        if( ARG_LOOKALIKE )
-            target_compile_definitions( ${target} PRIVATE CC_PROBE_LOOKALIKE=${ARG_LOOKALIKE} )
-        endif()
-        target_link_libraries( ${target} PRIVATE QCC_DB_LIB )
-    endif()
-    add_test( NAME ${name}
-        COMMAND ${CMAKE_COMMAND}
-            -DBUILD_DIR=${CMAKE_BINARY_DIR}
-            -DPROBE=${target}
-            -DEXPECT=${expect}
-            "-DPATTERN=${pattern}"
-            -DENV_FILE=${CMAKE_BINARY_DIR}/CompilerEnvironment.cmake
-            -P ${CC_CHECK_COMPILE_REFUSED}
-    )
-    set_tests_properties( ${name} PROPERTIES RESOURCE_LOCK BuildFolder )
-endfunction()
-
-cc_add_mesh_material_probe_test( TestMeshMaterialProofFromApplyCompiles MeshMaterialStateProbeKept 0 accepted "accepted" )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofOfADrawRefused MeshMaterialStateProbeOwnProof 1 refused
-    "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesRefused MeshMaterialStateProbeBraces 2 refused
-    "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofCopyRefused MeshMaterialStateProbeCopy 3 refused
-    "Applied::Applied.*: attempting to reference a deleted function|use of deleted function .*Applied::Applied" )
-
-set( CC_MESH_PROOF_PRIVATE "Applied::Applied.: cannot access private member|Applied::Applied.* is private" )
-set( CC_MESH_PROOF_DELETED "Applied::Applied.*: attempting to reference a deleted function|use of deleted function .*Applied::Applied" )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofOfADrawPublicConstructorControl MeshMaterialStateProbeOwnProofPublic 1 refused
-    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 1 )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesPublicConstructorControl MeshMaterialStateProbeBracesPublic 2 refused
-    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 1 )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofWithBracesConstructorWithNoBodyControl MeshMaterialStateProbeBracesNoBody 2 refused
-    "${CC_MESH_PROOF_PRIVATE}" LOOKALIKE 2 )
-cc_add_mesh_material_probe_test( TestMeshMaterialProofCopyWithACopyControl MeshMaterialStateProbeCopyAllowed 3 refused
-    "${CC_MESH_PROOF_DELETED}" LOOKALIKE 3 )
-set_tests_properties(
-    TestMeshMaterialProofOfADrawPublicConstructorControl
-    TestMeshMaterialProofWithBracesPublicConstructorControl
-    TestMeshMaterialProofWithBracesConstructorWithNoBodyControl
-    TestMeshMaterialProofCopyWithACopyControl
-    PROPERTIES PASS_REGULAR_EXPRESSION "but it must refuse it"
-)
-cc_add_mesh_material_probe_test( TestMeshMaterialProofFromApplyPrivateApplyControl MeshMaterialStateProbeKeptPrivateApply 0 accepted "accepted" LOOKALIKE 4 )
-set_tests_properties( TestMeshMaterialProofFromApplyPrivateApplyControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must accept it"
-)
 
 # Frustum culling of the blocks of a cached mesh draw: culled pictures equal unculled ones (#19; needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCulling

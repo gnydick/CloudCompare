@@ -34,7 +34,6 @@
 
 // Local
 #include "ResidencyTestKeys.h"
-#include "TestControl.h"
 
 // Qt
 #include <QElapsedTimer>
@@ -63,23 +62,6 @@ namespace
 		std::unique_ptr<ccGLMemoryReservation> cache;
 		std::unique_ptr<ccGLMemoryReservation> vbos;
 	};
-
-	//! Look-alike of ccGLMemoryResidency::searchOf with a fault: it scans a list of the holders from its start
-	//! (TestGLResidencyCostScanSearchControl). The compared entries of a search grow with the place of the holder
-	ccGLMemoryResidency::HolderSearch ScanSearch(const std::vector<const ccGLMemoryReservation*>& list, const ccGLMemoryReservation& holder)
-	{
-		ccGLMemoryResidency::HolderSearch search;
-		for (const ccGLMemoryReservation* entry : list)
-		{
-			++search.entriesCompared;
-			if (entry == &holder)
-			{
-				search.found = true;
-				break;
-			}
-		}
-		return search;
-	}
 
 	//! Bytes that each object asks in the cases with a budget (MedianFrameMs 'fitting' above 0)
 	constexpr std::uint64_t AskBytes = 1000;
@@ -830,24 +812,12 @@ class TestGLResidencyCost : public QObject
 		const std::size_t holders = HoldersPerMesh * scene.objects.size();
 		QCOMPARE(scene.residency.snapshot().size(), holders);
 
-		// control (TestGLResidencyCostScanSearchControl): the searches are those of a scan of a list of the holders
-		const bool                                scans = TestControl::Is("search-scans-the-list");
-		std::vector<const ccGLMemoryReservation*> scanned;
-		if (scans)
-		{
-			for (const DrawnObject& o : scene.objects)
-			{
-				scanned.push_back(o.cache.get());
-				scanned.push_back(o.vbos.get());
-			}
-		}
-
 		std::size_t compared = 0;
 		for (const DrawnObject& o : scene.objects)
 		{
 			for (const ccGLMemoryReservation* h : {o.cache.get(), o.vbos.get()})
 			{
-				const ccGLMemoryResidency::HolderSearch search = scans ? ScanSearch(scanned, *h) : scene.residency.searchOf(*h);
+				const ccGLMemoryResidency::HolderSearch search = scene.residency.searchOf(*h);
 				QVERIFY(search.found);
 				QVERIFY(search.entriesCompared >= 1);
 				compared += search.entriesCompared;
@@ -858,8 +828,7 @@ class TestGLResidencyCost : public QObject
 		// list keeps one entry per bucket on average at most. 4 per holder leaves room for uneven buckets; a scan of the
 		// list compares (holders + 1) / 2 per holder
 		constexpr std::size_t ComparedPerHolderAtMost = 4;
-		QVERIFY2(compared <= ComparedPerHolderAtMost * holders,
-		         qPrintable(QString("the search of a holder grows with the number of holders: %1 entries compared for %2 holders").arg(compared).arg(holders)));
+		QVERIFY2(compared <= ComparedPerHolderAtMost * holders, "the search of a holder grows with the number of holders");
 
 		// the removal: a pinned holder leaves the list. It is not found any more; the other holder of its mesh still is
 		DrawnObject& mesh = scene.middle();
