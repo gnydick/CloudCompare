@@ -8117,11 +8117,6 @@ bool ccPointCloud::hasUsableLOD() const
 	return m_lod && m_lod->isInitialized();
 }
 
-bool ccPointCloud::hasBrokenLOD() const
-{
-	return m_lod && m_lod->isBroken();
-}
-
 bool ccPointCloud::useLODRendering() const
 {
 	return m_useLODRendering;

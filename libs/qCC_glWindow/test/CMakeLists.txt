@@ -159,15 +159,9 @@ set_tests_properties( TestWindowLeavesParent PROPERTIES RUN_SERIAL TRUE )
 # Measures and console line of the LOD frame-rate test (#65); no GL
 add_executable( TestLODFrameRateResult
     TestLODFrameRateResult.cpp
-    SteppedClock.h
 )
 
 set_target_properties( TestLODFrameRateResult PROPERTIES AUTOMOC ON )
-
-target_include_directories( TestLODFrameRateResult
-    PRIVATE
-        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
-)
 
 target_link_libraries( TestLODFrameRateResult
     PRIVATE
@@ -177,100 +171,12 @@ target_link_libraries( TestLODFrameRateResult
 
 add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
 
-# Controls (#274, for #94): a test object with no exit for a hidden view runs on; a scene of the same values as the
-# one of the start is no change
-cc_add_control_test( TestLODFrameRateResultHiddenViewControl TestLODFrameRateResult hiddenViewEndsTheMovingPhase
-    no-hidden-view-exit "a hidden view did not end the moving phase" )
-cc_add_control_test( TestLODFrameRateResultSameSceneControl TestLODFrameRateResult sceneChangeFromOutsideEndsTheTest
-    scene-with-the-same-values "another scene did not end the test" )
-
-# The scene of the LOD frame-rate test has each data member of the classes of its objects (#264); no GL.
-# The test reads the text of the headers of qCC_db (HeaderDataMembers.h)
-add_executable( TestLODFrameRateSceneMembers
-    TestLODFrameRateSceneMembers.cpp
-)
-
-set_target_properties( TestLODFrameRateSceneMembers PROPERTIES AUTOMOC ON )
-
-target_include_directories( TestLODFrameRateSceneMembers
-    PRIVATE
-        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
-)
-
-target_compile_definitions( TestLODFrameRateSceneMembers
-    PRIVATE
-        CC_QCC_DB_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/libs/qCC_db/include"
-        CC_QCC_GLWINDOW_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/libs/qCC_glWindow/include"
-)
-
-target_link_libraries( TestLODFrameRateSceneMembers
-    PRIVATE
-        QCC_GL_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestLODFrameRateSceneMembers COMMAND TestLODFrameRateSceneMembers )
-
-# Controls (#274, for #264):
-# - a look-alike of ccDrawableObject with one more display flag fails the scan of the header text (the flag keeps the
-#   size of the class: the compile checks of the list do not see it);
-cc_add_control_test( TestLODFrameRateSceneMembersOneMoreFlagControl TestLODFrameRateSceneMembers eachDataMemberOfAClassIsInItsList
-    one-more-flag "data member.s. of ccDrawableObject with no entry in the list of the scene of the LOD frame-rate test .ccLODFrameRateTestObjectState.cpp.: m_oneMoreFlag" DATA_TAG "ccDrawableObject" )
-
-# - (#280) a look-alike of a class of a mesh, of a polyline, of a label or of the view, with one more member, fails
-#   the scan of the header text of its row;
-foreach( listedClass ccGenericMesh ccMesh ccPolyline cc2DLabel ccGLWindowInterface )
-    cc_add_control_test( TestLODFrameRateSceneMembersOneMoreMember_${listedClass}_Control TestLODFrameRateSceneMembers eachDataMemberOfAClassIsInItsList
-        one-more-member "data member.s. of ${listedClass} with no entry in the list of the scene of the LOD frame-rate test .[A-Za-z.]+.: m_oneMoreMember" DATA_TAG "${listedClass}" )
-endforeach()
-# - a class with no list of the scene (a sub-mesh) fails the test of its row;
-cc_add_control_test( TestLODFrameRateSceneMembersClassWithNoListControl TestLODFrameRateSceneMembers eachDataMemberOfAClassIsInItsList
-    class-with-no-list "the scene of the LOD frame-rate test has no list of data members for ccSubMesh" DATA_TAG "ccSubMesh" )
-# - a read of the scene that touches a change stamp gives another scene at the second read;
-cc_add_control_test( TestLODFrameRateSceneMembersTouchingReadControl TestLODFrameRateSceneMembers sameStateGivesTheSameScene
-    read-that-touches-a-stamp "a second read of the same state gives another scene" )
-# - a header text with one more member than the expected names fails the test of the scan
-cc_add_control_test( TestLODFrameRateSceneMembersScanControl TestLODFrameRateSceneMembers scanGivesTheDataMembersOfAClass
-    text-with-one-more-member "the scan of .Sample. gives other names than the data members of the text: m_a, m_oneMore, m_b" )
-
-# The compile checks of a data member list (ccDataMemberList.h, #264): DataMemberListProbe.cpp is a look-alike of
-# ccDrawableObject with its list. The compiler must refuse a class with one more member, a list with another type,
-# and a list with a member that the class does not have. The 'Kept' target has the full list: the compiler must
-# accept it, so each refusal comes from the case only. A flag in bytes that the class did not use is accepted: the
-# test of it pins the limit of the compile checks (the scan test above covers it). The control asks for a refusal of
-# the 'Kept' target, so it shows that the check can fail. No build makes these targets.
-function( cc_add_data_member_list_probe target case )
-    add_library( ${target} OBJECT EXCLUDE_FROM_ALL DataMemberListProbe.cpp )
-    target_compile_definitions( ${target} PRIVATE CC_PROBE_CASE=${case} )
-    target_link_libraries( ${target} PRIVATE QCC_GL_LIB )
-endfunction()
-
-cc_add_data_member_list_probe( DataMemberListProbeKept 0 )
-cc_add_data_member_list_probe( DataMemberListProbeOneMoreMember 1 )
-cc_add_data_member_list_probe( DataMemberListProbeOtherType 2 )
-cc_add_data_member_list_probe( DataMemberListProbeNoSuchMember 3 )
-cc_add_data_member_list_probe( DataMemberListProbeFlagInUnusedBytes 4 )
-
-cc_add_compile_probe_test( TestDataMemberListKeptCompiles DataMemberListProbeKept accepted "none" )
-cc_add_compile_probe_test( TestDataMemberListOneMoreMemberRefused DataMemberListProbeOneMoreMember refused
-    "data member list: the list of LookAlike does not have each data member of the class" )
-cc_add_compile_probe_test( TestDataMemberListOtherTypeRefused DataMemberListProbeOtherType refused
-    "data member list: the class has another type for .m_selected." )
-cc_add_compile_probe_test( TestDataMemberListNoSuchMemberRefused DataMemberListProbeNoSuchMember refused
-    ".m_selected.: undeclared identifier|.m_selected. was not declared|undeclared identifier .m_selected." )
-cc_add_compile_probe_test( TestDataMemberListFlagInUnusedBytesCompiles DataMemberListProbeFlagInUnusedBytes accepted "none" )
-cc_add_compile_probe_test( TestDataMemberListRefusalControl DataMemberListProbeKept refused "none" )
-set_tests_properties( TestDataMemberListRefusalControl PROPERTIES
-    PASS_REGULAR_EXPRESSION "but it must refuse it" )
-
 # LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
 # (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
 # text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowLODFrameRate
     TestWindowLODFrameRate.cpp
-    GLWindowTestAccess.h
-    SteppedClock.h
     WindowTestHelpers.h
 )
 
@@ -293,11 +199,6 @@ add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
 cc_add_no_desktop_tests( TestWindowLODFrameRate )
 # frame times and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
-
-# Control (#274, for #94): a change of a state that the scene of the view does not hold (the name of an object)
-# leaves the test running
-cc_add_control_test( TestWindowLODFrameRateStateOutsideControl TestWindowLODFrameRate lodTestCancelsOnSceneChangeFromOutside
-    state-outside-the-scene "the test still runs after a change of the scene from outside" DATA_TAG "state outside the scene" SERIAL )
 
 # From the GPU memory budget setting of clouds to the limit of the process budget (#71)
 # (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)

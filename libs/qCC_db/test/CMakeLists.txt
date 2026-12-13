@@ -290,25 +290,6 @@ target_link_libraries( TestGLCacheGuards
 
 add_test( NAME TestGLCacheGuards COMMAND TestGLCacheGuards )
 
-# A copy of the values of a state: equal copies, and each kind of difference (#94; no GL)
-add_executable( TestStateSnapshot
-    TestStateSnapshot.cpp
-)
-
-set_target_properties( TestStateSnapshot PROPERTIES AUTOMOC ON )
-
-target_link_libraries( TestStateSnapshot
-    PRIVATE
-        QCC_DB_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestStateSnapshot COMMAND TestStateSnapshot )
-
-# Control (#274): a copy of a state with one value not added does not see a change of that value
-cc_add_control_test( TestStateSnapshotDroppedValueControl TestStateSnapshot eachValueCounts
-    snapshot-drops-a-value "a change of 'count' gives an equal copy" )
-
 # The route of the tests to a new round of a one-way flag stays in test code (#215): no product file has its name.
 # The control reads a look-alike product file that has the name, so it shows that the check can fail
 add_test( NAME TestOnlyNames

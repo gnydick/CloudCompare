@@ -8,8 +8,6 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLWindowStereo.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccGuiParameters.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccLODFrameRateTest.cpp
-		${CMAKE_CURRENT_LIST_DIR}/ccLODFrameRateTestObjectState.cpp
-		${CMAKE_CURRENT_LIST_DIR}/ccLODFrameRateTestViewMembers.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLUtils.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccPaintedFrameHit.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccViewVolume.cpp
