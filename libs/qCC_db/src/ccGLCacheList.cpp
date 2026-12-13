@@ -20,17 +20,12 @@
 #include "../include/ccHObject.h"
 
 // Qt
-#include <QMetaObject>
-#include <QObject>
-#include <QOpenGLContext>
-#include <QOpenGLContextGroup>
 #include <QtGlobal>
 
 // System
 #include <algorithm>
 #include <iterator>
 #include <mutex>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -101,29 +96,6 @@ namespace
 		static Entries* const entries = new Entries;
 		return *entries;
 	}
-
-	//! The share groups that the list watches, each with the connection to the end of one of its contexts
-	struct Watches
-	{
-		std::mutex                                                              mutex;
-		std::unordered_map<const QOpenGLContextGroup*, QMetaObject::Connection> ofGroup;
-	};
-
-	Watches& ProcessWatches()
-	{
-		// never destroyed, as the entries: a context can end after 'main' returns
-		static Watches* const watches = new Watches;
-		return *watches;
-	}
-
-	//! The connection to the end of a context: the call is direct, on the thread that ends the context
-	QMetaObject::Connection ConnectToEndOf(QOpenGLContext* context, void (*ends)(QOpenGLContext*))
-	{
-		return QObject::connect(
-		    context, &QOpenGLContext::aboutToBeDestroyed, context, [context, ends]()
-		    { ends(context); },
-		    Qt::DirectConnection);
-	}
 } // namespace
 
 ccGLCacheList::Owner::Owner(const ccHObject* entity)
@@ -139,128 +111,6 @@ ccGLCacheList::Owner ccGLCacheList::Owner::OfObject(const void* object, const cc
 	return owner;
 }
 
-bool ccGLCacheList::Groups::holds(const QOpenGLContextGroup* group) const
-{
-	for (const auto& entry : m_buffers)
-	{
-		if (entry.first == group)
-		{
-			return entry.second != 0;
-		}
-	}
-	return false;
-}
-
-void ccGLCacheList::Groups::add(const QOpenGLContextGroup* group)
-{
-	for (auto& entry : m_buffers)
-	{
-		if (entry.first == group)
-		{
-			++entry.second;
-			return;
-		}
-	}
-	m_buffers.emplace_back(group, 1);
-}
-
-void ccGLCacheList::Groups::remove(const QOpenGLContextGroup* group)
-{
-	for (auto it = m_buffers.begin(); it != m_buffers.end(); ++it)
-	{
-		if (it->first == group)
-		{
-			if (--it->second == 0)
-			{
-				m_buffers.erase(it);
-			}
-			return;
-		}
-	}
-}
-
-ccGLCacheList::BufferMark::BufferMark(Seat seat)
-    : m_groups(seat.m_groups)
-{
-}
-
-ccGLCacheList::BufferMark::~BufferMark()
-{
-	ended();
-}
-
-void ccGLCacheList::BufferMark::built()
-{
-	ended();
-	QOpenGLContext* context = QOpenGLContext::currentContext();
-	if (!context)
-	{
-		// no GL buffer is created with no current context
-		return;
-	}
-	m_group = context->shareGroup();
-	m_groups->add(m_group);
-	WatchGroupOf(context);
-}
-
-void ccGLCacheList::BufferMark::ended()
-{
-	if (m_group)
-	{
-		m_groups->remove(m_group);
-		m_group = nullptr;
-	}
-}
-
-void ccGLCacheList::WatchGroupOf(QOpenGLContext* context)
-{
-	Watches&                    watches = ProcessWatches();
-	std::lock_guard<std::mutex> lock(watches.mutex);
-	const QOpenGLContextGroup*  group = context->shareGroup();
-	if (watches.ofGroup.count(group) == 0)
-	{
-		watches.ofGroup[group] = ConnectToEndOf(context, &ccGLCacheList::WatchedContextEnds);
-	}
-}
-
-void ccGLCacheList::WatchedContextEnds(QOpenGLContext* context)
-{
-	QOpenGLContextGroup* group = context->shareGroup();
-	{
-		Watches&                    watches = ProcessWatches();
-		std::lock_guard<std::mutex> lock(watches.mutex);
-		const auto                  it = watches.ofGroup.find(group);
-		if (it != watches.ofGroup.end())
-		{
-			QObject::disconnect(it->second);
-			watches.ofGroup.erase(it);
-		}
-		// the group goes on in another context: its buffers stay, and the watch goes to that context
-		for (QOpenGLContext* other : group->shares())
-		{
-			if (other != context)
-			{
-				watches.ofGroup[group] = ConnectToEndOf(other, &ccGLCacheList::WatchedContextEnds);
-				return;
-			}
-		}
-	}
-	// the last context of the group: GL frees the buffers of the group with it
-	ReleaseStoresOf(group);
-}
-
-void ccGLCacheList::ReleaseStoresOf(const QOpenGLContextGroup* group)
-{
-	Entries::Access access(ProcessEntries(), "the end of a share group releases its stores");
-	for (const Entry* entry : access.listForCallbacksOf("the end of a share group"))
-	{
-		if (entry->m_release && entry->m_groups && entry->m_groups->holds(group))
-		{
-			entry->m_release();
-		}
-	}
-}
-
 ccGLCacheList::Entry::Entry(std::function<void()> release)
     : Entry(Owner(), std::move(release), nullptr)
 {
@@ -270,16 +120,6 @@ ccGLCacheList::Entry::Entry(Owner owner, std::function<void()> release, std::fun
     : m_owner(owner)
     , m_release(std::move(release))
     , m_bytes(std::move(bytes))
-{
-	Entries::Access access(ProcessEntries(), "an entry is built");
-	access.list().push_back(this);
-}
-
-ccGLCacheList::Entry::Entry(Owner owner, std::function<void()> release, std::function<std::size_t()> bytes, const Groups& groups)
-    : m_owner(owner)
-    , m_release(std::move(release))
-    , m_bytes(std::move(bytes))
-    , m_groups(&groups)
 {
 	Entries::Access access(ProcessEntries(), "an entry is built");
 	access.list().push_back(this);

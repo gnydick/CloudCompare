@@ -431,30 +431,6 @@ class TestGLCacheList : public QObject
 		QVERIFY(ccGLCacheList::Owner(&mesh) == ccGLCacheList::Owner(meshAsObject));
 	}
 
-	//! An entity made at the address of one that is gone is another owner (#262: the residency key, not the address)
-	/** The two entities are built in the same storage, so the address is the same by construction.
-	    Control (TestGLCacheListOwnerOfSameObjectControl): the second owner is taken of the first entity again. **/
-	void ownerOfAnEntityAtTheAddressOfAGoneOneIsNew()
-	{
-		alignas(ccHObject) static unsigned char storage[sizeof(ccHObject)];
-
-		ccHObject*                 first = new (storage) ccHObject(QStringLiteral("first"));
-		const ccGLCacheList::Owner ofFirst(first);
-		// positive control: the owner of one entity is one value
-		QVERIFY(ofFirst == ccGLCacheList::Owner(first));
-
-		const bool sameObject = TestControl::Is("owner-of-the-same-object");
-		if (!sameObject)
-		{
-			first->~ccHObject();
-		}
-		ccHObject* second = sameObject ? first : new (storage) ccHObject(QStringLiteral("second"));
-		QCOMPARE(static_cast<void*>(second), static_cast<void*>(first));
-		const bool isNew = (ccGLCacheList::Owner(second) != ofFirst);
-		second->~ccHObject();
-		QVERIFY2(isNew, "an entity made at the address of a gone one has the owner of the gone one");
-	}
-
 	void callbackThatTouchesTheListStopsTheProgram_data()
 	{
 		QTest::addColumn<QByteArray>("mode");

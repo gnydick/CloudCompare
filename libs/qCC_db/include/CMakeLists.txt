@@ -50,7 +50,6 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLContextBound.h
-		${CMAKE_CURRENT_LIST_DIR}/ccGLContextDisplayList.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDisplayList.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLInstancing.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheFailureState.h
@@ -84,7 +83,6 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccMesh.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheList.h
-		${CMAKE_CURRENT_LIST_DIR}/ccGLProcessObjects.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshMaterialState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.h

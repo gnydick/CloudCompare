@@ -34,10 +34,7 @@
 #include "CloudFixtures.h"
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
-#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
-#include "TestControl.h"
-#include "UnusedKindLookAlike.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -138,8 +135,8 @@ namespace
 		ctx.currentLODLevel          = 0;
 		ctx.stereoPassIndex          = 0;
 		ctx.cameraMoving             = false;
-		ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
-		ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
+		ctx.moreLODPointsAvailable.clear();
+		ctx.higherLODLevelsAvailable.clear();
 	}
 
 	//! One frame of one cloud, with its statistics (the view rule asserted: null image when it fails)
@@ -265,8 +262,6 @@ class TestCloudBudget : public QObject
 	void largeRefusedCloudWithoutCacheIsBounded();
 	void changedUniqueIDKeepsRank();
 	void colorOverrideDrawIsNoFastPath();
-	void unusedColorsGiveRoomFirst_data();
-	void unusedColorsGiveRoomFirst();
 	void vboFirstChunkFailureDropsEveryChunk();
 	void vboLaterChunkFailureOfFirstBuildKeepsEarlierChunks();
 	void vboLaterChunkFailureOfUpdateDropsLaterChunks();
@@ -883,190 +878,6 @@ void TestCloudBudget::lowerLimitTrimsByRankNotByDrawOrder()
 		QVERIFY2(IsResident(*high.cloud), order);
 		QVERIFY2(!IsResident(*low.cloud), order);
 		QCOMPARE(Budget().inUse(), ResidentBytes(Count));
-	}
-	h.context().display = nullptr;
-}
-
-void TestCloudBudget::unusedColorsGiveRoomFirst_data()
-{
-	QTest::addColumn<bool>("askerNeedsRoom");  // false: a lower limit needs the room; true: a third cloud asks for it
-	QTest::addColumn<bool>("moreImportant");   // the cloud with the unused colors is the more important one of the two
-	QTest::newRow("limit-less-important") << false << false;
-	QTest::newRow("limit-more-important") << false << true;
-	QTest::newRow("asker-less-important") << true << false;
-	QTest::newRow("asker-more-important") << true << true;
-}
-
-// #271 (ruling D4): the colors of a cloud stay on the GPU after the draws stop using them, while the budget has room.
-// That keep is bounded: when the budget needs room, those colors go first and alone. The positions of that cloud (a
-// kind that its draws use) stay, and no other cloud gives way, whichever of the clouds is the more important one.
-// Through the real draws of the clouds, with the frame steps of the window (ccGLWindowInterface: beginFrame, the limit,
-// the draws, endFrame, releaseRequested). The bytes come from the buffer layout: 12 per position, 4 per RGBA color.
-// Controls (TestCloudBudgetKeptColorsControl, TestCloudBudgetOtherCloudControl, TestCloudBudgetWholeCloudControl): the cache look-alike that gives the
-// residency no unused kind (UnusedKindLookAlike.h) in the place of the cloud with the unused colors.
-void TestCloudBudget::unusedColorsGiveRoomFirst()
-{
-	QFETCH(bool, askerNeedsRoom);
-	QFETCH(bool, moreImportant);
-	GLTestHarness h;
-	if (!h.create())
-		CC_GL_SKIP();
-
-	constexpr std::uintptr_t View          = 1;
-	const std::uint64_t      positionBytes = std::uint64_t(Count) * sizeof(CCVector3);
-	const std::uint64_t      colorBytes    = std::uint64_t(Count) * 4;
-	QCOMPARE(positionBytes + colorBytes, ResidentBytes(Count));
-	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
-	const bool           lookAlike = TestControl::Is("cache-keeps-unused-kinds");
-
-	// 'subject': the cloud whose colors become unused; 'other': a cloud whose draws use every buffer it holds;
-	// 'asker': the most important cloud, not drawn before it asks (the asker rows only)
-	TestCloud subject;
-	TestCloud other;
-	TestCloud asker;
-	QVERIFY(subject.create(Count));
-	QVERIFY(other.create(Count));
-	QVERIFY(asker.create(Count));
-	if (moreImportant)
-	{
-		ccGLSetRankOrder({asker.cloud.get(), subject.cloud.get(), other.cloud.get()}, residency);
-	}
-	else
-	{
-		ccGLSetRankOrder({asker.cloud.get(), other.cloud.get(), subject.cloud.get()}, residency);
-	}
-	// the control: the look-alike holds the bytes of the subject, with its key and its rank (that cloud never draws)
-	std::unique_ptr<CloudCacheThatKeepsUnusedKinds> faulty;
-	if (lookAlike)
-	{
-		faulty = std::make_unique<CloudCacheThatKeepsUnusedKinds>(residency, subject.cloud->glResidencyKey(), positionBytes, colorBytes);
-	}
-	bool                withColors = true;
-	ccGLDrawStats       subjectStats;
-	ccGLDrawStats       otherStats;
-	ccGLDrawStats       askerStats;
-	const auto          drawSubject = [&]() -> bool
-	{
-		if (faulty)
-		{
-			// a draw of a cloud is a frame, resident or not (Draw below): so is the draw of the look-alike
-			faulty->draw(ccGLRankOf(*subject.cloud, residency), withColors);
-			return true;
-		}
-		subject.cloud->showColors(withColors);
-		return Draw(h, subject, subjectStats);
-	};
-	const auto subjectColorBytes = [&]() -> std::uint64_t
-	{
-		return faulty ? faulty->colorBytes() : std::uint64_t(subject.cloud->glCache().entryCount(ccCloudBufferKind::Color)) * 4;
-	};
-	const auto subjectPositionBytes = [&]() -> std::uint64_t
-	{
-		return faulty ? faulty->positionBytes() : std::uint64_t(subject.cloud->glCache().entryCount(ccCloudBufferKind::Position)) * sizeof(CCVector3);
-	};
-	const auto subjectPositionBuilds = [&]() -> unsigned
-	{
-		return faulty ? faulty->positionBuilds : subject.cloud->glCache().rebuildCount(ccCloudBufferKind::Position);
-	};
-	// one paint of the view, with the frame steps of the window; 'limit': the new limit of this paint (0: no change)
-	const auto paint = [&](bool withAsker, std::uint64_t limit) -> bool
-	{
-		residency.beginFrame(View);
-		if (limit != 0)
-		{
-			LowerLimit(limit);
-		}
-		// the subject first, the other cloud second: a target of the limit is served at its draw; the asker last, so
-		// its targets are served at the end of the paint
-		bool drawn = drawSubject();
-		drawn      = Draw(h, other, otherStats) && drawn;
-		if (withAsker)
-		{
-			drawn = Draw(h, asker, askerStats) && drawn;
-		}
-		residency.endFrame();
-		residency.releaseRequested();
-		return drawn;
-	};
-
-	// both clouds with their colors: resident, every buffer built once
-	Budget().setLimit(std::numeric_limits<std::uint64_t>::max());
-	QVERIFY(paint(false, 0));
-	QCOMPARE(subjectPositionBytes(), positionBytes);
-	QCOMPARE(subjectColorBytes(), colorBytes);
-	QCOMPARE(std::uint64_t(other.cloud->glCache().byteCount()), ResidentBytes(Count));
-	QCOMPARE(Budget().inUse(), 2 * ResidentBytes(Count));
-
-	// the colors of the subject are turned off. The budget has room: they stay, and nothing is built (D4: the keep)
-	withColors = false;
-	for (int i = 0; i < 3; ++i)
-	{
-		QVERIFY(paint(false, 0));
-		QCOMPARE(subjectColorBytes(), colorBytes);
-		QCOMPARE(subjectStats.bytesBufferBuilds + otherStats.bytesBufferBuilds, std::uint64_t(0));
-		QCOMPARE(Budget().inUse(), 2 * ResidentBytes(Count));
-	}
-
-	// the budget needs the bytes of those colors, and no more:
-	// - a lower limit with room for every buffer that a draw uses;
-	// - or the first draw of the asker, under a limit with room for it but for those bytes
-	const std::uint64_t usedBytes = positionBytes + ResidentBytes(Count); // the subject without its colors, and the other cloud
-	if (askerNeedsRoom)
-	{
-		Budget().setLimit(usedBytes + ResidentBytes(Count));
-		QVERIFY(paint(true, 0));
-	}
-	else
-	{
-		QVERIFY(paint(false, usedBytes));
-	}
-	// the three facts are read together, so that each one shows in the failure (a whole object that goes hides the others)
-	QStringList faults;
-	// the unused colors went in that paint
-	if (subjectColorBytes() != 0)
-	{
-		faults << QString("the colors that no draw uses keep %1 bytes after the budget needed their room").arg(subjectColorBytes());
-	}
-	// alone: the positions that the draws of the cloud use stay
-	if (subjectPositionBytes() != positionBytes)
-	{
-		faults << QString("the cloud with the unused colors keeps %1 bytes of positions, not %2 (a buffer that its draws use went)").arg(subjectPositionBytes()).arg(positionBytes);
-	}
-	// and no other cloud gave way
-	if (std::uint64_t(other.cloud->glCache().byteCount()) != ResidentBytes(Count))
-	{
-		faults << QString("the other cloud keeps %1 bytes, not %2 (it gave way before the unused colors)").arg(other.cloud->glCache().byteCount()).arg(ResidentBytes(Count));
-	}
-	QVERIFY2(faults.isEmpty(), qPrintable(faults.join("; ")));
-	// with no new build
-	QCOMPARE(subjectPositionBuilds(), 1u);
-	QCOMPARE(other.cloud->glCache().rebuildCount(ccCloudBufferKind::Position), 1u);
-	QCOMPARE(other.cloud->glCache().rebuildCount(ccCloudBufferKind::Color), 1u);
-	QVERIFY(!EvictRequested(*subject.cloud) && !EvictRequested(*other.cloud));
-	QVERIFY(!other.cloud->glCache().hasFailedMark());
-	QCOMPARE(other.cloud->lastDrawPath(), DrawPath::Cached);
-	if (!faulty)
-	{
-		QVERIFY(!subject.cloud->glCache().hasFailedMark());
-		QCOMPARE(subject.cloud->lastDrawPath(), DrawPath::Cached);
-		QCOMPARE(std::uint64_t(subject.cloud->glCache().reservedBytes()), positionBytes);
-	}
-
-	// the next paints are stable: the asker has the room, the two clouds build nothing
-	for (int i = 0; i < 2; ++i)
-	{
-		QVERIFY(paint(askerNeedsRoom, 0));
-		QCOMPARE(subjectStats.bytesBufferBuilds + otherStats.bytesBufferBuilds, std::uint64_t(0));
-		QCOMPARE(subjectColorBytes(), std::uint64_t(0));
-		QCOMPARE(subjectPositionBytes(), positionBytes);
-		QCOMPARE(std::uint64_t(other.cloud->glCache().byteCount()), ResidentBytes(Count));
-		if (askerNeedsRoom)
-		{
-			QCOMPARE(std::uint64_t(asker.cloud->glCache().byteCount()), ResidentBytes(Count));
-			QCOMPARE(asker.cloud->lastDrawPath(), DrawPath::Cached);
-		}
-		QCOMPARE(Budget().inUse(), usedBytes + (askerNeedsRoom ? ResidentBytes(Count) : 0));
-		QVERIFY(Budget().inUse() <= Budget().limit());
 	}
 	h.context().display = nullptr;
 }

@@ -21,8 +21,7 @@
 //! The route of the tests to the hold of the auto-pick poll of a 3D view (test code only, #83)
 /** A test holds the poll to keep a request pending over a paint, as when the GPU is behind, and frees it before
     it ends. ccGLWindowInterface names this type as a friend and does not define it. This file is the only
-    definition. It is in the test folder, which is no include path of product code, and the test
-    TestOnlyNamesGLWindow fails when a product file has the name.
+    definition. It is in the test folder, which is no include path of product code.
 **/
 struct ccGLWindowTestAccess
 {

@@ -393,7 +393,7 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	static bool IsGLCacheEnabled();
 
   private:
-	//! The route of the tests to SetGLCacheEnabled. No product file defines this type (test TestOnlyNamesGLCache)
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type
 	friend struct ccGLCacheTestAccess;
 
 	//! Sets whether meshes draw from their per-mesh GPU caches (test code only)

@@ -48,23 +48,18 @@ class TestGLResidencyExit : public QObject
 		{
 			CC_GL_SKIP();
 		}
-		{
-			ccPlane plane(2.0f, 2.0f);
-			plane.showNormalVector(true);
-			plane.setVisible(true);
-			plane.setEnabled(true);
-			const QImage image = RenderWithViewRule(*h, plane);
-			QVERIFY(!image.isNull());
-			QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
-			// the normal symbol drew: its holders are in the process residency
-			QVERIFY(!ccGLProcessMemoryResidency().snapshot().empty());
-			h->makeCurrent();
-		}
+		ccPlane plane(2.0f, 2.0f);
+		plane.showNormalVector(true);
+		plane.setVisible(true);
+		plane.setEnabled(true);
+		const QImage image = RenderWithViewRule(*h, plane);
+		QVERIFY(!image.isNull());
+		QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
+		// the normal symbol drew: its holders are in the process residency
+		QVERIFY(!ccGLProcessMemoryResidency().snapshot().empty());
 
-		// the end of the context releases the buffers of the normal symbol (#262): the harness ends with its checks
-		// on. The symbol itself, with its reservations, stays until the exit: the subject of this program
-		h.reset();
-		QVERIFY(!QTest::currentTestFailed());
+		// the subject: the normal symbol keeps its GL buffers until the exit, so the context ends before it
+		GLTestHarness::DestroyContextBeforeTestObjects(h);
 	}
 };
 

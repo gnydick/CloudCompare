@@ -35,7 +35,6 @@
 #include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
-#include "OneWayFlagTestAccess.h"
 #include "StubDisplay.h"
 #include "TestControl.h"
 
@@ -511,20 +510,7 @@ namespace
 			ctx.stereoPassIndex         = 0;
 			ctx.cameraMoving            = false;
 			const bool drawn            = !RenderWithViewRule(h, *cloud).isNull();
-			// the restore, field by field: a context has no assignment, because its LOD flags are one-way (#215).
-			// The fields set above, then the fields that the draw of a cloud writes
-			ctx.display               = saved.display;
-			ctx.drawingFlags          = saved.drawingFlags;
-			ctx.decimateCloudOnMove   = saved.decimateCloudOnMove;
-			ctx.minLODPointCount      = saved.minLODPointCount;
-			ctx.currentLODLevel       = saved.currentLODLevel;
-			ctx.stereoPassIndex       = saved.stereoPassIndex;
-			ctx.cameraMoving          = saved.cameraMoving;
-			ctx.sfColorScaleToDisplay = saved.sfColorScaleToDisplay;
-			ccOneWayFlagTestAccess::NewRound(ctx.moreLODPointsAvailable);
-			ctx.moreLODPointsAvailable |= saved.moreLODPointsAvailable;
-			ccOneWayFlagTestAccess::NewRound(ctx.higherLODLevelsAvailable);
-			ctx.higherLODLevelsAvailable |= saved.higherLODLevelsAvailable;
+			ctx                         = saved;
 			return drawn;
 		}
 

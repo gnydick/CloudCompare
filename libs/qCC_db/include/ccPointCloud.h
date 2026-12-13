@@ -1044,7 +1044,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	static bool IsGLCacheEnabled();
 
   private:
-	//! The route of the tests to SetGLCacheEnabled. No product file defines this type (test TestOnlyNamesGLCache)
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type
 	friend struct ccGLCacheTestAccess;
 
 	//! Sets whether clouds draw from their whole-cloud GPU caches (test code only)

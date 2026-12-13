@@ -26,8 +26,6 @@
 #include <vector>
 
 class ccHObject;
-class QOpenGLContext;
-class QOpenGLContextGroup;
 
 //! The list of the GPU stores of the process: the "Refresh GPU cache" command releases every store in it
 /** A GPU store is a class that holds GL buffers: a GPU cache (of a cloud, a mesh, an octree), or the chunk VBOs of a
@@ -35,11 +33,6 @@ class QOpenGLContextGroup;
     a Seat. So a class that holds a GL buffer exists only as a Listed object, which is in the list (#273): the command
     reaches a store wherever its object is: in a DB, in a view (the sphere of the pivot symbol), or kept by the
     process for every draw (the arrow of a clip box, the marker of a label).
-
-    The end of a GL share group releases the stores that hold a buffer of it (#262), with no call from any code: each
-    GL buffer of a store has a BufferMark, which counts the buffer in its share group and makes the list watch the
-    end of that group (QOpenGLContext::aboutToBeDestroyed of its last context). So a store is released at the end of
-    its contexts because it holds a buffer, wherever its object is and whatever code ends the context.
 
     The list is never destroyed, so an entry can leave it at any time of the process exit (a cache of a file-scope
     static object leaves after 'main' returns). A mutex guards the list: an entry may join and leave on any thread.
@@ -57,7 +50,7 @@ class QCC_DB_LIB_API ccGLCacheList
 		Owner() = default;
 		//! An entity (alive at this call): the number of its residency key (ccHObject::glResidencyKey, #267)
 		/** Every class of one entity gives the same owner. A key is never made twice: an entity that is made at the
-		    address of a gone one is another owner (#262). A null entity is no object. **/
+		    address of a gone one is another owner. A null entity is no object. **/
 		explicit Owner(const ccHObject* entity);
 		//! An object that is no ccHObject (an octree): its address, and the entity that shows it (alive at this call)
 		/** The close of the view of 'shownBy' releases the stores of the object (ReleaseShownBy, #284): no store
@@ -89,10 +82,6 @@ class QCC_DB_LIB_API ccGLCacheList
 		}
 	};
 
-	class Groups;
-	template <class Store>
-	class Listed;
-
 	//! The place of one store in the list
 	/** A store does not hold one itself: Listed does. An entry alone gives no Seat, so it holds no GL buffer. **/
 	class QCC_DB_LIB_API Entry
@@ -117,84 +106,25 @@ class QCC_DB_LIB_API ccGLCacheList
 
 	  private:
 		friend class ccGLCacheList;
-		template <class Store>
-		friend class Listed;
-		//! The entry of a store of Listed: the end of a share group releases it when 'groups' holds that group
-		Entry(Owner owner, std::function<void()> release, std::function<std::size_t()> bytes, const Groups& groups);
-
 		const Owner                        m_owner;
 		const std::function<void()>        m_release;
 		const std::function<std::size_t()> m_bytes;
-		//! The groups of the store (null: an entry with no store, which holds no GL buffer)
-		const Groups* const                m_groups = nullptr;
 	};
 
 	template <class Store>
 	class Listed;
-	class BufferMark;
-
-	//! The GL share groups in which one store holds buffers now, with the number of its buffers in each
-	/** One per store: Listed owns it. Only the marks of the buffers of the store write it (BufferMark), and only
-	    the list reads it, at the end of a share group. A group is compared only, never read through.
-	    GL thread only, as the buffers. **/
-	class QCC_DB_LIB_API Groups
-	{
-	  public:
-		Groups()                         = default;
-		Groups(const Groups&)            = delete;
-		Groups& operator=(const Groups&) = delete;
-
-		//! Whether the store holds a buffer of this group
-		bool holds(const QOpenGLContextGroup* group) const;
-
-	  private:
-		friend class BufferMark;
-		void add(const QOpenGLContextGroup* group);
-		void remove(const QOpenGLContextGroup* group);
-
-		std::vector<std::pair<const QOpenGLContextGroup*, std::size_t>> m_buffers;
-	};
 
 	//! The proof that its holder is a store of the list: a GL buffer of the fork is built only with one
-	/** Only Listed makes one, for the constructor of its store. The store hands copies to its buffers.
-	    It names the groups of its store: a buffer built with it counts for that store (BufferMark). **/
+	/** Only Listed makes one, for the constructor of its store. The store hands copies to its buffers. **/
 	class Seat
 	{
 	  private:
 		template <class Store>
 		friend class Listed;
-		friend class BufferMark;
-		// no default constructor: a seat is of one store
-		explicit Seat(Groups& groups)
-		    : m_groups(&groups)
+		// not defaulted: a defaulted one lets 'Seat{}' build a seat from any code (C++17 aggregate initialization)
+		Seat()
 		{
 		}
-		Groups* m_groups;
-	};
-
-	//! The mark of one GL buffer of a store: while the buffer exists, its store is one that the end of its share group releases
-	/** The two classes that hold a GL buffer of the fork (ccGLBufferSlot, ccGLListedBuffer) each have one mark per
-	    buffer, built with the seat of their store. They call built() at each creation of the GL buffer and ended()
-	    at each destruction; the destructor of the mark calls ended(). GL thread only, as the buffers. **/
-	class QCC_DB_LIB_API BufferMark
-	{
-	  public:
-		explicit BufferMark(Seat seat);
-		~BufferMark();
-
-		BufferMark(const BufferMark&)            = delete;
-		BufferMark& operator=(const BufferMark&) = delete;
-
-		//! The GL buffer was created in the current context: it counts in the share group of that context,
-		//! and the list watches the end of that group
-		void built();
-		//! The GL buffer was destroyed (no effect with no buffer counted)
-		void ended();
-
-	  private:
-		Groups* const              m_groups;
-		//! The share group of the buffer (null: no buffer counted)
-		const QOpenGLContextGroup* m_group = nullptr;
 	};
 
 	//! A store of the class 'Store', in the list for its whole life: the only way to an object of a store class
@@ -209,12 +139,9 @@ class QCC_DB_LIB_API ccGLCacheList
 
 	    The store joins the list when every member of 'Store' is built, and leaves it before any of them goes: the
 	    entry is the one member of this class, which is final. No store class has to place a member for that.
-	    The groups of the store (Groups) are the first base class: they exist before the first buffer of the store
-	    and after its last one.
 	**/
 	template <class Store>
-	class Listed final : private Groups
-	    , public Store
+	class Listed final : public Store
 	{
 		static_assert(std::has_virtual_destructor<Store>::value, "a store class of ccGLCacheList has a virtual destructor");
 
@@ -222,14 +149,13 @@ class QCC_DB_LIB_API ccGLCacheList
 		//! Builds the store with a seat and 'args', then joins the list
 		template <class... Args>
 		explicit Listed(Args&&... args)
-		    : Store(Seat(static_cast<Groups&>(*this)), std::forward<Args>(args)...)
+		    : Store(Seat(), std::forward<Args>(args)...)
 		    , m_entry(
 		          this->listedOwner(),
 		          [this]()
 		          { this->releaseListed(); },
 		          [this]()
-		          { return this->listedBytes(); },
-		          static_cast<const Groups&>(*this))
+		          { return this->listedBytes(); })
 		{
 		}
 
@@ -265,13 +191,6 @@ class QCC_DB_LIB_API ccGLCacheList
 	ccGLCacheList() = delete;
 
   private:
-	//! Makes the list watch the end of the share group of a context (no effect for a group that it watches)
-	static void WatchGroupOf(QOpenGLContext* context);
-	//! A watched context ends: the watch goes to another context of its share group, or, for the last one, the
-	//! stores that hold a buffer of the group are released
-	static void WatchedContextEnds(QOpenGLContext* context);
-	//! Releases the stores that hold a buffer of a share group. No GL call, no current context needed.
-	static void ReleaseStoresOf(const QOpenGLContextGroup* group);
 	//! Releases the stores whose owner is 'wanted', with the access to the list that the caller holds
 	/** The one release of a selection of stores (ReleaseOwnedBy, ReleaseShownBy).
 	    \param entries the entries, from Access::listForCallbacksOf

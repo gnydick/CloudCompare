@@ -152,9 +152,8 @@ void Probe()
 void Probe()
 {
 	// a seat made by hand: only ccGLCacheList::Listed makes one
-	ccGLCacheList::Groups groups;
-	ccGLCacheList::Seat   seat(groups);
-	ccGLBufferSlot        slot(seat);
+	ccGLCacheList::Seat seat;
+	ccGLBufferSlot      slot(seat);
 }
 
 #elif CC_PROBE_CASE == 5
@@ -162,8 +161,7 @@ void Probe()
 void Probe()
 {
 	// a seat made by hand, with braces
-	ccGLCacheList::Groups groups;
-	ccGLBufferSlot        slot(ccGLCacheList::Seat{groups});
+	ccGLBufferSlot slot(ccGLCacheList::Seat{});
 }
 
 #elif CC_PROBE_CASE == 8

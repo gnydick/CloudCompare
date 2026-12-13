@@ -353,7 +353,6 @@ class TestCloudCachedDraw : public QObject
 	void resetAllVBOsReachesEachGPUStoreOfACloud();
 	void resetAllVBOsEndsTheFailedStateOfTheVBOs();
 	void refreshGPUCacheFreesTheVBOsOfTheOldPath();
-	void contextEndFreesTheVBOsOfTheOldPath();
 	void cacheAndVboSetNeverBothHold();
 	void enteringDrawFreesVBOsBeforeBuild();
 	void shortSourceDrawsWithoutIt();
@@ -963,43 +962,6 @@ void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;
-}
-
-//! The end of a share group frees the chunk VBOs of a cloud of the old path, with no call of any release (#262)
-/** The VBOs are buffers of a store of the list (ccGLListedBuffer): the end of the last context of their group
-    releases the store. The harness ends with its checks off, and the cloud is alive.
-    Control (TestCloudCachedDrawContextLivesControl): the context does not end, so the cloud keeps its VBOs.
-**/
-void TestCloudCachedDraw::contextEndFreesTheVBOsOfTheOldPath()
-{
-	auto h = std::make_unique<GLTestHarness>();
-	if (!h->create())
-		CC_GL_SKIP();
-
-	StubDisplay   display;
-	ccHObject     owner("not the DB tree");
-	ccPointCloud* cloud = AddResetCloud(owner, display);
-	QVERIFY(cloud);
-	h->context().drawingFlags = CC_DRAW_3D;
-	h->context().display      = &display;
-	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
-
-	QVERIFY(!Render(*h, *cloud, false).isNull());
-	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
-	// positive control: the cloud holds its VBOs, and the budget counts them
-	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
-	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(ResetCloudBytes));
-
-	h->context().display = nullptr;
-	if (!TestControl::Is("context-does-not-end"))
-	{
-		// the subject: the context ends before the cloud
-		GLTestHarness::DestroyContextBeforeTestObjects(h);
-	}
-	QVERIFY2(cloud->vboSize() == 0, qPrintable(QString("the cloud keeps %1 VBO bytes after the end of its share group").arg(cloud->vboSize())));
-	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
-
-	cloud->setDisplay(nullptr);
 }
 
 void TestCloudCachedDraw::cacheAndVboSetNeverBothHold()

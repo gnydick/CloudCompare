@@ -800,13 +800,13 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	// of a ccMesh draws its expanded set with glDrawElements too.
 	const ccMeshSequenceInputs     inputs{ccMeshKeepFilters{flags.filterHiddenSF, flags.filterHiddenVertices}, flags.movingLimit};
 	const ccMeshBufferFill::Layout layout      = expanded ? ccMeshBufferFill::Layout::Expanded : ccMeshBufferFill::Layout::Indexed;
-	auto                           drawsArrays = [&](ccMeshSequence sequence) -> bool
+	auto                           indexBitsOf = [&](ccMeshSequence sequence) -> unsigned
 	{
-		return sequence == ccMeshSequence::Full && expanded && !flags.showWired && !subMesh;
+		const bool arrays = (sequence == ccMeshSequence::Full && expanded && !flags.showWired && !subMesh);
+		return arrays ? 0u : ccMeshBufferBit(ccMeshIndexKind(sequence, flags.showWired, layout));
 	};
-	// the still kinds are required: their ask can evict. A Moving kind is no required kind (#168)
-	const ccMeshStillSequence stillSequence = inputs.stillSequence();
-	const ccMeshRequiredKinds stillKinds    = drawsArrays(stillSequence) ? ccMeshRequiredKinds() : ccMeshRequiredKinds::OfSequence(stillSequence, flags.showWired, layout);
+	const ccMeshSequence stillSequence = inputs.stillSequence();
+	const unsigned       stillBits     = indexBitsOf(stillSequence);
 
 	// the checks and the bytes of both caches, before any build: the index cache first (it checks the vertex numbers
 	// that the vertex cache relies on); the vertex number check of the vertex cache covers every triangle of its owner
@@ -815,7 +815,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 	const ccMeshBufferFill::ParentMaxVertex parentMax  = ownerIndexes->parentMaxVertex();
 	std::uint64_t                           indexPeak  = 0;
 	std::uint64_t                           vertexPeak = 0;
-	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(stillKinds, inputs, indexPeak, warning);
+	const ccMeshCachePrepare                indexCheck = indexes->peakBytes(stillBits, inputs, indexPeak, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -847,20 +847,24 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 
 	// the Moving sequence of a moving frame (#118): N > 1 only (else the Moving list is the still sequence), and only when its
 	// kinds fit the room now (B5: optional, never an eviction target; the still kinds above stay resident). Else the draw
-	// sends the still sequence. The hold of the room is the only way to the build of a Moving kind (#168)
-	std::optional<ccMeshOptionalHold> movingHold;
+	// sends the still sequence
+	ccMeshSequence sequence  = stillSequence;
+	unsigned       indexBits = stillBits;
 	if (flags.movingLimit.any() && indexes->movingStep(inputs) > 1)
 	{
-		movingHold = indexes->reserveOptional(stillKinds, ccMeshOptionalKinds::OfMoving(flags.showWired, layout), inputs);
+		const unsigned movingBits = indexBitsOf(ccMeshSequence::Moving);
+		if (indexes->reserveOptional(stillBits | movingBits, inputs))
+		{
+			sequence  = ccMeshSequence::Moving;
+			indexBits = stillBits | movingBits;
+		}
 	}
-	const ccMeshSequence sequence        = movingHold ? ccMeshSequence::Moving : static_cast<ccMeshSequence>(stillSequence);
-	const bool           withIndexBuffer = !drawsArrays(sequence);
+	const unsigned drawBits = indexBitsOf(sequence);
 
 	// the builds: each cache holds its peak, so no 'prepare' asks the budget.
 	// Each 'prepare' leaves both buffer bindings at 0, also when it fails.
 	// A failed build of either cache: all or none, every holder of the family gives back its bytes (the failed mark stays).
-	const ccMeshCachePrepare indexResult = movingHold ? indexes->prepare(glFunc, std::move(*movingHold), warning)
-	                                                  : indexes->prepare(glFunc, stillKinds, inputs, warning);
+	const ccMeshCachePrepare indexResult = indexes->prepare(glFunc, indexBits, inputs, warning);
 	if (!warning.isEmpty())
 	{
 		ccLog::Warning(warning);
@@ -924,7 +928,7 @@ bool ccGenericMesh::prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const Displa
 		}
 	}
 
-	if (withIndexBuffer)
+	if (drawBits != 0)
 	{
 		draw.indexes   = &indexes->slot(ccMeshIndexKind(sequence, flags.showWired, layout));
 		draw.primitive = flags.showWired ? GL_LINES : GL_TRIANGLES;

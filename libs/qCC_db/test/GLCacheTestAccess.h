@@ -23,8 +23,7 @@
 //! The route of the tests to the switches of the GPU caches (test code only, #211)
 /** A test turns a cache off to get the draw of the old (per-frame) path as its reference, and turns it on again
     before it ends. ccPointCloud and ccGenericMesh name this type as a friend and do not define it. This file is the
-    only definition. It is in the test folder, which is no include path of product code, and the test
-    TestOnlyNamesGLCache fails when a product file has the name.
+    only definition. It is in the test folder, which is no include path of product code.
 **/
 struct ccGLCacheTestAccess
 {

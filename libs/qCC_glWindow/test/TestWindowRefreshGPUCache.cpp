@@ -747,7 +747,7 @@ class TestWindowRefreshGPUCache : public QObject
 
 	//! The user closes a view that showed a cloud and its octree: no GPU byte of the cloud stays, its octree included
 	/** The main DB is the scene of the view, as in the application. Every view shares one GL share group, so the end
-	    of the context of the view releases nothing (#262): the close itself must.
+	    of the context of the view releases nothing: the close itself must.
 	    Control (TestWindowCloseOctreeHandListControl): the close of before #284, with its hand lists. **/
 	void closingAViewFreesTheGPUBuffersOfACloudAndItsOctree()
 	{

@@ -1,6 +1,6 @@
 # Runs one function of a QTest program, and fails when the function does not fail with the expected message.
 # Run: cmake -DTEST_PROGRAM=<program> -DFUNCTION=<test function> -DMESSAGE=<regex of the failure message>
-#      [-DDATA_TAG=<data row>] [-DEXPECT_XPASS=1] -P CheckTestFailsAt.cmake
+#      [-DDATA_TAG=<data row>] -P CheckTestFailsAt.cmake
 # The script reads the QTest text that the program prints. The environment of the run is the one of the caller: a
 # control sets its switch with the ENVIRONMENT test property, and the folder of the test gives the switch that makes
 # QTest print with no console window (#27, cmake/QTestDetail.cmake). A run by hand: set QT_FORCE_STDERR_LOGGING=1.
@@ -36,14 +36,7 @@ if( result EQUAL 0 )
     endif()
     message( FATAL_ERROR "CheckTestFailsAt: '${run}' did not run, but it must fail (${MESSAGE}):\n${text}" )
 endif()
-# the line of the failure: "FAIL!", or, with EXPECT_XPASS only, "XPASS": a check that passed under QEXPECT_FAIL (the
-# failure that the function expects did not come). With no EXPECT_XPASS an XPASS line is no failure of the control: in
-# a function that expects the failure of a check, the pass of that check would say that the fault did not show
-set( kind "FAIL!" )
-if( EXPECT_XPASS )
-    set( kind "XPASS" )
-endif()
-if( NOT text MATCHES "${kind}  : [^\n]*::${FUNCTION}[(]${DATA_TAG}[)] [^\n]*${MESSAGE}" )
+if( NOT text MATCHES "FAIL!  : [^\n]*::${FUNCTION}[(]${DATA_TAG}[)] [^\n]*${MESSAGE}" )
     message( FATAL_ERROR "CheckTestFailsAt: '${run}' failed, but not with the expected message (${MESSAGE}):\n${text}" )
 endif()
 message( STATUS "CheckTestFailsAt: '${run}' failed with the expected message (${MESSAGE})" )

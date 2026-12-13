@@ -40,7 +40,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <new>
-#include <optional>
 #include <vector>
 
 class QOpenGLFunctions_2_1;
@@ -125,36 +124,6 @@ enum class ccMeshSequence
 	Moving //!< every N-th entry of Full (no filter on) or of Kept, from entry 0 (#118; the triangles of the Moving kinds)
 };
 
-//! The sequence of a still frame: Full or Kept, never Moving (#168)
-/** Its only values are Full() and Kept(): no ccMeshSequence makes one. So an index kind of a still sequence
-    (ccMeshRequiredKinds::OfSequence) is never a Moving kind. It reads as its ccMeshSequence.
-**/
-class ccMeshStillSequence
-{
-  public:
-	static constexpr ccMeshStillSequence Full()
-	{
-		return ccMeshStillSequence(ccMeshSequence::Full);
-	}
-	static constexpr ccMeshStillSequence Kept()
-	{
-		return ccMeshStillSequence(ccMeshSequence::Kept);
-	}
-
-	constexpr operator ccMeshSequence() const
-	{
-		return m_sequence;
-	}
-
-  private:
-	constexpr explicit ccMeshStillSequence(ccMeshSequence sequence)
-	    : m_sequence(sequence)
-	{
-	}
-
-	ccMeshSequence m_sequence;
-};
-
 //! What selects the triangles of the sequences of a draw: the filters of Kept and the limit of Moving (#118)
 struct ccMeshSequenceInputs
 {
@@ -175,9 +144,9 @@ struct ccMeshSequenceInputs
 	}
 
 	//! The sequence of a still frame, and the source of Moving: Kept when a filter is on, else Full
-	ccMeshStillSequence stillSequence() const
+	ccMeshSequence stillSequence() const
 	{
-		return filters.any() ? ccMeshStillSequence::Kept() : ccMeshStillSequence::Full();
+		return filters.any() ? ccMeshSequence::Kept : ccMeshSequence::Full;
 	}
 };
 
@@ -203,130 +172,6 @@ constexpr ccMeshBufferKind ccMeshIndexKind(ccMeshSequence sequence, bool wire, c
 	// a value outside the enum
 	return ccMeshBufferKind::Count;
 }
-
-//! The optional kinds of the index cache (B5, #118): the Moving kinds, as a mask of ccMeshBufferBit values
-/** A buffer of an optional kind takes the room of the GPU memory budget only: its ask never makes another object give
-    way (#168). The mask comes from the one map of the sequences to the kinds (ccMeshIndexKind).
-**/
-constexpr unsigned ccMeshOptionalKindBits = ccMeshBufferBit(ccMeshIndexKind(ccMeshSequence::Moving, false, ccMeshBufferFill::Layout::Indexed))
-                                            | ccMeshBufferBit(ccMeshIndexKind(ccMeshSequence::Moving, false, ccMeshBufferFill::Layout::Expanded))
-                                            | ccMeshBufferBit(ccMeshIndexKind(ccMeshSequence::Moving, true, ccMeshBufferFill::Layout::Indexed))
-                                            | ccMeshBufferBit(ccMeshIndexKind(ccMeshSequence::Moving, true, ccMeshBufferFill::Layout::Expanded));
-
-//! The kinds that a draw must have: a set of kinds with no optional kind (#168)
-/** The asks of ccMeshIndexCache that can evict (peakBytes for the reserve of the draw, and 'prepare') take this type.
-    No number makes one, and no optional kind: a set comes from kinds given by name (Of: an optional kind does not
-    compile), from a still sequence (OfSequence), or from two sets (operator|). So an ask for an optional buffer that
-    can evict cannot be written.
-**/
-class ccMeshRequiredKinds
-{
-  public:
-	//! No kind
-	constexpr ccMeshRequiredKinds() = default;
-
-	//! The kinds 'Kinds'. An optional kind does not compile
-	template <ccMeshBufferKind... Kinds>
-	static constexpr ccMeshRequiredKinds Of()
-	{
-		static_assert(((static_cast<unsigned>(Kinds) < static_cast<unsigned>(ccMeshBufferKind::Count)) && ...), "each kind exists");
-		static_assert((((ccMeshBufferBit(Kinds) & ccMeshOptionalKindBits) == 0) && ...),
-		              "an optional kind is not a required kind (#168): a Moving kind is built from a ccMeshOptionalHold only");
-		return ccMeshRequiredKinds((ccMeshBufferBit(Kinds) | ... | 0u));
-	}
-
-	//! The index kind that draws a still sequence (ccMeshIndexKind)
-	static constexpr ccMeshRequiredKinds OfSequence(ccMeshStillSequence sequence, bool wire, ccMeshBufferFill::Layout layout)
-	{
-		return ccMeshRequiredKinds(ccMeshBufferBit(ccMeshIndexKind(sequence, wire, layout)));
-	}
-
-	constexpr ccMeshRequiredKinds operator|(ccMeshRequiredKinds other) const
-	{
-		return ccMeshRequiredKinds(m_bits | other.m_bits);
-	}
-
-	//! The mask of ccMeshBufferBit values (no bit of ccMeshOptionalKindBits)
-	constexpr unsigned bits() const
-	{
-		return m_bits;
-	}
-
-  private:
-	constexpr explicit ccMeshRequiredKinds(unsigned bits)
-	    : m_bits(bits)
-	{
-	}
-
-	unsigned m_bits = 0;
-};
-static_assert(((ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Full(), false, ccMeshBufferFill::Layout::Indexed)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Full(), false, ccMeshBufferFill::Layout::Expanded)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Full(), true, ccMeshBufferFill::Layout::Indexed)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Full(), true, ccMeshBufferFill::Layout::Expanded)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Kept(), false, ccMeshBufferFill::Layout::Indexed)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Kept(), false, ccMeshBufferFill::Layout::Expanded)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Kept(), true, ccMeshBufferFill::Layout::Indexed)
-                | ccMeshRequiredKinds::OfSequence(ccMeshStillSequence::Kept(), true, ccMeshBufferFill::Layout::Expanded))
-                   .bits()
-               & ccMeshOptionalKindBits)
-                  == 0,
-              "no kind of a still sequence is an optional kind");
-
-//! Optional kinds of a draw (B5, #118): the Moving kind of a wire flag and a layout (#168)
-/** ccMeshIndexCache::reserveOptional takes them. They are no ccMeshRequiredKinds, and no operator joins the two. **/
-class ccMeshOptionalKinds
-{
-  public:
-	//! The index kind that draws the Moving sequence (ccMeshIndexKind)
-	static constexpr ccMeshOptionalKinds OfMoving(bool wire, ccMeshBufferFill::Layout layout)
-	{
-		return ccMeshOptionalKinds(ccMeshBufferBit(ccMeshIndexKind(ccMeshSequence::Moving, wire, layout)));
-	}
-
-	//! The mask of ccMeshBufferBit values (bits of ccMeshOptionalKindBits only)
-	constexpr unsigned bits() const
-	{
-		return m_bits;
-	}
-
-  private:
-	constexpr explicit ccMeshOptionalKinds(unsigned bits)
-	    : m_bits(bits)
-	{
-	}
-
-	unsigned m_bits;
-};
-
-//! The room that optional kinds got (B5, #118): the only way to a build of an optional kind (#168)
-/** Only ccMeshIndexCache::reserveOptional makes one, when the kinds fit the room of the budget with no eviction.
-    ccMeshIndexCache::prepare takes it as an rvalue, and it has no copy: a hold is made for one build, in the draw of
-    its reserve. The language does not stop a second build from a hold that was moved from, or a build after the cache
-    gave bytes back: the build of a hold asks for the room only (ccMeshCacheCore::buildStale), so it never evicts.
-    It keeps the kinds and the inputs of its reserve: the build reads the same ones.
-**/
-class ccMeshOptionalHold
-{
-  public:
-	ccMeshOptionalHold(ccMeshOptionalHold&&)            = default;
-	ccMeshOptionalHold& operator=(ccMeshOptionalHold&&) = default;
-
-	ccMeshOptionalHold(const ccMeshOptionalHold&)            = delete;
-	ccMeshOptionalHold& operator=(const ccMeshOptionalHold&) = delete;
-
-  private:
-	friend class ccMeshIndexCache;
-
-	ccMeshOptionalHold(unsigned kindBits, const ccMeshSequenceInputs& inputs)
-	    : m_kindBits(kindBits)
-	    , m_inputs(inputs)
-	{
-	}
-
-	unsigned             m_kindBits; //!< the required kinds and the optional kinds of the reserve
-	ccMeshSequenceInputs m_inputs;
-};
 
 //! Triangles per block of a draw sequence: the unit of mesh culling (#19). Block b holds the triangles
 //! b * ccMeshBlockTriangles to (b + 1) * ccMeshBlockTriangles - 1 of the sequence, in sequence order.
@@ -406,11 +251,8 @@ class ccMeshCacheCore
 	bool warningIsDue(int code, const Values& values);
 
 	//! Builds each asked slot that is not fresh
-	/** First the budget: when the bytes at the peak of the builds are more than the bytes held, it reserves them.
-	    The kinds give the ask (#168, the one place): with no optional kind (ccMeshOptionalKindBits),
-	    ccGLMemoryReservation::reserveFor, which can evict. With an optional kind, ccGLMemoryReservation::reserveOptional:
-	    the room only, no eviction target; with no room it builds nothing, releases every slot and returns
-	    BudgetRefused, with no warning. The peak: the bytes held after the call, plus the old copy of each stale slot
+	/** First the budget: when the bytes at the peak of the builds are more than the bytes held, it reserves them
+	    (ccGLMemoryReservation::reserveFor). The peak: the bytes held after the call, plus the old copy of each stale slot
 	    that it builds again (that copy lives until its new one is built). A reserve that is not Taken builds nothing,
 	    releases every slot and returns BudgetRefused (no mark). A Refused reserve gives one warning per refusal episode
 	    (until a reserve is Taken, or releaseAll()); an Evicting one gives none.
@@ -656,24 +498,15 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	    or with TrianglesExpanded for a ccMesh owner, is a failed check.
 	    With a kept kind, the kept list is made again first when its filters or one of its stamps differ
 	    (a failed allocation of the list is an allocation failure: RebuildFailed and the failed mark).
-	    This ask can evict (the rank rule of the budget): it takes required kinds only, never a Moving kind (#168).
+	    With a Moving kind: inputs.moving has a limit (else a failed check), the checks of its source (those of a kept kind
+	    when a filter is on), then the Moving list is made again when its source, the key of the source or N differ
+	    (a failed allocation: as for the kept list).
 	    \param gl the GL functions of the current context
-	    \param kinds the asked buffers: index kinds
-	    \param inputs the filters of the kept kinds
+	    \param kindBits the asked buffers: a mask of ccMeshBufferBit values of index kinds
+	    \param inputs the filters of the kept kinds and the limit of the Moving kinds (read with those kinds only)
 	    \param warning text to log (empty when there is nothing new to say): the mesh name and the reason
 	**/
-	ccMeshCachePrepare prepare(QOpenGLFunctions_2_1* gl, ccMeshRequiredKinds kinds, const ccMeshSequenceInputs& inputs, QString& warning);
-
-	//! Makes the buffers of a hold fresh: its required kinds and its optional kinds (the Moving kinds, B5), with its inputs
-	/** As the 'prepare' of required kinds, with the checks of the source of the Moving kinds (those of a kept kind when a
-	    filter is on); then the Moving list is made again when its source, the key of the source or N differ (a failed
-	    allocation: as for the kept list).
-	    This ask never evicts (#168): the hold says that the cache holds the peak, so the build asks the budget for nothing.
-	    If the cache gave bytes back since the reserve, the build asks for the room only
-	    (ccGLMemoryReservation::reserveOptional); with no room: BudgetRefused, nothing is built, every slot is released.
-	    \param hold the hold of reserveOptional of this cache, as an rvalue
-	**/
-	ccMeshCachePrepare prepare(QOpenGLFunctions_2_1* gl, ccMeshOptionalHold&& hold, QString& warning);
+	ccMeshCachePrepare prepare(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning);
 
 	//! The buffer of a kind (never built for a kind of the vertex cache)
 	ccGLBufferSlot& slot(ccMeshBufferKind kind);
@@ -731,17 +564,13 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	const std::vector<ccBlockBoxes::Box>* blockBoxes(ccMeshSequence sequence, const ccMeshSequenceInputs& inputs);
 
 	//! Holds the bytes of a 'prepare' of these kinds only when they fit the room now (B5, #118): the optional kinds
-	/** The checks and the peak of peakBytes for 'required' and 'optional' together, then
-	    ccGLMemoryReservation::reserveOptional of this cache: no whole object is
+	/** The checks and the peak of peakBytes, then ccGLMemoryReservation::reserveOptional of this cache: no whole object is
 	    named and no claim is made (the unused kinds of the family go first; those of other objects can be named, B-3).
 	    Call it after the reserve of the draw (ccMeshVertexCache::reserveForDraw) was Taken.
-	    A hold: the cache holds the peak; the 'prepare' of the hold then asks the budget for nothing. It is the only way
-	    to a build of an optional kind (#168). No hold: nothing changed (the draw leaves the optional kinds out).
-	    A failed check gives no hold, and so does a Moving kind with no limit (inputs.moving).
-	    \param required the still kinds of the draw, which the build of the hold makes fresh too
-	    \param optional the Moving kinds of the draw
+	    True: the cache holds the peak; a 'prepare' of these kinds then asks the budget for nothing. False: nothing changed
+	    (the draw leaves the optional kinds out). A failed check is false.
 	**/
-	[[nodiscard]] std::optional<ccMeshOptionalHold> reserveOptional(ccMeshRequiredKinds required, ccMeshOptionalKinds optional, const ccMeshSequenceInputs& inputs);
+	bool reserveOptional(unsigned kindBits, const ccMeshSequenceInputs& inputs);
 
 	//! Releases every buffer, the kept list, the Moving list, the run tables and the box tables. Also clears the failed mark.
 	void releaseAll();
@@ -762,12 +591,10 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	std::uint64_t reservedBytes() const;
 
 	//! The checks of 'prepare' (with the kept list of the kept kinds) and the bytes at the peak of its builds, with no build and no GL call
-	/** A draw gives the peak to the reserve of the family (ccMeshVertexCache::reserveForDraw), which can evict: required
-	    kinds only (#168). No function gives the bytes of an optional kind to a caller.
-	    \param peak the bytes that this cache holds during the builds of 'prepare' (set when the result is Ready)
+	/** \param peak the bytes that this cache holds during the builds of 'prepare' (set when the result is Ready)
 	    \return Ready, or the result of 'prepare' for a failed check or a failed kept list
 	**/
-	ccMeshCachePrepare peakBytes(ccMeshRequiredKinds kinds, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning);
+	ccMeshCachePrepare peakBytes(unsigned kindBits, const ccMeshSequenceInputs& inputs, std::uint64_t& peak, QString& warning);
 
   protected:
 	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
@@ -785,10 +612,7 @@ class QCC_DB_LIB_API ccMeshIndexCache
 	struct Sources;
 	//! Reads the owner's kind, its parent, the displayed SF, the visibility table and the change stamps (before any read of the triangles)
 	Sources readSources() const;
-	//! The one body of the two 'prepare' functions: the checks, then the builds of the core (which chooses the ask from the kinds)
-	ccMeshCachePrepare prepareKinds(QOpenGLFunctions_2_1* gl, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning);
 	//! The checks of 'prepare', the kept list of the kept kinds and the Moving list of the Moving kinds: Ready when a build may start
-	/** A mask with a Moving kind comes with inputs that have a Moving limit: reserveOptional gives no hold without one. **/
 	ccMeshCachePrepare checks(const Sources& sources, unsigned kindBits, const ccMeshSequenceInputs& inputs, QString& warning);
 	//! Computes the largest indexes again if a stamp differs from the stored ones
 	void updateMaxIndexes(const Sources& sources);

@@ -18,10 +18,7 @@
 #include <ccColorScale.h>
 #include <ccColorScalesManager.h>
 #include <ccGLBufferSlot.h>
-#include <ccGLCacheList.h>
-#include <ccGLProcessObjects.h>
 #include <ccGenericMesh.h>
-#include <ccPlane.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
 
@@ -41,7 +38,6 @@
 #include <QOffscreenSurface>
 #include <QOpenGLContext>
 #include <QOpenGLTexture>
-#include <QOpenGLVersionFunctionsFactory>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTest>
@@ -223,45 +219,6 @@ namespace
 		int               m_count = -1;
 	};
 
-	//! A GL context of the test itself, with its surface: no harness ends it, and no code releases anything at its end
-	struct OwnContext
-	{
-		QOffscreenSurface               surface;
-		std::unique_ptr<QOpenGLContext> context;
-
-		//! Creates the context and makes it current
-		/** \param format the format of a context that works on this machine (the one of a harness)
-		    \param shareWith optional context to share GL objects with **/
-		bool create(const QSurfaceFormat& format, QOpenGLContext* shareWith = nullptr)
-		{
-			surface.setFormat(format);
-			surface.create();
-			context = std::make_unique<QOpenGLContext>();
-			context->setFormat(format);
-			if (shareWith)
-			{
-				context->setShareContext(shareWith);
-			}
-			return context->create() && context->makeCurrent(&surface);
-		}
-
-		//! The GL functions of the context (it is current)
-		QOpenGLFunctions_2_1* gl()
-		{
-			return QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context.get());
-		}
-	};
-
-	//! Bytes of the buffer of UploadTestBuffer
-	constexpr std::size_t TestBufferBytes = 64;
-
-	//! Builds a buffer of TestBufferBytes bytes in a slot, in the current context
-	bool UploadTestBuffer(ccGLBufferSlot& slot, QOpenGLFunctions_2_1* gl)
-	{
-		const unsigned char values[TestBufferBytes] = {};
-		return gl && slot.upload(gl, QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, values, TestBufferBytes, TestBufferBytes, ccGLBufferSlot::Stamps{}) == ccGLBufferSlot::Result::Ok;
-	}
-
 	//! One run of GLHarnessNoTestProbe (a program with a harness and no running test)
 	using ProbeRun = ChildProbe::Run;
 
@@ -287,15 +244,9 @@ class TestGLHarnessTeardown : public QObject
 	void bufferObjectCountNeedsACurrentContext();
 	void refusalThatIsNotOfCreateGetsItsAnswerAtTheSkipMacro();
 	void noBufferObjectIsLeftWhenTheContextEnds();
-	void shareGroupEndReleasesItsStoresWithNoCall();
-	void shareGroupEndsWithItsLastContext();
-	void planeNormalSymbolLeavesNoBufferWhenTheContextEnds();
-	void processReleaseFreesTheStaticsAndLeavesTheStores();
 	void unsharedSecondHarnessStartsWithNoStaticOfTheFirstGroup();
 	void harnessEndFailsATestWhoseObjectOutlivesTheContext();
-	void harnessEndFailsATestWhoseGLBufferOutlivesTheContext();
 	void lastHarnessOfAShareGroupChecksTheGroup();
-	void lastHarnessOfAShareGroupChecksTheObjectsOfEachHarness();
 	void namedCallLetsTheContextEndBeforeATestObject();
 	void harnessEndWithNoRunningTestStopsTheProgram();
 
@@ -444,8 +395,6 @@ void TestGLHarnessTeardown::harnessEndWithNoRunningTestStopsTheProgram()
 	QVERIFY2(left.ran, "GLHarnessNoTestProbe did not run");
 	QVERIFY2(!left.endedWithZero && !left.out.contains("the harness ended"), qPrintable("the program did not stop at the end of the harness: " + left.text()));
 	QVERIFY2(left.err.contains("GLTestHarness: 1 GL buffer object(s) of test objects outlive the context of the harness"), qPrintable(left.text()));
-	// the text says how far the check read (#179): a buffer with a larger name is not counted
-	QVERIFY2(QString(left.err).contains(QStringLiteral("(the names 1 to %1 were read)").arg(GLTestHarness::BufferNameQuickScanLimit)), qPrintable("the text does not say the name limit of the check: " + left.text()));
 }
 
 //! A cloud drawn with per-frame VBOs, a mesh drawn from its GPU cache and with per-frame VBOs; then the context ends
@@ -501,182 +450,6 @@ void TestGLHarnessTeardown::noBufferObjectIsLeftWhenTheContextEnds()
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
 }
 
-//! The end of a share group releases the GPU stores that hold buffers of it, with no call of any release (#262)
-/** The context is one of the test: no harness ends it, and the test calls no release. A store is released because
-    it holds a buffer of the group. A store with a buffer of another group (the one of the harness) keeps it.
-    Control (TestGLShareGroupEndContextLivesControl): the context does not end, so the store keeps its buffer.
-**/
-void TestGLHarnessTeardown::shareGroupEndReleasesItsStoresWithNoCall()
-{
-	GLTestHarness h;
-	if (!h.create())
-		CC_GL_SKIP();
-	const QSurfaceFormat format     = h.context().qGLContext->format();
-	const std::uint64_t  slotsStart = ccGLBufferSlot::LiveBufferCount();
-
-	// a store with a buffer of the group of the harness
-	StoresOfTests::SlotOfTests<> ofHarness;
-	QVERIFY(UploadTestBuffer(ofHarness.slot, h.gl()));
-
-	// a store with a buffer of the group of the context of the test
-	OwnContext own;
-	QVERIFY(own.create(format));
-	StoresOfTests::SlotOfTests<> ofOwn;
-	QVERIFY(UploadTestBuffer(ofOwn.slot, own.gl()));
-	QCOMPARE(ofOwn.slot.byteCount(), TestBufferBytes);
-	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart + 2);
-
-	own.context->doneCurrent();
-	if (!TestControl::Is("context-does-not-end"))
-	{
-		own.context.reset();
-	}
-
-	QVERIFY2(ofOwn.slot.byteCount() == 0, qPrintable(QStringLiteral("the store keeps %1 bytes after the end of its share group").arg(ofOwn.slot.byteCount())));
-	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart + 1);
-	// the other group lives: its store keeps its buffer
-	QCOMPARE(ofHarness.slot.byteCount(), TestBufferBytes);
-	h.makeCurrent();
-	QVERIFY(ofHarness.slot.bind());
-	h.gl()->glBindBuffer(GL_ARRAY_BUFFER, 0);
-	ofHarness.slot.release();
-}
-
-//! A share group ends with its last context: the end of another context of the group releases no store (#262)
-/** Control (TestGLShareGroupEndOtherGroupControl): the second context does not share, so the first context is
-    the last of its group and its end takes the buffer.
-**/
-void TestGLHarnessTeardown::shareGroupEndsWithItsLastContext()
-{
-	GLTestHarness h;
-	if (!h.create())
-		CC_GL_SKIP();
-	const QSurfaceFormat format = h.context().qGLContext->format();
-
-	OwnContext first;
-	QVERIFY(first.create(format));
-	OwnContext second;
-	QVERIFY(second.create(format, TestControl::Is("second-context-does-not-share") ? nullptr : first.context.get()));
-
-	StoresOfTests::SlotOfTests<> store;
-	QVERIFY(first.context->makeCurrent(&first.surface));
-	QVERIFY(UploadTestBuffer(store.slot, first.gl()));
-
-	// the context that built the buffer ends: the group goes on in the second context, with the buffer
-	first.context->doneCurrent();
-	first.context.reset();
-	QVERIFY2(store.slot.byteCount() == TestBufferBytes, "the store lost its buffer while a context of its share group lives");
-	QVERIFY(second.context->makeCurrent(&second.surface));
-	QVERIFY(store.slot.bind());
-	second.gl()->glBindBuffer(GL_ARRAY_BUFFER, 0);
-
-	// the last context of the group ends
-	second.context->doneCurrent();
-	second.context.reset();
-	QVERIFY2(store.slot.byteCount() == 0, qPrintable(QStringLiteral("the store keeps %1 bytes after the end of the last context of its share group").arg(store.slot.byteCount())));
-}
-
-//! A plane drawn with its normal; then the context ends: the normal symbol holds no GL buffer of that context (#262)
-/** The normal symbol is two meshes that qCC_db keeps for the process (ccPlanarEntityInterface.cpp). No test can
-    destroy them, and no code names them: the end of the share group releases their buffers, because they hold some.
-    Control (TestGLHarnessTeardownSymbolKeptControl): the context does not end before the checks.
-**/
-void TestGLHarnessTeardown::planeNormalSymbolLeavesNoBufferWhenTheContextEnds()
-{
-	auto h = std::make_unique<GLTestHarness>();
-	if (!h->create())
-		CC_GL_SKIP();
-
-	const int           start      = GLTestHarness::LiveBufferObjectCount();
-	const std::uint64_t slotsStart = ccGLBufferSlot::LiveBufferCount();
-	QVERIFY(start >= 0);
-
-	{
-		ccPlane plane(2.0f, 2.0f);
-		plane.showNormalVector(true);
-		plane.setVisible(true);
-		plane.setEnabled(true);
-		const QImage image = RenderWithViewRule(*h, plane);
-		QVERIFY(!image.isNull());
-		QVERIFY(GLTestHarness::DrawnFraction(image) > 0.0);
-
-		// the test destroys its plane with the context current: the plane frees the buffers of its own cache
-		h->makeCurrent();
-	}
-	// positive control: the normal symbol drew from its GPU cache, and still holds buffers that the test cannot reach
-	QVERIFY2(ccGLBufferSlot::LiveBufferCount() > slotsStart, "the normal symbol of the plane holds no GL buffer: the test has no subject");
-	QVERIFY(GLTestHarness::LiveBufferObjectCount() > start);
-	QVERIFY(ccGLCacheList::BytesHeld() > 0);
-
-	const bool contextEnds = !TestControl::Is("context-does-not-end");
-	if (contextEnds)
-	{
-		// no call that allows a buffer to stay: the checks of the harness end are on
-		h.reset();
-	}
-	QVERIFY2(!QTest::currentTestFailed(), "the end of the harness found a GL buffer of the normal symbol");
-	const std::uint64_t slotsLeft = ccGLBufferSlot::LiveBufferCount() - slotsStart;
-	QVERIFY2(slotsLeft == 0, qPrintable(QStringLiteral("the normal symbol of a plane keeps %1 GL buffer(s) after the end of its context").arg(slotsLeft)));
-	QCOMPARE(ccGLCacheList::BytesHeld(), std::size_t(0));
-}
-
-//! ccGLProcessObjects::Release frees the statics of upstream, and leaves the buffers of the GPU stores (#262)
-/** The release of the application quit, as upstream has it: the per-frame VBOs go. The share group goes on with
-    its stores until its end: the buffers of the mesh are the same buffers after the call.
-    Controls: a release that also takes the stores (TestGLProcessReleaseTakesTheStoresControl), and no release
-    (TestGLProcessReleaseNotRunControl).
-**/
-void TestGLHarnessTeardown::processReleaseFreesTheStaticsAndLeavesTheStores()
-{
-	GLTestHarness h;
-	if (!h.create())
-		CC_GL_SKIP();
-
-	const int start = GLTestHarness::LiveBufferObjectCount();
-	QVERIFY(start >= 0);
-
-	MeshFixtures::Grid grid;
-	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
-	QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
-	grid.mesh->setName(QString()); // no PNG file
-	QVERIFY(!Render(h, *grid.mesh, true).isNull());
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	const int           storeBuffers = GLTestHarness::LiveBufferObjectCount() - start;
-	const std::uint64_t slotCount    = ccGLBufferSlot::LiveBufferCount();
-	const std::uint64_t created      = ccGLBufferSlot::CreatedBufferCount();
-	const std::size_t   bytes        = ccGLCacheList::BytesHeld();
-	QVERIFY(storeBuffers > 0);
-	QVERIFY(bytes > 0);
-
-	// the statics: the per-frame VBOs of the clouds
-	QVERIFY(DrawCloudOnPerFramePath(h));
-	QVERIFY2(GLTestHarness::LiveBufferObjectCount() > start + storeBuffers, "the count does not see the per-frame VBOs of the cloud");
-
-	h.makeCurrent();
-	if (TestControl::Is("release-with-the-stores"))
-	{
-		ccGLProcessObjects::Release();
-		ccGLCacheList::ReleaseAll();
-	}
-	else if (!TestControl::Is("no-release"))
-	{
-		ccGLProcessObjects::Release();
-	}
-
-	QVERIFY2(ccGLCacheList::BytesHeld() == bytes && ccGLBufferSlot::LiveBufferCount() == slotCount, "the release of the statics took buffers of a GPU store");
-	const int left = GLTestHarness::LiveBufferObjectCount() - start - storeBuffers;
-	QVERIFY2(left == 0, qPrintable(QStringLiteral("%1 GL buffer object(s) of the statics are left after their release").arg(left)));
-
-	// the mesh draws from the buffers it has: no new buffer
-	QVERIFY(!Render(h, *grid.mesh, true).isNull());
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), created);
-
-	h.makeCurrent();
-	grid.sub.reset();
-	grid.mesh.reset();
-}
-
 //! GLTestHarnessPair: the statics of the first group are released when a second, unshared harness is created
 /** The statics of qCC_db are of one share group. A draw in the second group would use buffers of the first one. **/
 void TestGLHarnessTeardown::unsharedSecondHarnessStartsWithNoStaticOfTheFirstGroup()
@@ -708,12 +481,9 @@ void TestGLHarnessTeardown::unsharedSecondHarnessStartsWithNoStaticOfTheFirstGro
 	pair.second->makeCurrent();
 }
 
-//! A test that keeps an object with a GPU cache past the end of its harness fails at that end (#179, owner ruling)
-/** The harness knows the objects that it drew: at its end it releases their GPU stores, and a store that held
-    bytes is the failure. The store is released, so the mesh holds no buffer of the ended context (#262).
-    QEXPECT_FAIL takes the failure that the harness reports. With no failure from the harness, the next
+//! A test that keeps an object with a GL buffer past the end of its harness fails at that end (#179, owner ruling)
+/** QEXPECT_FAIL takes the failure that the harness reports. With no failure from the harness, the next
     verification takes the expectation and fails as an unexpected pass: that is how this test can fail.
-    Control (TestGLHarnessTeardownMeshGoesFirstControl): the test destroys its mesh before the harness.
 **/
 void TestGLHarnessTeardown::harnessEndFailsATestWhoseObjectOutlivesTheContext()
 {
@@ -733,62 +503,19 @@ void TestGLHarnessTeardown::harnessEndFailsATestWhoseObjectOutlivesTheContext()
 		QVERIFY(ccGLBufferSlot::LiveBufferCount() > slotsStart);
 		QVERIFY(GLTestHarness::LiveBufferObjectCount() > 0);
 
-		if (TestControl::Is("test-destroys-its-mesh-first"))
-		{
-			h->makeCurrent();
-			grid.sub.reset();
-			grid.mesh.reset();
-		}
-
 		// the harness ends first, with no call that allows it
 		QEXPECT_FAIL("", "the check of the harness end: the mesh still holds GL buffers", Continue);
 		h.reset();
 		QVERIFY2(true, "takes the expectation when the harness end reported no failure");
 
-		// the mesh holds no buffer of the ended context
-		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
+		// (the mesh goes with no context)
 	}
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
 }
 
-//! A test that leaves a GL buffer of its own past the end of its harness fails at that end (#179, #262)
-/** The buffer is made by the test with GL calls: it is in no GPU store, so no release of qCC_db reaches it.
-    The failure is taken as in harnessEndFailsATestWhoseObjectOutlivesTheContext.
-    Control (TestGLHarnessTeardownBufferDeletedControl): the test deletes its buffer before the end of the harness.
-**/
-void TestGLHarnessTeardown::harnessEndFailsATestWhoseGLBufferOutlivesTheContext()
-{
-	auto h = std::make_unique<GLTestHarness>();
-	if (!h->create())
-		CC_GL_SKIP();
-
-	// the test object: one buffer object (a name is a buffer object from its first binding)
-	const int             start = GLTestHarness::LiveBufferObjectCount();
-	QOpenGLFunctions_2_1* gl    = h->gl();
-	GLuint                id    = 0;
-	gl->glGenBuffers(1, &id);
-	gl->glBindBuffer(GL_ARRAY_BUFFER, id);
-	gl->glBindBuffer(GL_ARRAY_BUFFER, 0);
-	QCOMPARE(GLTestHarness::LiveBufferObjectCount(), start + 1);
-	if (TestControl::Is("test-deletes-its-buffer"))
-	{
-		gl->glDeleteBuffers(1, &id);
-	}
-
-	// the harness ends first, with no call that allows it (GL frees the buffer with the context)
-	QEXPECT_FAIL("", "the check of the harness end: the test left a GL buffer", Continue);
-	h.reset();
-	QVERIFY2(true, "takes the expectation when the harness end reported no failure");
-}
-
 //! Two harnesses of one share group: the end of the first one is no end of the buffers, the end of the last one is
-/** The end of a context that is not the last of its group releases no GPU store: the group goes on with them.
-    The end of the last one fails the test for the mesh that is alive, and the store of the mesh is released.
-**/
 void TestGLHarnessTeardown::lastHarnessOfAShareGroupChecksTheGroup()
 {
-	const std::uint64_t slotsStart = ccGLBufferSlot::LiveBufferCount();
-
 	GLTestHarnessPair pair;
 	if (!pair.createFirst())
 		CC_GL_SKIP();
@@ -801,67 +528,17 @@ void TestGLHarnessTeardown::lastHarnessOfAShareGroupChecksTheGroup()
 	grid.mesh->setName(QString()); // no PNG file
 	QVERIFY(!Render(*pair.second, *grid.mesh, true).isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	const std::uint64_t slotsOfMesh = ccGLBufferSlot::LiveBufferCount();
-	const std::uint64_t created     = ccGLBufferSlot::CreatedBufferCount();
-	QVERIFY(slotsOfMesh > slotsStart);
 
-	// the group lives on in the first context: no failure comes, and the mesh draws there from the buffers it has
+	// the group lives on in the first context: the buffers of the mesh are still usable there, and no failure comes
 	pair.second.reset();
 	QVERIFY(!QTest::currentTestFailed());
 	pair.first->makeCurrent();
 	QVERIFY(GLTestHarness::LiveBufferObjectCount() > 0);
-	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsOfMesh);
-	QVERIFY(!Render(*pair.first, *grid.mesh, true).isNull());
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), created);
 
-	// the last context of the group ends with the mesh alive: the failure comes, and the store of the mesh is released
+	// the last context of the group ends with the mesh alive: the failure comes
 	QEXPECT_FAIL("", "the check of the harness end: the mesh still holds GL buffers", Continue);
 	pair.first.reset();
 	QVERIFY2(true, "takes the expectation when the harness end reported no failure");
-	const std::uint64_t slotsLeft = ccGLBufferSlot::LiveBufferCount() - slotsStart;
-	QVERIFY2(slotsLeft == 0, qPrintable(QStringLiteral("the mesh keeps %1 GL buffer(s) after the end of the last context of its group").arg(slotsLeft)));
-}
-
-//! Two harnesses of one share group: an object that only the first-ended harness drew is checked at the end of the group (#262)
-/** The harness that ends first is not the end of the group, so it makes no check. The last harness of the group
-    checks the objects that each harness of the group drew: the mesh is alive, and the failure comes.
-    Control (TestGLHarnessTeardownGroupMeshGoesFirstControl): the test destroys its mesh before the last harness.
-**/
-void TestGLHarnessTeardown::lastHarnessOfAShareGroupChecksTheObjectsOfEachHarness()
-{
-	const std::uint64_t slotsStart = ccGLBufferSlot::LiveBufferCount();
-
-	GLTestHarnessPair pair;
-	if (!pair.createFirst())
-		CC_GL_SKIP();
-	if (!pair.createSecond(GLTestHarnessPair::Sharing::Shared))
-		CC_GL_SKIP();
-
-	// the mesh is drawn in the second harness only
-	MeshFixtures::Grid grid;
-	QVERIFY(MeshFixtures::MakeGrid(TriangleCount, grid));
-	QVERIFY(applyMode(*grid.mesh, pair.second->context(), Mode::RGB));
-	grid.mesh->setName(QString()); // no PNG file
-	QVERIFY(!Render(*pair.second, *grid.mesh, true).isNull());
-	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Cached);
-	QVERIFY(ccGLBufferSlot::LiveBufferCount() > slotsStart);
-
-	pair.second.reset();
-	QVERIFY(!QTest::currentTestFailed());
-
-	if (TestControl::Is("test-destroys-its-mesh-first"))
-	{
-		pair.first->makeCurrent();
-		grid.sub.reset();
-		grid.mesh.reset();
-	}
-
-	// the last context of the group ends with the mesh alive: the failure comes, and the store of the mesh is released
-	QEXPECT_FAIL("", "the check of the harness end: the mesh still holds GL buffers", Continue);
-	pair.first.reset();
-	QVERIFY2(true, "takes the expectation when the harness end reported no failure");
-	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
 }
 
 //! The subject "the context ends first": GLTestHarness::DestroyContextBeforeTestObjects ends the harness with no failure
@@ -886,8 +563,8 @@ void TestGLHarnessTeardown::namedCallLetsTheContextEndBeforeATestObject()
 		QVERIFY(!h);
 		QVERIFY(QOpenGLContext::currentContext() == nullptr);
 		QVERIFY(!QTest::currentTestFailed());
-		// the end of the share group released the store of the mesh (#262); the mesh goes with no context
-		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
+		// the mesh still holds its buffers, and goes with no context
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > slotsStart);
 	}
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), slotsStart);
 }

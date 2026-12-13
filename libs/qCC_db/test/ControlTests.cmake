@@ -3,12 +3,10 @@
 # fail gives a failed control.
 #
 # cc_add_control_test( <name> <program target> <function> <control> <message regex> [DATA_TAG <row>] [SERIAL]
-#                      [SCRIPT_TEXT <regex>] [XPASS] )
+#                      [SCRIPT_TEXT <regex>] )
 #   Adds the test <name>: it runs <function> of <program> with CC_TEST_CONTROL=<control> (TestControl.h reads it),
 #   through CheckTestFailsAt.cmake. No product code has a part in a control: the look-alike is test code.
 #   DATA_TAG: the data row to run. SERIAL: for a program that shows a window on the screen.
-#   XPASS: the failure of the control is an unexpected pass (an XPASS line of QTest), not a FAIL! line: for a
-#   function that takes the failure of its subject with QEXPECT_FAIL. With no XPASS, an XPASS line fails the control.
 #   SCRIPT_TEXT: for a test of CheckTestFailsAt.cmake itself: the test passes when the script prints this text
 #   (its refusal of a function that passes, or of a failure with another message).
 #   A test that is skipped (no GL context) gives a skipped control, never a failed one: every test that this
@@ -19,18 +17,13 @@ set( CC_CHECK_TEST_FAILS_AT "${CMAKE_CURRENT_LIST_DIR}/CheckTestFailsAt.cmake" )
 set( CC_CONTROL_SKIPPED_TEXT "the[ \r\n]+control[ \r\n]+is[ \r\n]+skipped[ \r\n]+too" )
 
 function( cc_add_control_test name program function control message )
-    cmake_parse_arguments( ARG "SERIAL;XPASS" "DATA_TAG;SCRIPT_TEXT" "" ${ARGN} )
-    set( expectXPass 0 )
-    if( ARG_XPASS )
-        set( expectXPass 1 )
-    endif()
+    cmake_parse_arguments( ARG "SERIAL" "DATA_TAG;SCRIPT_TEXT" "" ${ARGN} )
     add_test( NAME ${name}
         COMMAND ${CMAKE_COMMAND}
             -DTEST_PROGRAM=$<TARGET_FILE:${program}>
             -DFUNCTION=${function}
             "-DMESSAGE=${message}"
             "-DDATA_TAG=${ARG_DATA_TAG}"
-            -DEXPECT_XPASS=${expectXPass}
             -P ${CC_CHECK_TEST_FAILS_AT}
     )
     set_tests_properties( ${name} PROPERTIES

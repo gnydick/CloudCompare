@@ -28,7 +28,6 @@
 #include <QOpenGLVersionFunctionsFactory>
 
 class ccGenericGLDisplay;
-class ccGLWindowInterface;
 class ccScalarField;
 struct ccGLDrawStats;
 class ccColorRampShader;
@@ -128,13 +127,12 @@ struct ccGLDrawContext
 	ccLODCycle lodCycle;
 	//! Whether more points are available or not at the current level
 	/** One-way (#215): each cloud of the view adds its answer in its draw (|=), any yes keeps the LOD cycle at the level.
-	    The window clears it once per frame, before the draw of the scene. The window is the owner of the flag:
-	    no other code can clear it.
+	    The window clears it once per frame, before the draw of the scene.
 	**/
-	ccOneWayFlag<ccGLWindowInterface> moreLODPointsAvailable;
+	ccOneWayFlag moreLODPointsAvailable;
 	//! Whether higher levels are available or not
 	/** One-way, as moreLODPointsAvailable: any yes takes the LOD cycle to the next level when no cloud has more points. **/
-	ccOneWayFlag<ccGLWindowInterface> higherLODLevelsAvailable;
+	ccOneWayFlag higherLODLevelsAvailable;
 	//! Whether the camera moves in this paint (mouse drag or 3D mouse)
 	/** While it moves, level 0 of a cached cloud is a stride-decimated draw of its GPU cache, not an LOD pass (#65). **/
 	bool cameraMoving;

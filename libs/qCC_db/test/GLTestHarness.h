@@ -17,7 +17,6 @@
 // ##########################################################################
 
 // qCC_db
-#include <ccGLCacheList.h>
 #include <ccGLDrawContext.h>
 #include <ccGLMatrix.h>
 #include <ccHObject.h>
@@ -36,7 +35,6 @@
 // System
 #include <array>
 #include <memory>
-#include <vector>
 
 class QOffscreenSurface;
 class QOpenGLFramebufferObject;
@@ -44,32 +42,19 @@ class QOpenGLFramebufferObject;
 //! Offscreen OpenGL 2.1 context with a framebuffer, for the tests that draw
 /** The process needs a QGuiApplication (QTEST_MAIN gives one).
     The harness owns its context: the context ends in the destructor only, and the destructor first makes it
-    current and releases the statics of qCC_db (releaseStatics), with the release of the application quit
-    (ccGLProcessObjects::Release: shader programs, textures, the per-frame VBOs of the meshes and of the clouds), then
-    the texture of each color scale of ccColorScalesManager. A test has no release call to make for them (#179, #245).
-    The buffers of the GPU stores (ccGLCacheList: the GPU caches of the entities) need no call: the end of the last
-    context of a share group releases the stores that hold a buffer of it, also those that qCC_db keeps for the
-    process, as the normal symbol of a plane (#262).
+    current and releases the static GL resources of qCC_db (releaseProcessStatics: shader programs, textures,
+    the per-frame VBOs of the meshes and of the clouds, the texture of each color scale of ccColorScalesManager).
+    A test has no release call to make for them (#179, #245).
     A test destroys its objects that hold GL buffers or GL textures (an entity with a GPU cache, a slot, a color
-    scale of its own that was drawn), and deletes the GL objects that it made with GL calls, before the harness,
-    with the context of the harness current.
-    The destructor checks it, when the last context of a share group ends. The current test fails (with no running
-    test: qFatal):
-    - when an object that a harness of the share group drew (an entity given to 'render' or 'renderWithView', or a
-      child of it at that draw) still holds GPU bytes in a store of the list. The harness releases the stores of
-      those objects (ccGLCacheList::ReleaseOwnedBy) and reads the bytes freed;
-    - when GL still has a buffer object or a texture object after the release of the stores of the group. That
-      check reads GL itself
+    scale of its own that was drawn) before the harness, with the context of the harness current.
+    The destructor checks it: when the last context of a share group ends and GL still has a buffer object or a
+    texture object in it, the current test fails (with no running test: qFatal). The check reads GL itself
     (glIsBuffer): the names up to BufferNameQuickScanLimit at each end, and the names up to BufferNameScanLimit when
-    a counter of qCC_db says that a buffer of a slot or a chunk VBO of a cloud is alive before the release (the full reading takes
+    a counter of qCC_db says that a buffer of a slot or a chunk VBO of a cloud is alive (the full reading takes
     about 20 ms). For the textures (glIsTexture): the names up to TextureNameScanLimit.
     Unchecked here: a buffer that qCC_db does not count, with a name above BufferNameQuickScanLimit; a texture with
-    a name above TextureNameScanLimit; a store whose owner is no entity (the cache of an octree), and the store of an
-    object that a test draws with no call of the harness: the end of the context releases them with no failure.
-    The objects that were drawn are known by their residency keys (ccGLCacheList::Owner), which are never made twice.
-    Unchecked here: the bytes that the release frees can be of another live share group (an object drawn in two
-    unshared harnesses that are alive at one time).
-    The one way past the checks is DestroyContextBeforeTestObjects, for a test whose subject is that order.
+    a name above TextureNameScanLimit.
+    The one way past the check is DestroyContextBeforeTestObjects, for a test whose subject is that order.
     Keep one harness alive at a time: the destructor releases process statics of qCC_db,
     and a draw in another live harness would use them. A harness created with 'shareWith'
     is the one exception (the statics are created again on the next draw).
@@ -86,10 +71,9 @@ class GLTestHarness
 	GLTestHarness(const GLTestHarness&)            = delete;
 	GLTestHarness& operator=(const GLTestHarness&) = delete;
 
-	//! Destroys a harness while objects of the test still hold GL buffers of its context: the checks of the destructor are off
+	//! Destroys a harness while objects of the test still hold GL buffers of its context: the check of the destructor is off
 	/** Only for a test whose subject is a context that ends before the objects drawn in it (a window closed with
-	    its entities alive). The harness releases no store of the drawn objects itself: the end of the context does.
-	    The statics are released as at every end. Every other test destroys its objects first.
+	    its entities alive, a static primitive at the end of the process). Every other test destroys its objects first.
 	    The permission is this one destruction: it cannot be given ahead, or to a harness on the stack.
 	    \param harness the harness to destroy (null on return)
 	**/
@@ -194,18 +178,15 @@ class GLTestHarness
 	// GLTestHarnessPair releases the statics of its first harness before it creates an unshared second one
 	friend struct GLTestHarnessPair;
 
-	//! Makes the context current and releases the statics of qCC_db, which are of its share group
-	/** It calls the release function of the product (ccGLProcessObjects::Release) and names no part of it: the
-	    same function as the quit of the application (ccApplicationBase).
-	    Then one more step, which the application does not make: the texture of each color scale of ccColorScalesManager.
+	//! Makes the context current and releases the static GL resources of qCC_db, which are of its share group
+	/** The one place of the test code that lists them. The same three calls as the quit of the application
+	    (ccApplicationBase): textures, then the statics of the meshes, then the statics of the clouds.
+	    Then one more, which the application does not make: the texture of each color scale of ccColorScalesManager.
 	    The contexts of the application are one share group for the whole process; each harness is a group (#245).
 	    The context stays current on return.
 	    \return false when the harness has no context, or the context cannot be made current (nothing is released)
 	**/
-	[[nodiscard]] bool releaseStatics();
-
-	//! Records an entity and its children as objects that a harness of the share group drew (the check of the last destructor of the group)
-	void recordDrawn(const ccHObject& entity);
+	bool releaseProcessStatics();
 
 	//! Number of buffer objects of the current context with a name from 1 to 'lastName' (glIsBuffer); -1 with no current context
 	static int CountBufferObjects(unsigned lastName);
@@ -216,8 +197,8 @@ class GLTestHarness
 	//! Number of texture objects of the current context with a name from 1 to 'lastName' (glIsTexture); -1 with no current context
 	static int CountTextureObjects(unsigned lastName);
 
-	//! Fails the running test (no running test: qFatal) for what the end of the harness found ('found': the count and the kind)
-	static void ReportLeftAtEnd(const QByteArray& found);
+	//! Fails the running test (no running test: qFatal) for 'count' objects of a kind ("buffer", "texture") left at the end of the harness
+	static void ReportObjectsLeft(int count, const char* kind);
 
 	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
 	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
@@ -227,7 +208,7 @@ class GLTestHarness
 	int m_ownBufferObjects;
 	//! Texture objects that the context had after its creation, before the framebuffer of the harness; 0 for a context that shares
 	int m_ownTextureObjects;
-	//! Set by DestroyContextBeforeTestObjects only: the destructor makes no check
+	//! Set by DestroyContextBeforeTestObjects only: the destructor does not check the buffer objects left
 	bool m_contextEndsFirst;
 
 	std::unique_ptr<QOffscreenSurface>        m_surface;
