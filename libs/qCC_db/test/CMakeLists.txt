@@ -617,6 +617,9 @@ cc_add_control_test( TestMeshGLCacheOptionalAskControl TestMeshGLCache optionalK
     optional-ask-that-evicts "an ask for an optional buffer took the bytes of another object" )
 cc_add_control_test( TestMeshGLCacheStaleHoldControl TestMeshGLCache optionalKindAskTakesNoByteOfAnotherObject
     stale-hold-build-that-evicts "the build of an optional buffer took the bytes of another object" )
+# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
+cc_add_control_test( TestMeshGLCacheLateErrorControl TestMeshGLCache lateSliceErrorSetsTheMark
+    slices-error-not-seen "a cache whose upload met a GL error after the slices did not fail" )
 
 # Cached draw of a mesh and the frame order (needs an OpenGL 2.1 compatibility context)
 add_executable( TestMeshCachedDraw
@@ -1526,6 +1529,9 @@ add_test( NAME TestCloudGLCache COMMAND TestCloudGLCache )
 # Control (#274, for #130): a buffer with another usage hint among the buffers of the cache
 cc_add_control_test( TestCloudGLCacheUsageControl TestCloudGLCache firstPrepareBuildsEachKind
     buffer-with-another-usage "a buffer does not have the usage hint of the caches" )
+# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
+cc_add_control_test( TestCloudGLCacheLateErrorControl TestCloudGLCache lateSliceErrorMarks
+    slices-error-not-seen "a cache whose upload met a GL error after the slices did not fail" )
 
 # The two write routes of ccGLBufferSlot::upload: mapped, and sliced when the mapping fails (needs an OpenGL 2.1 compatibility context)
 add_executable( TestGLBufferUpload
@@ -1542,6 +1548,10 @@ target_link_libraries( TestGLBufferUpload
 )
 
 add_test( NAME TestGLBufferUpload COMMAND TestGLBufferUpload )
+
+# Control (#274, for #87): an upload that does not see a GL error after its slices, in the place of the upload that meets one
+cc_add_control_test( TestGLBufferUploadLateErrorControl TestGLBufferUpload lateErrorAfterSlicesFailsUpload
+    slices-error-not-seen "an upload whose slices met a GL error did not fail" DATA_TAG "no pointer one slice" )
 
 # Point cloud draw from the whole-cloud GPU cache (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudCachedDraw

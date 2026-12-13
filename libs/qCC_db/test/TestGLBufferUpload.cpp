@@ -25,6 +25,7 @@
 // Local
 #include "GLTestHarness.h"
 #include "StoresOfTests.h"
+#include "TestControl.h"
 
 // Qt
 #include <QObject>
@@ -148,12 +149,15 @@ class TestGLBufferUpload : public QObject
 	void secondBuildReplacesBufferObject_data();
 	void secondBuildReplacesBufferObject();
 	void secondBuildAfterFailedMapReplacesBufferObject();
+	void lateErrorAfterSlicesFailsUpload_data();
+	void lateErrorAfterSlicesFailsUpload();
 };
 
 void TestGLBufferUpload::cleanup()
 {
 	ccGLBufferTestHooks::failNextUploadMap   = false;
 	ccGLBufferTestHooks::failNextUploadUnmap = false;
+	ccGLBufferTestHooks::failNextUploadSlices = false;
 }
 
 void TestGLBufferUpload::mappedRouteKeepsContent_data()
@@ -399,6 +403,68 @@ void TestGLBufferUpload::secondBuildAfterFailedMapReplacesBufferObject()
 
 	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), created + 1);
 	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
+	QVERIFY(ReadBack(h, slot) == second);
+}
+
+void TestGLBufferUpload::lateErrorAfterSlicesFailsUpload_data()
+{
+	QTest::addColumn<MapFailure>("failure");
+	QTest::addColumn<qulonglong>("byteCount");
+
+	// no commas in the names: the control names a row in a regex (CheckTestFailsAt.cmake)
+	QTest::newRow("no pointer one slice") << MapFailure::NoPointer << qulonglong(SmallBytes);
+	QTest::newRow("no pointer three slices") << MapFailure::NoPointer << qulonglong(LargeBytes);
+	QTest::newRow("unmap one slice") << MapFailure::Unmap << qulonglong(SmallBytes);
+}
+
+void TestGLBufferUpload::lateErrorAfterSlicesFailsUpload()
+{
+	// #87: a driver can report GL_OUT_OF_MEMORY at a slice, not at glBufferData. The content is then not defined:
+	// the upload fails as an allocation, the buffer goes, and the slot is not fresh (the caches take their failure path)
+	QFETCH(MapFailure, failure);
+	QFETCH(qulonglong, byteCount);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const std::vector<std::uint32_t> first  = Pattern(1024, 0);
+	const std::vector<std::uint32_t> second = Pattern(static_cast<std::size_t>(byteCount) / 4, 7);
+	const ccGLBufferSlot::Stamps     firstStamps{1, 0, 0, 0};
+	const ccGLBufferSlot::Stamps     secondStamps{2, 0, 0, 0};
+
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
+	QCOMPARE(Build(h, slot, BuildCall::Upload, first, 1), ccGLBufferSlot::Result::Ok);
+	const std::uint64_t live     = ccGLBufferSlot::LiveBufferCount();
+	const unsigned      rebuilds = slot.rebuildCount();
+	const RouteCounts   before;
+
+	// control (TestGLBufferUploadLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
+	const bool lookAlike = TestControl::Is("slices-error-not-seen");
+	bool&      mapHook   = (failure == MapFailure::NoPointer ? ccGLBufferTestHooks::failNextUploadMap : ccGLBufferTestHooks::failNextUploadUnmap);
+	mapHook              = true;
+	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	const ccGLBufferSlot::Result result = slot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, ccGLBufferSlot::CacheUsage, second.data(), byteCount, second.size(), secondStamps);
+	QVERIFY(!mapHook);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices); // the error was made
+	QCOMPARE(ccGLBufferSlot::SlicedUploadCount(), before.sliced + 1);
+
+	QVERIFY2(result == ccGLBufferSlot::Result::AllocationFailed, "an upload whose slices met a GL error did not fail");
+	// the buffer is released: the old one and the new one
+	QVERIFY(!slot.isFresh(secondStamps, second.size()));
+	QVERIFY(!slot.isFresh(firstStamps, first.size()));
+	QVERIFY(!slot.bind());
+	QCOMPARE(slot.byteCount(), std::size_t(0));
+	QCOMPARE(slot.entryCount(), std::size_t(0));
+	QCOMPARE(slot.rebuildCount(), rebuilds);
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live - 1);
+	// the binding is reset, and the error does not speak for a later GL call
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+	// the failure was for one upload: the next one builds the slot
+	QCOMPARE(Build(h, slot, BuildCall::Upload, second, 3), ccGLBufferSlot::Result::Ok);
 	QVERIFY(ReadBack(h, slot) == second);
 }
 

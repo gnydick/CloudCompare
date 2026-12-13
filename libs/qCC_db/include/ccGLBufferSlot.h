@@ -98,7 +98,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	enum class Result
 	{
 		Ok,
-		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
+		AllocationFailed, //!< no GL memory, a GL error at the allocation or after the slices of upload() (#87), or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
@@ -106,7 +106,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	/** The copy goes through one write-only mapping (glMapBuffer), as in rebuild(): the mapped route.
 	    With glBufferSubData the next draw of a large buffer waited for the copy (#204).
 	    When the mapping fails (no pointer, or glUnmapBuffer returns GL_FALSE), the same call writes every byte again
-	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok.
+	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok,
+	    unless GL reports an error after the slices (a driver can report GL_OUT_OF_MEMORY there, #87): then AllocationFailed.
 	    MappedUploadCount() and SlicedUploadCount() tell which route ran.
 	    On a failure the buffer is released.
 	    \param gl the GL functions of the current context
@@ -184,7 +185,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	    GL thread only, like the slots; the counter itself is atomic. A reader takes the difference of two readings.
 	**/
 	static std::uint64_t MappedUploadCount();
-	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed)
+	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed),
+	//! also when GL then reported an error (AllocationFailed)
 	/** See MappedUploadCount. **/
 	static std::uint64_t SlicedUploadCount();
 
@@ -341,6 +343,11 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	//! The next upload() of at least 1 byte maps and copies, then takes its unmap as failed (as when glUnmapBuffer returns GL_FALSE), then the flag resets
 	/** That upload writes every byte again through the sliced route. **/
 	static bool failNextUploadUnmap;
+	//! The next sliced route of upload() ends with one more glBufferSubData call, out of the range of the buffer, then the flag resets
+	/** So GL reports an error after the slices, as a driver that reports GL_OUT_OF_MEMORY at a slice, not at glBufferData (#87).
+	    Only the sliced route reads it: set failNextUploadMap or failNextUploadUnmap too.
+	**/
+	static bool failNextUploadSlices;
 	//! The next creation of a per-frame VBO of the mesh shader path (ccGenericMesh::drawMeOnly) fails, then the flag resets
 	/** The mark of that failure stays for the process (as a real failure): a test that sets it needs a process of its own. **/
 	static bool failNextMeshStreamBufferCreation;

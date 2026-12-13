@@ -356,6 +356,7 @@ class TestMeshGLCache : public QObject
 	void kindNotHeldFailsTheCheck();
 	void unmapFailureIsRetried();
 	void allocationFailureSetsTheMark();
+	void lateSliceErrorSetsTheMark();
 	void markClearsOnStampChangeAndOnRelease();
 	void bindingsAreZeroAfterPrepare_data();
 	void bindingsAreZeroAfterPrepare();
@@ -385,6 +386,8 @@ void TestMeshGLCache::cleanup()
 	// a failed test must not leave an injected failure for the next one
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
+	ccGLBufferTestHooks::failNextUploadMap    = false;
+	ccGLBufferTestHooks::failNextUploadSlices = false;
 }
 
 void TestMeshGLCache::firstPrepareBuildsOnlyTheAskedBuffers()
@@ -984,6 +987,44 @@ void TestMeshGLCache::unmapFailureIsRetried()
 	QVERIFY(!c.subIndex->failed());
 	QCOMPARE(c.subIndex->prepare(h.gl(), Ask<Kind::TrianglesIndexed>(), SFFilter, warning), ccMeshCachePrepare::Ready);
 	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
+}
+
+void TestMeshGLCache::lateSliceErrorSetsTheMark()
+{
+	// #87: GL reports an error after the slices of the position upload (as a late GL_OUT_OF_MEMORY):
+	// the cache takes the path of a failed allocation (mark, one warning, no buffer; the mesh draws on the old path)
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(c.vertex->slot(Kind::IdxPosition).entryCount() != 0);
+
+	// control (TestMeshGLCacheLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
+	const bool lookAlike = TestControl::Is("slices-error-not-seen");
+	c.grid.cloud->pointsHaveChanged();
+	ccGLBufferTestHooks::failNextUploadMap    = true;
+	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	const ccMeshCachePrepare prepared = c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
+	QVERIFY2(prepared == ccMeshCachePrepare::RebuildFailed, "a cache whose upload met a GL error after the slices did not fail");
+	QVERIFY(c.vertex->failed());
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	ccGLBufferSlot& slot = c.vertex->slot(Kind::IdxPosition);
+	QVERIFY(!slot.bind());
+	QCOMPARE(slot.byteCount(), std::size_t(0));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+	// a marked cache builds nothing and warns no more
+	warning = "old text";
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Marked);
+	QVERIFY(warning.isEmpty());
 }
 
 void TestMeshGLCache::allocationFailureSetsTheMark()

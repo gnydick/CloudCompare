@@ -264,6 +264,7 @@ class TestCloudGLCache : public QObject
 	void missingSourceFailsCheck();
 	void shortSourceWarnsOnceOverFrames();
 	void injectedAllocationFailureMarks();
+	void lateSliceErrorMarks();
 	void bindingsZeroAfterPrepare();
 	void releaseGLCacheReleases();
 	void releaseNeedsNoContext();
@@ -278,6 +279,7 @@ void TestCloudGLCache::cleanup()
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 	ccGLBufferTestHooks::failNextUploadMap  = false;
+	ccGLBufferTestHooks::failNextUploadSlices = false;
 }
 
 void TestCloudGLCache::glCacheSwitchDefaultsOn()
@@ -732,6 +734,45 @@ void TestCloudGLCache::injectedAllocationFailureMarks()
 	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
 	QVERIFY(cache.byteCount() != 0);
 	QCOMPARE(counter.cacheWarnings, 1);
+}
+
+void TestCloudGLCache::lateSliceErrorMarks()
+{
+	// #87: GL reports an error after the slices of the color upload (as a late GL_OUT_OF_MEMORY):
+	// the cache takes the path of a failed allocation (mark, one warning, no buffer; the cloud draws on the old path)
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	ccPointCloudGLCache& cache = cloud->glCache();
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
+	QVERIFY(cache.byteCount() != 0);
+
+	// control (TestCloudGLCacheLateErrorControl): an upload that does not see the error (the look-alike has no error to see)
+	const bool lookAlike = TestControl::Is("slices-error-not-seen");
+	WarningCounter counter;
+	cloud->colorsHaveChanged();
+	ccGLBufferTestHooks::failNextUploadMap    = true;
+	ccGLBufferTestHooks::failNextUploadSlices = !lookAlike;
+	const Prepare prepared = cache.prepare(h.gl(), AllKinds, nullptr);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
+	QVERIFY2(prepared == Prepare::RebuildFailed, "a cache whose upload met a GL error after the slices did not fail");
+	QCOMPARE(cache.byteCount(), std::size_t(0));
+	QCOMPARE(counter.cacheWarnings, 1);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+	// the mark holds while no value differs: nothing is tried, no new warning
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Marked);
+	QCOMPARE(counter.cacheWarnings, 1);
+
+	// a changed value clears the mark
+	cloud->colorsHaveChanged();
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
+	QVERIFY(cache.byteCount() != 0);
 }
 
 void TestCloudGLCache::bindingsZeroAfterPrepare()
