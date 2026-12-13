@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 
@@ -169,6 +170,120 @@ struct ccGLOptionalOutcome
 	ccGLAskWork work;
 };
 
+//! One ask that named targets (#147): one call of ccGLMemoryResidency::nameTargets
+/** It ends in its frame when a target that it named only because that target was hidden draws again: then none of
+    the requests that it made stands, and the claims of its asker made in that frame end. Only ccGLMemoryResidency
+    makes one and ends one, under its mutex.
+**/
+class ccGLNamingAsk
+{
+  public:
+	//! The key of the asker
+	ccGLResidencyKey::Id namer() const
+	{
+		return m_namer;
+	}
+
+	//! Whether the ask ended
+	bool ended() const
+	{
+		return m_ended;
+	}
+
+  private:
+	friend class ccGLMemoryResidency;
+
+	explicit ccGLNamingAsk(ccGLResidencyKey::Id namer)
+	    : m_namer(namer)
+	{
+	}
+
+	ccGLResidencyKey::Id m_namer;
+	bool                 m_ended = false;
+};
+
+//! A request of the residency that a holder gives back bytes: all its bytes, or its unused kinds (B-3)
+/** It stands while one of its reasons stands (#147): a reason that no draw ends (a lower limit, the release of a whole
+    object), or an ask that named the holder and did not end. So when an ask ends, each request that it made ends with
+    it, unless another reason holds the request: no other record says that a request is open.
+    Only ccGLMemoryResidency and ccGLMemoryReservation write it, under the residency mutex.
+**/
+class ccGLGiveBackRequest
+{
+  public:
+	//! Whether the request stands: a lasting reason, or an ask that did not end
+	bool standing() const
+	{
+		if (m_lasting)
+		{
+			return true;
+		}
+		for (const Reason& reason : m_asks)
+		{
+			if (!reason.ask->ended())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+
+	//! Whether it stands only on asks that named the holder because its object was hidden (a draw of the object ends them)
+	bool onlyForHidden() const
+	{
+		if (m_lasting)
+		{
+			return false;
+		}
+		bool standing = false;
+		for (const Reason& reason : m_asks)
+		{
+			if (!reason.ask->ended())
+			{
+				if (!reason.forHidden)
+				{
+					return false;
+				}
+				standing = true;
+			}
+		}
+		return standing;
+	}
+
+  private:
+	friend class ccGLMemoryResidency;
+	friend class ccGLMemoryReservation;
+
+	//! One ask that made the request
+	struct Reason
+	{
+		std::shared_ptr<ccGLNamingAsk> ask;
+		bool                           forHidden; //!< named only because its object is hidden
+	};
+
+	//! A reason that no draw ends
+	void addLasting()
+	{
+		m_lasting = true;
+	}
+
+	//! A reason that ends with 'ask'
+	void addAsk(std::shared_ptr<ccGLNamingAsk> ask, bool forHidden)
+	{
+		m_asks.push_back({std::move(ask), forHidden});
+	}
+
+	//! No reason left: the request is served, or the frame ends
+	void drop()
+	{
+		m_lasting = false;
+		m_asks.clear();
+	}
+
+	bool                m_lasting = false;
+	std::vector<Reason> m_asks;
+};
+
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
 /** The holder changes its bytes only through resize(), reserveFor() and clear(); the destructor gives them all back.
     So the bytes taken from the budget by this object are always bytes(), and they go back exactly once.
@@ -306,7 +421,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Whether the residency asks this holder to give back all its bytes
 	bool evictRequested() const
 	{
-		return m_evictRequested;
+		return m_evict.standing();
 	}
 
 	//! Gives back every byte and drops the eviction request (the generation is stored)
@@ -330,7 +445,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	//! Whether the residency asks this holder to give back its unused kinds (B-3)
 	bool trimRequested() const
 	{
-		return m_trimRequested;
+		return m_trim.standing();
 	}
 
 	//! Pins the holder, or makes it an ordinary holder again (B-4, #122: owner ruling "Count, never evict")
@@ -446,7 +561,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 		return m_registered && !m_pinned;
 	}
 
-	//! The one place that drops the eviction request, with what came with it (named for hidden, the namers)
+	//! The one place that drops the eviction request, with all its reasons
 	/** Only ccGLMemoryResidency calls it, with its mutex held (dropEvictRequestOf is the entry for this class). **/
 	void dropEvictRequestLocked();
 
@@ -470,12 +585,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	std::uintptr_t        m_claimView      = 0;         //!< view of that frame
 	std::uint64_t         m_shownFrame     = 0;         //!< frame of the last markDrawn (ccGLMemoryResidency::endFrame reads it)
 	std::uintptr_t        m_shownView      = 0;         //!< view of that frame
-	bool                  m_evictRequested = false;
-	//! the request was made only because the object was hidden (B-2 fix round 1, I-2): a draw of the object later in
-	//! the frame ends it. Written only with m_evictRequested (ccGLMemoryResidency::requestEvictLocked, dropEvictRequestLocked), under the residency mutex
-	bool                       m_namedForHidden = false;
-	std::vector<ccGLResidencyKey::Id> m_hiddenNamers; //!< the keys of the askers that named it for hidden (their claims end too)
-	bool                  m_trimRequested  = false; //!< B-3: give back the unused kinds (written under the residency mutex)
+	ccGLGiveBackRequest   m_evict; //!< give back all the bytes (written under the residency mutex)
+	ccGLGiveBackRequest   m_trim;  //!< B-3: give back the unused kinds (written under the residency mutex)
 	bool                  m_registered     = false; //!< registered in the residency (at the first use)
 	bool                  m_pinned         = false; //!< see setPinned: a registered pinned holder is in no list (listed())
 	ccGLHolderOutcome     m_outcome        = ccGLHolderOutcome::NotDrawn;

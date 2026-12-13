@@ -2169,6 +2169,24 @@ cc_add_control_test( TestGLMemoryResidencyOneKeyControl TestGLMemoryResidency ho
     holders-of-one-key "two holders with no key of an object have one key" )
 cc_add_control_test( TestGLMemoryResidencyOneObjectControl TestGLMemoryResidency objectsWithOneUniqueIDHaveTheirOwnKeys
     objects-are-one "two objects with one unique ID have one key of the residency" )
+# Controls (#274, for #147): an ask whose hidden target is shown again in its paint ends as a whole. The look-alikes
+# serve the request of the shown target as if the ask still stood; the request of the limit ends with the ask; the limit
+# does not name again when the ask ends
+cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetControl TestGLMemoryResidency
+    targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
+    "a shown object lost its bytes for an ask that ended in the same paint" DATA_TAG BAC )
+cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetBeforeAskControl TestGLMemoryResidency
+    targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
+    "a shown object lost its bytes for an ask that ended in the same paint" DATA_TAG CBA )
+cc_add_control_test( TestGLMemoryResidencyAskOutlivesHiddenTargetKindsControl TestGLMemoryResidency
+    unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain ask-outlives-its-hidden-target
+    "a shown object lost its unused kinds for an ask that ended in the same paint" DATA_TAG BAC )
+cc_add_control_test( TestGLMemoryResidencyLastingReasonEndsWithAskControl TestGLMemoryResidency
+    requestOfTheLimitStaysWhenAnAskOnTheSameHolderEnds lasting-reason-ends-with-ask
+    "the request of the limit ended with the ask" )
+cc_add_control_test( TestGLMemoryResidencyLimitDoesNotNameAgainControl TestGLMemoryResidency
+    limitNamesAgainWhenAnAskThatItCountedOnEnds limit-does-not-name-again
+    "the limit did not name its targets again when an ask that it counted on ended" )
 
 # Place of an object in the GPU priority list: metadata 'gpuRank', saved in a BIN file (#112; no GL)
 add_executable( TestGLObjectPriority

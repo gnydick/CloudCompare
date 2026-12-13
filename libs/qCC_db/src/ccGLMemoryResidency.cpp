@@ -727,7 +727,7 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 	for (ccGLMemoryReservation* h : m_list->registered())
 	{
 		h->dropEvictRequestLocked();
-		h->m_trimRequested = false;
+		h->m_trim.drop();
 	}
 }
 
@@ -839,10 +839,7 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
 	// shown again in a frame in which an asker named it only because it was hidden: that naming ends first
-	if (m_frameOpen && holder.m_evictRequested && holder.m_namedForHidden)
-	{
-		endHiddenNamingLocked(holder.m_ownerId);
-	}
+	const bool asksEnded = m_frameOpen && holder.m_evict.onlyForHidden() && endHiddenNamingLocked(holder.m_ownerId);
 	// the rank, the selected flag and, in a residency frame, the shown state: one step of the list.
 	// A picking draw (no residency frame) leaves the shown state as it is
 	m_list->setDrawn(holder, rank, selected, m_frameOpen);
@@ -857,36 +854,27 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 		holder.m_claimTotal = 0;
 	}
 	noteRankLocked(rank);
+	if (asksEnded)
+	{
+		// the limit may have counted the bytes of the requests of those asks (a pinned growth after an ask): it names
+		// its targets again, with this holder shown
+		trimToLimitLocked();
+	}
 }
 
 bool ccGLMemoryResidency::dropEvictRequestOf(ccGLMemoryReservation& holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	const bool requested = holder.m_evictRequested;
+	const bool requested = holder.m_evict.standing();
 	holder.dropEvictRequestLocked();
 	return requested;
-}
-
-void ccGLMemoryResidency::requestEvictLocked(ccGLMemoryReservation& holder, const ccGLResidencyKey::Id* hiddenNamer)
-{
-	if (!hiddenNamer)
-	{
-		// a reason that a draw does not end
-		holder.m_namedForHidden = false;
-		holder.m_hiddenNamers.clear();
-	}
-	else if (!holder.m_evictRequested || holder.m_namedForHidden)
-	{
-		holder.m_namedForHidden = true;
-		holder.m_hiddenNamers.push_back(*hiddenNamer);
-	}
-	holder.m_evictRequested = true;
 }
 
 void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	const ccGLResidencyKey::Id namer = asker.m_ownerId;
+	// each request made here stands on this ask (#147): when the ask ends, every one of them ends with it
+	const std::shared_ptr<ccGLNamingAsk> ask(new ccGLNamingAsk(asker.m_ownerId));
 	for (const Target& t : targets)
 	{
 		if (!m_list->contains(t.holder))
@@ -901,24 +889,32 @@ void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const 
 		if (t.trimOnly)
 		{
 			// B-3: its unused kinds only, at its next draw or at the end of the paint
-			t.holder->m_trimRequested = true;
+			t.holder->m_trim.addAsk(ask, false);
 		}
 		else
 		{
-			requestEvictLocked(*t.holder, t.forHidden ? &namer : nullptr);
+			t.holder->m_evict.addAsk(ask, t.forHidden);
 		}
 	}
 }
 
-void ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
+bool ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
 {
+	// the asks that named the object only because it was hidden end: with them every request that they made (the
+	// requests of the object, and of each other target that no other reason holds)
 	std::vector<ccGLResidencyKey::Id> namers;
 	for (ccGLMemoryReservation* h : m_list->holdersOf(ownerId))
 	{
-		if (h->m_evictRequested && h->m_namedForHidden)
+		if (h->m_evict.onlyForHidden())
 		{
-			namers.insert(namers.end(), h->m_hiddenNamers.begin(), h->m_hiddenNamers.end());
-			h->dropEvictRequestLocked();
+			for (const ccGLGiveBackRequest::Reason& reason : h->m_evict.m_asks)
+			{
+				if (!reason.ask->m_ended)
+				{
+					reason.ask->m_ended = true;
+					namers.push_back(reason.ask->m_namer);
+				}
+			}
 		}
 	}
 	for (const ccGLResidencyKey::Id namer : namers)
@@ -931,6 +927,7 @@ void ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
 			}
 		}
 	}
+	return !namers.empty();
 }
 
 void ccGLMemoryResidency::noteRank(std::int64_t rank)
@@ -1046,7 +1043,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		++plan.visited;
 		ccGLMemoryReservation* h = e.holder;
 		// the limit skips the holders already named for all their bytes (they are in 'named')
-		if (forLimit && h->m_evictRequested)
+		if (forLimit && h->m_evict.standing())
 		{
 			continue;
 		}
@@ -1059,7 +1056,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		}
 		++withUnused;
 		both += (mayWhole && !forLimit && !own && e.key.order.lessImportantThan(askerKey)) ? 1 : 0;
-		if (forLimit && h->m_trimRequested)
+		if (forLimit && h->m_trim.standing())
 		{
 			// already named for the limit (its unused bytes are in 'named')
 			continue;
@@ -1107,7 +1104,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		const ccGLMemoryReservation* first = it->holder;
 		const bool                   own   = asker && first->m_ownerId == asker->m_ownerId;
 		// the limit skips the holders already named for all their bytes (they are in 'named')
-		if (own || (forLimit && first->m_evictRequested) || !namedOwners.insert(first->m_ownerId).second)
+		if (own || (forLimit && first->m_evict.standing()) || !namedOwners.insert(first->m_ownerId).second)
 		{
 			continue;
 		}
@@ -1117,7 +1114,7 @@ ccGLMemoryResidency::Plan ccGLMemoryResidency::planLocked(const ccGLMemoryReserv
 		for (ccGLMemoryReservation* h : m_list->holdersOf(first->m_ownerId))
 		{
 			++plan.objects.holdersVisited;
-			if (h->m_bytes > 0 && !(forLimit && h->m_evictRequested))
+			if (h->m_bytes > 0 && !(forLimit && h->m_evict.standing()))
 			{
 				plan.targets.push_back({h, forHidden, false, false});
 				freed += h->m_bytes - unusedOfLocked(*h, false);
@@ -1206,14 +1203,19 @@ std::uint64_t ccGLMemoryResidency::trimUnusedOfOwnerNow(ccGLResidencyKey::Id own
 bool ccGLMemoryResidency::takeTrimRequest(ccGLMemoryReservation& holder)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	const bool requested   = holder.m_trimRequested;
-	holder.m_trimRequested = false;
+	const bool requested = holder.m_trim.standing();
+	holder.m_trim.drop();
 	return requested;
 }
 
 ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimit()
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
+	return trimToLimitLocked();
+}
+
+ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimitLocked()
+{
 	const std::uint64_t inUse = m_budget.inUse();
 	const std::uint64_t limit = m_budget.limit();
 	if (inUse <= limit)
@@ -1225,11 +1227,11 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimit()
 	std::uint64_t named = 0;
 	for (const ccGLMemoryReservation* h : m_list->registered())
 	{
-		if (h->m_evictRequested)
+		if (h->m_evict.standing())
 		{
 			named += h->m_bytes;
 		}
-		else if (h->m_trimRequested)
+		else if (h->m_trim.standing())
 		{
 			named += unusedOfLocked(*h, false);
 		}
@@ -1242,11 +1244,11 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::trimToLimit()
 	{
 		if (t.trimOnly)
 		{
-			t.holder->m_trimRequested = true;
+			t.holder->m_trim.addLasting();
 		}
 		else
 		{
-			requestEvictLocked(*t.holder, nullptr);
+			t.holder->m_evict.addLasting();
 		}
 	}
 	return plan.objects;
@@ -1282,7 +1284,7 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::evictOwnerNow(ccGLReside
 			++work.holdersVisited;
 			if (h->m_bytes > 0)
 			{
-				requestEvictLocked(*h, nullptr);
+				h->m_evict.addLasting();
 				targets.push_back(h);
 			}
 		}
@@ -1293,7 +1295,7 @@ ccGLMemoryResidency::OwnerLoopWork ccGLMemoryResidency::evictOwnerNow(ccGLReside
 		bool call = false;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			call = m_list->contains(h) && h->m_evictRequested && h->m_onEvict;
+			call = m_list->contains(h) && h->m_evict.standing() && h->m_onEvict;
 		}
 		if (call)
 		{
@@ -1312,11 +1314,11 @@ void ccGLMemoryResidency::releaseRequested()
 		std::lock_guard<std::mutex> lock(m_mutex);
 		for (ccGLMemoryReservation* h : m_list->registered())
 		{
-			if (h->m_evictRequested && h->m_onEvict)
+			if (h->m_evict.standing() && h->m_onEvict)
 			{
 				targets.push_back(h);
 			}
-			if (h->m_trimRequested && h->m_trimUnused)
+			if (h->m_trim.standing() && h->m_trimUnused)
 			{
 				trims.push_back(h);
 			}
@@ -1328,7 +1330,7 @@ void ccGLMemoryResidency::releaseRequested()
 		bool call = false;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			call = m_list->contains(h) && h->m_evictRequested;
+			call = m_list->contains(h) && h->m_evict.standing();
 		}
 		if (call)
 		{
@@ -1341,10 +1343,10 @@ void ccGLMemoryResidency::releaseRequested()
 		bool call = false;
 		{
 			std::lock_guard<std::mutex> lock(m_mutex);
-			call = m_list->contains(h) && h->m_trimRequested;
+			call = m_list->contains(h) && h->m_trim.standing();
 			if (call)
 			{
-				h->m_trimRequested = false;
+				h->m_trim.drop();
 			}
 		}
 		if (call)
@@ -1363,7 +1365,7 @@ std::vector<ccGLMemoryResidency::HolderInfo> ccGLMemoryResidency::snapshot() con
 	{
 		// shown and focused: as the importance order reads them
 		const ccGLHolderList::OrderKey key = m_list->orderOf(*h);
-		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, key.shown == 0, key.focused == 0, h->m_evictRequested, h->m_outcome, h->m_outcomeStamp});
+		rows.push_back(HolderInfo{h->m_ownerId, h->m_bytes, h->m_refusedBytes, h->m_rank, key.shown == 0, key.focused == 0, h->m_evict.standing(), h->m_outcome, h->m_outcomeStamp});
 	}
 	return rows;
 }
@@ -1396,7 +1398,7 @@ bool ccGLMemoryResidency::settlingIn(std::uintptr_t view) const
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for (const ccGLMemoryReservation* h : m_list->registered())
 	{
-		if (h->m_evictRequested || h->m_trimRequested || (h->m_claimTotal != 0 && h->m_claimView == view))
+		if (h->m_evict.standing() || h->m_trim.standing() || (h->m_claimTotal != 0 && h->m_claimView == view))
 		{
 			return true;
 		}

@@ -50,6 +50,7 @@
 
 // System
 #include <algorithm>
+#include <map>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -138,6 +139,51 @@ namespace
 	  private:
 		std::vector<ccHObject*>     m_objects;
 		std::unique_ptr<QSignalSpy> m_spy;
+	};
+
+	//! A test object of the draw order (#147): drawn right after an asker, it reads the residency at that moment of the
+	//! paint: which objects are asked to give back their bytes, and which asked and took nothing. Once per arm()
+	class ResidencyProbe : public ccHObject
+	{
+	  public:
+		ResidencyProbe()
+		    : ccHObject("residency probe")
+		{
+			lockVisibility(false);
+			setVisible(true);
+		}
+
+		//! The next 3D draw reads the residency
+		void arm()
+		{
+			m_armed = true;
+			seen    = false;
+			requested.clear();
+			refused.clear();
+		}
+
+		bool                                 seen = false; //!< a 3D draw read the residency since arm()
+		std::map<ccGLResidencyKey::Id, bool> requested;    //!< a holder of the key is asked to give back all its bytes
+		std::map<ccGLResidencyKey::Id, bool> refused;      //!< a holder of the key asked and took nothing
+
+	  protected:
+		void drawMeOnly(CC_DRAW_CONTEXT& context) override
+		{
+			if (!m_armed || !MACRO_Draw3D(context))
+			{
+				return;
+			}
+			m_armed = false;
+			seen    = true;
+			for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+			{
+				requested[row.key] = requested[row.key] || row.evictRequested;
+				refused[row.key]   = refused[row.key] || row.refusedBytes != 0;
+			}
+		}
+
+	  private:
+		bool m_armed = false;
 	};
 
 	//! Mono or stereo, perspective, camera on +Z looking down -Z; then the view rule (FitViewToObjects)
@@ -517,6 +563,107 @@ class TestWindowGPUResidency : public QObject
 	void hiddenObjectGivesWayLongAfterRefusal()
 	{
 		hiddenCase(static_cast<int>(ccGLMemoryResidency::ClaimExpiryFrames) + 6);
+	}
+
+	//! The rows: the draw order of the paint that shows A and B (the order of the clouds in the view)
+	void shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain_data()
+	{
+		QTest::addColumn<QByteArray>("order");
+		QTest::newRow("BAC") << QByteArray("BAC"); // C would give back at its draw, after A
+		QTest::newRow("CBA") << QByteArray("CBA"); // C would give back at the end of the paint
+	}
+
+	//! The user path of #147 with real clouds: A (rank 1) and C (rank 3) are resident and fill the budget; B (rank 2)
+	//! is hidden. The user hides A (it keeps its bytes), then shows A and B in one step (key V on both). B asks for the
+	//! bytes of A (named because it is hidden) and of C; A is shown again in that paint, so the ask ends: C keeps its
+	//! bytes (one upload of C saved) and B stays out.
+	//! A probe drawn right after B checks in the paint that B asked and named A and C (B drew before A, on the cached path).
+	//! Written after the product code of #147: the residency tests carry the red-first proof.
+	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike gives back the bytes of C at the end of the paint
+	//! when the ask named C, as the old residency did (the request of C outlived the ask).
+	void shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		const bool                    lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
+		std::unique_ptr<ccPointCloud> a         = GridCloud("A", 100, 1); // 10,000 points
+		std::unique_ptr<ccPointCloud> b         = GridCloud("B", 100, 3); // 30,000 points: more than A, more than C
+		std::unique_ptr<ccPointCloud> c         = GridCloud("C", 100, 2); // 20,000 points
+		ResidencyProbe                probe;
+		QVERIFY(a && b && c);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccGLSetRankOrder({a.get(), b.get(), c.get()}, residency); // A above B above C
+		b->setVisible(false);
+
+		View view(0);
+		for (const char letter : order)
+		{
+			view.add(letter == 'A' ? a.get() : (letter == 'B' ? b.get() : c.get()));
+			if (letter == 'B')
+			{
+				view.add(&probe); // drawn right after B
+			}
+		}
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
+		{
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+
+		// A and C resident with the fallback budget: the bytes of each
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(100);
+		const std::uint64_t bytesA = residency.bytesOf(a->glResidencyKey());
+		const std::uint64_t bytesC = residency.bytesOf(c->glResidencyKey());
+		QVERIFY2(bytesA > 0 && bytesC > 0 && residency.bytesOf(b->glResidencyKey()) == 0,
+		         qPrintable(QString("positive control: A and C on the cached path (%1, %2)").arg(bytesA).arg(bytesC)));
+		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesC;
+
+		// no room left: B needs the bytes of A and of C, and C alone does not cover it
+		ccGui::ParamStruct params  = ccGui::Parameters();
+		params.cloudGPUBudgetBytes = others + bytesA + bytesC;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow() > 0);
+		// the user hides A: it keeps its bytes (no asker needs them)
+		a->setVisible(false);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(c->glResidencyKey()) == bytesC,
+		         "positive control: hidden A keeps its bytes, C keeps its bytes");
+
+		// the user shows A and B in one step: one paint draws the three clouds in the order of the row
+		a->setVisible(true);
+		b->setVisible(true);
+		probe.arm();
+		QVERIFY(view.paintNow() > 0);
+		// positive control in the paint: right after B drew, B asked and took nothing, and its ask named A and C
+		QVERIFY2(probe.seen, "the probe after B did not draw");
+		QVERIFY2(probe.refused[b->glResidencyKey()], "B did not ask for its bytes in the paint that shows it (off the cached path?)");
+		QVERIFY2(probe.requested[a->glResidencyKey()], "the ask of B did not name the hidden A (A drew before B?)");
+		QVERIFY2(probe.requested[c->glResidencyKey()], "the ask of B did not name C");
+		if (lookAlike)
+		{
+			// the old residency: the request of C outlived the ask, and C gave back at the end of the paint
+			view.win->doMakeCurrent();
+			residency.evictOwnerNow(c->glResidencyKey());
+		}
+		const QString state = QString("after the paint that shows A and B: A holds %1 of %2, B holds %3, C holds %4 of %5")
+		                          .arg(residency.bytesOf(a->glResidencyKey()))
+		                          .arg(bytesA)
+		                          .arg(residency.bytesOf(b->glResidencyKey()))
+		                          .arg(residency.bytesOf(c->glResidencyKey()))
+		                          .arg(bytesC);
+		qInfo("%s", qPrintable(state));
+		QVERIFY2(residency.bytesOf(c->glResidencyKey()) == bytesC,
+		         qPrintable("a shown cloud lost its bytes for an ask that ended in the same paint: " + state));
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA, qPrintable(state));
+
+		// then the view settles: nothing changes
+		QTest::qWait(300);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(c->glResidencyKey()) == bytesC);
+		QCOMPARE(residency.bytesOf(b->glResidencyKey()), std::uint64_t(0));
+		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
 	}
 
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency

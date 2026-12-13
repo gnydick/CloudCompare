@@ -150,7 +150,7 @@ void ccGLMemoryReservation::setPinned(bool pinned)
 	m_residency.clearDrawStateOf(*this);
 	m_claimTotal   = 0;
 	m_refusedBytes = 0;
-	m_trimRequested = false;
+	m_trim.drop();
 	dropEvictRequestLocked(); // in no list now: no residency path reads the request
 	if (listed())
 	{
@@ -182,7 +182,7 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 	}
 	else
 	{
-		// the request is read and dropped under the residency mutex: endHiddenNamingLocked reads the namers under it
+		// the request is read and dropped under the residency mutex: endHiddenNamingLocked reads its reasons under it
 		if (m_residency.dropEvictRequestOf(*this))
 		{
 			// given back for a more important holder, or for a lower limit
@@ -193,9 +193,7 @@ void ccGLMemoryReservation::setBytes(std::uint64_t bytes)
 
 void ccGLMemoryReservation::dropEvictRequestLocked()
 {
-	m_evictRequested = false;
-	m_namedForHidden = false;
-	m_hiddenNamers.clear();
+	m_evict.drop();
 }
 
 void ccGLMemoryReservation::setOutcome(ccGLHolderOutcome outcome)

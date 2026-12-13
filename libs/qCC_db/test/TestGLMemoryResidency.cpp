@@ -86,16 +86,13 @@ namespace
 				    }
 				    return bytes;
 			    },
-			    [this](bool ownAsk)
-			    {
-				    ++trims;
-				    const unsigned used = m_use.usedKinds(ownAsk);
-				    for (unsigned k = 0; k < m_built.size(); ++k)
-				    {
-					    m_built[k] = m_built[k] && (used & (1u << k));
-				    }
-				    QVERIFY(m_reservation.resize(builtBytes()));
-			    });
+			    [this](bool ownAsk) { trim(ownAsk); });
+		}
+
+		//! What the trim callback does for a trim target (a look-alike of a control calls it)
+		void trimUnusedKinds()
+		{
+			trim(false);
 		}
 
 		//! One draw that asks for 'kinds' (and draws no kind of 'notThisPaint' in this paint)
@@ -145,6 +142,17 @@ namespace
 		unsigned trims  = 0;
 
 	  private:
+		void trim(bool ownAsk)
+		{
+			++trims;
+			const unsigned used = m_use.usedKinds(ownAsk);
+			for (unsigned k = 0; k < m_built.size(); ++k)
+			{
+				m_built[k] = m_built[k] && (used & (1u << k));
+			}
+			QVERIFY(m_reservation.resize(builtBytes()));
+		}
+
 		std::uint64_t builtBytes() const
 		{
 			std::uint64_t bytes = 0;
@@ -173,6 +181,16 @@ namespace
 	constexpr unsigned BitA  = 1u << KindA;
 	constexpr unsigned BitB  = 1u << KindB;
 	constexpr unsigned BitC  = 1u << KindC;
+
+	//! The rows of a test of one paint of the objects A, B and C: a row per draw order (#147)
+	void AddDrawOrders()
+	{
+		QTest::addColumn<QByteArray>("order");
+		for (const char* const order : {"ABC", "ACB", "BAC", "BCA", "CAB", "CBA"})
+		{
+			QTest::newRow(order) << QByteArray(order);
+		}
+	}
 } // namespace
 
 class TestGLMemoryResidency : public QObject
@@ -1585,6 +1603,385 @@ class TestGLMemoryResidency : public QObject
 		a.markDrawn(9, false);
 		QVERIFY(a.evictRequested()); // its rank alone makes it a target of B
 		QVERIFY(residency.settlingIn(View));
+	}
+
+	//! An ask that names a hidden object and a shown one ends as a whole when the hidden object is shown again in that
+	//! paint: the shown object keeps its bytes (#147). A row per draw order of the paint.
+	//! Row BCA is a pin of accepted behaviour, not coverage of the #147 fault: accepted by the owner 2026-12-12, (a):
+	//! in this draw order C gives back at its own draw (it draws after the ask, before A is shown again).
+	//! The user path: A (rank 1) and C (rank 9) are resident; the user hides A, which keeps its bytes; then one step
+	//! (key V on A and B) shows A again and shows B (rank 5), which has no bytes. B needs the room of A and of C.
+	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike gives back the bytes of C that the ask named at
+	//! the end of the paint, as if the ask still stood.
+	void targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain_data()
+	{
+		AddDrawOrders();
+	}
+
+	void targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		constexpr std::uintptr_t View      = 1;
+		const bool               lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		ccGLMemoryReservation c(residency, Key(3));
+		a.setOnEvict([&a]() { a.clear(); });
+		c.setOnEvict([&c]() { c.clear(); });
+		bool          cNamed     = false; // the ask of B in this paint named C
+		std::uint64_t cAfterDraw = 0;     // the bytes of C right after its draw in this paint
+		// as a cache draws: the draw first, then a request to give back all its bytes is served
+		const auto draw = [](ccGLMemoryReservation& holder, std::int64_t rank)
+		{
+			holder.markDrawn(rank, false);
+			if (holder.evictRequested())
+			{
+				holder.clear();
+			}
+		};
+		// each paint ends as the window ends it: endFrame, then releaseRequested
+		const auto endPaint = [&]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+			if (lookAlike && cNamed)
+			{
+				c.clear();
+			}
+		};
+		ccGLReserveResult asked = ccGLReserveResult::Taken;
+		// one paint of the three objects (A only when shown), in the order of the row
+		const auto paint = [&](bool withA)
+		{
+			cNamed = false;
+			residency.beginFrame(View);
+			for (const char object : order)
+			{
+				switch (object)
+				{
+				case 'A':
+					if (withA)
+					{
+						draw(a, 1);
+					}
+					break;
+				case 'B':
+					b.markDrawn(5, false);
+					asked  = b.reserveFor(60);
+					cNamed = c.evictRequested();
+					break;
+				default:
+					draw(c, 9);
+					cAfterDraw = c.bytes();
+					break;
+				}
+			}
+			endPaint();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		MakeResident(c, 30, 9);
+		endPaint();
+		// the user hides A: it keeps its bytes (no asker needs them)
+		residency.beginFrame(View);
+		draw(c, 9);
+		endPaint();
+		QVERIFY(!a.shown() && a.bytes() == 40 && c.bytes() == 30);
+
+		// the user shows A and B in one step: one paint draws the three objects
+		paint(true);
+		// positive control of the fixture: when B draws before A, its ask names A (hidden) and C; else nothing covers it
+		const bool askerBeforeA = order.indexOf('B') < order.indexOf('A');
+		QCOMPARE(asked, askerBeforeA ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+		QCOMPARE(cNamed, askerBeforeA);
+		// the pin of BCA (accepted, (a)): C gave back at its own draw, before A drew
+		const bool    accepted = order == "BCA";
+		std::uint64_t cKept    = 30;
+		if (accepted)
+		{
+			QVERIFY2(cAfterDraw == 0, "BCA (accepted): C did not give back at its own draw, before A was shown again");
+			cKept = 0;
+		}
+		QVERIFY2(c.bytes() == cKept, "a shown object lost its bytes for an ask that ended in the same paint");
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0);
+		QVERIFY(!residency.settlingIn(View)); // no claim, no request stays open
+
+		// the next paint: B is refused in each order (C draws without an ask in this model: it builds nothing)
+		paint(true);
+		QCOMPARE(asked, ccGLReserveResult::Refused);
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0 && c.bytes() == cKept);
+		QVERIFY(!residency.settlingIn(View));
+	}
+
+	//! The unused kinds of a shown object, named in an ask together with a hidden object, stay when the hidden object is
+	//! shown again in that paint (#147, B-3). A row per draw order of the paint.
+	//! Row BCA is a pin of accepted behaviour, not coverage of the #147 fault: accepted by the owner 2026-12-12, (a):
+	//! in this draw order C gives back its unused kinds at its own draw.
+	//! Control "ask-outlives-its-hidden-target" (#274): the look-alike trims the unused kinds of C that the ask named at
+	//! the end of the paint, as if the ask still stood.
+	void unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain_data()
+	{
+		AddDrawOrders();
+	}
+
+	void unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		constexpr std::uintptr_t View      = 1;
+		const bool               lookAlike = TestControl::Is("ask-outlives-its-hidden-target");
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		KindCache             c(residency, Key(3), {20, 10}); // kind A: 20 bytes, kind B: 10 bytes
+		a.setOnEvict([&a]() { a.clear(); });
+		bool       cNamed   = false; // the ask of B in this paint named the unused kinds of C
+		const auto endPaint = [&]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+			if (lookAlike && cNamed)
+			{
+				c.trimUnusedKinds();
+			}
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		QCOMPARE(c.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+		endPaint();
+		// the user hides A, and C stops the use of its kind B: both keep their bytes (no asker needs them)
+		residency.beginFrame(View);
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+		QVERIFY(!a.shown() && a.bytes() == 40 && c.reservation().bytes() == 30);
+
+		// the user shows A and B in one step. B (rank 5) asks 50: the room is 10, the unused kind of C gives 10, and
+		// the hidden A gives 40. With A shown, C whole gives 20 more only: nothing covers the ask
+		ccGLReserveResult asked      = ccGLReserveResult::Taken;
+		unsigned          trimsAfter = 0; // the trims of C right after its draw in this paint
+		residency.beginFrame(View);
+		for (const char object : order)
+		{
+			switch (object)
+			{
+			case 'A':
+				a.markDrawn(1, false);
+				if (a.evictRequested())
+				{
+					a.clear();
+				}
+				break;
+			case 'B':
+				b.markDrawn(5, false);
+				asked  = b.reserveFor(50);
+				cNamed = c.reservation().trimRequested();
+				break;
+			default:
+				QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+				trimsAfter = c.trims;
+				break;
+			}
+		}
+		endPaint();
+		// positive control of the fixture: when B draws before A, its ask names A (hidden) and the unused kind of C
+		const bool askerBeforeA = order.indexOf('B') < order.indexOf('A');
+		QCOMPARE(asked, askerBeforeA ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+		QCOMPARE(cNamed, askerBeforeA);
+		if (order == "BCA")
+		{
+			// the pin of BCA (accepted, (a)): C gave back its unused kind at its own draw, before A drew
+			QVERIFY2(trimsAfter == 1 && !c.built(KindB) && c.reservation().bytes() == 20,
+			         "BCA (accepted): C did not give back its unused kind at its own draw, before A was shown again");
+		}
+		else
+		{
+			QVERIFY2(c.reservation().bytes() == 30 && c.built(KindB) && c.trims == 0,
+			         "a shown object lost its unused kinds for an ask that ended in the same paint");
+		}
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0);
+		QVERIFY(!residency.settlingIn(View)); // no claim, no request stays open
+	}
+
+	//! A pin (green before #147 and after): when the hidden object stays hidden, the ask that names it and a shown
+	//! object is served. Both give back their bytes in the paint of the ask, whether the shown one draws before the
+	//! asker or after it, and the asker takes its bytes at its next draw.
+	void hiddenObjectAndShownObjectGiveWayToOneAsk()
+	{
+		constexpr std::uintptr_t View = 1;
+		for (const bool askerFirst : {true, false})
+		{
+			const QString       label = QString("asker first %1").arg(askerFirst);
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(80);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
+			ccGLMemoryReservation c(residency, Key(3));
+			a.setOnEvict([&a]() { a.clear(); });
+			c.setOnEvict([&c]() { c.clear(); });
+			const auto drawC = [&c]()
+			{
+				c.markDrawn(9, false);
+				if (c.evictRequested())
+				{
+					c.clear();
+				}
+			};
+
+			residency.beginFrame(View);
+			MakeResident(a, 40, 1);
+			MakeResident(c, 30, 9);
+			residency.endFrame();
+			residency.releaseRequested();
+			residency.beginFrame(View);
+			drawC();
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY2(!a.shown(), qPrintable(label));
+
+			residency.beginFrame(View);
+			if (!askerFirst)
+			{
+				drawC();
+			}
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Evicting, qPrintable(label));
+			QVERIFY2(residency.settlingIn(View), qPrintable(label));
+			if (askerFirst)
+			{
+				drawC();
+			}
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY2(a.bytes() == 0 && c.bytes() == 0, qPrintable(label));
+
+			residency.beginFrame(View);
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Taken, qPrintable(label));
+			QCOMPARE(b.bytes(), std::uint64_t(60));
+		}
+	}
+
+	//! A pin (#147): a request that a lower limit made stays when an ask that named the same holder ends. The unused
+	//! kind of C, named by the limit and by an ask that named the hidden A, goes when A is shown again in that paint.
+	//! Control "lasting-reason-ends-with-ask" (#274): the look-alike drops the request of C when the ask ends, with the
+	//! reason of the limit (a pin and an unpin drop every request of a holder).
+	void requestOfTheLimitStaysWhenAnAskOnTheSameHolderEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		const bool               lookAlike = TestControl::Is("lasting-reason-ends-with-ask");
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		KindCache             c(residency, Key(3), {20, 10}); // kind A: 20 bytes, kind B: 10 bytes
+		a.setOnEvict([&a]() { a.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		QCOMPARE(c.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+		endPaint();
+		// A hidden, kind B of C unused: 70 bytes in use
+		residency.beginFrame(View);
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+
+		residency.beginFrame(View);
+		// as ccGui::ApplyCloudGPUBudget at the start of a paint: a lower limit names the unused kind of C (10 bytes)
+		residency.budget().setLimit(60);
+		residency.trimToLimit();
+		QVERIFY(c.reservation().trimRequested());
+		// B (rank 5) asks 30: the unused kind of C and the hidden A cover it
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(30), ccGLReserveResult::Evicting);
+		QVERIFY(c.reservation().trimRequested() && a.evictRequested());
+		// A is shown again: the ask ends, A keeps its bytes
+		a.markDrawn(1, false);
+		QVERIFY(!a.evictRequested());
+		if (lookAlike)
+		{
+			c.reservation().setPinned(true);
+			c.reservation().setPinned(false);
+		}
+		QVERIFY2(c.reservation().trimRequested(), "the request of the limit ended with the ask");
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+		QVERIFY2(!c.built(KindB) && c.trims == 1, "C did not give back its unused kind for the limit");
+		QCOMPARE(a.bytes(), std::uint64_t(40));
+		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+	}
+
+	//! When an ask ends in its paint (its hidden target is shown again) while the budget is above the limit, the
+	//! limit names its targets again: the bytes that it counted on from that ask do not come (#147).
+	//! A pinned holder grows above the limit after the ask: the limit counts the bytes named by the ask (A and C).
+	//! Control "limit-does-not-name-again" (#274): the look-alike drops the request that the limit makes when the ask
+	//! ends (a pin and an unpin drop every request of a holder), as a residency that does not name again.
+	void limitNamesAgainWhenAnAskThatItCountedOnEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		const bool               lookAlike = TestControl::Is("limit-does-not-name-again");
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		ccGLMemoryReservation c(residency, Key(3));
+		ccGLMemoryReservation pinned(residency, Key(4));
+		pinned.setPinned(true);
+		a.setOnEvict([&a]() { a.clear(); });
+		c.setOnEvict([&c]() { c.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		MakeResident(c, 30, 9);
+		endPaint();
+		// the user hides A: it keeps its bytes
+		residency.beginFrame(View);
+		c.markDrawn(9, false);
+		endPaint();
+
+		residency.beginFrame(View);
+		// B (rank 5) asks 60: it names the hidden A and C
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(a.evictRequested() && c.evictRequested());
+		// the pinned holder takes 20 above the limit: the 70 bytes named by the ask cover the 10 over it
+		pinned.markDrawn(0, false);
+		QCOMPARE(pinned.reserveFor(20), ccGLReserveResult::Taken);
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+		// A is shown again: the ask ends, so neither A nor C gives back for it
+		a.markDrawn(1, false);
+		QVERIFY(!a.evictRequested());
+		if (lookAlike)
+		{
+			c.setPinned(true);
+			c.setPinned(false);
+		}
+		// the limit names C again: the least important object (A is shown and more important)
+		QVERIFY2(c.evictRequested(), "the limit did not name its targets again when an ask that it counted on ended");
+		c.markDrawn(9, false);
+		if (c.evictRequested())
+		{
+			c.clear();
+		}
+		endPaint();
+		QVERIFY2(residency.budget().inUse() <= residency.budget().limit(),
+		         "the budget stays above the limit after an ask that the limit counted on ended");
+		// the limit names the least important object: C (A is shown and more important)
+		QCOMPARE(a.bytes(), std::uint64_t(40));
+		QCOMPARE(c.bytes(), std::uint64_t(0));
 	}
 
 	//! A picking draw changes no shown state: an object drawn in view 1, picked while view 2 is the last view, stays

@@ -376,6 +376,14 @@ set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 # comes, and the test must fail at the wait, with the message of the wait. A wait with a dropped result does not.
 cc_add_control_test( TestWindowGPUResidencySettleWaitControl TestWindowGPUResidency priorityChangeSettlesWithoutInput
     room-for-both-objects "the first residency did not come in [0-9]+ ms" SERIAL )
+# Controls of the user path of #147 (#274): the look-alike gives back the bytes of C at the end of the paint when the
+# ask of B named C, as the old residency did (the request of C outlived the ask)
+cc_add_control_test( TestWindowGPUResidencyAskOutlivesHiddenTargetControl TestWindowGPUResidency
+    shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain ask-outlives-its-hidden-target
+    "a shown cloud lost its bytes for an ask that ended in the same paint" DATA_TAG BAC SERIAL )
+cc_add_control_test( TestWindowGPUResidencyAskOutlivesHiddenTargetBeforeAskControl TestWindowGPUResidency
+    shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain ask-outlives-its-hidden-target
+    "a shown cloud lost its bytes for an ask that ended in the same paint" DATA_TAG CBA SERIAL )
 
 # Controls of CheckTestFailsAt.cmake: it refuses a function that passes (no test reads the control 'none'), and a
 # failure with another message (cmake breaks the line of the message at a space that depends on the length of the names).

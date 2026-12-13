@@ -72,6 +72,10 @@ enum class ccGLReserveResult
     after it was made (a view that never paints again).
     A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
     or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
+    Each request keeps its reasons (ccGLGiveBackRequest, #147): the asks that made it (ccGLNamingAsk), or a reason that
+    no draw ends (a lower limit, evictOwnerNow). An ask that named an object only because it was hidden ends, as a
+    whole, when that object draws again in the frame: no request of the ask stands now, unless another reason holds it.
+    A target that gave back before that draw (it drew between the ask and that draw) has given back.
 
     The frames start at 1. A mutex guards every operation on the holder list and the seen ranks (register, deregister,
     the scans, snapshot()): a registered holder deleted on another thread leaves a whole list.
@@ -418,15 +422,15 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	**/
 	bool dropEvictRequestOf(ccGLMemoryReservation& holder);
 
-	//! The one place that sets an eviction request, with m_mutex held
-	/** 'hiddenNamer': the key of an asker that names the holder only because it is hidden; null for a request of
-	    another reason (a rank, a lower limit, the release of a whole object), which a later draw does not end.
-	**/
-	void requestEvictLocked(ccGLMemoryReservation& holder, const ccGLResidencyKey::Id* hiddenNamer);
+	//! trimToLimit with m_mutex held
+	OwnerLoopWork trimToLimitLocked();
 
-	//! A holder of 'ownerId' named for hidden draws (shown again): the requests made for hidden end, and the claims made
-	//! in this frame by their askers end (so the draw order does not decide: the same as when it draws first)
-	void endHiddenNamingLocked(ccGLResidencyKey::Id ownerId);
+	//! A holder of 'ownerId' named for hidden draws (shown again): each ask that named it for hidden ends, as a whole
+	//! (#147): no request that the ask made stands on it now (ccGLGiveBackRequest), and the claims made in this frame by
+	//! its asker end. So the draw order does not decide: the same as when it draws first.
+	//! \return whether an ask ended: the bytes that the limit counted on from its requests do not come, so markDrawn
+	//! has the limit name its targets again (trimToLimitLocked), once the holder is shown
+	[[nodiscard]] bool endHiddenNamingLocked(ccGLResidencyKey::Id ownerId);
 
 	ccGLMemoryBudget                    m_budget;
 	mutable std::mutex                  m_mutex; //!< guards the holder list (m_list) and the seen ranks
