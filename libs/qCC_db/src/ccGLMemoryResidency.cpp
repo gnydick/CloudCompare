@@ -715,10 +715,10 @@ void ccGLMemoryResidency::beginFrame(std::uintptr_t view)
 	// ends after ClaimExpiryFrames
 	for (ccGLMemoryReservation* h : m_list->registered())
 	{
-		if (h->m_claimTotal != 0
-		    && ((h->m_claimView == m_view && h->m_claimFrame < m_frame) || m_frame - h->m_claimFrame + 1 >= ClaimExpiryFrames))
+		if (h->m_claim.stands()
+		    && ((h->m_claim.view() == m_view && h->m_claim.frame() < m_frame) || m_frame - h->m_claim.frame() + 1 >= ClaimExpiryFrames))
 		{
-			h->m_claimTotal = 0;
+			h->m_claim.end();
 		}
 	}
 	++m_frame;
@@ -848,10 +848,10 @@ void ccGLMemoryResidency::markDrawn(ccGLMemoryReservation& holder, std::int64_t 
 		holder.m_shownFrame = m_frame;
 		holder.m_shownView  = m_view;
 	}
-	if (holder.m_claimTotal != 0 && holder.m_claimFrame < m_frame)
+	if (holder.m_claim.stands() && holder.m_claim.frame() < m_frame)
 	{
 		// the asker's own next draw: its claim ends here; its reserve in this draw takes the bytes or asks again
-		holder.m_claimTotal = 0;
+		holder.m_claim.end();
 	}
 	noteRankLocked(rank);
 	if (asksEnded)
@@ -870,10 +870,11 @@ bool ccGLMemoryResidency::dropEvictRequestOf(ccGLMemoryReservation& holder)
 	return requested;
 }
 
-void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets)
+std::shared_ptr<const ccGLNamingAsk> ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets)
 {
 	std::lock_guard<std::mutex> lock(m_mutex);
-	// each request made here stands on this ask (#147): when the ask ends, every one of them ends with it
+	// each request made here stands on this ask (#147): when the ask ends, every one of them ends with it, and so does
+	// the claim of the asker's reserve (#287)
 	const std::shared_ptr<ccGLNamingAsk> ask(new ccGLNamingAsk(asker.m_ownerId));
 	for (const Target& t : targets)
 	{
@@ -896,13 +897,15 @@ void ccGLMemoryResidency::nameTargets(const ccGLMemoryReservation& asker, const 
 			t.holder->m_evict.addAsk(ask, t.forHidden);
 		}
 	}
+	return ask;
 }
 
 bool ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
 {
 	// the asks that named the object only because it was hidden end: with them every request that they made (the
-	// requests of the object, and of each other target that no other reason holds)
-	std::vector<ccGLResidencyKey::Id> namers;
+	// requests of the object, and of each other target that no other reason holds), and the claim that stands on each
+	// of them (#287: the claim of another ask of the same asker's object stays)
+	bool ended = false;
 	for (ccGLMemoryReservation* h : m_list->holdersOf(ownerId))
 	{
 		if (h->m_evict.onlyForHidden())
@@ -912,22 +915,12 @@ bool ccGLMemoryResidency::endHiddenNamingLocked(ccGLResidencyKey::Id ownerId)
 				if (!reason.ask->m_ended)
 				{
 					reason.ask->m_ended = true;
-					namers.push_back(reason.ask->m_namer);
+					ended               = true;
 				}
 			}
 		}
 	}
-	for (const ccGLResidencyKey::Id namer : namers)
-	{
-		for (ccGLMemoryReservation* h : m_list->holdersOf(namer))
-		{
-			if (h->m_claimTotal != 0 && h->m_claimFrame == m_frame)
-			{
-				h->m_claimTotal = 0;
-			}
-		}
-	}
-	return !namers.empty();
+	return ended;
 }
 
 void ccGLMemoryResidency::noteRank(std::int64_t rank)
@@ -1006,7 +999,7 @@ std::uint64_t ccGLMemoryResidency::roomForLocked(const ccGLMemoryReservation& ho
 	for (const ccGLMemoryReservation* h : m_list->registered())
 	{
 		// the open part of a claim: the bytes that the claimant asked and does not hold now
-		const std::uint64_t open = (h->m_claimTotal > h->m_bytes) ? h->m_claimTotal - h->m_bytes : 0;
+		const std::uint64_t open = h->m_claim.openBytes(h->m_bytes);
 		if (h != &holder && open > 0 && key.lessImportantThan(m_list->orderOf(*h)))
 		{
 			room -= (open < room ? open : room);
@@ -1398,7 +1391,7 @@ bool ccGLMemoryResidency::settlingIn(std::uintptr_t view) const
 	std::lock_guard<std::mutex> lock(m_mutex);
 	for (const ccGLMemoryReservation* h : m_list->registered())
 	{
-		if (h->m_evict.standing() || h->m_trim.standing() || (h->m_claimTotal != 0 && h->m_claimView == view))
+		if (h->m_evict.standing() || h->m_trim.standing() || (h->m_claim.stands() && h->m_claim.view() == view))
 		{
 			return true;
 		}

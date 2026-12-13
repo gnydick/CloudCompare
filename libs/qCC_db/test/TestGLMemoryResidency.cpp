@@ -1806,6 +1806,78 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!residency.settlingIn(View)); // no claim, no request stays open
 	}
 
+	//! Two asks of one object in a paint: when a hidden object named by one of them is shown again, only the claim of
+	//! that ask ends (#287). The claim of the other ask stands: the room that its targets free is kept for its holder,
+	//! and the view paints once more for it.
+	//! The user path: a cloud with its octree shown (two holders of the key of the cloud: the cache of the cloud, then
+	//! the octree, which draws after it). X (rank 1) and W (rank 9) are resident; the user hides both, they keep their
+	//! bytes; then the user shows X again, which draws after the cloud and its octree. The cache asks 60: W covers it.
+	//! The octree asks 100: W and the hidden X cover it. X draws: the ask of the octree ends, the one of the cache stays.
+	//! Control "ask-end-ends-every-claim-of-the-object" (#274): the look-alike ends the claim of the cache when X draws
+	//! (a pin and an unpin end the claim of a holder), as a residency that ends every claim of the object.
+	void claimOfAnAskThatDidNotEndStaysWhenAnotherAskOfTheObjectEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		const bool               lookAlike = TestControl::Is("ask-end-ends-every-claim-of-the-object");
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(120);
+		ccGLMemoryReservation x(residency, Key(1));
+		ccGLMemoryReservation cache(residency, Key(2));  // the cache of the cloud
+		ccGLMemoryReservation octree(residency, Key(2)); // the octree of the same cloud
+		ccGLMemoryReservation w(residency, Key(3));
+		ccGLMemoryReservation z(residency, Key(4)); // a shown object less important than the cloud
+		x.setOnEvict([&x]() { x.clear(); });
+		w.setOnEvict([&w]() { w.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(x, 40, 1);
+		MakeResident(w, 30, 9);
+		z.markDrawn(7, false);
+		endPaint();
+		// the user hides X and W: they keep their bytes (no asker needs them)
+		residency.beginFrame(View);
+		z.markDrawn(7, false);
+		endPaint();
+		QVERIFY(!x.shown() && !w.shown() && x.bytes() == 40 && w.bytes() == 30);
+
+		// the user shows X again: the cloud and its octree draw first. The room is 120 - 70 = 50
+		residency.beginFrame(View);
+		cache.markDrawn(5, false);
+		QCOMPARE(cache.reserveFor(60), ccGLReserveResult::Evicting);
+		// positive control of the fixture: the ask of the cache lacks 10, and W (the least important) covers it
+		QVERIFY(w.evictRequested() && !x.evictRequested());
+		octree.markDrawn(5, false);
+		QCOMPARE(octree.reserveFor(100), ccGLReserveResult::Evicting);
+		// the ask of the octree lacks 50: W (30) and the hidden X (40) cover it
+		QVERIFY(w.evictRequested() && x.evictRequested());
+		x.markDrawn(1, false);
+		if (lookAlike)
+		{
+			cache.setPinned(true);
+			cache.setPinned(false);
+		}
+		z.markDrawn(7, false);
+		// the ask of the octree ended with the draw of X; the ask of the cache stands, and its request on W
+		QVERIFY(!x.evictRequested() && w.evictRequested());
+		// the open claim of the cache (60) keeps the room of 50 from the less important Z
+		QVERIFY2(residency.roomFor(z) == 0, "the claim of an ask that did not end ended with another ask of its object");
+		endPaint();
+		// W gave back at the end of the paint, for the ask of the cache
+		QVERIFY(w.bytes() == 0 && x.bytes() == 40);
+		QVERIFY2(residency.settlingIn(View), "no paint follows for the claim of an ask that did not end");
+
+		// the next paint: the cache takes its bytes from the room that W freed
+		residency.beginFrame(View);
+		cache.markDrawn(5, false);
+		QCOMPARE(cache.reserveFor(60), ccGLReserveResult::Taken);
+		endPaint();
+	}
+
 	//! A pin (green before #147 and after): when the hidden object stays hidden, the ask that names it and a shown
 	//! object is served. Both give back their bytes in the paint of the ask, whether the shown one draws before the
 	//! asker or after it, and the asker takes its bytes at its next draw.

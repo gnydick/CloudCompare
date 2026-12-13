@@ -2200,6 +2200,10 @@ cc_add_control_test( TestGLMemoryResidencyLastingReasonEndsWithAskControl TestGL
 cc_add_control_test( TestGLMemoryResidencyLimitDoesNotNameAgainControl TestGLMemoryResidency
     limitNamesAgainWhenAnAskThatItCountedOnEnds limit-does-not-name-again
     "the limit did not name its targets again when an ask that it counted on ended" )
+# #287: the end of one ask of an object ends the claim of that ask only
+cc_add_control_test( TestGLMemoryResidencyAskEndEndsEveryClaimControl TestGLMemoryResidency
+    claimOfAnAskThatDidNotEndStaysWhenAnotherAskOfTheObjectEnds ask-end-ends-every-claim-of-the-object
+    "the claim of an ask that did not end ended with another ask of its object" )
 
 # Place of an object in the GPU priority list: metadata 'gpuRank', saved in a BIN file (#112; no GL)
 add_executable( TestGLObjectPriority

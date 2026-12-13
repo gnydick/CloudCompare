@@ -172,7 +172,7 @@ struct ccGLOptionalOutcome
 
 //! One ask that named targets (#147): one call of ccGLMemoryResidency::nameTargets
 /** It ends in its frame when a target that it named only because that target was hidden draws again: then none of
-    the requests that it made stands, and the claims of its asker made in that frame end. Only ccGLMemoryResidency
+    the requests that it made stands, and the claim that stands on it ends (ccGLClaim, #287). Only ccGLMemoryResidency
     makes one and ends one, under its mutex.
 **/
 class ccGLNamingAsk
@@ -282,6 +282,66 @@ class ccGLGiveBackRequest
 
 	bool                m_lasting = false;
 	std::vector<Reason> m_asks;
+};
+
+//! The claim of a holder: the bytes of its last Evicting ask, kept for it while the ask that named the targets stands
+/** It stands on that one ask (#287): when the ask ends (ccGLNamingAsk), the claim ends with it, and the end of no other
+    ask ends it. So no record but the ask says that it ended, and a claim with no ask cannot stand. The residency also
+    ends it at the holder's next draw in a later frame, and at its bounds (see ccGLMemoryResidency).
+    Only ccGLMemoryReservation starts one; only ccGLMemoryResidency and ccGLMemoryReservation end one, under the
+    residency mutex.
+**/
+class ccGLClaim
+{
+  public:
+	//! Whether the claim stands: started, not ended, and its ask did not end
+	bool stands() const
+	{
+		return m_ask && !m_ask->ended();
+	}
+
+	//! The bytes asked that a holder of 'held' bytes does not hold now (0 when the claim does not stand)
+	std::uint64_t openBytes(std::uint64_t held) const
+	{
+		return (stands() && m_total > held) ? m_total - held : 0;
+	}
+
+	//! The frame of the ask
+	std::uint64_t frame() const
+	{
+		return m_frame;
+	}
+
+	//! The view of that frame
+	std::uintptr_t view() const
+	{
+		return m_view;
+	}
+
+  private:
+	friend class ccGLMemoryResidency;
+	friend class ccGLMemoryReservation;
+
+	//! The claim of 'total' bytes, on 'ask' (the ask that named the targets), made in 'frame' of 'view'
+	void start(std::shared_ptr<const ccGLNamingAsk> ask, std::uint64_t total, std::uint64_t frame, std::uintptr_t view)
+	{
+		m_ask   = std::move(ask);
+		m_total = total;
+		m_frame = frame;
+		m_view  = view;
+	}
+
+	//! No claim: taken, refused, a later draw of the holder, or a bound of the residency
+	void end()
+	{
+		m_ask.reset();
+		m_total = 0;
+	}
+
+	std::shared_ptr<const ccGLNamingAsk> m_ask; //!< the ask that the claim stands on (none: no claim)
+	std::uint64_t                        m_total = 0;
+	std::uint64_t                        m_frame = 0;
+	std::uintptr_t                       m_view  = 0;
 };
 
 //! The bytes that one holder took from a ccGLMemoryBudget. Generic: it knows nothing about clouds or meshes.
@@ -524,6 +584,8 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	{
 		RoomStep    step = RoomStep::NoRoom;
 		ccGLAskWork work;
+		//! Named: the ask that named the targets (the claim of an Evicting reserve stands on it, #287)
+		std::shared_ptr<const ccGLNamingAsk> ask;
 	};
 
 	//! The one route of every ask to the room order (reserveFor, reserveTogether, reserveOptional; #29)
@@ -545,9 +607,9 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	**/
 	static void giveOwnUnused(Pending* asks, std::size_t count);
 
-	//! Ends an ask of this holder for 'bytes' after its step: Fits takes them (Taken); Named records the refused bytes
-	//! and the claim (Evicting); NoRoom records the refused bytes (Refused)
-	ccGLReserveResult settle(RoomStep step, std::uint64_t bytes);
+	//! Ends an ask of this holder after its step: Fits takes 'bytes' (Taken); Named records 'needed' as the refused bytes
+	//! and the claim, on the ask of the step (Evicting); NoRoom records 'needed' as the refused bytes (Refused)
+	ccGLReserveResult settle(const Decided& decided, std::uint64_t bytes, std::uint64_t needed);
 
 	//! Sets the held bytes after a change of the budget (drops the eviction request at 0 bytes)
 	void setBytes(std::uint64_t bytes);
@@ -580,9 +642,7 @@ class QCC_DB_LIB_API ccGLMemoryReservation
 	ccGLOrderField<std::function<std::uint64_t(bool)>> m_unusedBytes{nullptr}; //!< B-3: see setUnused
 	std::uint64_t         m_generation     = 0;
 	std::uint64_t         m_refusedBytes   = 0;
-	std::uint64_t         m_claimTotal     = 0;         //!< bytes asked by the last Evicting reserveFor (0: no claim)
-	std::uint64_t         m_claimFrame     = 0;         //!< frame of that reserve (ccGLMemoryResidency says when a claim ends)
-	std::uintptr_t        m_claimView      = 0;         //!< view of that frame
+	ccGLClaim             m_claim; //!< the bytes of the last Evicting ask (ccGLMemoryResidency says when a claim ends)
 	std::uint64_t         m_shownFrame     = 0;         //!< frame of the last markDrawn (ccGLMemoryResidency::endFrame reads it)
 	std::uintptr_t        m_shownView      = 0;         //!< view of that frame
 	ccGLGiveBackRequest   m_evict; //!< give back all the bytes (written under the residency mutex)

@@ -148,7 +148,7 @@ void ccGLMemoryReservation::setPinned(bool pinned)
 	m_pinned = pinned;
 	// no rank, no claim, no request, not shown: as a holder never drawn. A pinned holder keeps this state
 	m_residency.clearDrawStateOf(*this);
-	m_claimTotal   = 0;
+	m_claim.end();
 	m_refusedBytes = 0;
 	m_trim.drop();
 	dropEvictRequestLocked(); // in no list now: no residency path reads the request
@@ -283,7 +283,7 @@ ccGLAskOutcome ccGLMemoryReservation::askFor(std::uint64_t bytes)
 	Pending       ask{{this, bytes}, 0};
 	const Decided decided = decide(&ask, 1, false);
 	// the bytes of the ask now: the object's own unused kinds, when they went, left it
-	return {settle(decided.step, ask.ask.bytes), decided.work};
+	return {settle(decided, ask.ask.bytes, ask.ask.bytes), decided.work};
 }
 
 std::uint64_t ccGLMemoryReservation::growthOf(const Pending* asks, std::size_t count)
@@ -326,7 +326,7 @@ ccGLMemoryReservation::Decided ccGLMemoryReservation::decide(Pending* asks, std:
 		{
 			// a less important holder gives first (owner ruling "Least important first"): the ask names the targets
 			// (the asker's own unused kinds are never named: released in an ask, or with every buffer)
-			first.m_residency.nameTargets(first, plan.targets);
+			decided.ask  = first.m_residency.nameTargets(first, plan.targets);
 			decided.step = RoomStep::Named;
 			return decided;
 		}
@@ -354,30 +354,28 @@ void ccGLMemoryReservation::giveOwnUnused(Pending* asks, std::size_t count)
 	}
 }
 
-ccGLReserveResult ccGLMemoryReservation::settle(RoomStep step, std::uint64_t bytes)
+ccGLReserveResult ccGLMemoryReservation::settle(const Decided& decided, std::uint64_t bytes, std::uint64_t needed)
 {
 	registerOnce();
-	if (step == RoomStep::Fits && resize(bytes))
+	if (decided.step == RoomStep::Fits && resize(bytes))
 	{
 		m_refusedBytes = 0;
-		m_claimTotal   = 0;
+		m_claim.end();
 		setOutcome(ccGLHolderOutcome::Held);
 		return ccGLReserveResult::Taken;
 	}
 	// not resident in this frame: it draws from RAM until a later reserve is taken
-	m_refusedBytes = bytes;
+	m_refusedBytes = needed;
 	setOutcome(ccGLHolderOutcome::OverBudget);
-	if (step != RoomStep::Named)
+	if (decided.step != RoomStep::Named)
 	{
-		m_claimTotal = 0;
+		m_claim.end();
 		return ccGLReserveResult::Refused;
 	}
-	// the room that the targets free is kept for this holder until its next draw in a later frame (see the residency).
-	// The claim is the total asked: what stays open is what the holder still lacks (all of it when it then releases
-	// every buffer, as an all-or-none owner does)
-	m_claimTotal = bytes;
-	m_claimFrame = m_residency.frame();
-	m_claimView  = m_residency.view();
+	// the room that the targets free is kept for this holder until its next draw in a later frame (see the residency),
+	// while the ask that named them stands (#287). The claim is the total needed: what stays open is what the holder
+	// still lacks (all of it when it then releases every buffer, as an all-or-none owner does)
+	m_claim.start(decided.ask, needed, m_residency.frame(), m_residency.view());
 	return ccGLReserveResult::Evicting;
 }
 
@@ -399,27 +397,22 @@ ccGLAskOutcome ccGLMemoryReservation::reserveAsks(Pending* asks, std::size_t cou
 		}
 	};
 	sum();
-	RoomStep step = RoomStep::Fits;
+	Decided decided;
+	decided.step = RoomStep::Fits;
 	if (growth != 0)
 	{
-		const Decided decided = decide(asks, count, false);
-		step                  = decided.step;
-		work                  = decided.work;
+		decided = decide(asks, count, false);
+		work    = decided.work;
 		// B-3: when the object's own unused kinds went, each ask dropped what its holder gave back
 		sum();
 	}
 
 	if (growth != 0)
 	{
-		const ccGLReserveResult result = first.settle(step, first.m_bytes + growth);
+		// not taken: the object releases every buffer, so what it needs then is the total of the asks
+		const ccGLReserveResult result = first.settle(decided, first.m_bytes + growth, total);
 		if (result != ccGLReserveResult::Taken)
 		{
-			// the object releases every buffer: what it needs then is the total of the asks
-			first.m_refusedBytes = total;
-			if (result == ccGLReserveResult::Evicting)
-			{
-				first.m_claimTotal = total;
-			}
 			return {result, work};
 		}
 	}
