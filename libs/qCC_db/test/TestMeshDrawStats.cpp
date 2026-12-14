@@ -22,6 +22,7 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 
@@ -74,12 +75,12 @@ class TestMeshDrawStats : public QObject
   private Q_SLOTS:
 	void init()
 	{
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	}
 
 	void cleanup()
 	{
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	}
 
 	//! The cached draw: one GL call, every triangle, one run and one block (until the runs and blocks exist)
@@ -107,7 +108,7 @@ class TestMeshDrawStats : public QObject
 		QVERIFY(applyMode(*grid.mesh, h.context(), mode));
 		grid.mesh->setName(QString()); // no PNG file
 
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		ccGLDrawStats stats;
 		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
 
@@ -190,7 +191,7 @@ class TestMeshDrawStats : public QObject
 		QVERIFY(kept > 0);
 		QVERIFY(kept < SmallTriangleCount);
 
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		ccGLDrawStats stats;
 		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
 
@@ -228,7 +229,7 @@ class TestMeshDrawStats : public QObject
 		QVERIFY(MeshFixtures::SetMaterialBlocks(grid, 16, alternate));
 		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::Texture)); // keeps the materials of the grid
 		grid.mesh->setName(QString());
-		ccGenericMesh::SetGLCacheEnabled(cache);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cache);
 
 		ccGLDrawStats stats;
 		const QImage  image = DrawCounted(h, *grid.mesh, &stats);
@@ -298,7 +299,7 @@ class TestMeshDrawStats : public QObject
 		QVERIFY(MeshFixtures::MakeGrid(triangles, grid));
 		QVERIFY(applyMode(*grid.mesh, h.context(), Mode::RGB));
 		grid.mesh->setName(QString());
-		ccGenericMesh::SetGLCacheEnabled(expected == DrawPath::Cached);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(expected == DrawPath::Cached);
 		if (expected == DrawPath::Fallback)
 		{
 			h.context().drawingFlags |= CC_NO_SHADER;

@@ -18,6 +18,7 @@
 
 // Local
 #include "ccGLMemoryBudget.h"
+#include "ccGLResidencyKey.h"
 #include "qCC_db.h"
 
 // System
@@ -26,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -42,7 +44,9 @@ enum class ccGLReserveResult
 /** Each ccGLMemoryReservation registers in one residency at its first use (markDrawn, resize, reserveFor: the first
     draw of its object, on the GUI thread), not at its construction. So an object made and deleted on another thread,
     and never drawn, touches no list (#112 Ruling 18). Each holder has a rank (smaller = more important),
-    given by ccGLMemoryReservation::markDrawn. The holders of one owner share its rank; two owners never share one
+    given by ccGLMemoryReservation::markDrawn. An owner is the object of one key (ccGLResidencyKey, #267): the
+    holders that were made with that key. No number names an owner: not the unique ID of an entity, which several
+    entities can share. The holders of one owner share its rank; two owners never share one
     (the owner side keeps the ranks unique, see ccGLRankOf).
     The order key of a holder is (0 when its object is shown, else 1; then 0 when focusSelection() is on and the holder
     is selected, else 1; then its rank). A larger key is less important. The draw order never decides.
@@ -54,7 +58,7 @@ enum class ccGLReserveResult
 
     Eviction targets of an asker (after the unused kinds, B-3 below): the resident holders (bytes > 0) with a larger
     key than the asker, largest key first, until room() plus their bytes covers the growth.
-    A target is a whole object: with one holder, every holder of its owner ID that holds bytes is named,
+    A target is a whole object: with one holder, every holder of its key that holds bytes is named,
     and its bytes count (trimToLimit names whole objects too, after the unused kinds). The holders of the asker's own owner are never targets.
     When they cannot cover it, no holder is a target.
     A target drawn earlier in the frame is still a target.
@@ -68,14 +72,19 @@ enum class ccGLReserveResult
     after it was made (a view that never paints again).
     A target gives back all its bytes (ccGLMemoryReservation::clear) at its next draw in the frame,
     or through releaseRequested() at the end of the paint. beginFrame() drops the requests still open.
+    Each request keeps its reasons (ccGLGiveBackRequest, #147): the asks that made it (ccGLNamingAsk), or a reason that
+    no draw ends (a lower limit, evictOwnerNow). An ask that named an object only because it was hidden ends, as a
+    whole, when that object draws again in the frame: no request of the ask stands now, unless another reason holds it,
+    and the claim of the ask ends (ccGLClaim, #287); a claim of another ask of the same object stays.
+    A target that gave back before that draw (it drew between the ask and that draw) has given back.
 
     The frames start at 1. A mutex guards every operation on the holder list and the seen ranks (register, deregister,
     the scans, snapshot()): a registered holder deleted on another thread leaves a whole list.
     The budget, the bytes and the draw state of a holder stay GUI-thread only (all GL work is). The release callbacks
     run with the mutex free (a callback may destroy reservations).
     Every reservation must be destroyed before its residency.
-    A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: m_holders, the owner index and the rank
-    index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
+    A pinned holder (ccGLMemoryReservation::setPinned, B-4, #122) is in no list: the holder list, its owner index and its
+    rank index never hold it. So no order key, target, trim, claim, shown state or row reads it. Only its bytes count, in the
     budget: a pinned growth calls trimToLimit().
 
     Unused kinds (B-3, #29; owner: "Only when needed"): a holder can report the bytes of its buffer kinds that no draw
@@ -96,6 +105,12 @@ enum class ccGLReserveResult
     Views (G2): the residency knows the views that are open: a view opens at its first beginFrame and closes at
     viewClosed (the window's destructor). A closed view gets a new epoch if it opens again (a new window at the same
     address), so the kind records of the closed view never count again (ccGLKindUse).
+
+    The holder list (ccGLHolderList, in the source file): one container with an index by holder (register, deregister and
+    the search of a holder cost one bucket, #260) and two in the importance order (the room order walks them from the
+    least important holder; no sort per ask), and the holders in the order of registration (snapshot(), the scans of
+    every holder). The fields of a holder that the indexes read (ccGLOrderField) are written by the list only, which
+    moves the holder in the same step.
 **/
 class QCC_DB_LIB_API ccGLMemoryResidency
 {
@@ -103,7 +118,7 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! One row of snapshot()
 	struct HolderInfo
 	{
-		std::uint64_t ownerId;
+		ccGLResidencyKey::Id key; //!< the name of the key of its object (ccGLMemoryReservation::key)
 		std::uint64_t bytes;
 		std::uint64_t refusedBytes; //!< bytes of the last reserveFor that took nothing (Refused or Evicting; 0 after a Taken one)
 		std::int64_t  rank;         //!< the rank of the last markDrawn (RankUnset before the first one)
@@ -114,13 +129,37 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 		std::uint64_t     outcomeStamp; //!< the order of that event (0: none)
 	};
 
-	//! One object: the holders of one owner ID, folded (see owners())
+	//! One object: the holders of one key, folded (see owners())
 	struct OwnerInfo
 	{
 		std::uint64_t     bytes   = 0;         //!< the bytes of all its holders
 		std::int64_t      rank    = INT64_MAX; //!< the smallest rank of its holders (RankUnset: none was drawn)
 		//! the outcome of the latest event of its holders; Drawn when a holder was drawn with no event; else NotDrawn
 		ccGLHolderOutcome outcome = ccGLHolderOutcome::NotDrawn;
+	};
+
+	//! The result of readBytesOf: the bytes of one owner, with the work of that read (#116)
+	struct OwnerBytesRead
+	{
+		std::uint64_t bytes          = 0; //!< the bytes held by every holder of the owner
+		std::size_t   holdersVisited = 0; //!< the holders that the loop of the read went through (one step each)
+	};
+
+	//! The work of a call for whole objects (#116): the steps of its loops over the holders of one owner
+	/** A call returns it; the residency keeps no count. It is the number of holders of the owners that the call reads
+	    or names, whatever the number of other holders (the owner index); a test asserts it. A scan that a call makes
+	    of every holder for another purpose (the candidates of the room order) is not in it.
+	**/
+	struct OwnerLoopWork
+	{
+		std::size_t holdersVisited = 0;
+	};
+
+	//! The work of the search of one holder in the list (#260): the search of remove (the one body)
+	struct HolderSearch
+	{
+		bool        found           = false; //!< the holder is in the list (registered, not pinned)
+		std::size_t entriesCompared = 0;     //!< the entries of the list that the search compared with the holder
 	};
 
 	//! Rank of a holder before its first markDrawn: the least important
@@ -131,9 +170,19 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 
 	//! A residency with view 0 open (a caller that never names a view)
 	ccGLMemoryResidency();
+	//! Every reservation is destroyed before it
+	~ccGLMemoryResidency();
 
 	ccGLMemoryResidency(const ccGLMemoryResidency&)            = delete;
 	ccGLMemoryResidency& operator=(const ccGLMemoryResidency&) = delete;
+
+	//! A new key, for one object (#267): the one maker of a key (see ccGLResidencyKey)
+	/** Each call gives the next number of one counter of the process, from 1: no key is 0, and no two keys are equal,
+	    in any residency. Any thread may call it (an object made on a worker thread); it touches no list.
+	    The result has no copy: write 'const ccGLResidencyKey key = ccGLMemoryResidency::NewKey();' or give the call to
+	    the initialiser of a member.
+	**/
+	[[nodiscard]] static ccGLResidencyKey NewKey();
 
 	ccGLMemoryBudget& budget()
 	{
@@ -166,8 +215,8 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	**/
 	bool endFrame();
 
-	//! Whether the object 'ownerId' is shown: the draw of one of its holders still counts (see endFrame)
-	bool shownOf(std::uint64_t ownerId) const;
+	//! Whether the object of the key 'ownerId' is shown: the draw of one of its holders still counts (see endFrame)
+	bool shownOf(ccGLResidencyKey::Id ownerId) const;
 
 	std::uint64_t frame() const
 	{
@@ -202,27 +251,29 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	}
 
 	//! Whether the selected holders rank above every other holder
-	void setFocusSelection(bool on)
-	{
-		m_focusSelection = on;
-	}
+	void setFocusSelection(bool on);
 
-	bool focusSelection() const
-	{
-		return m_focusSelection;
-	}
+	bool focusSelection() const;
 
 	//! Marks targets, largest key first, until inUse() minus the bytes of the targets is at most limit()
-	void trimToLimit();
+	/** \return the work of the naming of the whole objects: one step per holder of each object that it names **/
+	OwnerLoopWork trimToLimit();
 
-	//! Bytes held by every holder of the owner
-	std::uint64_t bytesOf(std::uint64_t ownerId) const;
+	//! Bytes held by every holder of the owner: the object of the key 'ownerId' (readBytesOf, without its count)
+	std::uint64_t bytesOf(ccGLResidencyKey::Id ownerId) const;
+
+	//! The bytes held by every holder of the owner, and the number of holders that this read went through (#116)
+	/** The one body of bytesOf. The count is the work of this call only: it is returned, never kept. It is the number
+	    of holders of the owner, whatever the number of other holders (the owner index); a test asserts it.
+	**/
+	OwnerBytesRead readBytesOf(ccGLResidencyKey::Id ownerId) const;
 
 	//! Names every holder of the owner that holds bytes as a target, then calls the release callback of each one now
 	/** For an owner that gives back all its buffers at once (all or none). A holder without a callback keeps its request.
 	    A callback may destroy reservations.
+	    \return the work of the search of the holders of the owner: one step per holder of the owner
 	**/
-	void evictOwnerNow(std::uint64_t ownerId);
+	OwnerLoopWork evictOwnerNow(ccGLResidencyKey::Id ownerId);
 
 	//! Calls the release callback of each holder whose eviction request is still open (the end of the paint)
 	/** A holder without a callback is skipped. A callback may destroy reservations. **/
@@ -238,20 +289,22 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::int64_t topRank() const;
 
 	//! Gives the rank to every holder of the owner at once (as a markDrawn would) and notes it
-	/** So a rank written by the owner side (a reorder) is the rank that rankTakenByOther sees. **/
-	void setRankOf(std::uint64_t ownerId, std::int64_t rank);
+	/** So a rank written by the owner side (a reorder) is the rank that rankTakenByOther sees.
+	    \return the work of the write: one step per holder of the owner
+	**/
+	OwnerLoopWork setRankOf(ccGLResidencyKey::Id ownerId, std::int64_t rank);
 
-	//! Whether a holder of another owner, with a smaller ownerId, has the rank 'rank'
-	/** So of two owners with one rank, the one with the larger ownerId (the later one) gives way.
+	//! Whether a holder of another owner, with an earlier key (a smaller name), has the rank 'rank'
+	/** So of two owners with one rank, the one with the later key gives way.
 	    O(1) on average: an index from rank to owners (#112 Ruling 17), not a scan of the holders.
 	**/
-	bool rankTakenByOther(std::int64_t rank, std::uint64_t ownerId) const;
+	bool rankTakenByOther(std::int64_t rank, ccGLResidencyKey::Id ownerId) const;
 
 	//! One row per registered holder
 	std::vector<HolderInfo> snapshot() const;
 
-	//! One entry per owner ID of the registered holders (the fold of snapshot(); the latest outcome event wins)
-	std::map<std::uint64_t, OwnerInfo> owners() const;
+	//! One entry per key of the registered holders (the fold of snapshot(); the latest outcome event wins)
+	std::map<ccGLResidencyKey::Id, OwnerInfo> owners() const;
 
 	//! Whether a later paint of the view 'view' has work left: a claim made in that view is open, or an eviction request is
 	/** An eviction takes one paint and the build of the asker the next one. The view repaints while this holds
@@ -262,6 +315,18 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	//! The room that a growth of 'holder' may take: room() minus the open part of the claims of more important holders
 	std::uint64_t roomFor(const ccGLMemoryReservation& holder) const;
 
+	//! Searches 'holder' in the list, with the work of the search (#260). A read: the one body of the search of remove
+	/** The count is the work of this call only: it is returned, never kept. A test asserts that it does not grow with
+	    the number of holders.
+	**/
+	HolderSearch searchOf(const ccGLMemoryReservation& holder) const;
+
+	//! The work of the naming of the whole objects for an ask of 'growth' more bytes by 'asker', now (#116)
+	/** A read: it names nothing. The body is the one of the ask (ccGLMemoryReservation::reserveFor): one step per holder
+	    of each object that the ask goes through (also when the objects cannot cover the growth). 0 when the room fits.
+	**/
+	OwnerLoopWork targetsWorkFor(const ccGLMemoryReservation& asker, std::uint64_t growth) const;
+
   private:
 	friend class ccGLMemoryReservation;
 
@@ -271,55 +336,19 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	void remove(ccGLMemoryReservation* holder);
 	//! Stores the rank and the selected flag of a draw in the holder, and notes the rank
 	void markDrawn(ccGLMemoryReservation& holder, std::int64_t rank, bool selected);
-	//! Sets the owner ID of a registered holder (the rank index follows)
-	void setOwnerOf(ccGLMemoryReservation& holder, std::uint64_t ownerId);
-
-	//! The rank index: a ranked registered holder enters it under (its rank, its owner), and leaves it
-	void indexAddLocked(const ccGLMemoryReservation& holder);
-	void indexRemoveLocked(const ccGLMemoryReservation& holder);
-
-	//! The owner index: a registered holder enters it under its owner ID, and leaves it (#116)
-	/** Only add, remove and setOwnerOf call them, in the critical section that changes m_holders or the owner ID. **/
-	void ownerAddLocked(ccGLMemoryReservation* holder);
-	void ownerRemoveLocked(ccGLMemoryReservation* holder);
-	//! The registered holders of the owner (empty when none), in the order they entered the owner index
-	const std::vector<ccGLMemoryReservation*>& holdersOfLocked(std::uint64_t ownerId) const;
+	//! Sets the key of a holder (the owner index and the rank index follow; a holder in no list: the key only)
+	void setOwnerOf(ccGLMemoryReservation& holder, ccGLResidencyKey::Id ownerId);
+	//! Sets the bytes of a holder (ccGLMemoryReservation::setBytes; the importance order follows)
+	void setBytesOf(ccGLMemoryReservation& holder, std::uint64_t bytes);
+	//! No rank, not selected, not shown: as a holder never drawn (ccGLMemoryReservation::setPinned)
+	void clearDrawStateOf(ccGLMemoryReservation& holder);
+	//! Sets the unused-bytes callback of a holder (ccGLMemoryReservation::setUnused; the importance order follows)
+	void setUnusedBytesOf(ccGLMemoryReservation& holder, std::function<std::uint64_t(bool)> unusedBytes);
 
 	// the bodies of the public functions, with m_mutex held
 	void          noteRankLocked(std::int64_t rank);
 	//! roomFor, as if 'freed' more bytes were given back to the budget (the unused kinds of the asker's own object)
 	std::uint64_t roomForLocked(const ccGLMemoryReservation& holder, std::uint64_t freed = 0) const;
-	bool          isRegisteredLocked(const ccGLMemoryReservation* holder) const;
-
-	//! The body of shownOf, with m_mutex held (a read of the owner index)
-	bool shownOfLocked(std::uint64_t ownerId) const;
-
-	//! Whether the holder ranks above every other holder (focus on and selected)
-	bool focused(const ccGLMemoryReservation& holder) const;
-
-	//! The order key of a holder: (shown ? 0 : 1, focused ? 0 : 1, rank); a larger key is less important
-	struct OrderKey
-	{
-		int          shown;
-		int          focused;
-		std::int64_t rank;
-
-		//! Whether this key is larger (less important) than 'other'
-		bool lessImportantThan(const OrderKey& other) const
-		{
-			if (shown != other.shown)
-			{
-				return shown > other.shown;
-			}
-			if (focused != other.focused)
-			{
-				return focused > other.focused;
-			}
-			return rank > other.rank;
-		}
-	};
-	//! The key of a holder, with m_mutex held (one read of the owner index): compute it once per holder per scan
-	OrderKey keyOfLocked(const ccGLMemoryReservation& holder) const;
 
 	//! One target of an asker or of the limit
 	struct Target
@@ -342,6 +371,25 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	{
 		std::vector<Target> targets;
 		bool                covered = false;
+		OwnerLoopWork       objects; //!< the steps of the loops over the holders of the whole objects (#116)
+		//! the holders that can give room to the ask (#29, ccGLAskWork): the ones with an unused kind, and the ones
+		//! whose object can be named whole. A count, not a walk, for the whole objects (their rank in the order). 0 for the limit.
+		//! When the unused kinds cover the ask, the read stops there: only the holders with an unused kind that it reached
+		std::size_t         ordered = 0;
+		std::size_t         visited = 0; //!< the holders of the list that the read stepped on (ccGLAskWork)
+
+		//! Whether every target is an unused kind of the asker's own object (and one target at least)
+		bool ownOnly() const
+		{
+			for (const Target& t : targets)
+			{
+				if (!t.own)
+				{
+					return false;
+				}
+			}
+			return !targets.empty();
+		}
 	};
 
 	//! The one room order, with m_mutex held: 'missing' bytes for 'asker' (null: the limit, trimToLimit)
@@ -349,6 +397,10 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	    can appear twice (its unused kinds, then its whole object): the eviction releases all, the trim then finds nothing.
 	**/
 	Plan planLocked(const ccGLMemoryReservation* asker, std::uint64_t missing, std::uint64_t named, TargetScope scope) const;
+
+	//! The plan of an ask of 'growth' more bytes by 'asker' (it takes m_mutex): no target when the room fits or when the
+	//! targets cannot cover the growth. The one body of targetsFor and targetsWorkFor
+	Plan planFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const;
 
 	//! Targets of 'asker' for 'growth' bytes, in the room order; empty when the room fits or they cannot cover the growth
 	std::vector<Target> targetsFor(const ccGLMemoryReservation& asker, std::uint64_t growth, TargetScope scope) const;
@@ -358,12 +410,13 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	static std::uint64_t unusedOfLocked(const ccGLMemoryReservation& holder, bool ownAsk);
 	//! Releases the unused kinds (for an own ask) of every holder of the owner now (their trim callbacks, mutex free)
 	/** \return the bytes given back **/
-	std::uint64_t trimUnusedOfOwnerNow(std::uint64_t ownerId);
+	std::uint64_t trimUnusedOfOwnerNow(ccGLResidencyKey::Id ownerId);
 	//! Reads and drops the trim request of 'holder' under m_mutex. \return whether one was open
 	bool takeTrimRequest(ccGLMemoryReservation& holder);
 
 	//! Makes each target an eviction target of 'asker' (ccGLMemoryReservation::reserveFor, Evicting)
-	void nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets);
+	/** \return the ask that made the requests: the claim of the asker's reserve stands on it (ccGLClaim, #287) **/
+	[[nodiscard]] std::shared_ptr<const ccGLNamingAsk> nameTargets(const ccGLMemoryReservation& asker, const std::vector<Target>& targets);
 
 	//! Drops the eviction request of 'holder' under m_mutex (ccGLMemoryReservation::setBytes at 0 bytes)
 	/** \return whether a request was open. The caller holds no lock of the residency (the mutex is not recursive);
@@ -371,26 +424,21 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	**/
 	bool dropEvictRequestOf(ccGLMemoryReservation& holder);
 
-	//! The one place that sets an eviction request, with m_mutex held
-	/** 'hiddenNamer': the owner ID of an asker that names the holder only because it is hidden; null for a request of
-	    another reason (a rank, a lower limit, the release of a whole object), which a later draw does not end.
-	**/
-	void requestEvictLocked(ccGLMemoryReservation& holder, const std::uint64_t* hiddenNamer);
+	//! trimToLimit with m_mutex held
+	OwnerLoopWork trimToLimitLocked();
 
-	//! A holder of 'ownerId' named for hidden draws (shown again): the requests made for hidden end, and the claims made
-	//! in this frame by their askers end (so the draw order does not decide: the same as when it draws first)
-	void endHiddenNamingLocked(std::uint64_t ownerId);
+	//! A holder of 'ownerId' named for hidden draws (shown again): each ask that named it for hidden ends, as a whole
+	//! (#147): no request that the ask made stands on it now (ccGLGiveBackRequest), and the claim that stands on the ask
+	//! ends (ccGLClaim, #287), not the claim of another ask of its asker's object. So the draw order does not decide: the
+	//! same as when it draws first.
+	//! \return whether an ask ended: the bytes that the limit counted on from its requests do not come, so markDrawn
+	//! has the limit name its targets again (trimToLimitLocked), once the holder is shown
+	[[nodiscard]] bool endHiddenNamingLocked(ccGLResidencyKey::Id ownerId);
 
 	ccGLMemoryBudget                    m_budget;
-	mutable std::mutex                  m_mutex; //!< guards m_holders, m_ownerHolders, m_rankOwners and the seen ranks
-	std::vector<ccGLMemoryReservation*> m_holders;
-	//! owner ID -> its registered holders: exactly the holders of m_holders with that m_ownerId (#116)
-	/** So a read for one owner (bytesOf, setRankOf, evictOwnerNow, a whole-object target) costs the holders of that
-	    owner, not a scan of every holder.
-	**/
-	std::unordered_map<std::uint64_t, std::vector<ccGLMemoryReservation*>> m_ownerHolders;
-	//! rank -> (owner ID -> number of its ranked registered holders with that rank); the smallest owner ID first
-	std::unordered_map<std::int64_t, std::map<std::uint64_t, std::uint32_t>> m_rankOwners;
+	mutable std::mutex                  m_mutex; //!< guards the holder list (m_list) and the seen ranks
+	//! the registered holders, with the owner index, the rank index and the focus setting (see the class)
+	std::unique_ptr<ccGLHolderList>     m_list;
 	std::atomic<std::uint64_t>          m_outcomeStamps{0}; //!< the last stamp given (ccGLMemoryReservation::setOutcome)
 	std::uint64_t                       m_frame          = 1;
 	//! between beginFrame and endFrame (true for frame 1). A draw outside it (a picking draw) changes no shown state
@@ -400,7 +448,6 @@ class QCC_DB_LIB_API ccGLMemoryResidency
 	std::uint64_t                       m_lastEpoch      = 1; //!< the last epoch given to a view
 	//! the open views and their epochs (G2). Written by beginFrame and viewClosed under m_mutex, on the GUI thread
 	std::unordered_map<std::uintptr_t, std::uint64_t> m_viewEpochs;
-	bool                                m_focusSelection = false;
 	bool                                m_rankSeen       = false;
 	std::int64_t                        m_smallestRank   = 0;
 	std::int64_t                        m_largestRank    = 0;

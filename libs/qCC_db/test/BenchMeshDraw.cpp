@@ -41,7 +41,7 @@
                       built before the series; needs moving=1. Two series, each one of moving level-0 frames:
                         moving <perframe|cached> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n>
                       perframe: the cloud cache is off, so the frame is the LOD pass of level 0 (the slow path);
-                      cached: the stride draw of the cloud cache, at most over x ccGLCachedCloudMovingFactor points
+                      cached: the stride draw of the cloud cache, at most 'over' points
         grid:         MeshFixtures::MakeGrid of <triangleCount> triangles
         hidden30:     the grid, 30 % of its vertices hidden (MeshFixtures::HideVertices)
         materials16:  the grid, 16 textured materials in 16 blocks of triangles, shown (MeshFixtures::SetMaterialBlocks)
@@ -55,15 +55,14 @@
       moving=0|1          1: the camera moves (cameraMoving, decimateMeshOnMove, CC_LOD_ACTIVATED), default 0
       over=<count>        the setting "When moved, decimate meshes over" (CC_DRAW_CONTEXT::minLODTriangleCount), or
                           "... clouds over" (minLODPointCount) with scene=cloud; 1 or more; needs moving=1.
-                          Default: the CC_DRAW_CONTEXT default. Both paths read it (task 15): the per-frame path decimates
-                          a mesh over it; a cached mesh sends at most over x ccGLCachedMeshMovingFactor triangles
-                          (ccGLMovingLimit::CachedMesh: every N-th triangle, 'trianglesSent' shows it)
+                          Default: the CC_DRAW_CONTEXT default. Both paths read it: the per-frame path decimates
+                          a mesh over it; a cached mesh sends at most 'over' triangles
+                          (ccGLMovingLimit: every N-th triangle, N = ceil(count / over), 'trianglesSent' shows it)
       decimate=0|1        the setting "Decimate meshes on move" (decimateMeshOnMove), or "... clouds on move"
                           (decimateCloudOnMove) with scene=cloud; needs moving=1. Default: 1 when moving=1.
                           0: a moving frame draws every triangle or point on both paths (a cloud builds no LOD structure)
       lod=0|1             the L.O.D. of the window (CC_LOD_ACTIVATED); needs moving=1. Default: 1 when moving=1.
-                          0: the per-frame path does not decimate (it needs the flag); a cloud builds no LOD structure.
-                          The cached mesh path reads only the camera and 'decimate' (a run with lod=0 shows it)
+                          0: neither mesh path decimates (both need the flag, #200); a cloud builds no LOD structure.
       culling=0|1        the cached draws skip the blocks out of view (ccGenericMesh::SetBlockCullingEnabled), default 0.
                           The per-frame series never cull. With 1, before the series, for each block size
                           (ccMeshBlockTriangles, then 16384) one line on stdout:
@@ -72,13 +71,22 @@
                           summed over the meshes; a block is skipped when the view test of the view of the run rejects its
                           box (ccBlockBoxes::ViewTest::FromGLForPixels, margin TriangleMarginPixels).
       normals=0|1         1: the vertices cloud of each mesh is shown, with its normals as lines (default 0)
-      cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccPointCloud::SetGLCacheEnabled), default 1.
+      cloudcache=0|1      the clouds draw from their whole-cloud GPU caches (ccGLCacheTestAccess::SetCloudCacheEnabled), default 1.
                           With normals=1: 1 draws the lines from the GPU buffers of the clouds, 0 from RAM (#63)
+      vbos=0|1            the setting "Cache geometry in GPU memory" (CC_DRAW_CONTEXT::useVBOs, as the window sets it from
+                          its display parameters), default 1. Every scene and every scenario accepts it. 0: no GPU cache
+                          and no VBO, on any series (#237):
+                            cloud: both series draw on the path Old from the arrays in RAM (the whole-cloud cache needs the
+                              setting too, so the "cached" series is a second run of the same path). Each cloud line ends with
+                              vbos=<0|1> vboBytes=<n> fromRam=<0|1>: vboBytes is ccPointCloud::vboSize() after the last frame;
+                              fromRam is 1 when every frame of the series (warm-up and timed) drew on the path Old with no
+                              VBO held. With vbos=0, a series with fromRam=0 is an error: a message on stderr, exit code 1.
+                            mesh: the cached series leave the cache ('path' names the path that ran).
       tablechange=0|1     1: a fifth series, "table cached": before each frame, vertex 0 of the first mesh is hidden or
                           shown again (a write of the visibility table through its non-const getter). Each frame then
                           makes the kept list and its index buffer again: 'ms' is the time of one table change.
                           Needs a scene with a visibility table (hidden30); default 0
-      scenario=view|orbit|zoom|colors|cut   a real user action (#201; the interface both builds implement). Needs scene=grid or
+      scenario=view|orbit|zoom|colors|cut|range   a real user action (#201; the interface both builds implement). Needs scene=grid or
                           scene=cloud. The framebuffer is 1920 x 1080 (ScenarioWidth x ScenarioHeight), with the application
                           defaults: GPU caches on, block culling on (meshes and clouds). The view puts the centre of the
                           object's box at the centre of the picture ("Zoom and center"), keeps the aspect ratio, and fits the
@@ -93,6 +101,9 @@
                                 Cloud: SF shown, colors not; mesh: display mode SF
                         cut:    a visibility table; frame f hides x < centre (f even) or x > centre (f odd), as the segment
                                 tool does; a point at x = centre stays visible
+                        range:  (#227) a drag of the SF display range, as on the histogram: before every frame the start of
+                                the display range of the shown scalar field moves (frame f even: 1/4 of the range, odd: 1/2).
+                                The values do not change. Cloud: SF shown, colors not; mesh: display mode SF
                         Every scenario but orbit is a still camera (moving=1 is refused). decimate= and lod= need no moving=1.
                         zoom=, culling=, cloudcache=, tablechange= and a mode argument are refused (the scenario sets them).
                         Two series, cached then perframe, in the format of the scene, with the scenario as first word:
@@ -100,7 +111,9 @@
                           <scenario> <cached|perframe> path=<Cached|Old> ms=<median> pointsSent=<n> lodPasses=<n> (cloud)
                               submitMs=<median> cloudDrawCalls=<n> blocksDrawn=<n> blocksTotal=<n> bytesBufferBuilds=<n>
                               bytesStreamUploads=<n> order=<random|scan> warmupFrames=<n> warmupSettled=<0|1>
+                              vbos=<0|1> vboBytes=<n> fromRam=<0|1>
                               [msSwitch=<median|n/a> msStill=<median|n/a>]
+                              [switchEvery=<N> msStill1=<median|n/a> ... msStill<N-1>=<median|n/a>]
                             (cloud, #204) submitMs: the median time of the draw() call alone (before the glFinish of 'full').
                             The counters are those of the last frame (ccGLDrawStats).
                         A cloud series (#204; also the two "moving" series of scene=cloud without a scenario):
@@ -117,7 +130,7 @@
                             msStill is the picture right after a switch; a picture with no switch before it is the
                             view time (scenario=view).
                             The warm-up runs both kinds of frame, and each kind must settle.
-                          The warm-up ends on a whole number of rounds of the scenario (colors 4 frames, cut 2), so frame 0
+                          The warm-up ends on a whole number of rounds of the scenario (colors 4 frames, cut 2, range 2), so frame 0
                             of the timed series makes its change; up to 3 more frames run after the frame time settled.
                         order=random|scan   the order of the points of the cloud (CloudFixtures::PointOrder); needs scene=cloud.
                                             random: each point anywhere in the box, so every block spreads over the whole box
@@ -129,6 +142,18 @@
                           frametimes=1       on stderr, the time of every frame of each series (ms): one line of the warm-up
                                              frames (warmup_ms=), one of the timed frames (frame_ms=)
                           hold=1             the scenario makes no change between frames (colors: the shown field stays)
+                          switchevery=<N>    (#227) N = 2 to 40 (SwitchEvery::MaxFrames); needs scene=cloud scenario=colors, no hold=1.
+                                             Frames 0, N, 2N... switch the shown field (frame 0 to the second field, frame N
+                                             back to the first); the N - 1 frames after each switch change nothing.
+                                             Without it a cloud switches every 2 frames (as switchevery=2, on the line of #204).
+                                             The line of each series ends with switchEvery=<N> and, for each position
+                                             k = 1..N-1 of a still frame after the switch, msStill<k>: the median of the
+                                             timed frames f with f mod N = k (n/a: no such frame). msStill stays the
+                                             median of every still frame. With frametimes=1, after frame_ms=, one stderr
+                                             line per position: still<k>_ms=, the times of those frames in order (frame_ms=
+                                             lists every timed frame from frame 0, so frame f is at position f mod N).
+                                             The warm-up runs every position, each one must settle, and it ends on a
+                                             multiple of 2 N frames. stderr names the option.
                         On stderr, once, for the view of frame 0:
                           BenchMeshDraw: <scenario> objectCentre=(x,y,z) viewCentre=(x,y,z)
                         viewCentre: the point at the picture centre, at the object's depth, read back from the GL matrices
@@ -147,6 +172,7 @@
 
 // Local
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -253,7 +279,8 @@ namespace
 		Orbit,
 		Zoom,
 		Colors,
-		Cut
+		Cut,
+		Range
 	};
 
 	const char* ScenarioName(Scenario scenario)
@@ -270,13 +297,15 @@ namespace
 			return "colors";
 		case Scenario::Cut:
 			return "cut";
+		case Scenario::Range:
+			return "range";
 		}
 		return "unknown";
 	}
 
 	bool ParseScenario(const char* text, std::optional<Scenario>& scenario)
 	{
-		for (Scenario candidate : {Scenario::View, Scenario::Orbit, Scenario::Zoom, Scenario::Colors, Scenario::Cut})
+		for (Scenario candidate : {Scenario::View, Scenario::Orbit, Scenario::Zoom, Scenario::Colors, Scenario::Cut, Scenario::Range})
 		{
 			if (std::strcmp(text, ScenarioName(candidate)) == 0)
 			{
@@ -286,6 +315,50 @@ namespace
 		}
 		return false;
 	}
+
+	//! scenario=colors: the number of frames from one switch of the shown field to the next
+	/** The only source of which frames switch, and to which field: frames 0, N, 2N... switch (frame 0 to the second
+	    field, frame N back to the first), the N - 1 frames after each switch change nothing.
+	    A value is made by EveryFrame, EveryOtherFrame or FromOption only: its number of frames is 1 to MaxFrames.
+	**/
+	class SwitchEvery
+	{
+	  public:
+		//! The largest number of frames of switchevery=: the warm-up can still settle every position (see WarmUpMaxFrames)
+		static constexpr unsigned MaxFrames = 40;
+
+		//! Each frame shows the other field than the frame before (the mesh scenes)
+		static constexpr SwitchEvery EveryFrame() { return SwitchEvery(1); }
+		//! The even frames switch, the odd frames change nothing (a cloud, #204)
+		static constexpr SwitchEvery EveryOtherFrame() { return SwitchEvery(2); }
+		//! switchevery=<frames> (#227); empty when 'frames' is not 2 to MaxFrames
+		static std::optional<SwitchEvery> FromOption(unsigned long frames)
+		{
+			if (frames < 2 || frames > MaxFrames)
+			{
+				return std::nullopt;
+			}
+			return SwitchEvery(static_cast<unsigned>(frames));
+		}
+
+		unsigned frames() const { return m_frames; }
+		//! Whether some frames change nothing (they are timed apart from the switch frames)
+		bool hasStillFrames() const { return m_frames > 1; }
+		//! The number of frames since the last switch: 0 for a switch frame, else the position 1..N-1 of a still frame
+		unsigned sinceSwitch(unsigned f) const { return f % m_frames; }
+		//! Whether the last switch at or before frame 'f' shows the second field
+		bool showsSecondField(unsigned f) const { return (f / m_frames) % 2 == 0; }
+		//! The number of frames after which the switches repeat (to the second field, then back)
+		unsigned period() const { return 2 * m_frames; }
+
+	  private:
+		constexpr explicit SwitchEvery(unsigned frames)
+		    : m_frames(frames)
+		{
+		}
+
+		unsigned m_frames;
+	};
 
 	//! The picture of a scenario run: a window (#201). GLTestHarness::ImageSize stays the size of the tests
 	constexpr int ScenarioWidth  = 1920;
@@ -310,6 +383,8 @@ namespace
 		bool          cloudCache    = true;
 		bool          tableChange   = false;
 		bool          culling       = false;
+		//! vbos=: the setting "Cache geometry in GPU memory" (CC_DRAW_CONTEXT::useVBOs)
+		bool          vbos          = true;
 		//! the setting "When moved, decimate ... over" (over=); empty: the CC_DRAW_CONTEXT default
 		std::optional<unsigned long> over;
 		//! decimate= and lod=; empty: the value of 'moving'
@@ -325,6 +400,8 @@ namespace
 		bool        hold       = false;
 		//! the first of series=, frametimes= and hold= given; empty: none (main refuses it without a cloud scenario)
 		std::string cloudScenarioKey;
+		//! switchevery= (#227); empty: the switch pattern of the scene (main refuses it without colors on a cloud)
+		std::optional<SwitchEvery> switchEvery;
 		//! order=; empty: the order of the scenario (scan for zoom, else random)
 		std::optional<CloudFixtures::PointOrder> order;
 
@@ -488,13 +565,6 @@ namespace
 	class ScenarioRun
 	{
 	  public:
-		//! Which frames of scenario=colors switch the shown field
-		enum class ColorSwitch
-		{
-			EveryFrame,      //!< each frame shows the other field than the frame before (frame 0: the second one)
-			EveryOtherFrame, //!< the even frames switch (frame 0: the second field, frame 2: the first), the odd frames change nothing (#204)
-		};
-
 		//! hold=1 (#204): beforeFrame makes no change, it sets the view only
 		void holdChange()
 		{
@@ -503,9 +573,10 @@ namespace
 
 		//! Prepares the clouds (the vertices clouds of a mesh scene): colors adds the second scalar field, cut the visibility table
 		/** \param box the box of the object (the scene)
+		    \param colorSwitch which frames of scenario=colors switch the shown field
 		    \return empty with a message on stderr when a cloud cannot be prepared
 		**/
-		static std::optional<ScenarioRun> Make(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames, ColorSwitch colorSwitch)
+		static std::optional<ScenarioRun> Make(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames, SwitchEvery colorSwitch)
 		{
 			ScenarioRun run(scenario, std::move(clouds), box, frames, colorSwitch);
 			for (ccPointCloud* cloud : run.m_clouds)
@@ -542,6 +613,11 @@ namespace
 					std::fprintf(stderr, "BenchMeshDraw: scenario=cut: cannot make the visibility table\n");
 					return std::nullopt;
 				}
+				else if (scenario == Scenario::Range && !cloud->getCurrentDisplayedScalarField())
+				{
+					std::fprintf(stderr, "BenchMeshDraw: scenario=range: a cloud shows no scalar field\n");
+					return std::nullopt;
+				}
 			}
 			return run;
 		}
@@ -555,7 +631,7 @@ namespace
 				if (isChangeFrame(f))
 				{
 					// the other field than in the switch before (frame 0 shows the second one)
-					const bool second = (m_colorSwitch == ColorSwitch::EveryFrame) ? (f % 2 == 0) : (f % 4 == 0);
+					const bool second = m_colorSwitch.showsSecondField(f);
 					for (std::size_t c = 0; c < m_clouds.size(); ++c)
 					{
 						m_clouds[c]->setCurrentDisplayedScalarField(second ? m_fields[c].second : m_fields[c].first);
@@ -578,6 +654,14 @@ namespace
 				}
 				break;
 			}
+			case Scenario::Range:
+				// as a drag on the histogram: a display parameter of the shown field changes, its values do not (#227)
+				for (ccPointCloud* cloud : m_clouds)
+				{
+					ccScalarField& sf = *cloud->getCurrentDisplayedScalarField();
+					sf.setMinDisplayed(sf.getMin() + (sf.getMax() - sf.getMin()) / (f % 2 == 0 ? 4 : 2));
+				}
+				break;
 			case Scenario::View:
 			case Scenario::Orbit:
 			case Scenario::Zoom:
@@ -589,17 +673,30 @@ namespace
 		//! Whether the frames of the run are of two kinds, timed apart: the switch frames and the still frames of colors (#204)
 		bool splitsFrames() const
 		{
-			return m_scenario == Scenario::Colors && m_colorSwitch == ColorSwitch::EveryOtherFrame;
+			return m_scenario == Scenario::Colors && m_colorSwitch.hasStillFrames();
 		}
 
 		//! Whether beforeFrame makes a change in frame 'f' (of a run that splitsFrames: a switch frame; else a still frame)
 		bool isChangeFrame(unsigned f) const
 		{
+			return frameKind(f) == 0;
+		}
+
+		//! The number of kinds of frame that frameKind tells apart (1: every frame makes its change)
+		unsigned frameKinds() const
+		{
+			return splitsFrames() ? m_colorSwitch.frames() : 1;
+		}
+
+		//! The kind of frame 'f', below frameKinds(): 0 when beforeFrame makes a change in it (a switch frame of a run that
+		//! splitsFrames), else the position 1..N-1 of the still frame after the last switch (hold=1: every frame is of kind 1)
+		unsigned frameKind(unsigned f) const
+		{
 			if (m_hold)
 			{
-				return false;
+				return 1;
 			}
-			return !splitsFrames() || f % 2 == 0;
+			return splitsFrames() ? m_colorSwitch.sinceSwitch(f) : 0;
 		}
 
 		//! The number of frames after which the changes of beforeFrame repeat (the view of orbit is not a change)
@@ -613,8 +710,9 @@ namespace
 			switch (m_scenario)
 			{
 			case Scenario::Colors:
-				return m_colorSwitch == ColorSwitch::EveryFrame ? 2 : 4;
+				return m_colorSwitch.period();
 			case Scenario::Cut:
+			case Scenario::Range:
 				return 2;
 			case Scenario::View:
 			case Scenario::Orbit:
@@ -657,7 +755,7 @@ namespace
 		}
 
 	  private:
-		ScenarioRun(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames, ColorSwitch colorSwitch)
+		ScenarioRun(Scenario scenario, std::vector<ccPointCloud*> clouds, const ccBBox& box, unsigned frames, SwitchEvery colorSwitch)
 		    : m_scenario(scenario)
 		    , m_colorSwitch(colorSwitch)
 		    , m_clouds(std::move(clouds))
@@ -703,7 +801,7 @@ namespace
 		}
 
 		Scenario                     m_scenario;
-		ColorSwitch                  m_colorSwitch;
+		SwitchEvery                  m_colorSwitch;
 		bool                         m_hold = false;
 		std::vector<ccPointCloud*>   m_clouds;
 		std::vector<std::pair<int, int>> m_fields; //!< colors: the first and the second scalar field of each cloud
@@ -756,7 +854,7 @@ namespace
 		const bool dynamic = (change == FrameChange::Points);
 		using Clock = std::chrono::steady_clock;
 
-		ccGenericMesh::SetGLCacheEnabled(cached);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cached);
 
 		QOpenGLFunctions_2_1& gl     = *h.gl();
 		CC_DRAW_CONTEXT&      ctx    = h.context();
@@ -920,6 +1018,8 @@ namespace
 	constexpr double   WarmUpTolerance = 0.05;
 	constexpr unsigned WarmUpMaxFrames = 200;
 	constexpr double   WarmUpMaxMs     = 3000.0;
+	// each position of switchevery= needs WarmUpWindow warm-up frames before the frame cap
+	static_assert(SwitchEvery::MaxFrames * WarmUpWindow <= WarmUpMaxFrames, "the warm-up cannot settle every position of switchevery=");
 
 	//! The last WarmUpWindow frame times of one kind of frame
 	class SettleWindow
@@ -953,10 +1053,14 @@ namespace
 	struct CloudFrames
 	{
 		BeforeFrame before; //!< called before each frame, outside the timed region (may be empty)
-		//! the kind of frame 'f', when the frames are of two kinds timed apart (colors): true a switch frame, false a still frame.
-		//! Empty: one kind
-		std::function<bool(unsigned frame)> isChange;
+		//! the kind of frame 'f', below 'kinds', when the frames are of several kinds timed apart (colors): 0 a switch frame,
+		//! k the k-th still frame after a switch (ScenarioRun::frameKind). Empty: one kind
+		std::function<unsigned(unsigned frame)> kind;
+		unsigned kinds  = 1; //!< the number of kinds of 'kind' (ScenarioRun::frameKinds); each one settles apart in the warm-up
 		unsigned period = 1; //!< the warm-up ends on a multiple of it (ScenarioRun::period)
+		//! switchevery= (#227): the frames from one switch to the next, when the line also gives the time of each position
+		//! of a still frame after the switch. Empty: the line of #204
+		std::optional<unsigned> stillPositions;
 	};
 
 	//! "n/a" for no value, else the median of the values with 4 decimals
@@ -976,14 +1080,15 @@ namespace
 	    \param moving the camera flag of the frames
 	    \param label the first word of the result line
 	    \param order the order of the points of the cloud (the line names it)
+	    \return false (with a message on stderr) when the context has "Use VBOs" off (vbos=0) and a frame did not draw from RAM
 	**/
-	void RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full, bool moving, const char* label,
+	bool RunCloudSeries(GLTestHarness& h, ccPointCloud& cloud, bool cached, unsigned frames, bool full, bool moving, const char* label,
 	                    const CloudFrames& frameSet, CloudFixtures::PointOrder order, bool frameTimes = false)
 	{
 		using Clock               = std::chrono::steady_clock;
 		QOpenGLFunctions_2_1& gl  = *h.gl();
 		CC_DRAW_CONTEXT&      ctx = h.context();
-		ccPointCloud::SetGLCacheEnabled(cached);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cached);
 		const char* cache = cached ? "cached" : "perframe";
 
 		struct FrameTime
@@ -991,6 +1096,8 @@ namespace
 			double ms       = 0.0; //!< the draw() call, and the glFinish of 'full'
 			double submitMs = 0.0; //!< the draw() call alone
 		};
+		// whether every frame so far drew on the path Old with no VBO held: the arrays in RAM (vbos=, #237)
+		bool fromRam = true;
 		// one frame, warm-up or timed: the same work
 		auto drawFrame = [&](unsigned f, ccGLDrawStats& stats)
 		{
@@ -1001,8 +1108,8 @@ namespace
 			// a frame of the window: the LOD flags are reset once per paint, level 0
 			ctx.cameraMoving             = moving;
 			ctx.currentLODLevel          = 0;
-			ctx.moreLODPointsAvailable   = false;
-			ctx.higherLODLevelsAvailable = false;
+			ctx.moreLODPointsAvailable.clear();
+			ctx.higherLODLevelsAvailable.clear();
 			gl.glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
 			stats                         = ccGLDrawStats();
@@ -1019,30 +1126,39 @@ namespace
 			ctx.drawStats                = nullptr;
 			// drains the GPU queue outside the timed region, so each frame starts from the same state
 			gl.glFinish();
+			if (cloud.lastDrawPath() != ccPointCloud::DrawPath::Old || cloud.vboSize() != 0)
+			{
+				fromRam = false;
+			}
 			FrameTime time;
 			time.ms       = std::chrono::duration<double, std::milli>(stop - start).count();
 			time.submitMs = std::chrono::duration<double, std::milli>(submitted - start).count();
 			return time;
 		};
-		const bool split    = static_cast<bool>(frameSet.isChange);
-		auto       isChange = [&](unsigned f)
-		{ return !split || frameSet.isChange(f); };
+		const bool     split = static_cast<bool>(frameSet.kind);
+		const unsigned kinds = split ? frameSet.kinds : 1;
+		// 0: a change frame (every frame of a series that does not split); k: the k-th still frame after a change
+		auto kindOf = [&](unsigned f)
+		{ return split ? frameSet.kind(f) : 0u; };
+		auto isChange = [&](unsigned f)
+		{ return kindOf(f) == 0; };
 
 		// warm-up: untimed frames until each kind of frame settles, or a cap
-		ccGLDrawStats       last;
-		std::vector<double> warmUpTimes;
-		SettleWindow        windows[2]; // the change frames (every frame of a series that does not split), the still frames
-		const unsigned      minFrames   = WarmUpWindow * (split ? 2 : 1);
-		bool                settled     = false;
-		unsigned            warmUpCount = 0;
+		ccGLDrawStats             last;
+		std::vector<double>       warmUpTimes;
+		std::vector<SettleWindow> windows(kinds); // by kind of frame
+		const unsigned            minFrames   = WarmUpWindow * kinds;
+		bool                      settled     = false;
+		unsigned                  warmUpCount = 0;
 		const Clock::time_point warmUpStart = Clock::now();
 		for (;;)
 		{
 			const double ms = drawFrame(warmUpCount, last).ms;
-			windows[isChange(warmUpCount) ? 0 : 1].add(ms);
+			windows.at(kindOf(warmUpCount)).add(ms);
 			warmUpTimes.push_back(ms);
 			++warmUpCount;
-			settled = (!windows[0].used() || windows[0].settled()) && (!windows[1].used() || windows[1].settled());
+			settled = std::all_of(windows.begin(), windows.end(), [](const SettleWindow& w)
+			                      { return !w.used() || w.settled(); });
 			if (settled || warmUpCount >= WarmUpMaxFrames)
 			{
 				break;
@@ -1064,6 +1180,7 @@ namespace
 		std::vector<double>    times, submitTimes;     // every timed frame
 		std::vector<double>    switchTimes, stillTimes; // split: the frames of each kind
 		std::vector<double>    switchSubmitTimes;
+		std::vector<std::vector<double>> stillTimesAt(kinds); // split: the still frames by position after the change (index 0 stays empty)
 		times.reserve(frames);
 		submitTimes.reserve(frames);
 		for (unsigned f = 0; f < frames; ++f)
@@ -1088,6 +1205,7 @@ namespace
 			else if (split)
 			{
 				stillTimes.push_back(time.ms);
+				stillTimesAt.at(kindOf(f)).push_back(time.ms);
 			}
 		}
 
@@ -1108,11 +1226,25 @@ namespace
 				}
 				std::fprintf(stderr, "\n");
 			}
+			if (frameSet.stillPositions)
+			{
+				// the timed still frames again, by position after the switch (#227)
+				for (unsigned k = 1; k < kinds; ++k)
+				{
+					std::fprintf(stderr, "BenchMeshDraw: %s %s still%u_ms=", label, cache, k);
+					for (double t : stillTimesAt[k])
+					{
+						std::fprintf(stderr, "%.2f,", t);
+					}
+					std::fprintf(stderr, "\n");
+				}
+			}
 		}
 		// 'ms' of a series that splits: the switch frames (the user action); no switch frame (hold=1): every frame
 		const bool ofSwitches = !switchTimes.empty();
 		std::printf("%s %s path=%s ms=%.4f pointsSent=%llu lodPasses=%llu submitMs=%.4f cloudDrawCalls=%llu blocksDrawn=%llu blocksTotal=%llu"
-		            " bytesBufferBuilds=%llu bytesStreamUploads=%llu order=%s warmupFrames=%u warmupSettled=%d",
+		            " bytesBufferBuilds=%llu bytesStreamUploads=%llu order=%s warmupFrames=%u warmupSettled=%d"
+		            " vbos=%d vboBytes=%llu fromRam=%d",
 		            label, cache,
 		            mixed ? "Mixed" : (path == ccPointCloud::DrawPath::Cached ? "Cached" : "Old"),
 		            Median(ofSwitches ? switchTimes : times),
@@ -1120,12 +1252,28 @@ namespace
 		            Median(ofSwitches ? switchSubmitTimes : submitTimes),
 		            static_cast<unsigned long long>(last.cloudDrawCalls), static_cast<unsigned long long>(last.blocksDrawn),
 		            static_cast<unsigned long long>(last.blocksTotal), static_cast<unsigned long long>(last.bytesBufferBuilds),
-		            static_cast<unsigned long long>(last.bytesStreamUploads), CloudFixtures::PointOrderName(order), warmUpCount, settled ? 1 : 0);
+		            static_cast<unsigned long long>(last.bytesStreamUploads), CloudFixtures::PointOrderName(order), warmUpCount, settled ? 1 : 0,
+		            ctx.useVBOs ? 1 : 0, static_cast<unsigned long long>(cloud.vboSize()), fromRam ? 1 : 0);
 		if (split)
 		{
 			std::printf(" msSwitch=%s msStill=%s", MedianText(switchTimes).c_str(), MedianText(stillTimes).c_str());
 		}
+		if (frameSet.stillPositions)
+		{
+			std::printf(" switchEvery=%u", *frameSet.stillPositions);
+			for (unsigned k = 1; k < kinds; ++k)
+			{
+				std::printf(" msStill%u=%s", k, MedianText(stillTimesAt[k]).c_str());
+			}
+		}
 		std::printf("\n");
+		if (!ctx.useVBOs && !fromRam)
+		{
+			// the line would be labelled vbos=0 with a frame that the GPU cache or a VBO drew
+			std::fprintf(stderr, "BenchMeshDraw: %s %s vbos=0: a frame did not draw from RAM (the cloud cache drew it, or the cloud holds a VBO)\n", label, cache);
+			return false;
+		}
+		return true;
 	}
 
 	//! scene=cloud: one cloud, moving frames on the slow path (the LOD pass of level 0), then on the cached stride draw
@@ -1142,7 +1290,7 @@ namespace
 			return 1;
 		}
 		cloud->showColors(true);
-		if (o.scenario == Scenario::Colors)
+		if (o.scenario == Scenario::Colors || o.scenario == Scenario::Range)
 		{
 			// the colors come from the scalar field
 			cloud->showColors(false);
@@ -1160,9 +1308,9 @@ namespace
 			// the setting "When moved, decimate clouds over": both paths read it (task 15)
 			ctx.minLODPointCount = static_cast<unsigned>(*o.over);
 		}
-		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=%d over=%u decimate=%d lod=%d order=%s\n",
+		std::fprintf(stderr, "BenchMeshDraw: timing=%s scene=cloud points=%lu zoom=%g moving=%d over=%u decimate=%d lod=%d order=%s vbos=%d\n",
 		             o.full ? "full" : "cpu", o.triangleCount, o.zoom, o.moving ? 1 : 0, ctx.minLODPointCount, o.decimates() ? 1 : 0,
-		             o.lodActivated() ? 1 : 0, CloudFixtures::PointOrderName(order));
+		             o.lodActivated() ? 1 : 0, CloudFixtures::PointOrderName(order), ctx.useVBOs ? 1 : 0);
 
 		int code = 0;
 		{
@@ -1170,7 +1318,7 @@ namespace
 			if (o.scenario)
 			{
 				// colors: the switch frames and the still frames are timed apart (#204)
-				run = ScenarioRun::Make(*o.scenario, {cloud.get()}, cloud->getOwnBB(), static_cast<unsigned>(o.frames), ScenarioRun::ColorSwitch::EveryOtherFrame);
+				run = ScenarioRun::Make(*o.scenario, {cloud.get()}, cloud->getOwnBB(), static_cast<unsigned>(o.frames), o.switchEvery.value_or(SwitchEvery::EveryOtherFrame()));
 			}
 			const bool                                atWindowSize = o.scenario.has_value();
 			std::unique_ptr<QOpenGLFramebufferObject> fbo          = MakeFramebuffer(atWindowSize ? ScenarioWidth : GLTestHarness::ImageSize,
@@ -1190,7 +1338,7 @@ namespace
 
 				// still frames until the LOD structure is ready (as in the application, the draw starts the build).
 				// Without decimation or without the L.O.D. flag, the draw never starts the build: nothing to wait for
-				ccPointCloud::SetGLCacheEnabled(false);
+				ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 				ctx.cameraMoving    = false;
 				const bool needLod  = o.decimates() && o.lodActivated() && cloud->size() > ctx.minLODPointCount;
 				const bool lodReady = !needLod || QTest::qWaitFor([&]()
@@ -1220,31 +1368,45 @@ namespace
 					{ run->beforeFrame(*h.gl(), f); };
 					if (run->splitsFrames())
 					{
-						frameSet.isChange = [&](unsigned f)
-						{ return run->isChangeFrame(f); };
+						frameSet.kind = [&](unsigned f)
+						{ return run->frameKind(f); };
+						frameSet.kinds = run->frameKinds();
 					}
 					frameSet.period = run->period();
+					if (o.switchEvery)
+					{
+						frameSet.stillPositions = o.switchEvery->frames();
+						std::fprintf(stderr, "BenchMeshDraw: diagnostic run (#227): switchevery=%u\n", o.switchEvery->frames());
+					}
 					if (o.series != "cp" || o.hold)
 					{
 						std::fprintf(stderr, "BenchMeshDraw: diagnostic run (#204): series=%s hold=%d\n", o.series.c_str(), o.hold ? 1 : 0);
 					}
 					for (char which : o.series)
 					{
-						RunCloudSeries(h, *cloud, which == 'c', n, o.full, o.moving, label, frameSet, order, o.frameTimes);
+						if (!RunCloudSeries(h, *cloud, which == 'c', n, o.full, o.moving, label, frameSet, order, o.frameTimes))
+						{
+							code = 1;
+						}
 					}
 					std::fflush(stdout);
 				}
 				else
 				{
 					const unsigned n = static_cast<unsigned>(o.frames);
-					RunCloudSeries(h, *cloud, false, n, o.full, true, "moving", {}, order);
-					RunCloudSeries(h, *cloud, true, n, o.full, true, "moving", {}, order);
+					for (bool cached : {false, true})
+					{
+						if (!RunCloudSeries(h, *cloud, cached, n, o.full, true, "moving", {}, order))
+						{
+							code = 1;
+						}
+					}
 					std::fflush(stdout);
 				}
 				fbo->release();
 			}
 		}
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 		// the cloud (and its GL buffers) goes before the harness releases the context
 		cloud->setDisplay(nullptr);
 		cloud.reset();
@@ -1336,6 +1498,11 @@ namespace
 		{
 			return ParseFlag(value, o.tableChange);
 		}
+		if (key == "vbos")
+		{
+			// a setting of the window, not of a scenario: every scene and scenario takes it (#237)
+			return ParseFlag(value, o.vbos);
+		}
 		if (key == "culling")
 		{
 			// 1: the cached draws cull, and the share of skipped blocks is printed first
@@ -1381,6 +1548,19 @@ namespace
 		if (key == "hold")
 		{
 			return ParseFlag(value, o.hold);
+		}
+		if (key == "switchevery")
+		{
+			unsigned long frames = 0;
+			if (ParseUnsigned(value, frames))
+			{
+				o.switchEvery = SwitchEvery::FromOption(frames);
+			}
+			if (!o.switchEvery)
+			{
+				std::fprintf(stderr, "BenchMeshDraw: switchevery= is a number of frames from 2 to %u\n", SwitchEvery::MaxFrames);
+			}
+			return o.switchEvery.has_value();
 		}
 		if (key == "over")
 		{
@@ -1460,7 +1640,7 @@ int main(int argc, char** argv)
 			// the application defaults: block culling on; the zoom and the display mode of the scenario
 			o.culling = true;
 			o.zoom    = (*o.scenario == Scenario::Zoom) ? ScenarioZoom : 1.0;
-			o.mode    = (*o.scenario == Scenario::Colors) ? Mode::SF : Mode::RGB;
+			o.mode    = (*o.scenario == Scenario::Colors || *o.scenario == Scenario::Range) ? Mode::SF : Mode::RGB;
 		}
 	}
 	if (ok && o.order && o.scene != Scene::Cloud)
@@ -1473,6 +1653,18 @@ int main(int argc, char** argv)
 	{
 		// only the series of a cloud scenario read them
 		std::fprintf(stderr, "BenchMeshDraw: series=, frametimes= and hold= need scene=cloud with scenario= (%s= given)\n", o.cloudScenarioKey.c_str());
+		ok = false;
+	}
+	if (ok && o.switchEvery && (o.scene != Scene::Cloud || o.scenario != Scenario::Colors))
+	{
+		// only colors on a cloud has still frames after a switch
+		std::fprintf(stderr, "BenchMeshDraw: switchevery= needs scene=cloud with scenario=colors\n");
+		ok = false;
+	}
+	if (ok && o.switchEvery && o.hold)
+	{
+		// hold=1 makes no switch: the run would be labelled with positions after a switch that it does not have
+		std::fprintf(stderr, "BenchMeshDraw: switchevery= needs a run that switches (no hold=1)\n");
 		ok = false;
 	}
 	if (ok && o.tableChange && o.scene != Scene::Hidden30)
@@ -1509,12 +1701,13 @@ int main(int argc, char** argv)
 	if (!ok)
 	{
 		std::fprintf(stderr, "Use: BenchMeshDraw <triangleCount> <frames> [mode] [full] [scene=grid|hidden30|materials16|materialsAlt|planes|trinormals|cloud] "
-		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1] "
-		                     "[scenario=view|orbit|zoom|colors|cut] [order=random|scan] [series=<c|p letters>] [frametimes=0|1] [hold=0|1]\n"
+		                     "[count=<meshes>] [zoom=<factor>=1+] [moving=0|1] [over=<count>] [decimate=0|1] [lod=0|1] [normals=0|1] [cloudcache=0|1] [culling=0|1] [tablechange=0|1] [vbos=0|1] "
+		                     "[scenario=view|orbit|zoom|colors|cut] [order=random|scan] [series=<c|p letters>] [frametimes=0|1] [hold=0|1] [switchevery=<frames>=2..40]\n"
 		                     "   (triangleCount >= 1, frames >= 2, mode: a GLTestHarness mode name, default RGB; "
 		                     "over=, decimate=, lod= and scene=cloud need moving=1, except decimate=, lod= and scene=cloud with scenario=; "
 		                     "culling=1 also prints the share of skipped blocks; order= needs scene=cloud; series=, frametimes= and hold= need "
-		                     "scene=cloud with scenario=; scenario=: see the header of BenchMeshDraw.cpp)\n");
+		                     "scene=cloud with scenario=; switchevery= needs scene=cloud with scenario=colors and no hold=1; "
+		                     "scenario=: see the header of BenchMeshDraw.cpp)\n");
 		return 2;
 	}
 
@@ -1522,8 +1715,9 @@ int main(int argc, char** argv)
 	if (!h.create())
 	{
 		// "(skip)": ctest skips a smoke run on this line (SKIP_REGULAR_EXPRESSION), except when GL is required
-		const bool required = (qgetenv("CC_TEST_REQUIRE_GL") == "1");
-		std::fprintf(stderr, "BenchMeshDraw: no OpenGL 2.1 compatibility context%s\n", required ? ", and CC_TEST_REQUIRE_GL is 1" : " (skip)");
+		// the text of the answer comes from TestMachine, as the answer of a test (#79)
+		const TestMachine::Answer answer = TestMachine::AnswerFor(QStringLiteral("no OpenGL 2.1 compatibility context"), TestMachine::MustHaveAll());
+		std::fprintf(stderr, "BenchMeshDraw: %s%s\n", answer.text.constData(), answer.fails ? "" : " (skip)");
 		return 1;
 	}
 	{
@@ -1534,6 +1728,8 @@ int main(int argc, char** argv)
 		             renderer ? reinterpret_cast<const char*>(renderer) : "(null)",
 		             version ? reinterpret_cast<const char*>(version) : "(null)");
 	}
+	// the one draw context of the run (every scene and scenario draws with it): "Cache geometry in GPU memory" (vbos=, #237)
+	h.context().useVBOs = o.vbos;
 
 	if (o.scene == Scene::Cloud)
 	{
@@ -1552,7 +1748,7 @@ int main(int argc, char** argv)
 		ctx.cameraMoving        = o.moving;
 		ctx.decimateMeshOnMove  = o.decimates();
 		ctx.decimateCloudOnMove = false; // the vertices clouds draw whole (normals=1 times the lines, not the cloud LOD)
-		ccPointCloud::SetGLCacheEnabled(o.cloudCache);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(o.cloudCache);
 		if (o.lodActivated())
 		{
 			ctx.drawingFlags |= CC_LOD_ACTIVATED;
@@ -1568,9 +1764,9 @@ int main(int argc, char** argv)
 		{
 			triangles += mesh->size();
 		}
-		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u decimate=%d lod=%d normals=%d cloudcache=%d culling=%d\n",
+		std::fprintf(stderr, "BenchMeshDraw: mode=%s timing=%s scene=%s count=%lu triangles=%llu zoom=%g moving=%d over=%u decimate=%d lod=%d normals=%d cloudcache=%d culling=%d vbos=%d\n",
 		             modeName(o.mode), o.full ? "full" : "cpu", SceneName(o.scene), o.count, triangles, o.zoom,
-		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0);
+		             o.moving ? 1 : 0, ctx.minLODTriangleCount, o.decimates() ? 1 : 0, o.lodActivated() ? 1 : 0, o.normals ? 1 : 0, o.cloudCache ? 1 : 0, o.culling ? 1 : 0, ctx.useVBOs ? 1 : 0);
 
 		// the draw goes to a framebuffer of the size the GL tests use, or of a window with scenario= (#201)
 		const bool                                atWindowSize = o.scenario.has_value();
@@ -1592,7 +1788,7 @@ int main(int argc, char** argv)
 			{
 				clouds.push_back(static_cast<ccPointCloud*>(mesh->getAssociatedCloud()));
 			}
-			std::optional<ScenarioRun> run = ScenarioRun::Make(*o.scenario, std::move(clouds), s.box, n, ScenarioRun::ColorSwitch::EveryFrame);
+			std::optional<ScenarioRun> run = ScenarioRun::Make(*o.scenario, std::move(clouds), s.box, n, SwitchEvery::EveryFrame());
 			if (!run || !run->printCentres(*h.gl()))
 			{
 				fbo->release();
@@ -1609,7 +1805,7 @@ int main(int argc, char** argv)
 			PrintSeries(label, "perframe", perFrame, layout);
 			std::fflush(stdout);
 			fbo->release();
-			ccGenericMesh::SetGLCacheEnabled(false);
+			ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 			return 0;
 		}
 
@@ -1647,7 +1843,7 @@ int main(int argc, char** argv)
 		std::fflush(stdout);
 
 		fbo->release();
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		// the meshes (and their GL buffers) go before the harness releases the context
 	}
 

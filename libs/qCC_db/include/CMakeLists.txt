@@ -49,10 +49,13 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLDisplayList.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLInstancing.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheFailureState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLDrawContext.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryResidency.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLResidencyKey.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectPriority.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLObjectResidency.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGLProgramUniforms.h
@@ -71,22 +74,27 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccInteractor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccKdTree.h
 		${CMAKE_CURRENT_LIST_DIR}/ccKeyedTable.h
+		${CMAKE_CURRENT_LIST_DIR}/ccLODCycle.h
 		${CMAKE_CURRENT_LIST_DIR}/ccLog.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMaterial.h
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMesh.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.h
+		${CMAKE_CURRENT_LIST_DIR}/ccGLCacheList.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.h
-		${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCacheRelease.h
+		${CMAKE_CURRENT_LIST_DIR}/ccMeshMaterialState.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.h
 		${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.h
 		${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.h
 		${CMAKE_CURRENT_LIST_DIR}/ccNormalVectors.h
 		${CMAKE_CURRENT_LIST_DIR}/ccObject.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctree.h
+		${CMAKE_CURRENT_LIST_DIR}/ccOctreeDisplayStamps.h
+		${CMAKE_CURRENT_LIST_DIR}/ccOctreeGLCache.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.h
 		${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.h
+		${CMAKE_CURRENT_LIST_DIR}/ccOneWayFlag.h
 		${CMAKE_CURRENT_LIST_DIR}/ccParallelBlocks.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.h
 		${CMAKE_CURRENT_LIST_DIR}/ccPlane.h

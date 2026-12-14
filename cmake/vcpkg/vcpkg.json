@@ -1,9 +1,9 @@
 {
   "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
   "name": "cloudcompare",
-  "description": "CloudCompare release build libraries. The core build needs none: Qt comes from the Qt installer and the core libraries are bundled. One feature per plugin group.",
+  "description": "CloudCompare release build libraries. The core build needs header-only Boost (qCC_db's GPU memory list, boost::multi_index); Qt comes from the Qt installer and the other core libraries are bundled. One feature per plugin group.",
   "builtin-baseline": "e6d62cc9ce8f8d9687df14521118f2ec3c10ee6a",
-  "dependencies": [],
+  "dependencies": [ "boost-headers", "boost-multi-index" ],
   "features": {
     "draco": {
       "description": "qDracoIO (PLUGIN_IO_QDRACO)",

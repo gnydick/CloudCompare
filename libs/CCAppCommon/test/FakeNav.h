@@ -125,7 +125,7 @@ namespace ccNavTest
 	};
 
 	//! The state of one fake view; it outlives the per-call view objects
-	/** The setters follow ccGLWindowInterface (setPivotPoint, setCameraPos, setFocalDistance, setBaseViewMat,
+	/** The setters follow ccGLWindowInterface (setCameraPos, setFocalDistance, setBaseViewMat,
 	    setLockedRotationAngles, setFov) for the viewport parameters and the focal distance.
 	**/
 	struct FakeViewState
@@ -143,6 +143,7 @@ namespace ccNavTest
 		CCVector3d           axis            = CCVector3d(0, 0, 1);
 		ccBBox               visibleBox;
 		bool                 throwOnRead = false;
+		bool                 throwOnEndMotion = false; // the release helper throws (after its log entry)
 		std::function<void()> onRead; // runs inside each viewportParameters read (e.g. an event loop)
 
 		//! The hit test and the cursor answers; nullopt: no data
@@ -276,13 +277,6 @@ namespace ccNavTest
 			return true;
 		}
 
-		// ccGLWindowInterface::setPivotPoint(P, false, false)
-		void setPivotPoint(const CCVector3d& P) override
-		{
-			m_state->writes << QStringLiteral("pivot");
-			m_state->params.setPivotPoint(P, true);
-			m_state->emitCamera();
-		}
 		// ccGLWindowInterface::setBaseViewMat
 		void setBaseViewMat(const ccGLMatrixd& mat) override
 		{
@@ -348,6 +342,10 @@ namespace ccNavTest
 		void endMotion() override
 		{
 			m_state->writes << QStringLiteral("endMotion");
+			if (m_state->throwOnEndMotion)
+			{
+				throw std::runtime_error("fake release helper failure");
+			}
 			if (m_state->autoPick && m_state->autoPickCandidate)
 			{
 				m_state->params.setPivotPoint(*m_state->autoPickCandidate, true);

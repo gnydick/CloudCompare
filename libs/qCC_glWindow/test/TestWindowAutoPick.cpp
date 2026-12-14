@@ -14,7 +14,8 @@
 // ##########################################################################
 
 // Auto-pick of the pivot at the view centre, through the asynchronous depth read (#73)
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 
 // qCC_glWindow
 #include <ccGLWindow.h>
@@ -32,6 +33,7 @@
 #include <ViewFitHelpers.h>
 
 // Local
+#include "GLWindowTestAccess.h"
 #include "WindowTestHelpers.h"
 
 // Qt
@@ -39,6 +41,7 @@
 #include <QOpenGLFunctions>
 #include <QOpenGLFunctions_2_1>
 #include <QSignalSpy>
+#include <QStringList>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTest>
@@ -49,6 +52,8 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
+#include <type_traits>
 #include <vector>
 
 namespace
@@ -85,6 +90,51 @@ namespace
 		return first;
 	}
 
+	//! What one paint did with the auto-pick request, as states and counts. It holds no time: no check on it can read a clock.
+	struct PaintPollRecord
+	{
+		//! The paint took its draw context (before its first draw). False: the paint drew nothing.
+		bool tookContext = false;
+		//! A request was pending when the paint took its draw context
+		bool pendingAtContext = false;
+		//! The paint had tested a pending request by then
+		bool polledAtContext = false;
+		//! A request was pending at the end of the paint
+		bool pendingAtEnd = false;
+		//! Requests that the paint started
+		std::uint32_t requestsStarted = 0;
+		//! Depth reads of the paint that wait for the GPU by design
+		std::uint32_t syncReads = 0;
+	};
+
+	//! Why the auto-pick of a paint waits for the GPU, from what the paint did (no clock)
+	/** A PBO read waits for the draws that are queued before it (ccGLAsyncDepthRead). So no wait means:
+	    the paint tests a pending request before its first draw, nothing ends a request after that draw,
+	    and the paint makes no synchronous depth read.
+	    \return empty when none of the three happened
+	**/
+	QString PaintWaitFault(const PaintPollRecord& record)
+	{
+		if (!record.tookContext)
+		{
+			return {};
+		}
+		QStringList faults;
+		if (record.pendingAtContext && !record.polledAtContext)
+		{
+			faults << "the paint began its draws with a pending request that it did not test first";
+		}
+		if (record.pendingAtContext && (!record.pendingAtEnd || record.requestsStarted != 0))
+		{
+			faults << "a pending request ended after the paint began its draws";
+		}
+		if (record.syncReads != 0)
+		{
+			faults << QString("the paint made %1 synchronous depth read(s)").arg(record.syncReads);
+		}
+		return faults.join("; ");
+	}
+
 	//! The view of the tests: a ccGLWindow, plus access to protected states that no public function gives
 	/** It is built as ccGLWindow::Create builds its window (same surface format).
 	 **/
@@ -102,6 +152,22 @@ namespace
 			return new TestWindow(&format);
 		}
 
+		//! The proof that a paint tested its pending request (the tests cannot build one: noPaintTurnOutsideThePaintStart)
+		using PaintTurn = AutoPickPaintTurn;
+
+		//! The proof that a 3D pass takes the asynchronous read (the tests cannot build one: noAsyncPassOutsideTheChoiceOfTheRead)
+		using AsyncPass = AutoPickAsyncPass;
+
+		//! The point that the auto-pick gives to the pivot, and the number of a paint (the tests cannot build them: noAutoPickPointWithoutItsPaint)
+		using PickPoint   = AutoPickPoint;
+		using PaintNumber = AutoPickPaintNumber;
+
+		//! Whether the rendering parameters of a new render path hold a proof (they must not)
+		static bool NewRenderingParamsHoldAPaintTurn()
+		{
+			return RenderingParams().autoPickTurn != nullptr;
+		}
+
 		bool requestPending() const
 		{
 			return autoPickRequestPending();
@@ -112,10 +178,18 @@ namespace
 			return autoPickPassSkipped();
 		}
 
+		//! Whether code of a class that derives from the view can call the test hook of the poll (#83: it cannot)
+		/** The functions are members of this class: they test the call with the access rights of a derived class.
+		 **/
+		static constexpr bool CanCallPollHook()
+		{
+			return decltype(TestPollHookCall<TestWindow>(0))::value;
+		}
+
 		//! While held, the pending request stays pending (the polls do not test it)
 		void holdPoll(bool state)
 		{
-			holdAutoPickPollForTest(state);
+			ccGLWindowTestAccess::HoldAutoPickPoll(*this, state);
 		}
 
 		//! What a drag of the mouse sets
@@ -152,6 +226,56 @@ namespace
 		{
 			uninitializeGL();
 		}
+
+		//! The records of the paints since the last call, in paint order
+		std::vector<PaintPollRecord> takePaintRecords()
+		{
+			std::vector<PaintPollRecord> records;
+			records.swap(m_paintRecords);
+			return records;
+		}
+
+		//! The first draw context of a paint: the paint has queued no draw yet (doPaintGL takes it before its passes)
+		void getContext(CC_DRAW_CONTEXT& context) override
+		{
+			if (m_inPaint && !m_paintRecord.tookContext)
+			{
+				m_paintRecord.tookContext      = true;
+				m_paintRecord.pendingAtContext = requestPending();
+				// the paint writes a poll time (1 ns or more) only when it tests a pending request
+				m_paintRecord.polledAtContext = lastDrawStats().pickPollNs > 0;
+			}
+			ccGLWindow::getContext(context);
+		}
+
+	  protected:
+		//! Every paint of the widget (event loop or grabFramebuffer) gives one record
+		void paintGL() override
+		{
+			m_paintRecord = PaintPollRecord();
+			m_inPaint     = true;
+			ccGLWindow::paintGL();
+			m_inPaint = false;
+			if (m_paintRecord.tookContext)
+			{
+				// the statistics are those of this paint only then (a paint that stops before its context keeps the former ones)
+				m_paintRecord.pendingAtEnd    = requestPending();
+				m_paintRecord.requestsStarted = lastDrawStats().pickRequestsStarted;
+				m_paintRecord.syncReads       = lastDrawStats().pickReadsSynchronous;
+			}
+			m_paintRecords.push_back(m_paintRecord);
+		}
+
+	  private:
+		// the first function of the pair exists only when the call in its return type is one that this class can make
+		template <class Window>
+		static auto TestPollHookCall(int) -> decltype(std::declval<Window&>().holdAutoPickPollForTest(true), std::true_type());
+		template <class Window>
+		static std::false_type TestPollHookCall(...);
+
+		PaintPollRecord              m_paintRecord;
+		std::vector<PaintPollRecord> m_paintRecords;
+		bool                         m_inPaint = false;
 	};
 
 	//! Scenes of the tests. Both are centred on the Z axis; the camera looks down -Z.
@@ -170,6 +294,8 @@ namespace
 	  public:
 		TestWindow* win    = nullptr;
 		QWidget*    widget = nullptr;
+		//! The shown widget, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		View()
 		{
@@ -234,10 +360,10 @@ namespace
 		}
 
 		//! Shows the view on the screen and waits for its first 3D paint
-		bool show()
+		bool showAndPaint(const TestDesktop& desktop)
 		{
-			widget->show();
-			if (!QTest::qWaitForWindowExposed(widget, WaitMs))
+			shown = ShownTestWindow::OnScreen(desktop, *widget, WaitMs);
+			if (!shown)
 			{
 				return false;
 			}
@@ -278,13 +404,12 @@ namespace
 		 **/
 		bool waitRequestEndsWithoutPaint()
 		{
-			const qsizetype count = m_spy->count();
-			widget->setUpdatesEnabled(false);
-			const bool ended = QTest::qWaitFor([this]()
-			                                   { return !win->requestPending(); },
-			                                   WaitMs);
-			widget->setUpdatesEnabled(true);
-			return ended && m_spy->count() == count;
+			return WaitWithoutPaint(
+			    *widget,
+			    *m_spy,
+			    [this]()
+			    { return !win->requestPending(); },
+			    WaitMs);
 		}
 
 		CCVector3d pivot() const
@@ -387,12 +512,14 @@ class TestWindowAutoPick : public QObject
 			}
 			harnessRenderer = GLString(GL_RENDERER);
 		}
+		// the view is shown on the screen (real paints and buffer swaps): it needs a desktop (#79)
+		CC_NEED_DESKTOP(desktop);
 
 		ccGLDrawStats::SetEnabled(true);
 
 		m_view.reset(new View);
 		m_view->setScene(Scene::CenterHit);
-		QVERIFY2(m_view->show(), "No 3D paint of the view");
+		QVERIFY2(m_view->showAndPaint(desktop), "No 3D paint of the view");
 		m_view->win->doMakeCurrent();
 		const QString viewRenderer = GLString(GL_RENDERER);
 		qInfo("TestWindowAutoPick: view GL_RENDERER = '%s', GL_VERSION = '%s', GL size = %d x %d, main FBO = %d",
@@ -420,6 +547,14 @@ class TestWindowAutoPick : public QObject
 		m_view.reset();
 		ccGLDrawStats::SetEnabled(false);
 		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void asyncIsTheDefault()
@@ -489,7 +624,7 @@ class TestWindowAutoPick : public QObject
 		int                     released = 0;
 		{
 			// no rank: the least important holder of the process
-			ccGLMemoryReservation holder(residency, std::numeric_limits<std::uint64_t>::max());
+			ccGLMemoryReservation holder(residency);
 			residency.budget().setLimit(scene + 2 * MiB);
 			QVERIFY(holder.resize(MiB));
 			holder.setOnEvict(
@@ -533,28 +668,40 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(std::abs(view.pivot().z) < 1.0e-3, qPrintable(VectorText(view.pivot())));
 	}
 
-	//! With real paints and buffer swaps, the poll at the start of a paint takes less than 1 ms
-	void realSwapPollUnderOneMs()
+	//! With real paints and buffer swaps, no paint makes the auto-pick wait for the GPU (PaintWaitFault)
+	/** The check reads what the paints did, never a clock: the load of the machine cannot fail it (#256).
+	    The poll time is printed only (a measure).
+	**/
+	void realSwapPaintsNeverMakeThePickWait()
 	{
 		PREPARE_VIEW(view, Scene::CenterHit);
 
 		std::int64_t maxPollNs = 0;
-		int          polls     = 0;
+		view.win->takePaintRecords();
 		for (int i = 0; i < Paints; ++i)
 		{
 			QVERIFY(view.paintAndSwap());
-			const ccGLDrawStats& stats = view.win->lastDrawStats();
-			if (stats.pickPollNs > 0)
+			maxPollNs = std::max(maxPollNs, view.win->lastDrawStats().pickPollNs);
+		}
+		const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+
+		int polls = 0;
+		for (size_t i = 0; i < records.size(); ++i)
+		{
+			const QString why = PaintWaitFault(records[i]);
+			QVERIFY2(why.isEmpty(), qPrintable(QString("paint %1 of %2: %3").arg(i + 1).arg(records.size()).arg(why)));
+			if (records[i].polledAtContext)
 			{
 				++polls;
-				maxPollNs = std::max(maxPollNs, stats.pickPollNs);
 			}
-			QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(0));
 		}
-		qInfo("realSwapPollUnderOneMs: max poll time = %.3f ms over %d polls in %d paints", maxPollNs / 1.0e6, polls, Paints);
+		qInfo("realSwapPaintsNeverMakeThePickWait: %d polls in %d paints; max poll time = %.3f ms (a measure, not a check)",
+		      polls,
+		      static_cast<int>(records.size()),
+		      maxPollNs / 1.0e6);
+		QVERIFY2(records.size() >= static_cast<size_t>(Paints), qPrintable(QString("%1 records for %2 paints").arg(records.size()).arg(Paints)));
 		// positive control: the paints polled pending requests (the timer polls the others)
-		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(Paints)));
-		QVERIFY2(maxPollNs < 1000000, qPrintable(QString("a poll took %1 ms").arg(maxPollNs / 1.0e6)));
+		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(records.size())));
 	}
 
 	//! For a still view, the pivot of the asynchronous read equals the pivot of the synchronous read
@@ -773,6 +920,613 @@ class TestWindowAutoPick : public QObject
 		// the centre ray of the final camera (looking down -Z) hits the first plane at x = camera x
 		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
 		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+	}
+
+	//! The guard type of the auto-pick: only the start of a paint gives the proof that a 3D pass needs to change the asynchronous state
+	void noPaintTurnOutsideThePaintStart()
+	{
+		using Turn = TestWindow::PaintTurn;
+
+		// "Turn turn;", "Turn()" and "Turn{}" do not compile outside the function that tests the pending request
+		QVERIFY(!(std::is_default_constructible_v<Turn>));
+		QVERIFY(!(std::is_aggregate_v<Turn>));
+		// a proof cannot be copied or kept for a later render
+		QVERIFY(!(std::is_copy_constructible_v<Turn>));
+		QVERIFY(!(std::is_move_constructible_v<Turn>));
+		QVERIFY(!(std::is_copy_assignable_v<Turn>));
+		QVERIFY(!(std::is_move_assignable_v<Turn>));
+		// a render path that sets nothing has no proof (the screen capture is one)
+		QVERIFY(!TestWindow::NewRenderingParamsHoldAPaintTurn());
+	}
+
+	//! The second guard type of the auto-pick: only the function that chooses the read of a 3D pass gives the proof
+	//! that the pass needs to change the asynchronous state (#83)
+	/** Each check has a positive control: a look-alike type without the guard, for which the same trait gives the opposite answer.
+	 **/
+	void noAsyncPassOutsideTheChoiceOfTheRead()
+	{
+		using Turn = TestWindow::PaintTurn;
+		using Pass = TestWindow::AsyncPass;
+		//! A proof that any code can build from the proof of a paint, copy and keep
+		struct LoosePass
+		{
+			LoosePass() = default;
+			explicit LoosePass(const Turn&)
+			{
+			}
+		};
+
+		// "Pass pass;" and "Pass(turn)" do not compile outside the function that chooses the read
+		QVERIFY(!(std::is_default_constructible_v<Pass>));
+		QVERIFY(!(std::is_constructible_v<Pass, const Turn&>));
+		QVERIFY(!(std::is_aggregate_v<Pass>));
+		QVERIFY((std::is_default_constructible_v<LoosePass>));
+		QVERIFY((std::is_constructible_v<LoosePass, const Turn&>));
+		// a proof cannot be copied or kept for a later pass
+		QVERIFY(!(std::is_copy_constructible_v<Pass>));
+		QVERIFY(!(std::is_move_constructible_v<Pass>));
+		QVERIFY(!(std::is_copy_assignable_v<Pass>));
+		QVERIFY(!(std::is_move_assignable_v<Pass>));
+		QVERIFY((std::is_copy_constructible_v<LoosePass>));
+		QVERIFY((std::is_move_constructible_v<LoosePass>));
+		QVERIFY((std::is_copy_assignable_v<LoosePass>));
+		QVERIFY((std::is_move_assignable_v<LoosePass>));
+		// the proof of a paint is not the proof of the asynchronous read: one does not stand for the other
+		QVERIFY(!(std::is_convertible_v<const Turn&, const Pass&>));
+	}
+
+	//! The point that the auto-pick gives to the pivot holds its paint: no code builds one from a point alone (#266)
+	/** The pivot takes a point of the auto-pick only as this type, and it compares the paint of the point with the
+	    paint of the last one that it took. Each check has a positive control: a look-alike type without the guard,
+	    for which the same trait gives the opposite answer.
+	**/
+	void noAutoPickPointWithoutItsPaint()
+	{
+		using Turn   = TestWindow::PaintTurn;
+		using Point  = TestWindow::PickPoint;
+		using Number = TestWindow::PaintNumber;
+		//! A point that any code can build with no paint
+		struct LoosePoint
+		{
+			LoosePoint() = default;
+			LoosePoint(const CCVector3d&)
+			{
+			}
+		};
+		//! A number of a paint that any code can build
+		struct LooseNumber
+		{
+			LooseNumber() = default;
+			LooseNumber(std::uint64_t)
+			{
+			}
+		};
+
+		// "Point point;", "Point(P)" and "Point{P}" do not compile, and a bare point does not stand for one
+		QVERIFY(!(std::is_default_constructible_v<Point>));
+		QVERIFY(!(std::is_constructible_v<Point, const CCVector3d&>));
+		QVERIFY(!(std::is_convertible_v<const CCVector3d&, Point>));
+		QVERIFY(!(std::is_aggregate_v<Point>));
+		QVERIFY((std::is_default_constructible_v<LoosePoint>));
+		QVERIFY((std::is_constructible_v<LoosePoint, const CCVector3d&>));
+		QVERIFY((std::is_convertible_v<const CCVector3d&, LoosePoint>));
+		// a number of a paint and a point do not make one either: the number of the last paint cannot be put on an older point
+		QVERIFY(!(std::is_constructible_v<Point, Number, const CCVector3d&>));
+		// the point of a synchronous read comes with the proof of its paint
+		QVERIFY((std::is_constructible_v<Point, const Turn&, const CCVector3d&>));
+		// the number of a paint comes from the proof of a paint only
+		QVERIFY(!(std::is_default_constructible_v<Number>));
+		QVERIFY(!(std::is_constructible_v<Number, std::uint64_t>));
+		QVERIFY(!(std::is_convertible_v<std::uint64_t, Number>));
+		QVERIFY(!(std::is_aggregate_v<Number>));
+		QVERIFY((std::is_default_constructible_v<LooseNumber>));
+		QVERIFY((std::is_constructible_v<LooseNumber, std::uint64_t>));
+		QVERIFY((std::is_convertible_v<std::uint64_t, LooseNumber>));
+	}
+
+	void captureWhilePendingEndsWithFinalPivot_data()
+	{
+		QTest::addColumn<float>("zoom");
+		QTest::addColumn<bool>("dontScaleFeatures");
+		// the capture draws to the main FBO of the view
+		QTest::newRow("zoom 1") << 1.0f << false;
+		// the capture draws to its own FBO, with another viewport
+		QTest::newRow("zoom 2, features not scaled") << 2.0f << true;
+		// as above; the capture also changes the point size and puts it back (that makes the 3D layer out of date)
+		QTest::newRow("zoom 2, features scaled") << 2.0f << false;
+	}
+
+	//! A screen capture (renderToImage) is no paint of the view: it leaves the pending request and the pass that waits for it
+	/** As cameraChangeWhilePendingEndsWithFinalPivot, with a capture between the last paint and the end of the request.
+	    The capture gives no point to the pivot, so the pass of the final camera must still come.
+	**/
+	void captureWhilePendingEndsWithFinalPivot()
+	{
+		QFETCH(float, zoom);
+		QFETCH(bool, dontScaleFeatures);
+		constexpr double Shift = 2.0;
+
+		// a request of a former paint (the first paint of the view, or the test before) must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint and over the capture (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->passSkipped());
+
+		// the capture, through the function that the application calls (renderToFile calls it)
+		const CCVector3d pivotBeforeCapture = view.pivot();
+		const qsizetype  paints             = view.paintCount();
+		view.win->takePaintRecords();
+		const QImage image = view.win->renderToImage(zoom, dontScaleFeatures, false, true);
+		QVERIFY(!image.isNull());
+		QCOMPARE(image.width(), static_cast<int>(view.win->glWidth() * zoom));
+		// the capture ran its 3D pass (else it could not disturb anything), and that pass is no paint of the widget
+		QCOMPARE(view.paintCount(), paints + 1);
+		QVERIFY(view.win->takePaintRecords().empty());
+		// the capture ends no request and gives no point to the pivot
+		QVERIFY(view.win->requestPending());
+		QVERIFY2(SamePoint(view.pivot(), pivotBeforeCapture, 0.0), qPrintable(VectorText(view.pivot())));
+		view.win->holdPoll(false);
+
+		// no more input: the first request ends, then a 3D paint starts the request of the final camera.
+		// The centre ray of the final camera (looking down -Z) hits the first plane at x = camera x.
+		// The point of the first request is 'Shift' (20 times the tolerance) away: a pivot left there fails.
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		const bool finalPivot = QTest::qWaitFor([&view, &finalCamera]()
+		                                        { return std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3; },
+		                                        WaitMs);
+		QVERIFY2(finalPivot,
+		         qPrintable(QString("After the capture the pivot stays at %1 (request pending: %2); the centre point of the last paint has x = %3, z = 0")
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(view.win->requestPending() ? 1 : 0)
+		                        .arg(finalCamera.x)));
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+		QVERIFY(!view.win->requestPending());
+		QVERIFY(!view.win->passSkipped());
+	}
+
+	//! The paint that ends a pending request starts the request of its own camera, when a newer pass waited for that end (#83)
+	/** As cameraChangeWhilePendingEndsWithFinalPivot, but the request ends at the start of a paint, not by the timer:
+	    no event loop runs between the release of the poll and the end of that paint.
+	**/
+	void paintThatEndsTheRequestStartsTheNextOne()
+	{
+		constexpr double Shift = 2.0;
+
+		// a request of a former paint must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		QVERIFY(view.paintNow());
+		// positive control of the checks below: a paint that cannot end the request starts none, and its pass waits
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->passSkipped());
+		QVERIFY(view.win->requestPending());
+
+		// the GPU ends all its commands: the depth of the first request is ready for the next poll
+		view.win->doMakeCurrent();
+		QVERIFY(QOpenGLContext::currentContext());
+		QOpenGLContext::currentContext()->functions()->glFinish();
+		view.win->holdPoll(false);
+		// no timer ran: the request and the pass that waits are as the held paint left them
+		QVERIFY(view.win->requestPending());
+		QVERIFY(view.win->passSkipped());
+
+		// the paint: its start ends the first request, its 3D pass starts the request of the final camera
+		view.win->takePaintRecords();
+		QVERIFY(view.paintNow());
+		const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
+		QCOMPARE(records.size(), size_t(1));
+		// the first request ended before the first draw of the paint...
+		QVERIFY(records[0].tookContext);
+		QVERIFY(records[0].polledAtContext);
+		QVERIFY(!records[0].pendingAtContext);
+		// ...and its point is the pivot: the centre ray of the first camera hits the first plane at x = camera x
+		// ('Shift', 20 times the tolerance, from the point of the final camera)
+		QVERIFY2(std::abs(view.pivot().x - firstCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(VectorText(view.pivot()) + " / first camera " + VectorText(firstCamera)));
+		// one request started in that paint, and no pass waits
+		QCOMPARE(records[0].requestsStarted, std::uint32_t(1));
+		QCOMPARE(records[0].syncReads, std::uint32_t(0));
+		QVERIFY(records[0].pendingAtEnd);
+		QVERIFY(!view.win->passSkipped());
+
+		// the request of that paint is the one of the final camera: with no other paint, the pivot ends at its point
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+		QVERIFY(!view.win->passSkipped());
+	}
+
+	void syncPaintWhilePendingEndsWithFinalPivot_data()
+	{
+		QTest::addColumn<bool>("stereo");
+		// a paint of the view in stereo: the synchronous read
+		QTest::newRow("stereo") << true;
+		// a mono paint with the asynchronous read off: the synchronous read
+		QTest::newRow("asynchronous read off") << false;
+	}
+
+	//! A paint with the synchronous read leaves the pass that waits for the pending request (#83)
+	/** As cameraChangeWhilePendingEndsWithFinalPivot, with a paint that reads synchronously between the pass that
+	    waits and the end of the request. The request of the first camera ends after that paint (the pivot drops its
+	    older point, #266), and the pass of the final camera must still come.
+	**/
+	void syncPaintWhilePendingEndsWithFinalPivot()
+	{
+		QFETCH(bool, stereo);
+		constexpr double Shift = 2.0;
+
+		// a request of a former paint must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paints (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->passSkipped());
+
+		// the paint with the synchronous read
+		if (stereo)
+		{
+			QVERIFY(view.win->enableStereoMode(ccGLWindowInterface::StereoParams()));
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		}
+		const bool          painted = view.paintNow();
+		const ccGLDrawStats stats   = view.win->lastDrawStats();
+		if (stereo)
+		{
+			view.win->disableStereoMode();
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		}
+		QVERIFY(painted);
+		// it read synchronously (else it is not the paint of this test), and it ended no request
+		QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(1));
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(0));
+		QVERIFY(view.win->requestPending());
+		const bool passWaitsAfterSyncPaint = view.win->passSkipped();
+
+		// no more input: the first request ends, then a mono 3D paint starts the request of the final camera.
+		// The synchronous read gave a point of the final camera already, so the pivot alone proves nothing
+		// here: the check waits for the request that a paint starts after the release.
+		view.win->takePaintRecords();
+		view.win->holdPoll(false);
+		std::uint32_t started  = 0;
+		const bool    caughtUp = QTest::qWaitFor([&view, &started]()
+                                              {
+			                                              for (const PaintPollRecord& record : view.win->takePaintRecords())
+			                                              {
+				                                              started += record.requestsStarted;
+			                                              }
+			                                              return started != 0 && !view.win->requestPending() && !view.win->passSkipped(); },
+                                              WaitMs);
+		// The centre ray of the final camera (looking down -Z) hits the first plane at x = camera x.
+		// The point of the first request is 'Shift' (20 times the tolerance) away: a pivot left there fails.
+		QVERIFY2(caughtUp,
+		         qPrintable(QString("After the synchronous paint, %1 request(s) started and the pivot stays at %2 (request pending: %3, a pass waited after the synchronous paint: %4); the centre point of the last paint has x = %5, z = 0")
+		                        .arg(started)
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(view.win->requestPending() ? 1 : 0)
+		                        .arg(passWaitsAfterSyncPaint ? 1 : 0)
+		                        .arg(finalCamera.x)));
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+		QVERIFY2(std::abs(view.pivot().x - finalCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+		// the synchronous paint left the pass that waited
+		QVERIFY(passWaitsAfterSyncPaint);
+	}
+
+	void syncPaintNewerThanThePendingRequestKeepsItsPivot_data()
+	{
+		QTest::addColumn<bool>("stereo");
+		// a paint of the view in stereo: the synchronous read
+		QTest::newRow("stereo") << true;
+		// a mono paint with the asynchronous read off: the synchronous read
+		QTest::newRow("asynchronous read off") << false;
+	}
+
+	//! A request of an older paint gives no point to the pivot after a newer paint gave one (#266)
+	/** A mono paint starts the request of the first camera. The camera moves. A paint with the synchronous read
+	    gives the centre point of the final camera to the pivot. Then the request ends, with no other paint: no pass
+	    waited for it, so nothing comes after it. The pivot must stay the point of the final camera.
+	**/
+	void syncPaintNewerThanThePendingRequestKeepsItsPivot()
+	{
+		QFETCH(bool, stereo);
+		constexpr double Shift = 2.0;
+		// stereo: only the left eye gives the point (syncAutoPick), and that eye is beside the camera, so its centre
+		// point is beside the centre point of the camera. How far depends on the stereo parameters, and the test
+		// has no bound from them. Half the shift still tells the point of the final camera from the point of the first one.
+		const double tolerance = stereo ? Shift / 2 : 0.1;
+
+		// a request of a former paint must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+		// the centre ray of a camera (looking down -Z) hits the first plane at x = camera x, z = 0
+		auto atCentrePointOf = [&view, tolerance](const CCVector3d& camera)
+		{
+			return std::abs(view.pivot().x - camera.x) < tolerance && std::abs(view.pivot().z) < 1.0e-3;
+		};
+
+		// the paint with the synchronous read, at the final camera
+		if (stereo)
+		{
+			QVERIFY(view.win->enableStereoMode(ccGLWindowInterface::StereoParams()));
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		}
+		const bool          painted = view.paintNow();
+		const ccGLDrawStats stats   = view.win->lastDrawStats();
+		if (stereo)
+		{
+			view.win->disableStereoMode();
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		}
+		QVERIFY(painted);
+		// it read synchronously (else it is not the paint of this test), and it started and ended no request
+		QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(1));
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(0));
+		// its point is the pivot
+		QVERIFY2(atCentrePointOf(finalCamera),
+		         qPrintable("the synchronous paint left the pivot at " + VectorText(view.pivot()) + " / final camera " + VectorText(finalCamera)));
+		// the request of the first camera is still pending, and no pass waits for its end
+		QVERIFY(view.win->requestPending());
+		QVERIFY(!view.win->passSkipped());
+
+		// the request ends, with no paint
+		view.win->holdPoll(false);
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		QVERIFY(!view.win->passSkipped());
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+		QVERIFY2(atCentrePointOf(finalCamera),
+		         qPrintable(QString("after the end of the request of the first camera the pivot is at %1, not at the centre point of the final camera (x = %2, z = 0); the first camera has x = %3")
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(finalCamera.x)
+		                        .arg(firstCamera.x)));
+	}
+
+	//! A screen capture is no source of the pivot: the request that is pending over it still gives its point (#266)
+	/** A mono paint starts the request of the first camera. The camera moves. A capture draws the final camera, and
+	    gives no point to the pivot. Then the request ends, with no other paint. It is the newest paint that gave a
+	    point, so its point is the pivot.
+	**/
+	void captureNewerThanThePendingRequestLeavesItsPivot()
+	{
+		constexpr double Shift = 2.0;
+
+		// a request of a former paint must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::CenterHit);
+		QVERIFY2(view.fitViewWithMargin().isEmpty(), "View rule");
+		const CCVector3d firstCamera = view.cameraCenter();
+		const CCVector3d startPivot  = view.pivot();
+		// the pivot of the start is not on the first plane (z = 0): a pivot there comes from a pick
+		QVERIFY2(std::abs(startPivot.z) > 1.0, qPrintable(VectorText(startPivot)));
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the capture (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x - (firstCamera.x + Shift)) < 1.0e-9, qPrintable(VectorText(finalCamera)));
+
+		// the capture, through the function that the application calls (renderToFile calls it)
+		const qsizetype paints = view.paintCount();
+		view.win->takePaintRecords();
+		const QImage image = view.win->renderToImage(1.0f, false, false, true);
+		QVERIFY(!image.isNull());
+		// the capture ran its 3D pass, and that pass is no paint of the widget
+		QCOMPARE(view.paintCount(), paints + 1);
+		QVERIFY(view.win->takePaintRecords().empty());
+		// it gave no point to the pivot
+		QVERIFY2(SamePoint(view.pivot(), startPivot, 0.0), qPrintable(VectorText(view.pivot())));
+		QVERIFY(view.win->requestPending());
+		QVERIFY(!view.win->passSkipped());
+
+		// the request ends, with no paint
+		view.win->holdPoll(false);
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		// The centre ray of the first camera (looking down -Z) hits the first plane at x = camera x, z = 0.
+		// The point of the final camera is 'Shift' (20 times the tolerance) away.
+		QVERIFY2(std::abs(view.pivot().x - firstCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(QString("the request that was pending over the capture did not give its point to the pivot: the pivot is at %1, the first camera has x = %2")
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(firstCamera.x)));
+	}
+
+	void syncPaintWithNoPointLeavesThePendingRequestItsPivot_data()
+	{
+		QTest::addColumn<bool>("stereo");
+		// a paint of the view in stereo: the synchronous read
+		QTest::newRow("stereo") << true;
+		// a mono paint with the asynchronous read off: the synchronous read
+		QTest::newRow("asynchronous read off") << false;
+	}
+
+	//! A newer paint of the view that gives no point leaves the pivot to the pending request (#266)
+	/** Only a point that the pivot took makes an older result stale: in upstream (synchronous only), a later paint
+	    with no point keeps the earlier pivot.
+	    A mono paint starts the request of the first camera, whose centre ray hits a plane. The camera moves to a
+	    place where the centre pixel shows the background. A paint with the synchronous read finds no object there
+	    so it gives no point. Then the request ends, with no other paint. It is the newest
+	    paint that gave a point, so its point is the pivot.
+	    This test pins a behaviour that the code had when the test came: it was not red against product code.
+	**/
+	void syncPaintWithNoPointLeavesThePendingRequestItsPivot()
+	{
+		QFETCH(bool, stereo);
+		// the planes are at x = -4 and x = +4, 2 wide: the centre ray of a camera at x = 4 hits one,
+		// the centre ray of a camera at x = 0 hits none (also the ray of an eye beside it: the gap is 6 wide)
+		constexpr double Shift = 4.0;
+
+		// a request of a former paint must not end in this test
+		QVERIFY(m_view);
+		QVERIFY(QTest::qWaitFor([this]()
+		                        { return !m_view->win->requestPending(); },
+		                        WaitMs));
+
+		PREPARE_VIEW(view, Scene::EmptyCenter);
+		// the camera 2.5 times farther from the pivot: room for the shift
+		{
+			const CCVector3d pivotPoint = view.pivot();
+			view.win->setCameraPos(pivotPoint + (view.cameraCenter() - pivotPoint) * 2.5);
+			const QString why = CheckViewHoldsObjects(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+		const CCVector3d finalCamera = view.cameraCenter();
+		QVERIFY2(std::abs(finalCamera.x) < 1.0e-6, qPrintable(VectorText(finalCamera)));
+		{
+			const QString why = view.shiftCamera(Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift: " + why));
+		}
+		const CCVector3d firstCamera = view.cameraCenter();
+		const CCVector3d startPivot  = view.pivot();
+		// the pivot of the start is 'Shift' from the centre point of the first camera
+		QVERIFY2(std::abs(startPivot.x - firstCamera.x) > Shift / 2, qPrintable(VectorText(startPivot)));
+		QVERIFY(view.paintNow());
+		QCOMPARE(view.win->lastDrawStats().pickRequestsStarted, std::uint32_t(1));
+		QVERIFY(view.win->requestPending());
+
+		// the request stays pending over the next paint (as when the GPU is behind)
+		view.win->holdPoll(true);
+		{
+			const QString why = view.shiftCamera(-Shift);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule after the shift back: " + why));
+		}
+		QVERIFY(SamePoint(view.cameraCenter(), finalCamera, 1.0e-9));
+
+		// the paint with the synchronous read, at the final camera: the centre pixel shows the background
+		if (stereo)
+		{
+			QVERIFY(view.win->enableStereoMode(ccGLWindowInterface::StereoParams()));
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
+		}
+		const bool          painted = view.paintNow();
+		const ccGLDrawStats stats   = view.win->lastDrawStats();
+		if (stereo)
+		{
+			view.win->disableStereoMode();
+		}
+		else
+		{
+			ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
+		}
+		QVERIFY(painted);
+		// it read synchronously (else it is not the paint of this test), and it started and ended no request
+		QCOMPARE(stats.pickReadsSynchronous, std::uint32_t(1));
+		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(0));
+		// it gave no point to the pivot
+		QVERIFY2(SamePoint(view.pivot(), startPivot, 0.0),
+		         qPrintable("the paint with the background at the centre moved the pivot to " + VectorText(view.pivot())));
+		// the request of the first camera is still pending, and no pass waits for its end
+		QVERIFY(view.win->requestPending());
+		QVERIFY(!view.win->passSkipped());
+
+		// the request ends, with no paint
+		view.win->holdPoll(false);
+		QVERIFY(view.waitRequestEndsWithoutPaint());
+		// The centre ray of the first camera (looking down -Z) hits a plane at x = camera x, z = 0.
+		// The pivot of the start is 'Shift' (40 times the tolerance) away.
+		QVERIFY2(std::abs(view.pivot().x - firstCamera.x) < 0.1 && std::abs(view.pivot().z) < 1.0e-3,
+		         qPrintable(QString("the request did not give its point to the pivot after a newer paint with the background at the centre: the pivot is at %1, the first camera has x = %2")
+		                        .arg(VectorText(view.pivot()))
+		                        .arg(firstCamera.x)));
+	}
+
+	//! No class that derives from the view can call the test hook of the poll: held, the auto-pick would stop with no sign (#83)
+	void pollHookIsOutOfReachOfDerivedClasses()
+	{
+		QVERIFY(!TestWindow::CanCallPollHook());
 	}
 
 	//! Last test: the release of the GL state cancels a pending request, with no GL error

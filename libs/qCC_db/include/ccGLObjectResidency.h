@@ -32,13 +32,14 @@ class ccHObject;
 **/
 QCC_DB_LIB_API ccHObject* ccGLPriorityHolderOf(ccHObject* object);
 
-//! One walk of a DB tree: its objects that hold a GPU priority, and every object by unique ID
+//! One walk of a DB tree: its objects that hold a GPU priority, and every object by its key of the residency
 struct ccGLTreeIndex
 {
 	//! The objects for which ccGLPriorityHolderOf is the object itself, in the order of the tree: one per place in the list
 	std::vector<ccHObject*> priorityObjects;
-	//! Every object of the tree (the root included) by its unique ID
-	std::unordered_map<unsigned, ccHObject*> byId;
+	//! Every object of the tree (the root included) by the name of its key (ccHObject::glResidencyKey, #267)
+	/** A key is of one object only, so no two objects of the tree take one entry (two objects can have one unique ID). **/
+	std::unordered_map<ccGLResidencyKey::Id, ccHObject*> byKey;
 };
 
 //! Indexes the tree under 'root' (the root included) in one walk; an empty index for nullptr

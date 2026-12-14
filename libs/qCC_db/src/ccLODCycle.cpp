@@ -1,5 +1,3 @@
-#pragma once
-
 // ##########################################################################
 // #                                                                        #
 // #                               QCC_DB                                   #
@@ -16,17 +14,15 @@
 // #                                                                        #
 // ##########################################################################
 
-#include "qCC_db.h"
+#include "ccLODCycle.h"
 
-class ccHObject;
+// System
+#include <atomic>
 
-//! Releases the GPU caches of every mesh and every point cloud in the tree of 'root' ('root' included)
-/** Each mesh, sub-mesh and primitive releases what it owns, through ccGenericMesh::releaseGLCache:
-    a sub-mesh keeps the vertex buffers of its parent. The next draw of a mesh builds its buffers again.
-    Each ccPointCloud releases its whole-cloud GPU cache (ccPointCloud::releaseGLCache), in the same walk.
-    It makes no GL call and needs no current context: QOpenGLBuffer frees each buffer
-    when a context of its share group is current again (at the latest, the next draw).
-    \param root the top of the tree (nullptr: nothing is done)
-    \return the number of meshes found (the clouds are not counted)
-**/
-QCC_DB_LIB_API unsigned ccReleaseMeshGLCaches(ccHObject* root);
+// the last cycle given (0: the cycle of a context that no view drives, never given by Next)
+static std::atomic<std::uint64_t> s_lastCycle{0};
+
+ccLODCycle ccLODCycle::Next()
+{
+	return ccLODCycle(++s_lastCycle);
+}

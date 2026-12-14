@@ -35,6 +35,7 @@
 
 // qCC_db tests
 #include <GLTestHarness.h>
+#include <TestWindowFocus.h>
 
 // Qt
 #include <QCoreApplication>
@@ -48,6 +49,7 @@
 // System
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "FakeNav.h"
@@ -76,11 +78,12 @@ namespace
 	  public:
 		ccGLWindowInterface* win    = nullptr;
 		QWidget*             widget = nullptr;
+		//! The shown widget, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		GLView()
 		{
 			ccGLWindowInterface::Create(win, widget, false, true);
-			widget->setAttribute(Qt::WA_DontShowOnScreen, true);
 			widget->resize(320, 240);
 
 			// no camera write from the paint
@@ -109,11 +112,15 @@ namespace
 		GLView& operator=(const GLView&) = delete;
 
 		//! Shows the widget (not on the screen) and waits for a 3D paint
-		bool show()
+		bool showAndPaint()
 		{
-			if (!widget->isVisible())
+			if (!shown)
 			{
-				widget->show();
+				shown = ShownTestWindow::OffScreen(*widget);
+				if (!shown)
+				{
+					return false;
+				}
 			}
 			return paint();
 		}
@@ -316,7 +323,7 @@ Q_DECLARE_METATYPE(CameraSignal)
 	GLView& view = *m_view; \
 	do \
 	{ \
-		if (!view.show()) \
+		if (!view.showAndPaint()) \
 		{ \
 			QFAIL("No 3D paint of a view with Qt::WA_DontShowOnScreen"); \
 		} \
@@ -357,6 +364,14 @@ class Test3DMouseGLView : public QObject
 	void cleanupTestCase()
 	{
 		m_view.reset();
+	}
+
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		QVERIFY(m_view && m_view->shown);
+		const QString why = m_view->shown->keyboardFocusFault();
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void init()
@@ -579,10 +594,10 @@ class Test3DMouseGLView : public QObject
 		rig.readAffine();                  // the read stamp of the one-property frame below
 		const CCVector3d driverPivot = saved + CCVector3d(2, -1, 0.5);
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{driverPivot}), Result::Ok);
-		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), driverPivot), "the driver pivot is on the view during the motion");
+		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), saved), "the view keeps its pivot during the motion (#234)");
 
 		rig.opened.backEnd->close();
-		// the motion end wrote the saved pivot back, then the port closed
+		// the motion end ran, then the port closed; the pivot is still the view's own
 		QVERIFY2(Near(view.win->getViewportParameters().getPivotPoint(), saved), qPrintable(Describe(view.win->getViewportParameters().getPivotPoint())));
 		QVERIFY(!port->calls.empty());
 		QCOMPARE(port->calls.back().what, QStringLiteral("close"));

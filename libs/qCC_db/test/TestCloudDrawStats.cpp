@@ -4,6 +4,8 @@
 #include <ccPointCloud.h>
 
 // Local
+#include "FixtureDraws.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
@@ -11,6 +13,10 @@
 // Qt
 #include <QObject>
 #include <QTest>
+
+// System
+#include <array>
+#include <atomic>
 
 namespace
 {
@@ -20,19 +26,27 @@ namespace
 	{
 		QVERIFY(cloud.reserve(count));
 		QVERIFY(cloud.reserveTheRGBTable());
-		std::uint32_t state = 12345u;
-		auto          next  = [&state]() {
-            state = state * 1664525u + 1013904223u;
-            return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
-		};
+		// 3 numbers per point, in this order: x, y, z
+		FixtureDraws::Stream  draws(12345u);
+		std::array<double, 3> u{};
 		for (unsigned i = 0; i < count; ++i)
 		{
-			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * next()),
-			                         static_cast<PointCoordinateType>(10.0 * next()),
-			                         static_cast<PointCoordinateType>(next())));
+			draws.next(u);
+			cloud.addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * u[0]),
+			                         static_cast<PointCoordinateType>(10.0 * u[1]),
+			                         static_cast<PointCoordinateType>(u[2])));
 			cloud.addColor(ccColor::Rgb(static_cast<ColorCompType>(64 + i % 192), 200, static_cast<ColorCompType>(255 - i % 200)));
 		}
 		cloud.showColors(true);
+	}
+
+	//! Test clock (#229): each read is FakeClockStepNs after the read before it, so a timer scope adds this step
+	constexpr std::int64_t    FakeClockStepNs = 1000;
+	std::atomic<std::int64_t> s_fakeClockReads{0};
+
+	std::int64_t FakeClockNow()
+	{
+		return ++s_fakeClockReads * FakeClockStepNs;
 	}
 } // namespace
 
@@ -44,12 +58,12 @@ class TestCloudDrawStats : public QObject
 	// these tests count the old draw path: the whole-cloud GPU cache is off (#67)
 	void init()
 	{
-		ccPointCloud::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	}
 
 	void cleanup()
 	{
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	}
 
 	void oldPathFullDrawCounts_data()
@@ -137,6 +151,36 @@ class TestCloudDrawStats : public QObject
 		QCOMPARE(stats.cloudDrawCalls, std::uint64_t(2));
 	}
 
+	//! The timer reads the test clock for the life of a TestClock only (#229); needs no GL
+	void scopedTimerReadsTheTestClock()
+	{
+		ccGLDrawStats stats;
+		s_fakeClockReads = 0;
+		{
+			ccGLScopedNsTimer::TestClock testClock(&FakeClockNow);
+			{
+				ccGLScopedNsTimer timer(&stats, &ccGLDrawStats::lodDrawNs);
+			}
+			QCOMPARE(s_fakeClockReads.load(), std::int64_t(2)); // the start and the end
+			QCOMPARE(stats.lodDrawNs, FakeClockStepNs);
+			{
+				ccGLScopedNsTimer timer(&stats, &ccGLDrawStats::lodDrawNs); // a field adds up its scopes
+			}
+			QCOMPARE(stats.lodDrawNs, 2 * FakeClockStepNs);
+			QCOMPARE(stats.lodCopyNs, std::int64_t(0)); // only the named field
+			{
+				ccGLScopedNsTimer timer(nullptr, &ccGLDrawStats::lodDrawNs); // no record: no clock is read
+			}
+			QCOMPARE(s_fakeClockReads.load(), std::int64_t(4));
+		}
+		// positive control: after the TestClock the timer is back on the real clock (the test clock is not read)
+		{
+			ccGLScopedNsTimer timer(&stats, &ccGLDrawStats::lodDrawNs);
+		}
+		QCOMPARE(s_fakeClockReads.load(), std::int64_t(4));
+		QVERIFY(stats.lodDrawNs >= 2 * FakeClockStepNs);
+	}
+
 	//! The LOD pass timers (#65): set by an LOD pass, zero in a full draw
 	void lodPassTimersAreSet()
 	{
@@ -165,6 +209,10 @@ class TestCloudDrawStats : public QObject
 		                         30000),
 		         "the LOD structure is not ready");
 
+		// the timers read the test clock from here (#229): each timer scope adds exactly FakeClockStepNs.
+		// The real clock steps by 100 ns and a glDrawArrays call can take less, so its real time can be 0.
+		ccGLScopedNsTimer::TestClock testClock(&FakeClockNow);
+
 		// level 0: the visibility is flagged and the first index map is built
 		ccGLDrawStats level0;
 		context.drawStats = &level0;
@@ -180,6 +228,9 @@ class TestCloudDrawStats : public QObject
 		QVERIFY(level0.lodCopyNs > 0);
 		QVERIFY(level0.lodUploadNs > 0);
 		QVERIFY(level0.lodDrawNs > 0);
+		// exact: one timer scope per draw call, and nothing but the draw call is in it
+		QVERIFY(level0.cloudDrawCalls > 0);
+		QCOMPARE(level0.lodDrawNs, FakeClockStepNs * static_cast<std::int64_t>(level0.cloudDrawCalls));
 
 		// level 1: the visibility flags of level 0 are kept, so no reset and no visibility test
 		context.currentLODLevel = 1;

@@ -24,6 +24,7 @@
 #include "../include/ccFastMarchingForNormsDirection.h"
 #include "../include/ccFrustum.h"
 #include "../include/ccGBLSensor.h"
+#include "../include/ccGLBufferSlot.h"
 #include "../include/ccGLDecimStep.h"
 #include "../include/ccGLDrawSplit.h"
 #include "../include/ccGLDrawStats.h"
@@ -108,24 +109,66 @@ static std::uint64_t PlannedVBOBytes(unsigned pointCount, bool withColors, bool 
 class ccPointCloud::VBO
 {
   public:
-	QOpenGLBuffer vertexBuffer;      //!< vertex buffer
-	QOpenGLBuffer colorBuffer;       //!< color buffer
-	QOpenGLBuffer normalIndexBuffer; //!< normal indexes buffer
+	// buffers of a store of the list of the GPU stores (#273): the "Refresh GPU cache" command reaches them
+	ccGLListedBuffer vertexBuffer;      //!< vertex buffer
+	ccGLListedBuffer colorBuffer;       //!< color buffer
+	ccGLListedBuffer normalIndexBuffer; //!< normal indexes buffer
 
-	//! Default constructor
-	VBO()
-	    : vertexBuffer(QOpenGLBuffer::VertexBuffer)
-	    , colorBuffer(QOpenGLBuffer::VertexBuffer)
-	    , normalIndexBuffer(QOpenGLBuffer::VertexBuffer)
+	//! \param seat the seat of the VBO store of the cloud (ccPointCloud::VBOStore)
+	explicit VBO(ccGLCacheList::Seat seat)
+	    : vertexBuffer(seat, QOpenGLBuffer::VertexBuffer)
+	    , colorBuffer(seat, QOpenGLBuffer::VertexBuffer)
+	    , normalIndexBuffer(seat, QOpenGLBuffer::VertexBuffer)
 	{
+		++ccGLBufferTestHooks::cloudChunkVBOsAlive;
 	}
+
+	~VBO()
+	{
+		--ccGLBufferTestHooks::cloudChunkVBOsAlive;
+	}
+
+	VBO(const VBO&)            = delete;
+	VBO& operator=(const VBO&) = delete;
 
 	//! Inits the VBO
 	/** \return the number of allocated bytes (or -1 if an error occurred)
 	 **/
 	int init(int count, bool withColors, bool withNormals, int* allocationFlags = nullptr)
 	{
-		auto resizeVBO = [allocationFlags](QOpenGLBuffer& buffer, int sizeBytes, int flag) -> bool
+		m_sizeBytes = initBuffers(count, withColors, withNormals, allocationFlags);
+		return m_sizeBytes;
+	}
+
+	//! Bytes of the buffers after the last init, or -1: it failed (the owner drops the VBO)
+	int sizeBytes() const
+	{
+		return m_sizeBytes;
+	}
+
+	//! Releases the VBO
+	void destroy()
+	{
+		vertexBuffer.destroy();
+		colorBuffer.destroy();
+		normalIndexBuffer.destroy();
+		m_sizeBytes = 0;
+	}
+
+  private:
+	//! Bytes of the buffers after the last init (0 before it), or -1: it failed
+	int m_sizeBytes = 0;
+
+	//! Creates or resizes the buffers (see init)
+	int initBuffers(int count, bool withColors, bool withNormals, int* allocationFlags)
+	{
+		// failure injection of the tests (#114)
+		if (ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure >= 0 && ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure-- == 0)
+		{
+			return -1;
+		}
+
+		auto resizeVBO = [allocationFlags](ccGLListedBuffer& buffer, int sizeBytes, int flag) -> bool
 		{
 			if (!buffer.isCreated())
 			{
@@ -214,15 +257,34 @@ class ccPointCloud::VBO
 
 		return vertexSizeBytes + colorSizeBytes + normalSizeBytes;
 	}
-
-	//! Releases the VBO
-	void destroy()
-	{
-		vertexBuffer.destroy();
-		colorBuffer.destroy();
-		normalIndexBuffer.destroy();
-	}
 };
+
+void ccPointCloud::vboSet::VBODeleter::operator()(VBO* vbo) const
+{
+	vbo->destroy();
+	delete vbo;
+}
+
+size_t ccPointCloud::vboSet::heldBytes() const
+{
+	size_t bytes = 0;
+	for (const VBOHandle& vbo : vbos)
+	{
+		if (vbo && vbo->sizeBytes() > 0)
+		{
+			bytes += static_cast<size_t>(vbo->sizeBytes());
+		}
+	}
+	return bytes;
+}
+
+void ccPointCloud::vboSet::dropFrom(size_t firstChunk)
+{
+	for (size_t i = firstChunk; i < vbos.size(); ++i)
+	{
+		vbos[i].reset();
+	}
+}
 
 void ccPointCloud::SetShaderPath(const QString& path)
 {
@@ -324,7 +386,7 @@ ccPointCloud::ccPointCloud(QString name /*=QString()*/, unsigned uniqueID /*=ccU
     , m_currentDisplayedScalarField(nullptr)
     , m_currentDisplayedScalarFieldIndex(-1)
     , m_visibilityCheckEnabled(false)
-    , m_vboReservation(ccGLProcessMemoryResidency(), getUniqueID())
+    , m_vboReservation(ccGLProcessMemoryResidency(), glResidencyKey())
     , m_lod(nullptr)
     , m_fwfData(nullptr)
     , m_useLODRendering(true)
@@ -704,6 +766,9 @@ ccPointCloud* ccPointCloud::partialClone(const CCCoreLib::ReferenceCloud* select
 
 ccPointCloud::~ccPointCloud()
 {
+	// the VBOs leave the list of the GPU stores first: its release (releaseVBOs) works on this cloud
+	m_vboStore.reset();
+
 	// the whole-cloud GPU cache (m_glCache) frees its buffers when the member goes, with no GL call
 	clear();
 
@@ -2866,7 +2931,7 @@ void ccPointCloud::getDrawingParameters(glDrawParams& params) const
 	{
 		// a scalar field must have been selected for display!
 		params.showSF    = hasDisplayedScalarField() && sfShown() && m_currentDisplayedScalarField->currentSize() >= size();
-		params.showNorms = hasNormals() && normalsShown() && m_normals->currentSize() >= size();
+		params.showNorms = hasNormals() && normalsShown() && normalsCoverPoints();
 		// colors are not displayed if scalar field is displayed
 		params.showColors = !params.showSF && hasColors() && colorsShown() && m_rgbaColors->currentSize() >= size();
 	}
@@ -3281,7 +3346,7 @@ void ccPointCloud::glChunkVertexPointer(const CC_DRAW_CONTEXT& context, size_t c
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkVertexPointer(context, chunkIndex, decimStep, false, useProg);
 		}
@@ -3371,7 +3436,7 @@ void ccPointCloud::glChunkNormalPointer(const CC_DRAW_CONTEXT& context, size_t c
 			else
 			{
 				ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-				m_vboManager.state = vboSet::FAILED;
+				m_vboManager.state.set(vboSet::FAILED, vboStore());
 				// call the method again
 				glChunkNormalPointer(context, chunkIndex, decimStep, false, useProg);
 			}
@@ -3461,7 +3526,7 @@ void ccPointCloud::glChunkColorPointer(const CC_DRAW_CONTEXT& context, size_t ch
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkColorPointer(context, chunkIndex, decimStep, false, useProg);
 		}
@@ -3519,7 +3584,7 @@ void ccPointCloud::glChunkSFPointer(const CC_DRAW_CONTEXT& context, size_t chunk
 		else
 		{
 			ccLog::Warning("[VBO] Failed to bind VBO?! We'll deactivate them then...");
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			// call the method again
 			glChunkSFPointer(context, chunkIndex, decimStep, false);
 		}
@@ -3876,6 +3941,11 @@ struct DisplayDesc : LODLevelDesc
 
 //! A decimation step clamped so that the position stride (step * 3 coordinates) stays within GL_MAX_VERTEX_ATTRIB_STRIDE
 /** The result is at least 1.
+    The clamp lowers the step, so a clamped draw sends more points than the step asked for. For the moving stride of
+    a cached cloud with the limit N ("When moved, decimate clouds over"): a cloud larger than (max stride / 12) x N
+    points, 170 x N at the GL minimum of 2048 (12 bytes: 3 float coordinates), draws more than N points.
+    Accepted by the owner as won't fix (#238, 2026-12-04: "yes, close it as won't fix"). Held by a test only:
+    TestCloudLODCachedDraw::smallThresholdIsClamped pins the clamped count.
 **/
 static unsigned ClampedDecimStep(QOpenGLFunctions_2_1* glFunc, unsigned step)
 {
@@ -3947,6 +4017,67 @@ static LODIndexSet* NotResidentIndexMap(unsigned count)
 	}
 	return &s_map;
 }
+
+class ccPointCloud::ResidencyShownMark
+{
+  public:
+	explicit ResidencyShownMark(ccPointCloud& cloud)
+	    : m_cloud(cloud)
+	{
+	}
+
+	ResidencyShownMark(const ResidencyShownMark&)            = delete;
+	ResidencyShownMark& operator=(const ResidencyShownMark&) = delete;
+
+	//! An exit of the draw: the holders that the draw did not mark (the cache only when the cloud has one)
+	~ResidencyShownMark()
+	{
+		if (m_cloud.m_glCache)
+		{
+			cache(*m_cloud.m_glCache);
+		}
+		vbos();
+	}
+
+	//! Marks the cache of the cloud as drawn (once per draw)
+	void cache(ccPointCloudGLCache& cache)
+	{
+		assert(&cache == m_cloud.m_glCache.get());
+		if (!m_cacheMarked)
+		{
+			m_cacheMarked = true;
+			cache.markDrawn(rank(), m_cloud.isSelected());
+		}
+	}
+
+	//! Marks the old VBOs of the cloud as drawn (once per draw)
+	void vbos()
+	{
+		if (!m_vbosMarked)
+		{
+			m_vbosMarked = true;
+			m_cloud.m_vboReservation.markDrawn(rank(), m_cloud.isSelected());
+		}
+	}
+
+  private:
+	//! The rank of the cloud for this draw, read at the first mark
+	std::int64_t rank()
+	{
+		if (!m_rank)
+		{
+			// the holders of the cloud have the key of the cloud from their construction (ccHObject::glResidencyKey, #267):
+			// a change of the unique ID (setUniqueID) changes nothing for the residency
+			m_rank = ccGLRankOf(m_cloud, ccGLProcessMemoryResidency());
+		}
+		return *m_rank;
+	}
+
+	ccPointCloud&               m_cloud;
+	std::optional<std::int64_t> m_rank;
+	bool                        m_cacheMarked = false;
+	bool                        m_vbosMarked  = false;
+};
 
 void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 {
@@ -4043,7 +4174,17 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		if (level0Frustum)
 		{
 			// first time: we flag the cells visibility and count the number of visible points
-			m_lod->flagVisibility(*level0Frustum, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+			m_lod->flagVisibility(*level0Frustum, context.lodCycle, m_clipPlanes.empty() ? nullptr : &m_clipPlanes, context.drawStats);
+		}
+
+		// the pass of the level of the frame in its LOD cycle (#215). None above the highest level of the cloud (another
+		// cloud of the view took the cycle that far). None at a level above 0 when level 0 of this cycle did not flag the
+		// cells of the cloud: it drew from the cache (#207), the structure was not built yet, or the cloud was hidden.
+		// The cloud then draws nothing at this level and adds no yes to the flags of the frame
+		const std::optional<ccPointCloudLOD::Pass> pass = m_lod->passAt(context.currentLODLevel, context.lodCycle);
+		if (!pass)
+		{
+			return;
 		}
 
 		unsigned remainingPointsAtThisLevel = 0;
@@ -4051,7 +4192,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		toDisplay.count                     = MAX_POINT_COUNT_PER_LOD_RENDER_PASS;
 		{
 			ccGLScopedNsTimer indexMapTimer(context.drawStats, &ccGLDrawStats::lodIndexMapNs);
-			toDisplay.indexMap = &m_lod->getIndexMap(context.currentLODLevel, toDisplay.count, remainingPointsAtThisLevel);
+			toDisplay.indexMap = &m_lod->getIndexMap(*pass, toDisplay.count, remainingPointsAtThisLevel);
 		}
 		if (toDisplay.count == 0)
 		{
@@ -4065,8 +4206,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 
 		// could we draw more points at the next level?
-		context.moreLODPointsAvailable   = (remainingPointsAtThisLevel != 0);
-		context.higherLODLevelsAvailable = (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
+		// The flags of the frame are one-way (#215): a cloud adds its yes and never clears the yes of another cloud
+		context.moreLODPointsAvailable |= (remainingPointsAtThisLevel != 0);
+		context.higherLODLevelsAvailable |= (!m_lod->allDisplayed() && context.currentLODLevel + 1 <= maxLevel);
 	};
 	// a level-0 frame of an LOD cloud with no index map (the LOD structure is not ready, or the LOD pass found no point):
 	// fewer points meanwhile
@@ -4078,11 +4220,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 	};
 	std::optional<DeferredLevel0> deferredLevel0;
-	if (!entityPickingMode && context.currentLODLevel == 0 && context.stereoPassIndex == 0)
-	{
-		// a new LOD cycle (or a frame with no LOD): its level 0 has not drawn from the cache yet
-		m_lodLevel0FromCache = false;
-	}
+	// the cloud is shown in this paint (#207 review): every exit below leaves its holders marked in the residency, also
+	// a level above 0 of an LOD cycle that draws nothing. A hidden cloud never reaches this draw
+	ResidencyShownMark shownMark(*this);
 	if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
@@ -4118,9 +4258,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 					// if the cloud has less LOD levels than the minimum to display
 					if (underConstruction || maxLevel == 0)
 					{
-						// not yet ready
-						context.moreLODPointsAvailable   = underConstruction;
-						context.higherLODLevelsAvailable = false;
+						// not yet ready: the cloud writes no LOD flag of the frame (#215, owner 2026-12-07). The other clouds
+						// of the view finish their cycle; this cloud is drawn with its structure at the next redraw.
+						// A "more points" here held the cycle for the whole build: at level 0 the view asks for no
+						// paint, above it the view painted every 50 ms for nothing
 					}
 					else if (context.stereoPassIndex == 0)
 					{
@@ -4130,14 +4271,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 							// the whole cloud when it is still), or today's LOD pass
 							deferredLevel0 = DeferredLevel0{maxLevel, currentFrustum(), context.cameraMoving};
 						}
-						else if (m_lodLevel0FromCache)
-						{
-							// level 0 of this cycle drew from the cache (every point, or the stride draw while the camera
-							// moves, #207): no LOD pass of the old path at a later level
-							return;
-						}
 						else
 						{
+							// a later level: an LOD pass only when level 0 of this cycle was one (lodPass). After a level 0
+							// from the cache (every point, or the stride draw while the camera moves, #207) the cloud draws
+							// nothing, and stays shown (shownMark)
 							lodPass(maxLevel, nullptr);
 						}
 					}
@@ -4217,6 +4355,8 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		glFunc->glPointSize(static_cast<GLfloat>(m_pointSize));
 	}
 
+	// the normal lines of this draw: none when the normals table is short (#182)
+	const std::optional<NormalLines> normalLines = normalLinesOfDraw();
 	// the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready (the normal lines read them),
 	// else null: the lines draw from RAM
 	ccPointCloudGLCache* lineBuffers = nullptr;
@@ -4341,10 +4481,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 		// the decimation step of a cached draw, before the path choice: the visible kind of the cache depends on it (#202).
 		// Level 0 of an LOD cycle (deferredLevel0): a stride draw while the camera moves (#65), else every point (#112);
-		// else the step that the draw has already set.
+		// else the step that the draw has already set. The moving stride draws at most "When moved, decimate clouds over"
+		// points (#198, owner 2026-12-04: "A, remove the factors"): each block sends floor(its points / step) of them,
+		// at or below ceil(size / step) <= the setting. Exception: a step above the stride clamp (ClampedDecimStep)
+		// is cut to the clamp, and the frame then draws more points than the setting: a cloud larger than
+		// (max stride / 12) x the setting, 170 x at the GL minimum. Accepted by the owner as won't fix (#238);
+		// TestCloudLODCachedDraw::smallThresholdIsClamped pins it.
 		const unsigned cachedStep = !deferredLevel0 ? toDisplay.decimStep
 		                            : deferredLevel0->cameraMoving
-		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::CachedCloud(context.minLODPointCount).step(size()))
+		                                ? ClampedDecimStep(glFunc, ccGLMovingLimit::Of(context.minLODPointCount).step(size()))
 		                                : 1u;
 
 		// path choice (#67): after the program build, before the first buffer bind of the draw.
@@ -4353,7 +4498,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// the normal lines (#63, owner: "Draw from GPU"): the DrawNormals program reads the positions and the normal vectors
 		// of the cache. Asked only when the lines are shown and the program exists ("Only when needed"): without it, the
 		// CPU loop builds the lines in RAM. Asked with the kinds of the points, so the cloud holds both or none (all or none).
-		const unsigned lineKinds   = (m_normalsDrawnAsLines && InitProgramDrawNormals(context.qGLContext))
+		const unsigned lineKinds   = (normalLines && InitProgramDrawNormals(context.qGLContext))
 		                                 ? (ccCloudBufferBit(ccCloudBufferKind::Position) | ccCloudBufferBit(ccCloudBufferKind::NormalVector))
 		                                 : 0u;
 		const unsigned cachedKinds = programKinds | lineKinds;
@@ -4371,19 +4516,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// already made the room that clears the mark for the next frame
 		bool budgetRefused = false;
 		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (an LOD pass):
-		// the draw first (the rank of the cloud), then an eviction request is served here
-		// the holders of the cloud follow its unique ID (it can change: setUniqueID), before the rank reads them:
-		// a holder with an old ID would look like another object with the same rank, and the cloud would go to the bottom
-		m_vboReservation.setOwnerId(getUniqueID());
-		if (m_glCache)
-		{
-			m_glCache->setOwnerId(getUniqueID());
-		}
-		const std::int64_t gpuRank = ccGLRankOf(*this, ccGLProcessMemoryResidency());
+		// the draw first (the rank of the cloud, shownMark), then an eviction request is served here
 		if (m_glCache || candidate)
 		{
 			ccPointCloudGLCache& cache = glCache();
-			cache.markDrawn(gpuRank, isSelected());
+			shownMark.cache(cache);
 			budgetRefused = cache.evictIfRequested();
 		}
 		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds, cachedStep))
@@ -4395,17 +4532,17 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		}
 		if (deferredLevel0)
 		{
-			// the one site of the mark: a level 0 drawn from the cache, moving or still, ends the LOD passes of the cloud
-			// for this cycle (#207)
-			m_lodLevel0FromCache = cachedDraw;
+			// a level 0 drawn from the cache, moving or still, flags no cell: it ends the LOD passes of the cloud for this
+			// cycle (#207, #215: ccPointCloudLOD::passAt)
 			if (cachedDraw && deferredLevel0->cameraMoving)
 			{
 				// level 0 while the camera moves (#65): one point in 'decimStep' of the cache, no octree work;
-				// the cycle stays at level 0 until the camera stops. One setting for both paths (task 15): the limit is
-				// "When moved, decimate clouds over" times the cached-path factor (cachedStep)
-				toDisplay.decimStep              = cachedStep;
-				context.moreLODPointsAvailable   = true;
-				context.higherLODLevelsAvailable = false;
+				// the cycle stays at level 0 until the camera stops. The limit is the setting
+				// "When moved, decimate clouds over" (cachedStep, #198)
+				// (one-way flags, #215: the cloud asks for no higher level, and the yes of another cloud stays; the window
+				// reads 'more points' first, so the cycle stays at level 0)
+				toDisplay.decimStep = cachedStep;
+				context.moreLODPointsAvailable |= true;
 			}
 			else if (cachedDraw)
 			{
@@ -4446,7 +4583,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// request is served here. A cloud that the budget refuses (its cache in this draw, or its VBOs) holds no VBO
 		// in this draw: it draws from RAM. The VBO reserve that cannot be taken now is made here, before the path
 		// choice below, so a refused cloud above the LOD minimum is not resident from this draw on.
-		m_vboReservation.markDrawn(gpuRank, isSelected());
+		shownMark.vbos();
 		bool vboRefused = budgetRefused;
 		if (m_vboReservation.evictRequested())
 		{
@@ -5018,9 +5155,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 	glFunc->glPopAttrib(); // GL_LIGHTING_BIT | GL_COLOR_BUFFER_BIT | GL_TRANSFORM_BIT | GL_POINT_BIT --> will switch the light off
 
-	if (m_normalsDrawnAsLines)
+	if (normalLines)
 	{
-		drawNormalsAsLines(context, lineBuffers);
+		drawNormalsAsLines(context, *normalLines, lineBuffers);
 	}
 }
 
@@ -6837,26 +6974,21 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	// allocate per-chunk descriptors if necessary
 	if (m_vboManager.vbos.size() != chunksCount)
 	{
-		// properly remove the elements that are not needed anymore!
-		for (size_t i = chunksCount; i < m_vboManager.vbos.size(); ++i)
-		{
-			if (m_vboManager.vbos[i])
-			{
-				m_vboManager.vbos[i]->destroy();
-				delete m_vboManager.vbos[i];
-				m_vboManager.vbos[i] = nullptr;
-			}
-		}
-
-		// resize the container
+		// resize the container (a handle that is not needed anymore destroys its VBO)
 		try
 		{
-			m_vboManager.vbos.resize(chunksCount, nullptr);
+			// failure injection of the tests (#273)
+			if (ccGLBufferTestHooks::failNextCloudVBOTableResize)
+			{
+				ccGLBufferTestHooks::failNextCloudVBOTableResize = false;
+				throw std::bad_alloc();
+			}
+			m_vboManager.vbos.resize(chunksCount);
 		}
 		catch (const std::bad_alloc&)
 		{
 			ccLog::Warning(QString("[ccPointCloud::updateVBOs] Not enough memory! (cloud '%1')").arg(getName()));
-			m_vboManager.state = vboSet::FAILED;
+			m_vboManager.state.set(vboSet::FAILED, vboStore());
 			return false;
 		}
 	}
@@ -6875,24 +7007,11 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 		const QOpenGLContext* current = QOpenGLContext::currentContext();
 		m_vboManager.shareGroup       = current ? current->shareGroup() : nullptr;
 	}
-	// every exit below leaves the reservation at vboSize()
-	auto settleReservation = [this]()
-	{
-		// a shrink only: a growth here would skip the rank rule of reserveFor
-		if (m_vboManager.totalMemSizeBytes > m_vboReservation.bytes())
-		{
-			// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
-			assert(false);
-			return;
-		}
-		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.totalMemSizeBytes);
-		assert(shrunk); // a shrink always succeeds
-	};
 
-	// init VBOs
-	unsigned pointsInVBOs          = 0;
-	size_t   totalSizeBytesBefore  = m_vboManager.totalMemSizeBytes;
-	m_vboManager.totalMemSizeBytes = 0;
+	// init VBOs: no return between the reserve above and the settle of the reservation below the loop
+	unsigned                      pointsInVBOs         = 0;
+	[[maybe_unused]] const size_t totalSizeBytesBefore = m_vboManager.heldBytes();
+	bool                          firstChunkFailed     = false;
 	{
 		// DGM: the context should be already active as this method should only be called from 'drawMeOnly'
 		assert(!glParams.showSF || m_currentDisplayedScalarField);
@@ -6911,10 +7030,11 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 
 			if (!m_vboManager.vbos[chunkIndex])
 			{
-				m_vboManager.vbos[chunkIndex] = new VBO;
+				// a VBO takes the seat of the VBO store of the cloud, which is in the list of the GPU stores (#273)
+				m_vboManager.vbos[chunkIndex].reset(new VBO(vboStore().seat()));
 			}
 
-			VBO* currentVBO = m_vboManager.vbos[chunkIndex];
+			VBO* currentVBO = m_vboManager.vbos[chunkIndex].get();
 
 			// allocate memory for current VBO
 			int allocationFlags = 0;
@@ -7015,30 +7135,44 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 				}
 				else
 				{
-					m_vboManager.totalMemSizeBytes += static_cast<size_t>(vboSizeBytes);
 					pointsInVBOs += chunkSize;
 				}
 			}
 
 			if (vboSizeBytes < 0) // VBO initialization failed
 			{
-				currentVBO->destroy();
-				delete currentVBO;
+				// the VBO of this chunk goes, and those of the chunks after it (an update did not reach them:
+				// they hold the old data). Their chunks draw from RAM (#114)
 				currentVBO = nullptr;
+				m_vboManager.dropFrom(chunkIndex);
 
 				// we can stop here
-				if (chunkIndex == 0)
-				{
-					ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
-					m_vboManager.state = vboSet::FAILED;
-					m_vboManager.vbos.resize(0);
-					settleReservation();
-					m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
-					return false;
-				}
+				firstChunkFailed = (chunkIndex == 0);
 				break;
 			}
 		}
+	}
+
+	// the one exit of the build: the reservation holds the bytes of the VBOs still held (vboSize()).
+	// A shrink only: a growth here would skip the rank rule of reserveFor
+	if (m_vboManager.heldBytes() > m_vboReservation.bytes())
+	{
+		// a build above its reserve: PlannedVBOBytes does not match VBO::init (a bug). The reserved bytes stay.
+		assert(false);
+	}
+	else
+	{
+		[[maybe_unused]] const bool shrunk = m_vboReservation.resize(m_vboManager.heldBytes());
+		assert(shrunk); // a shrink always succeeds
+	}
+
+	if (firstChunkFailed)
+	{
+		ccLog::Warning(QString("[ccPointCloud::updateVBOs] Failed to initialize VBOs (not enough memory?) (cloud '%1')").arg(getName()));
+		m_vboManager.state.set(vboSet::FAILED, vboStore());
+		m_vboManager.vbos.clear();               // no VBO is held: dropFrom(0) emptied every handle
+		m_vboReservation.markAllocationFailed(); // the GL allocation failed (#112 panel reason)
+		return false;
 	}
 
 	// Display vbo(s) status
@@ -7051,23 +7185,22 @@ bool ccPointCloud::updateVBOs(const CC_DRAW_CONTEXT& context, const glDrawParams
 	// }
 
 #ifdef _DEBUG
-	if (m_vboManager.totalMemSizeBytes != totalSizeBytesBefore)
+	if (m_vboManager.heldBytes() != totalSizeBytesBefore)
 		ccLog::Print(QString("[VBO] VBO(s) (re)initialized for cloud '%1' (%2 Mb = %3% of points could be loaded)")
 		                 .arg(getName())
-		                 .arg(static_cast<double>(m_vboManager.totalMemSizeBytes) / (1 << 20), 0, 'f', 2)
+		                 .arg(static_cast<double>(m_vboManager.heldBytes()) / (1 << 20), 0, 'f', 2)
 		                 .arg(static_cast<double>(pointsInVBOs) / size() * 100.0, 0, 'f', 2));
 #endif
 
-	m_vboManager.state       = vboSet::INITIALIZED;
+	m_vboManager.state.set(vboSet::INITIALIZED, vboStore());
 	m_vboManager.updateFlags = 0;
 
-	settleReservation();
 	return true;
 }
 
 size_t ccPointCloud::vboSize() const
 {
-	return m_vboManager.totalMemSizeBytes;
+	return m_vboManager.heldBytes();
 }
 
 // Whether clouds draw from their whole-cloud GPU caches
@@ -7100,7 +7233,7 @@ ccPointCloudGLCache& ccPointCloud::glCache()
 {
 	if (!m_glCache)
 	{
-		m_glCache = std::make_unique<ccPointCloudGLCache>(*this);
+		m_glCache = std::make_unique<ccGLCacheList::Listed<ccPointCloudGLCache>>(*this);
 	}
 	return *m_glCache;
 }
@@ -7113,6 +7246,55 @@ void ccPointCloud::releaseGLCache()
 	}
 }
 
+ccPointCloud::FreedGPUBytes ccPointCloud::releaseGPUMemory()
+{
+	// the GPU stores of the cloud are the stores of the list with this owner (#273): none is named here.
+	// The list measures the bytes freed: a buffer that a release leaves is not reported as freed
+	return FreedGPUBytes(ccGLCacheList::ReleaseOwnedBy({ccGLCacheList::Owner(this)}));
+}
+
+std::vector<ccPointCloud::FreedGPUBytes::ResetVBOsMessage> ccPointCloud::FreedGPUBytes::resetAllVBOsMessages(bool useVBOsOption) const
+{
+	// the choice of MainWindow::doActionResetAllVBOs, which has the texts
+	if (m_bytes == 0)
+	{
+		return {ResetVBOsMessage::NothingAllocated};
+	}
+	if (useVBOsOption)
+	{
+		return {ResetVBOsMessage::Released, ResetVBOsMessage::SuggestDisableVBOs};
+	}
+	return {ResetVBOsMessage::Released};
+}
+
+ccPointCloud::FreedGPUBytes ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root)
+{
+	ccHObject::Container clouds;
+	root.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
+
+	// one pass over the list of the GPU stores for all the clouds
+	std::vector<ccGLCacheList::Owner> owners;
+	owners.reserve(clouds.size());
+	for (ccHObject* entity : clouds)
+	{
+		const ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
+		if (cloud)
+		{
+			owners.push_back(ccGLCacheList::Owner(cloud));
+		}
+	}
+	return FreedGPUBytes(ccGLCacheList::ReleaseOwnedBy(owners));
+}
+
+ccGLCacheList::Listed<ccPointCloud::VBOStore>& ccPointCloud::vboStore()
+{
+	if (!m_vboStore)
+	{
+		m_vboStore = std::make_unique<ccGLCacheList::Listed<VBOStore>>(*this);
+	}
+	return *m_vboStore;
+}
+
 void ccPointCloud::releaseVBOs()
 {
 	// no VBO, no byte of the budget (#112); drops an eviction request
@@ -7123,32 +7305,17 @@ void ccPointCloud::releaseVBOs()
 
 	++m_vboReleaseCount;
 
-	if (m_currentDisplay)
-	{
-		//'destroy' all vbos
-		for (auto& vbo : m_vboManager.vbos)
-		{
-			if (vbo)
-			{
-				vbo->destroy();
-				delete vbo;
-				vbo = nullptr;
-			}
-		}
-	}
-	else
-	{
-		assert(m_vboManager.vbos.empty());
-	}
+	// with no display, the cloud holds no VBO
+	assert(m_currentDisplay || m_vboManager.vbos.empty());
 
-	m_vboManager.vbos.resize(0);
-	m_vboManager.hasColors         = false;
-	m_vboManager.hasNormals        = false;
-	m_vboManager.colorIsSF         = false;
-	m_vboManager.sourceSF          = nullptr;
-	m_vboManager.totalMemSizeBytes = 0;
-	m_vboManager.shareGroup        = nullptr;
-	m_vboManager.state             = vboSet::NEW;
+	//'destroy' all vbos: each handle destroys and deletes its VBO
+	m_vboManager.vbos.clear();
+	m_vboManager.hasColors  = false;
+	m_vboManager.hasNormals = false;
+	m_vboManager.colorIsSF  = false;
+	m_vboManager.sourceSF   = nullptr;
+	m_vboManager.shareGroup = nullptr;
+	m_vboManager.state.reset();
 }
 
 void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)
@@ -7156,7 +7323,6 @@ void ccPointCloud::removeFromDisplay(const ccGenericGLDisplay* win)
 	if (win == m_currentDisplay)
 	{
 		releaseVBOs();
-		releaseGLCache();
 	}
 
 	// call parent's method
@@ -7767,15 +7933,62 @@ static void DrawNormalLinesFromGLCache(QOpenGLFunctions_2_1* glFunc, ccPointClou
 	glFunc->glDisableVertexAttribArray(normalLocation);
 }
 
-void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers)
+bool ccPointCloud::normalsCoverPoints() const
+{
+	return m_normals && m_normals->currentSize() >= size();
+}
+
+std::optional<ccPointCloud::NormalLines> ccPointCloud::normalLinesOfDraw()
+{
+	if (!m_normalsDrawnAsLines || !hasNormals() || size() == 0)
+	{
+		return std::nullopt;
+	}
+	if (!normalsCoverPoints())
+	{
+		if (!m_warnedShortNormalLines)
+		{
+			m_warnedShortNormalLines = true;
+			ccLog::Warning(QString("[Cloud] Cloud '%1' is drawn without its normal lines: the normals table has less entries than the cloud has points").arg(getName()));
+		}
+		return std::nullopt;
+	}
+	return NormalLines(size());
+}
+
+const std::vector<CCVector3>* ccPointCloud::decompressedNormalsOf(const NormalLines& lines)
+{
+	if (m_decompressedNormals.size() != lines.count())
+	{
+		// the points changed with no call of normalsHaveChanged (a merge, for example): the copy has another size
+		decompressNormals();
+	}
+	// not enough memory: decompressNormals warned, emptied the copy and turned the lines off
+	return m_decompressedNormals.size() == lines.count() ? &m_decompressedNormals : nullptr;
+}
+
+void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, const NormalLines& lines, ccPointCloudGLCache* lineBuffers)
 {
 	QOpenGLFunctions_2_1* glFunc = context.glFunctions<QOpenGLFunctions_2_1>();
 	assert(glFunc != nullptr);
 
-	if (!InitProgramDrawNormals(context.qGLContext))
+	const bool hasProgram = InitProgramDrawNormals(context.qGLContext);
+
+	// the branches that read the RAM copy of the normals: one entry per line, or no line
+	const std::vector<CCVector3>* ramNormals = nullptr;
+	if (!hasProgram || !lineBuffers)
+	{
+		ramNormals = decompressedNormalsOf(lines);
+		if (!ramNormals)
+		{
+			return;
+		}
+	}
+
+	if (!hasProgram)
 	{
 		// the reason has already been logged once, we draw the lines without the shader
-		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, m_decompressedNormals, m_normalLineParameters.length, m_normalLineParameters.color);
+		DrawNormalsAsLinesWithoutShader(glFunc, context.drawStats, m_points, *ramNormals, m_normalLineParameters.length, m_normalLineParameters.color);
 		return;
 	}
 
@@ -7798,21 +8011,21 @@ void ccPointCloud::drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCa
 	if (lineBuffers)
 	{
 		// the cloud is on its cached path in this draw, and its 'prepare' made both kinds Ready (#63)
-		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, size(), context.drawStats);
+		DrawNormalLinesFromGLCache(glFunc, *lineBuffers, lines.count(), context.drawStats);
 	}
 	else
 	{
 		// set the vertex locations array
 		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.vertexLocation, static_cast<GLfloat*>(m_points.front().u), 3);
 		// set the normals array
-		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<GLfloat*>(m_decompressedNormals.front().u), 3);
+		s_programDrawNormals->setAttributeArray(s_drawNormalsShaderParameters.normalLocation, static_cast<const GLfloat*>(ramNormals->front().u), 3);
 		// enable the vertex locations array
 		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
 		// enable the normals array
 		s_programDrawNormals->enableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
 
-		glFunc->glDrawArrays(GL_POINTS, 0, size());
-		CountNormalLines(context.drawStats, size(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
+		glFunc->glDrawArrays(GL_POINTS, 0, lines.count());
+		CountNormalLines(context.drawStats, lines.count(), NormalLinesBranch::RamProgram); // the geometry shader makes one line of each point
 
 		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.vertexLocation);
 		s_programDrawNormals->disableAttributeArray(s_drawNormalsShaderParameters.normalLocation);
@@ -7826,6 +8039,13 @@ void ccPointCloud::decompressNormals()
 	// if the normals are drawn and they have changed, we need to update the array
 	if (m_normalsDrawnAsLines)
 	{
+		if (!normalsCoverPoints())
+		{
+			// a table that does not cover the points is dropped (#182, owner rule of #209): no entry is read, and the draw
+			// shows no line (normalLinesOfDraw). The lines stay on: a full table shows them again
+			m_decompressedNormals.clear();
+			return;
+		}
 		// we need to decompress the normals
 		try
 		{
@@ -7836,16 +8056,6 @@ void ccPointCloud::decompressNormals()
 			ccLog::Warning("Not enough memory to decompress normals");
 			m_normalsDrawnAsLines = false;
 			m_decompressedNormals.clear();
-			return;
-		}
-		if (!m_normals || m_normals->size() < size())
-		{
-			// a table that does not cover the points is outside the precondition of the fill below: the per-point read of
-			// before #63 (getPointNormal: an assert in debug builds, std::out_of_range at the first missing entry in release)
-			for (unsigned idx = 0; idx < size(); idx++)
-			{
-				m_decompressedNormals[idx] = getPointNormal(idx);
-			}
 			return;
 		}
 		// the fill of the NormalVector buffer of the GPU cache: the RAM lines and the GPU lines read the same values

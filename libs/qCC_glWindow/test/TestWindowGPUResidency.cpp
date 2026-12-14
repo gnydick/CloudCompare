@@ -15,7 +15,8 @@
 
 // The frame of the GPU memory residency is one paint of one view (#112 final review I2, Ruling 16):
 // two views that paint in turn do not let the draw order pick the winner, and a stereo paint is one frame.
-// (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+// (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+// text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 // The views are shown on the screen: the test needs real paints.
 
 // qCC_glWindow
@@ -48,7 +49,9 @@
 
 // System
 #include <algorithm>
+#include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
@@ -65,6 +68,8 @@ namespace
 	{
 	  public:
 		ccGLWindow* win = nullptr;
+		//! The shown view, with the check of the keyboard focus rule
+		std::optional<ShownTestWindow> shown;
 
 		explicit View(int x)
 		{
@@ -103,10 +108,10 @@ namespace
 			m_objects.push_back(object);
 		}
 
-		bool show()
+		bool showAndPaint(const TestDesktop& desktop)
 		{
-			win->show();
-			if (!QTest::qWaitForWindowExposed(win, WaitMs))
+			shown = ShownTestWindow::OnScreen(desktop, *win, WaitMs);
+			if (!shown)
 			{
 				return false;
 			}
@@ -135,6 +140,51 @@ namespace
 		std::unique_ptr<QSignalSpy> m_spy;
 	};
 
+	//! A test object of the draw order (#147): drawn right after an asker, it reads the residency at that moment of the
+	//! paint: which objects are asked to give back their bytes, and which asked and took nothing. Once per arm()
+	class ResidencyProbe : public ccHObject
+	{
+	  public:
+		ResidencyProbe()
+		    : ccHObject("residency probe")
+		{
+			lockVisibility(false);
+			setVisible(true);
+		}
+
+		//! The next 3D draw reads the residency
+		void arm()
+		{
+			m_armed = true;
+			seen    = false;
+			requested.clear();
+			refused.clear();
+		}
+
+		bool                                 seen = false; //!< a 3D draw read the residency since arm()
+		std::map<ccGLResidencyKey::Id, bool> requested;    //!< a holder of the key is asked to give back all its bytes
+		std::map<ccGLResidencyKey::Id, bool> refused;      //!< a holder of the key asked and took nothing
+
+	  protected:
+		void drawMeOnly(CC_DRAW_CONTEXT& context) override
+		{
+			if (!m_armed || !MACRO_Draw3D(context))
+			{
+				return;
+			}
+			m_armed = false;
+			seen    = true;
+			for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
+			{
+				requested[row.key] = requested[row.key] || row.evictRequested;
+				refused[row.key]   = refused[row.key] || row.refusedBytes != 0;
+			}
+		}
+
+	  private:
+		bool m_armed = false;
+	};
+
 	//! Mono or stereo, perspective, camera on +Z looking down -Z; then the view rule (FitViewToObjects)
 	QString FitPerspective(ccGLWindow& win)
 	{
@@ -154,6 +204,14 @@ class TestWindowGPUResidency : public QObject
   private:
 	QTemporaryDir      m_settingsDir;
 	ccGui::ParamStruct m_savedParams;
+	//! The proof of a desktop, of initTestCase: the views are shown on the screen (#79)
+	std::optional<TestDesktop> m_desktop;
+
+	//! The proof of a desktop. No test function runs when initTestCase is skipped; with no proof, the call throws.
+	const TestDesktop& desktop() const
+	{
+		return m_desktop.value();
+	}
 
   private Q_SLOTS:
 	void initTestCase()
@@ -166,6 +224,8 @@ class TestWindowGPUResidency : public QObject
 		{
 			CC_GL_SKIP();
 		}
+		CC_NEED_DESKTOP(desktop);
+		m_desktop = desktop;
 		ccGLDrawStats::SetEnabled(true);
 		m_savedParams = ccGui::Parameters();
 	}
@@ -181,6 +241,15 @@ class TestWindowGPUResidency : public QObject
 		ccGLDrawStats::SetEnabled(false);
 	}
 
+	//! The view never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void viewTakesNoKeyboardFocus()
+	{
+		View view(0);
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
+		const QString why = view.shown->keyboardFocusFault();
+		QVERIFY2(why.isEmpty(), qPrintable(why));
+	}
+
 	//! G2 (B-3, #29, review I-2): a view that painted is open in the residency; its destructor closes it, so the kind
 	//! records of its paints stop counting (no time limit stands for the close)
 	void closedViewLeavesTheResidency()
@@ -192,7 +261,7 @@ class TestWindowGPUResidency : public QObject
 		{
 			View view(0);
 			view.add(cloud.get());
-			QVERIFY2(view.show(), "No 3D paint of the view");
+			QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
 			QVERIFY(view.paintNow() > 0);
@@ -216,8 +285,8 @@ class TestWindowGPUResidency : public QObject
 		View a(0);
 		View b(ViewWidth + 10); // no object: its paints only count as frames
 		a.add(low.get());       // drawn first
-		QVERIFY2(a.show(), "No 3D paint of view A");
-		QVERIFY2(b.show(), "No 3D paint of view B");
+		QVERIFY2(a.showAndPaint(desktop()), "No 3D paint of view A");
+		QVERIFY2(b.showAndPaint(desktop()), "No 3D paint of view B");
 		{
 			const QString why = FitPerspective(*a.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
@@ -225,7 +294,7 @@ class TestWindowGPUResidency : public QObject
 
 		// L alone, with the fallback budget: the bytes of one cloud
 		QVERIFY(a.paintNow() > 0);
-		const std::uint64_t cloudBytes = residency.bytesOf(low->getUniqueID());
+		const std::uint64_t cloudBytes = residency.bytesOf(low->glResidencyKey());
 		QVERIFY2(cloudBytes > 0, "positive control: L is not on the cached path");
 		const std::uint64_t others = residency.budget().inUse() - cloudBytes;
 
@@ -243,8 +312,8 @@ class TestWindowGPUResidency : public QObject
 		{
 			QVERIFY(a.paintNow() > 0);
 			const std::uint64_t builds   = a.win->lastDrawStats().bytesBufferBuilds;
-			const std::uint64_t highHeld = residency.bytesOf(high->getUniqueID());
-			const std::uint64_t lowHeld  = residency.bytesOf(low->getUniqueID());
+			const std::uint64_t highHeld = residency.bytesOf(high->glResidencyKey());
+			const std::uint64_t lowHeld  = residency.bytesOf(low->glResidencyKey());
 			const QString       state    = QString("paint %1 of A: H holds %2, L holds %3, built %4 (one cloud: %5)").arg(round + 1).arg(highHeld).arg(lowHeld).arg(builds).arg(cloudBytes);
 			qInfo("%s", qPrintable(state));
 			QVERIFY2(residency.budget().inUse() <= residency.budget().limit(), qPrintable(state));
@@ -272,7 +341,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(&a);
 		view.add(&b);
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -286,8 +355,8 @@ class TestWindowGPUResidency : public QObject
 		// both resident with the fallback budget: the bytes of each
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(100); // any paint that the view asks for
-		const std::uint64_t bytesA = residency.bytesOf(a.getUniqueID());
-		const std::uint64_t bytesB = residency.bytesOf(b.getUniqueID());
+		const std::uint64_t bytesA = residency.bytesOf(a.glResidencyKey());
+		const std::uint64_t bytesB = residency.bytesOf(b.glResidencyKey());
 		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
 		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
 
@@ -296,11 +365,16 @@ class TestWindowGPUResidency : public QObject
 		params.cloudGPUBudgetBytes = others + std::max(bytesA, bytesB) + std::min(bytesA, bytesB) / 2;
 		ccGui::Set(params);
 		QVERIFY(view.paintNow() > 0);
-		QTest::qWaitFor([&]()
-		                { return residency.bytesOf(b.getUniqueID()) == 0 && residency.bytesOf(a.getUniqueID()) == bytesA; },
-		                WaitMs);
+		const bool firstResidency = QTest::qWaitFor([&]()
+		                                            { return residency.bytesOf(b.glResidencyKey()) == 0 && residency.bytesOf(a.glResidencyKey()) == bytesA; },
+		                                            WaitMs);
+		QVERIFY2(firstResidency, qPrintable(QString("the first residency did not come in %1 ms: 'a' holds %2 of %3, 'b' holds %4")
+		                                        .arg(WaitMs)
+		                                        .arg(residency.bytesOf(a.glResidencyKey()))
+		                                        .arg(bytesA)
+		                                        .arg(residency.bytesOf(b.glResidencyKey()))));
 		QTest::qWait(100);
-		QVERIFY2(residency.bytesOf(a.getUniqueID()) == bytesA && residency.bytesOf(b.getUniqueID()) == 0,
+		QVERIFY2(residency.bytesOf(a.glResidencyKey()) == bytesA && residency.bytesOf(b.glResidencyKey()) == 0,
 		         "positive control: 'a' is resident, 'b' is not");
 
 		constexpr int       Changes = 5;
@@ -318,8 +392,8 @@ class TestWindowGPUResidency : public QObject
 			timer.start();
 			view.win->redraw(); // the one paint that the change asks for (MainWindow::redrawAll)
 			const bool reached = QTest::qWaitFor([&]()
-			                                     { return residency.bytesOf(raised.getUniqueID()) == raisedBytes
-				                                          && residency.bytesOf(lowered.getUniqueID()) == 0; },
+			                                     { return residency.bytesOf(raised.glResidencyKey()) == raisedBytes
+				                                          && residency.bytesOf(lowered.glResidencyKey()) == 0; },
 			                                     WaitMs);
 			const qint64 ms = timer.elapsed();
 			// then the view stops
@@ -328,10 +402,10 @@ class TestWindowGPUResidency : public QObject
 			                          .arg(label)
 			                          .arg(change + 1)
 			                          .arg(raised.getName())
-			                          .arg(residency.bytesOf(raised.getUniqueID()))
+			                          .arg(residency.bytesOf(raised.glResidencyKey()))
 			                          .arg(raisedBytes)
 			                          .arg(lowered.getName())
-			                          .arg(residency.bytesOf(lowered.getUniqueID()))
+			                          .arg(residency.bytesOf(lowered.glResidencyKey()))
 			                          .arg(ms)
 			                          .arg(view.paints() - before);
 			qInfo("%s", qPrintable(state));
@@ -416,7 +490,7 @@ class TestWindowGPUResidency : public QObject
 		View view(0);
 		view.add(a.get());
 		view.add(b);
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			// the scene is centred on the pivot and zoomed out to hold every object
 			const QString why = FitPerspective(*view.win);
@@ -426,8 +500,8 @@ class TestWindowGPUResidency : public QObject
 		// both resident with the fallback budget: the bytes of each
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(100);
-		const std::uint64_t bytesA = residency.bytesOf(a->getUniqueID());
-		const std::uint64_t bytesB = residency.bytesOf(b->getUniqueID());
+		const std::uint64_t bytesA = residency.bytesOf(a->glResidencyKey());
+		const std::uint64_t bytesB = residency.bytesOf(b->glResidencyKey());
 		QVERIFY2(bytesA > 0 && bytesB > 0, qPrintable(QString("positive control: both on the cached path (%1, %2)").arg(bytesA).arg(bytesB)));
 		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesB;
 
@@ -438,31 +512,31 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(view.paintNow() > 0);
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(200);
-		QVERIFY2(residency.bytesOf(a->getUniqueID()) == bytesA && residency.bytesOf(b->getUniqueID()) == 0,
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(b->glResidencyKey()) == 0,
 		         "positive control: 'a' is resident, 'b' is not");
 		// positive control: with 'a' shown, more paints change nothing
 		QVERIFY(view.paintNow() > 0);
 		QTest::qWait(200);
-		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out while 'a' is shown");
+		QVERIFY2(residency.bytesOf(b->glResidencyKey()) == 0, "positive control: 'b' stays out while 'a' is shown");
 		for (int paint = 0; paint < paintsBeforeHide; ++paint)
 		{
 			QVERIFY(view.paintNow() > 0);
 		}
 		QTest::qWait(100);
-		QVERIFY2(residency.bytesOf(b->getUniqueID()) == 0, "positive control: 'b' stays out after the paints before the hide");
+		QVERIFY2(residency.bytesOf(b->glResidencyKey()) == 0, "positive control: 'b' stays out after the paints before the hide");
 
 		a->setVisible(false);
 		const qsizetype before = view.paints();
 		view.win->redraw(); // the one paint that the hide asks for
 		const bool reached = QTest::qWaitFor([&]()
-		                                     { return residency.bytesOf(b->getUniqueID()) == bytesB && residency.bytesOf(a->getUniqueID()) == 0; },
+		                                     { return residency.bytesOf(b->glResidencyKey()) == bytesB && residency.bytesOf(a->glResidencyKey()) == 0; },
 		                                     WaitMs);
 		QTest::qWait(200); // then the view stops
 		const QString state = QString("%1 paints before the hide: 'b' holds %2 of %3, hidden 'a' holds %4; %5 paints")
 		                          .arg(paintsBeforeHide)
-		                          .arg(residency.bytesOf(b->getUniqueID()))
+		                          .arg(residency.bytesOf(b->glResidencyKey()))
 		                          .arg(bytesB)
-		                          .arg(residency.bytesOf(a->getUniqueID()))
+		                          .arg(residency.bytesOf(a->glResidencyKey()))
 		                          .arg(view.paints() - before);
 		qInfo("%s", qPrintable(state));
 		QVERIFY2(reached, qPrintable("no final residency without input: " + state));
@@ -484,6 +558,98 @@ class TestWindowGPUResidency : public QObject
 		hiddenCase(static_cast<int>(ccGLMemoryResidency::ClaimExpiryFrames) + 6);
 	}
 
+	//! The rows: the draw order of the paint that shows A and B (the order of the clouds in the view)
+	void shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain_data()
+	{
+		QTest::addColumn<QByteArray>("order");
+		QTest::newRow("BAC") << QByteArray("BAC"); // C would give back at its draw, after A
+		QTest::newRow("CBA") << QByteArray("CBA"); // C would give back at the end of the paint
+	}
+
+	//! The user path of #147 with real clouds: A (rank 1) and C (rank 3) are resident and fill the budget; B (rank 2)
+	//! is hidden. The user hides A (it keeps its bytes), then shows A and B in one step (key V on both). B asks for the
+	//! bytes of A (named because it is hidden) and of C; A is shown again in that paint, so the ask ends: C keeps its
+	//! bytes (one upload of C saved) and B stays out.
+	//! A probe drawn right after B checks in the paint that B asked and named A and C (B drew before A, on the cached path).
+	//! Written after the product code of #147: the residency tests carry the red-first proof.
+	void shownCloudKeepsItsBytesWhenAHiddenTargetIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		std::unique_ptr<ccPointCloud> a         = GridCloud("A", 100, 1); // 10,000 points
+		std::unique_ptr<ccPointCloud> b         = GridCloud("B", 100, 3); // 30,000 points: more than A, more than C
+		std::unique_ptr<ccPointCloud> c         = GridCloud("C", 100, 2); // 20,000 points
+		ResidencyProbe                probe;
+		QVERIFY(a && b && c);
+		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+		ccGLSetRankOrder({a.get(), b.get(), c.get()}, residency); // A above B above C
+		b->setVisible(false);
+
+		View view(0);
+		for (const char letter : order)
+		{
+			view.add(letter == 'A' ? a.get() : (letter == 'B' ? b.get() : c.get()));
+			if (letter == 'B')
+			{
+				view.add(&probe); // drawn right after B
+			}
+		}
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
+		{
+			const QString why = FitPerspective(*view.win);
+			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
+		}
+
+		// A and C resident with the fallback budget: the bytes of each
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(100);
+		const std::uint64_t bytesA = residency.bytesOf(a->glResidencyKey());
+		const std::uint64_t bytesC = residency.bytesOf(c->glResidencyKey());
+		QVERIFY2(bytesA > 0 && bytesC > 0 && residency.bytesOf(b->glResidencyKey()) == 0,
+		         qPrintable(QString("positive control: A and C on the cached path (%1, %2)").arg(bytesA).arg(bytesC)));
+		const std::uint64_t others = residency.budget().inUse() - bytesA - bytesC;
+
+		// no room left: B needs the bytes of A and of C, and C alone does not cover it
+		ccGui::ParamStruct params  = ccGui::Parameters();
+		params.cloudGPUBudgetBytes = others + bytesA + bytesC;
+		ccGui::Set(params);
+		QVERIFY(view.paintNow() > 0);
+		// the user hides A: it keeps its bytes (no asker needs them)
+		a->setVisible(false);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(c->glResidencyKey()) == bytesC,
+		         "positive control: hidden A keeps its bytes, C keeps its bytes");
+
+		// the user shows A and B in one step: one paint draws the three clouds in the order of the row
+		a->setVisible(true);
+		b->setVisible(true);
+		probe.arm();
+		QVERIFY(view.paintNow() > 0);
+		// positive control in the paint: right after B drew, B asked and took nothing, and its ask named A and C
+		QVERIFY2(probe.seen, "the probe after B did not draw");
+		QVERIFY2(probe.refused[b->glResidencyKey()], "B did not ask for its bytes in the paint that shows it (off the cached path?)");
+		QVERIFY2(probe.requested[a->glResidencyKey()], "the ask of B did not name the hidden A (A drew before B?)");
+		QVERIFY2(probe.requested[c->glResidencyKey()], "the ask of B did not name C");
+		const QString state = QString("after the paint that shows A and B: A holds %1 of %2, B holds %3, C holds %4 of %5")
+		                          .arg(residency.bytesOf(a->glResidencyKey()))
+		                          .arg(bytesA)
+		                          .arg(residency.bytesOf(b->glResidencyKey()))
+		                          .arg(residency.bytesOf(c->glResidencyKey()))
+		                          .arg(bytesC);
+		qInfo("%s", qPrintable(state));
+		QVERIFY2(residency.bytesOf(c->glResidencyKey()) == bytesC,
+		         qPrintable("a shown cloud lost its bytes for an ask that ended in the same paint: " + state));
+		QVERIFY2(residency.bytesOf(a->glResidencyKey()) == bytesA, qPrintable(state));
+
+		// then the view settles: nothing changes
+		QTest::qWait(300);
+		QVERIFY(view.paintNow() > 0);
+		QTest::qWait(200);
+		QVERIFY(residency.bytesOf(a->glResidencyKey()) == bytesA && residency.bytesOf(c->glResidencyKey()) == bytesC);
+		QCOMPARE(residency.bytesOf(b->glResidencyKey()), std::uint64_t(0));
+		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+	}
+
 	//! A stereo paint draws the 3D scene twice (one per eye), and is one frame of the residency
 	void stereoPaintIsOneFrame()
 	{
@@ -491,7 +657,7 @@ class TestWindowGPUResidency : public QObject
 		QVERIFY(cloud);
 		View view(0);
 		view.add(cloud.get());
-		QVERIFY2(view.show(), "No 3D paint of the view");
+		QVERIFY2(view.showAndPaint(desktop()), "No 3D paint of the view");
 		{
 			const QString why = FitPerspective(*view.win);
 			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));

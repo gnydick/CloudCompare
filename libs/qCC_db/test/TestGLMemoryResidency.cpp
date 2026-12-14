@@ -19,24 +19,33 @@
 
 // qCC_db
 #include <ccGLMemoryResidency.h>
+#include <ccHObject.h>
+
+// Local
+#include "ResidencyTestKeys.h"
 
 // Qt
 #include <QObject>
 #include <QTest>
 
 // System
+#include <algorithm>
 #include <cstdint>
 #include <memory>
+#include <random>
+#include <set>
 #include <vector>
 
 namespace
 {
-	//! The row of 'ownerId' in the snapshot (nullptr when it is not listed)
-	const ccGLMemoryResidency::HolderInfo* Find(const std::vector<ccGLMemoryResidency::HolderInfo>& rows, std::uint64_t ownerId)
+	using ResidencyTestKeys::Key;
+
+	//! The row of the object of 'key' in the snapshot (nullptr when it is not listed)
+	const ccGLMemoryResidency::HolderInfo* Find(const std::vector<ccGLMemoryResidency::HolderInfo>& rows, ccGLResidencyKey::Id key)
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : rows)
 		{
-			if (row.ownerId == ownerId)
+			if (row.key == key)
 			{
 				return &row;
 			}
@@ -59,9 +68,9 @@ namespace
 	class KindCache
 	{
 	  public:
-		KindCache(ccGLMemoryResidency& residency, std::uint64_t ownerId, std::vector<std::uint64_t> kindBytes)
+		KindCache(ccGLMemoryResidency& residency, const ccGLResidencyKey& key, std::vector<std::uint64_t> kindBytes)
 		    : m_use(residency)
-		    , m_reservation(residency, ownerId)
+		    , m_reservation(residency, key)
 		    , m_kindBytes(std::move(kindBytes))
 		    , m_built(m_kindBytes.size(), false)
 		{
@@ -76,16 +85,7 @@ namespace
 				    }
 				    return bytes;
 			    },
-			    [this](bool ownAsk)
-			    {
-				    ++trims;
-				    const unsigned used = m_use.usedKinds(ownAsk);
-				    for (unsigned k = 0; k < m_built.size(); ++k)
-				    {
-					    m_built[k] = m_built[k] && (used & (1u << k));
-				    }
-				    QVERIFY(m_reservation.resize(builtBytes()));
-			    });
+			    [this](bool ownAsk) { trim(ownAsk); });
 		}
 
 		//! One draw that asks for 'kinds' (and draws no kind of 'notThisPaint' in this paint)
@@ -135,6 +135,17 @@ namespace
 		unsigned trims  = 0;
 
 	  private:
+		void trim(bool ownAsk)
+		{
+			++trims;
+			const unsigned used = m_use.usedKinds(ownAsk);
+			for (unsigned k = 0; k < m_built.size(); ++k)
+			{
+				m_built[k] = m_built[k] && (used & (1u << k));
+			}
+			QVERIFY(m_reservation.resize(builtBytes()));
+		}
+
 		std::uint64_t builtBytes() const
 		{
 			std::uint64_t bytes = 0;
@@ -163,6 +174,16 @@ namespace
 	constexpr unsigned BitA  = 1u << KindA;
 	constexpr unsigned BitB  = 1u << KindB;
 	constexpr unsigned BitC  = 1u << KindC;
+
+	//! The rows of a test of one paint of the objects A, B and C: a row per draw order (#147)
+	void AddDrawOrders()
+	{
+		QTest::addColumn<QByteArray>("order");
+		for (const char* const order : {"ABC", "ACB", "BAC", "BCA", "CAB", "CBA"})
+		{
+			QTest::newRow(order) << QByteArray(order);
+		}
+	}
 } // namespace
 
 class TestGLMemoryResidency : public QObject
@@ -174,7 +195,7 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation a(residency, Key(1));
 		residency.beginFrame();
 		a.markDrawn(1, false);
 		QCOMPARE(a.reserveFor(60), ccGLReserveResult::Taken);
@@ -186,9 +207,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation r2(residency, 1);
-		ccGLMemoryReservation r3(residency, 2);
-		ccGLMemoryReservation asker(residency, 3);
+		ccGLMemoryReservation r2(residency, Key(1));
+		ccGLMemoryReservation r3(residency, Key(2));
+		ccGLMemoryReservation asker(residency, Key(3));
 		residency.beginFrame();
 		MakeResident(r3, 40, 3); // registered and drawn after r2 would be: the rank decides, not the order
 		MakeResident(r2, 40, 2);
@@ -206,8 +227,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation resident(residency, 1);
-		ccGLMemoryReservation asker(residency, 2);
+		ccGLMemoryReservation resident(residency, Key(1));
+		ccGLMemoryReservation asker(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(resident, 80, 1);
 		residency.beginFrame();
@@ -222,8 +243,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation high(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(low, 30, 5);
 		residency.beginFrame();
@@ -238,14 +259,14 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation high(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(low, 30, 5);
 		residency.beginFrame();
 		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(150), ccGLReserveResult::Refused);
-		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 2);
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), Key(2));
 		QVERIFY(row);
 		QCOMPARE(row->refusedBytes, std::uint64_t(150));
 		QCOMPARE(row->bytes, std::uint64_t(0));
@@ -253,7 +274,7 @@ class TestGLMemoryResidency : public QObject
 		residency.budget().setLimit(200);
 		QCOMPARE(high.reserveFor(150), ccGLReserveResult::Taken);
 		const std::vector<ccGLMemoryResidency::HolderInfo> after = residency.snapshot();
-		row                                                      = Find(after, 2);
+		row                                                      = Find(after, Key(2));
 		QVERIFY(row);
 		QCOMPARE(row->refusedBytes, std::uint64_t(0));
 		QCOMPARE(row->bytes, std::uint64_t(150));
@@ -263,15 +284,15 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation high(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(low, 80, 5);
 		residency.beginFrame();
 		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
 		// not resident in this frame: the panel shows it as drawn from RAM
-		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 2);
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), Key(2));
 		QVERIFY(row);
 		QCOMPARE(row->refusedBytes, std::uint64_t(50));
 		QCOMPARE(row->bytes, std::uint64_t(0));
@@ -281,19 +302,19 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation high(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(low, 80, 5);
 		residency.beginFrame();
 		high.markDrawn(1, false);
 		QCOMPARE(high.reserveFor(50), ccGLReserveResult::Evicting);
 		QVERIFY(low.evictRequested()); // positive control: named in this frame
-		QVERIFY(Find(residency.snapshot(), 1)->evictRequested);
+		QVERIFY(Find(residency.snapshot(), Key(1))->evictRequested);
 
 		residency.beginFrame();
 		QVERIFY(!low.evictRequested()); // a stale request never makes a target release for nothing
-		QVERIFY(!Find(residency.snapshot(), 1)->evictRequested);
+		QVERIFY(!Find(residency.snapshot(), Key(1))->evictRequested);
 		QCOMPARE(low.bytes(), std::uint64_t(80)); // the bytes stay held
 	}
 
@@ -301,8 +322,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation high(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation high(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(high, 40, 1);
 		MakeResident(low, 40, 2);
@@ -318,8 +339,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(a, 60, 1);
 		b.markDrawn(2, false);
@@ -337,8 +358,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation b(residency, 1);
-		ccGLMemoryReservation a(residency, 2);
+		ccGLMemoryReservation b(residency, Key(1));
+		ccGLMemoryReservation a(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(b, 80, 1);
 
@@ -360,8 +381,8 @@ class TestGLMemoryResidency : public QObject
 		{
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
-			ccGLMemoryReservation b(residency, 2);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
 
 			// a draw of the holder: release when asked, ask when the bytes can fit
 			auto draw = [&](ccGLMemoryReservation& r, std::int64_t rank)
@@ -411,8 +432,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(b, 60, 2);
 		a.markDrawn(1, false);
@@ -440,8 +461,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t ViewB = 2;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation high(residency, 1);
-		ccGLMemoryReservation low(residency, 2);
+		ccGLMemoryReservation high(residency, Key(1));
+		ccGLMemoryReservation low(residency, Key(2));
 
 		// A: L draws first and holds; H asks, L is the target and gives back at the end of the paint
 		residency.beginFrame(ViewA);
@@ -475,8 +496,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t ViewB = 2;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation high(residency, 1);
-		ccGLMemoryReservation low(residency, 2);
+		ccGLMemoryReservation high(residency, Key(1));
+		ccGLMemoryReservation low(residency, Key(2));
 		residency.beginFrame(ViewA);
 		MakeResident(low, 60, 2);
 		high.markDrawn(1, false);
@@ -500,8 +521,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t ViewB = 2;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation high(residency, 1);
-		ccGLMemoryReservation low(residency, 2);
+		ccGLMemoryReservation high(residency, Key(1));
+		ccGLMemoryReservation low(residency, Key(2));
 		residency.beginFrame(ViewA);
 		MakeResident(low, 60, 2);
 		high.markDrawn(1, false);
@@ -515,7 +536,7 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(low.canFit(60));
 
 		// positive control: in the frame of the Evicting reserve, a second draw of H (the other stereo eye) keeps the claim
-		ccGLMemoryReservation other(residency, 3);
+		ccGLMemoryReservation other(residency, Key(3));
 		residency.beginFrame(ViewA);
 		MakeResident(other, 60, 3);
 		high.markDrawn(1, false);
@@ -533,8 +554,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t ViewB = 2;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation high(residency, 1);
-		ccGLMemoryReservation low(residency, 2);
+		ccGLMemoryReservation high(residency, Key(1));
+		ccGLMemoryReservation low(residency, Key(2));
 		residency.beginFrame(ViewA);
 		MakeResident(low, 60, 2);
 		high.markDrawn(1, false);
@@ -558,8 +579,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(a, 40, 1);
 		MakeResident(b, 50, 2);
@@ -585,9 +606,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
-		ccGLMemoryReservation c(residency, 3);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		ccGLMemoryReservation c(residency, Key(3));
 		residency.beginFrame();
 		MakeResident(a, 40, 1);
 		MakeResident(b, 50, 2);
@@ -606,8 +627,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		int                   calls = 0;
 		b.setOnEvict([&]() { ++calls; b.clear(); });
 		residency.beginFrame();
@@ -631,9 +652,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation t1(residency, 1);
-		ccGLMemoryReservation t2(residency, 2);
-		ccGLMemoryReservation asker(residency, 3);
+		ccGLMemoryReservation t1(residency, Key(1));
+		ccGLMemoryReservation t2(residency, Key(2));
+		ccGLMemoryReservation asker(residency, Key(3));
 		int                   calls1 = 0;
 		int                   calls2 = 0;
 		t1.setOnEvict([&]() { ++calls1; t1.clear(); });
@@ -660,8 +681,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		auto                  target = std::make_unique<ccGLMemoryReservation>(residency, 1);
-		ccGLMemoryReservation asker(residency, 2);
+		auto                  target = std::make_unique<ccGLMemoryReservation>(residency, Key(1));
+		ccGLMemoryReservation asker(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(*target, 80, 5);
 
@@ -672,7 +693,7 @@ class TestGLMemoryResidency : public QObject
 
 		target.reset(); // deleted before its release
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(0));
-		QVERIFY(!Find(residency.snapshot(), 1));
+		QVERIFY(!Find(residency.snapshot(), Key(1)));
 		residency.releaseRequested(); // no dangling holder
 
 		residency.beginFrame();
@@ -686,7 +707,7 @@ class TestGLMemoryResidency : public QObject
 		ccGLMemoryResidency residency;
 		QCOMPARE(residency.bottomRank(), std::int64_t(1));
 		QCOMPARE(residency.topRank(), std::int64_t(0));
-		ccGLMemoryReservation r(residency, 1);
+		ccGLMemoryReservation r(residency, Key(1));
 		r.markDrawn(7, false);
 		QCOMPARE(residency.bottomRank(), std::int64_t(8));
 		QCOMPARE(residency.topRank(), std::int64_t(6));
@@ -699,61 +720,61 @@ class TestGLMemoryResidency : public QObject
 	void rankTakenOnlyBySmallerOwner()
 	{
 		ccGLMemoryResidency   residency;
-		ccGLMemoryReservation small(residency, 10);
-		ccGLMemoryReservation large(residency, 20);
-		QVERIFY(!residency.rankTakenByOther(3, 20)); // no holder has a rank before its first draw
+		ccGLMemoryReservation small(residency, Key(10));
+		ccGLMemoryReservation large(residency, Key(20));
+		QVERIFY(!residency.rankTakenByOther(3, Key(20))); // no holder has a rank before its first draw
 		small.markDrawn(3, false);
 		large.markDrawn(3, false);
-		QVERIFY(residency.rankTakenByOther(3, 20));
-		QVERIFY(!residency.rankTakenByOther(3, 10)); // the smaller owner keeps it
-		QVERIFY(!residency.rankTakenByOther(4, 20));
+		QVERIFY(residency.rankTakenByOther(3, Key(20)));
+		QVERIFY(!residency.rankTakenByOther(3, Key(10))); // the smaller owner keeps it
+		QVERIFY(!residency.rankTakenByOther(4, Key(20)));
 	}
 
 	//! The rank index (#112 Ruling 17) follows a new rank, a new owner ID, setRankOf and the destruction of a holder
 	void rankIndexFollowsHolders()
 	{
 		ccGLMemoryResidency residency;
-		auto                first  = std::make_unique<ccGLMemoryReservation>(residency, 10);
-		auto                second = std::make_unique<ccGLMemoryReservation>(residency, 10); // same object
+		auto                first  = std::make_unique<ccGLMemoryReservation>(residency, Key(10));
+		auto                second = std::make_unique<ccGLMemoryReservation>(residency, Key(10)); // same object
 		first->markDrawn(3, false);
 		second->markDrawn(3, false);
-		QVERIFY(residency.rankTakenByOther(3, 20));
+		QVERIFY(residency.rankTakenByOther(3, Key(20)));
 
 		// one holder of the object leaves: the other still has the rank
 		second.reset();
-		QVERIFY(residency.rankTakenByOther(3, 20));
+		QVERIFY(residency.rankTakenByOther(3, Key(20)));
 
 		// a new owner ID (setUniqueID): the rank moves with it
-		first->setOwnerId(30);
-		QVERIFY(!residency.rankTakenByOther(3, 20));
-		QVERIFY(residency.rankTakenByOther(3, 40));
+		first->setKey(Key(30));
+		QVERIFY(!residency.rankTakenByOther(3, Key(20)));
+		QVERIFY(residency.rankTakenByOther(3, Key(40)));
 
 		// a new rank at a draw
 		first->markDrawn(4, false);
-		QVERIFY(!residency.rankTakenByOther(3, 40));
-		QVERIFY(residency.rankTakenByOther(4, 40));
+		QVERIFY(!residency.rankTakenByOther(3, Key(40)));
+		QVERIFY(residency.rankTakenByOther(4, Key(40)));
 
 		// a rank written by the owner side
-		residency.setRankOf(30, 7);
-		QVERIFY(!residency.rankTakenByOther(4, 40));
-		QVERIFY(residency.rankTakenByOther(7, 40));
+		residency.setRankOf(Key(30), 7);
+		QVERIFY(!residency.rankTakenByOther(4, Key(40)));
+		QVERIFY(residency.rankTakenByOther(7, Key(40)));
 
 		// the last holder leaves
 		first.reset();
-		QVERIFY(!residency.rankTakenByOther(7, 40));
+		QVERIFY(!residency.rankTakenByOther(7, Key(40)));
 
 		// a holder that never drew is not in the index
-		ccGLMemoryReservation idle(residency, 1);
-		idle.setOwnerId(2);
-		QVERIFY(!residency.rankTakenByOther(ccGLMemoryResidency::RankUnset, 40));
+		ccGLMemoryReservation idle(residency, Key(1));
+		idle.setKey(Key(2));
+		QVERIFY(!residency.rankTakenByOther(ccGLMemoryResidency::RankUnset, Key(40)));
 	}
 
 	void snapshotListsOwnerIds()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 7);
-		ccGLMemoryReservation b(residency, 0x1'0000'0001ull);
+		ccGLMemoryReservation a(residency, Key(7));
+		ccGLMemoryReservation b(residency, Key(8));
 		residency.setFocusSelection(true);
 		residency.beginFrame();
 		a.markDrawn(3, true);
@@ -763,8 +784,8 @@ class TestGLMemoryResidency : public QObject
 
 		const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
 		QCOMPARE(rows.size(), std::size_t(2));
-		const ccGLMemoryResidency::HolderInfo* ra = Find(rows, 7);
-		const ccGLMemoryResidency::HolderInfo* rb = Find(rows, 0x1'0000'0001ull);
+		const ccGLMemoryResidency::HolderInfo* ra = Find(rows, Key(7));
+		const ccGLMemoryResidency::HolderInfo* rb = Find(rows, Key(8));
 		QVERIFY(ra);
 		QVERIFY(rb);
 		QCOMPARE(ra->bytes, std::uint64_t(30));
@@ -789,10 +810,10 @@ class TestGLMemoryResidency : public QObject
 		// a cloud's two holders (its cache and its old VBOs): one owner ID
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation cache(residency, 1);
-		ccGLMemoryReservation vbos(residency, 1);
-		ccGLMemoryReservation other(residency, 2);
-		ccGLMemoryReservation asker(residency, 3);
+		ccGLMemoryReservation cache(residency, Key(1));
+		ccGLMemoryReservation vbos(residency, Key(1));
+		ccGLMemoryReservation other(residency, Key(2));
+		ccGLMemoryReservation asker(residency, Key(3));
 		residency.beginFrame();
 		MakeResident(cache, 30, 5);
 		MakeResident(vbos, 30, 5);
@@ -811,9 +832,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation cache(residency, 1);
-		ccGLMemoryReservation vbos(residency, 1);
-		ccGLMemoryReservation other(residency, 2);
+		ccGLMemoryReservation cache(residency, Key(1));
+		ccGLMemoryReservation vbos(residency, Key(1));
+		ccGLMemoryReservation other(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(cache, 30, 5);
 		MakeResident(vbos, 30, 5);
@@ -826,13 +847,71 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(!other.evictRequested());
 	}
 
+	//! A holder with no key of an object is an object of its own (#267): the residency gives it a new key, never 0.
+	//! So two such holders are two objects: each has its own entry, and the release of one keeps the bytes of the other.
+	void holdersWithTheirOwnKeysAreTwoObjects()
+	{
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		std::unique_ptr<ccGLMemoryReservation> a(new ccGLMemoryReservation(residency));
+		std::unique_ptr<ccGLMemoryReservation> b(new ccGLMemoryReservation(residency));
+		a->setOnEvict([&]() { a->clear(); });
+		b->setOnEvict([&]() { b->clear(); });
+		residency.beginFrame();
+		MakeResident(*a, 20, 3);
+		MakeResident(*b, 30, 4);
+
+		QVERIFY(a->key().value() != 0);
+		QVERIFY(b->key().value() != 0);
+		QVERIFY2(!(a->key() == b->key()), "two holders with no key of an object have one key");
+		QCOMPARE(residency.owners().size(), std::size_t(2));
+		QCOMPARE(residency.bytesOf(a->key()), std::uint64_t(20));
+		QCOMPARE(residency.bytesOf(b->key()), std::uint64_t(30));
+
+		residency.evictOwnerNow(a->key());
+		QCOMPARE(a->bytes(), std::uint64_t(0)); // positive control: the release ran
+		QCOMPARE(b->bytes(), std::uint64_t(30));
+		QVERIFY(!b->evictRequested());
+	}
+
+	//! Each object has its own key of the residency, whatever its unique ID (#267): two objects made with the unique ID 0
+	//! (as the helpers of the clip box) and a copy of an object have three keys.
+	void objectsWithOneUniqueIDHaveTheirOwnKeys()
+	{
+		ccHObject        first("first", 0);
+		ccHObject        another("second", 0);
+		const ccHObject& second = another;
+		const ccHObject  copy(first);
+		// the fixture: one unique ID for the two objects
+		QCOMPARE(first.getUniqueID(), 0u);
+		QCOMPARE(second.getUniqueID(), 0u);
+
+		QVERIFY(first.glResidencyKey().id().value() != 0);
+		QVERIFY2(!(first.glResidencyKey().id() == second.glResidencyKey().id()), "two objects with one unique ID have one key of the residency");
+		QVERIFY2(!(copy.glResidencyKey().id() == first.glResidencyKey().id()), "the copy of an object has the key of its source");
+		// the key of an object stays: a new unique ID changes nothing
+		const ccGLResidencyKey::Id before = another.glResidencyKey();
+		another.setUniqueID(first.getUniqueID() + 12345);
+		QVERIFY(another.glResidencyKey().id() == before);
+
+		// a holder of each object: two objects of the residency
+		ccGLMemoryResidency residency;
+		residency.budget().setLimit(100);
+		ccGLMemoryReservation ofFirst(residency, first.glResidencyKey());
+		ccGLMemoryReservation ofSecond(residency, second.glResidencyKey());
+		QVERIFY(ofFirst.resize(10));
+		QVERIFY(ofSecond.resize(20));
+		QCOMPARE(residency.bytesOf(first.glResidencyKey()), std::uint64_t(10));
+		QCOMPARE(residency.bytesOf(second.glResidencyKey()), std::uint64_t(20));
+	}
+
 	void evictOwnerNowReleasesEveryHolder()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 1);
-		ccGLMemoryReservation other(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(1));
+		ccGLMemoryReservation other(residency, Key(2));
 		int                   calls = 0;
 		a.setOnEvict([&]() { ++calls; a.clear(); });
 		b.setOnEvict([&]() { ++calls; b.clear(); });
@@ -841,11 +920,11 @@ class TestGLMemoryResidency : public QObject
 		MakeResident(a, 20, 3);
 		MakeResident(b, 20, 3);
 		MakeResident(other, 20, 2);
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(40));
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(40));
 
-		residency.evictOwnerNow(1);
+		residency.evictOwnerNow(Key(1));
 		QCOMPARE(calls, 2);
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(0));
 		QCOMPARE(other.bytes(), std::uint64_t(20));
 		QVERIFY(!other.evictRequested());
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(20));
@@ -855,8 +934,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation v(residency, 1);
-		ccGLMemoryReservation i(residency, 1);
+		ccGLMemoryReservation v(residency, Key(1));
+		ccGLMemoryReservation i(residency, Key(1));
 		residency.beginFrame();
 		v.markDrawn(2, false);
 		i.markDrawn(2, false);
@@ -875,9 +954,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation high(residency, 2);
-		ccGLMemoryReservation v(residency, 1);
-		ccGLMemoryReservation i(residency, 1);
+		ccGLMemoryReservation high(residency, Key(2));
+		ccGLMemoryReservation v(residency, Key(1));
+		ccGLMemoryReservation i(residency, Key(1));
 		residency.beginFrame();
 		MakeResident(high, 50, 1);
 		v.markDrawn(5, false);
@@ -888,17 +967,17 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(i.bytes(), std::uint64_t(0));
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
 		QVERIFY(!high.evictRequested());
-		QCOMPARE(Find(residency.snapshot(), 1)->refusedBytes, std::uint64_t(60)); // the first holder records the object
+		QCOMPARE(Find(residency.snapshot(), Key(1))->refusedBytes, std::uint64_t(60)); // the first holder records the object
 	}
 
 	void reserveTogetherEvictingClaimsTotal()
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 3);
-		ccGLMemoryReservation v(residency, 1);
-		ccGLMemoryReservation i(residency, 1);
-		ccGLMemoryReservation middle(residency, 4);
+		ccGLMemoryReservation low(residency, Key(3));
+		ccGLMemoryReservation v(residency, Key(1));
+		ccGLMemoryReservation i(residency, Key(1));
+		ccGLMemoryReservation middle(residency, Key(4));
 		residency.beginFrame();
 		MakeResident(low, 60, 9);
 		MakeResident(i, 10, 2); // the object already holds a part
@@ -923,8 +1002,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 3);
-		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, Key(3));
+		ccGLMemoryReservation high(residency, Key(1));
 		QCOMPARE(low.outcome(), ccGLHolderOutcome::NotDrawn);
 
 		residency.beginFrame();
@@ -967,21 +1046,21 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation cache(residency, 7);
-		ccGLMemoryReservation vbos(residency, 7);
+		ccGLMemoryReservation cache(residency, Key(7));
+		ccGLMemoryReservation vbos(residency, Key(7));
 		residency.beginFrame();
 		cache.markDrawn(4, false);
 		vbos.markDrawn(4, false);
-		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::Drawn); // drawn, no event yet
+		QCOMPARE(residency.owners().at(Key(7)).outcome, ccGLHolderOutcome::Drawn); // drawn, no event yet
 
 		cache.markAllocationFailed();
-		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::GpuError);
+		QCOMPARE(residency.owners().at(Key(7)).outcome, ccGLHolderOutcome::GpuError);
 		QCOMPARE(vbos.reserveFor(200), ccGLReserveResult::Refused); // later
-		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::OverBudget);
+		QCOMPARE(residency.owners().at(Key(7)).outcome, ccGLHolderOutcome::OverBudget);
 		vbos.markNoFastPath(); // later still
-		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::NoFastPath);
+		QCOMPARE(residency.owners().at(Key(7)).outcome, ccGLHolderOutcome::NoFastPath);
 		cache.markAllocationFailed(); // the latest again
-		QCOMPARE(residency.owners().at(7).outcome, ccGLHolderOutcome::GpuError);
+		QCOMPARE(residency.owners().at(Key(7)).outcome, ccGLHolderOutcome::GpuError);
 	}
 
 	//! owners() folds the holders of one owner: their bytes, the smallest rank, the outcome of the latest event
@@ -989,21 +1068,21 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 7);
-		ccGLMemoryReservation b(residency, 7);
-		ccGLMemoryReservation c(residency, 8);
+		ccGLMemoryReservation a(residency, Key(7));
+		ccGLMemoryReservation b(residency, Key(7));
+		ccGLMemoryReservation c(residency, Key(8));
 		residency.beginFrame();
 		MakeResident(a, 30, 4);
 		b.markDrawn(4, false);
 		b.markAllocationFailed();
 		c.markDrawn(5, false);
 
-		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = residency.owners();
+		const std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> owners = residency.owners();
 		QCOMPARE(owners.size(), std::size_t(2));
-		QCOMPARE(owners.at(7).bytes, std::uint64_t(30));
-		QCOMPARE(owners.at(7).rank, std::int64_t(4));
-		QCOMPARE(owners.at(7).outcome, ccGLHolderOutcome::GpuError);
-		QCOMPARE(owners.at(8).outcome, ccGLHolderOutcome::Drawn);
+		QCOMPARE(owners.at(Key(7)).bytes, std::uint64_t(30));
+		QCOMPARE(owners.at(Key(7)).rank, std::int64_t(4));
+		QCOMPARE(owners.at(Key(7)).outcome, ccGLHolderOutcome::GpuError);
+		QCOMPARE(owners.at(Key(8)).outcome, ccGLHolderOutcome::Drawn);
 	}
 
 	//! settlingIn: an open claim of the view, or an open eviction request, leaves work for a later paint
@@ -1013,8 +1092,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t ViewB = 2;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 3);
-		ccGLMemoryReservation high(residency, 1);
+		ccGLMemoryReservation low(residency, Key(3));
+		ccGLMemoryReservation high(residency, Key(1));
 		residency.beginFrame(ViewA);
 		MakeResident(low, 60, 9);
 		QVERIFY(!residency.settlingIn(ViewA)); // positive control: nothing is open
@@ -1038,23 +1117,23 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation h(residency, 1);
+		ccGLMemoryReservation h(residency, Key(1));
 		residency.beginFrame();
 		MakeResident(h, 40, 5);
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(40)); // positive control: the old owner holds the bytes
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(40)); // positive control: the old owner holds the bytes
 
-		h.setOwnerId(2);
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(0));
-		QCOMPARE(residency.bytesOf(2), std::uint64_t(40));
+		h.setKey(Key(2));
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(Key(2)), std::uint64_t(40));
 
 		// the other reads for one owner follow too
-		residency.setRankOf(1, 7);
+		residency.setRankOf(Key(1), 7);
 		QCOMPARE(residency.snapshot().front().rank, std::int64_t(5));
-		residency.setRankOf(2, 8);
+		residency.setRankOf(Key(2), 8);
 		QCOMPARE(residency.snapshot().front().rank, std::int64_t(8));
-		residency.evictOwnerNow(1);
+		residency.evictOwnerNow(Key(1));
 		QVERIFY(!h.evictRequested());
-		residency.evictOwnerNow(2);
+		residency.evictOwnerNow(Key(2));
 		QVERIFY(h.evictRequested());
 	}
 
@@ -1063,36 +1142,36 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation kept(residency, 1);
-		auto                  gone = std::make_unique<ccGLMemoryReservation>(residency, 1);
+		ccGLMemoryReservation kept(residency, Key(1));
+		auto                  gone = std::make_unique<ccGLMemoryReservation>(residency, Key(1));
 		residency.beginFrame();
 		MakeResident(kept, 30, 5);
 		MakeResident(*gone, 20, 5);
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(50)); // positive control: both count
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(50)); // positive control: both count
 
 		gone.reset();
-		QCOMPARE(residency.bytesOf(1), std::uint64_t(30));
+		QCOMPARE(residency.bytesOf(Key(1)), std::uint64_t(30));
 	}
 
 	//! setRankOf gives the rank to every holder of the owner, and to no other (#116)
 	void setRankOfReachesEveryHolderOfOwner()
 	{
 		ccGLMemoryResidency   residency;
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 1);
-		ccGLMemoryReservation c(residency, 1);
-		ccGLMemoryReservation other(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(1));
+		ccGLMemoryReservation c(residency, Key(1));
+		ccGLMemoryReservation other(residency, Key(2));
 		residency.beginFrame();
 		a.markDrawn(5, false);
 		b.markDrawn(5, false);
 		c.markDrawn(5, false);
 		other.markDrawn(6, false);
 
-		residency.setRankOf(1, 3);
+		residency.setRankOf(Key(1), 3);
 		int ownerRows = 0;
 		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
 		{
-			if (row.ownerId == 1)
+			if (row.key == Key(1))
 			{
 				QCOMPARE(row.rank, std::int64_t(3));
 				++ownerRows;
@@ -1103,8 +1182,8 @@ class TestGLMemoryResidency : public QObject
 			}
 		}
 		QCOMPARE(ownerRows, 3);
-		QVERIFY(!residency.rankTakenByOther(5, 2)); // the rank index follows: no holder keeps rank 5
-		QVERIFY(residency.rankTakenByOther(3, 2));
+		QVERIFY(!residency.rankTakenByOther(5, Key(2))); // the rank index follows: no holder keeps rank 5
+		QVERIFY(residency.rankTakenByOther(3, Key(2)));
 	}
 
 	//! A hidden holder of a better rank is a target of a shown asker (B-2, #120)
@@ -1113,8 +1192,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 
 		residency.beginFrame(View);
 		MakeResident(a, 60, 1);
@@ -1125,7 +1204,7 @@ class TestGLMemoryResidency : public QObject
 		residency.beginFrame(View);
 		residency.endFrame();
 		QVERIFY(!a.shown());
-		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 1);
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), Key(1));
 		QVERIFY(row && !row->shown);
 
 		residency.beginFrame(View);
@@ -1141,8 +1220,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 
 		residency.beginFrame(View);
 		MakeResident(a, 60, 1);
@@ -1174,8 +1253,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		a.setOnEvict([&a]() { a.clear(); }); // as a cache does: a request is served at the end of the paint
 
 		// each paint ends as the window ends it: endFrame, then releaseRequested
@@ -1208,7 +1287,7 @@ class TestGLMemoryResidency : public QObject
 		{
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
+			ccGLMemoryReservation a(residency, Key(1));
 			bool                  drawn = false;
 			for (int paint = 0; paint < 6; ++paint)
 			{
@@ -1231,7 +1310,7 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View1 = 1;
 		constexpr std::uintptr_t View2 = 2;
 		ccGLMemoryResidency      residency;
-		ccGLMemoryReservation    a(residency, 1);
+		ccGLMemoryReservation    a(residency, Key(1));
 		residency.beginFrame(View1);
 		a.markDrawn(1, false);
 		residency.endFrame();
@@ -1248,7 +1327,7 @@ class TestGLMemoryResidency : public QObject
 	{
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
-		ccGLMemoryReservation    a(residency, 1);
+		ccGLMemoryReservation    a(residency, Key(1));
 		residency.beginFrame(View);
 		a.markDrawn(1, false);
 		residency.endFrame();
@@ -1268,9 +1347,9 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation parentIndexes(residency, 1); // the parent mesh: hidden after the first paint
-		ccGLMemoryReservation sub(residency, 1);           // a sub-mesh: drawn in every paint
-		ccGLMemoryReservation asker(residency, 2);
+		ccGLMemoryReservation parentIndexes(residency, Key(1)); // the parent mesh: hidden after the first paint
+		ccGLMemoryReservation sub(residency, Key(1));           // a sub-mesh: drawn in every paint
+		ccGLMemoryReservation asker(residency, Key(2));
 
 		residency.beginFrame(View);
 		MakeResident(parentIndexes, 30, 1);
@@ -1281,7 +1360,7 @@ class TestGLMemoryResidency : public QObject
 		sub.markDrawn(1, false);
 		residency.endFrame();
 		QVERIFY(parentIndexes.shown()); // the object is shown
-		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), 1);
+		const ccGLMemoryResidency::HolderInfo* row = Find(residency.snapshot(), Key(1));
 		QVERIFY(row && row->shown);
 
 		residency.beginFrame(View);
@@ -1311,8 +1390,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 
 		residency.beginFrame(View);
 		MakeResident(a, 60, 1);
@@ -1339,8 +1418,8 @@ class TestGLMemoryResidency : public QObject
 			// a refused asker of another view only
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
-			ccGLMemoryReservation b(residency, 2);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
 			residency.beginFrame(Other);
 			b.markDrawn(5, false);
 			residency.beginFrame(View);
@@ -1357,9 +1436,9 @@ class TestGLMemoryResidency : public QObject
 			// the hidden object holds no bytes
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
-			ccGLMemoryReservation b(residency, 2);
-			ccGLMemoryReservation c(residency, 3);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
+			ccGLMemoryReservation c(residency, Key(3));
 			residency.beginFrame(View);
 			a.markDrawn(1, false);
 			MakeResident(c, 60, 2);
@@ -1375,8 +1454,8 @@ class TestGLMemoryResidency : public QObject
 			// the refused asker did not draw in this paint (fix round 1: the asker of the paint, not the age of the refusal)
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
-			ccGLMemoryReservation b(residency, 2);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
 			residency.beginFrame(View);
 			MakeResident(a, 60, 1);
 			b.markDrawn(5, false);
@@ -1393,8 +1472,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame(View);
 		MakeResident(a, 60, 1);
 		b.markDrawn(5, false);
@@ -1420,8 +1499,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame(View);
 		MakeResident(b, 60, 5);
 		a.markDrawn(1, false);
@@ -1434,7 +1513,7 @@ class TestGLMemoryResidency : public QObject
 		b.markDrawn(5, false);
 		QVERIFY(!residency.endFrame());
 		QCOMPARE(b.outcome(), ccGLHolderOutcome::OverBudget); // positive control: without room, no refused bytes
-		QCOMPARE(Find(residency.snapshot(), 2)->refusedBytes, std::uint64_t(0));
+		QCOMPARE(Find(residency.snapshot(), Key(2))->refusedBytes, std::uint64_t(0));
 
 		residency.beginFrame(View);
 		b.markDrawn(5, false); // A is hidden in this paint
@@ -1451,8 +1530,8 @@ class TestGLMemoryResidency : public QObject
 			const QString       label = QString("asker first %1").arg(askerFirst);
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation a(residency, 1);
-			ccGLMemoryReservation b(residency, 2);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
 			a.setOnEvict([&a]() { a.clear(); });
 
 			residency.beginFrame(View);
@@ -1499,8 +1578,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View = 1;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
 		residency.beginFrame(View);
 		MakeResident(a, 60, 9);
 		residency.endFrame();
@@ -1515,6 +1594,419 @@ class TestGLMemoryResidency : public QObject
 		QVERIFY(residency.settlingIn(View));
 	}
 
+	//! An ask that names a hidden object and a shown one ends as a whole when the hidden object is shown again in that
+	//! paint: the shown object keeps its bytes (#147). A row per draw order of the paint.
+	//! Row BCA is a pin of accepted behaviour, not coverage of the #147 fault: accepted by the owner 2026-12-12, (a):
+	//! in this draw order C gives back at its own draw (it draws after the ask, before A is shown again).
+	//! The user path: A (rank 1) and C (rank 9) are resident; the user hides A, which keeps its bytes; then one step
+	//! (key V on A and B) shows A again and shows B (rank 5), which has no bytes. B needs the room of A and of C.
+	void targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain_data()
+	{
+		AddDrawOrders();
+	}
+
+	void targetNamedWithAHiddenObjectKeepsItsBytesWhenThatObjectIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		constexpr std::uintptr_t View      = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		ccGLMemoryReservation c(residency, Key(3));
+		a.setOnEvict([&a]() { a.clear(); });
+		c.setOnEvict([&c]() { c.clear(); });
+		bool          cNamed     = false; // the ask of B in this paint named C
+		std::uint64_t cAfterDraw = 0;     // the bytes of C right after its draw in this paint
+		// as a cache draws: the draw first, then a request to give back all its bytes is served
+		const auto draw = [](ccGLMemoryReservation& holder, std::int64_t rank)
+		{
+			holder.markDrawn(rank, false);
+			if (holder.evictRequested())
+			{
+				holder.clear();
+			}
+		};
+		// each paint ends as the window ends it: endFrame, then releaseRequested
+		const auto endPaint = [&]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+		ccGLReserveResult asked = ccGLReserveResult::Taken;
+		// one paint of the three objects (A only when shown), in the order of the row
+		const auto paint = [&](bool withA)
+		{
+			cNamed = false;
+			residency.beginFrame(View);
+			for (const char object : order)
+			{
+				switch (object)
+				{
+				case 'A':
+					if (withA)
+					{
+						draw(a, 1);
+					}
+					break;
+				case 'B':
+					b.markDrawn(5, false);
+					asked  = b.reserveFor(60);
+					cNamed = c.evictRequested();
+					break;
+				default:
+					draw(c, 9);
+					cAfterDraw = c.bytes();
+					break;
+				}
+			}
+			endPaint();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		MakeResident(c, 30, 9);
+		endPaint();
+		// the user hides A: it keeps its bytes (no asker needs them)
+		residency.beginFrame(View);
+		draw(c, 9);
+		endPaint();
+		QVERIFY(!a.shown() && a.bytes() == 40 && c.bytes() == 30);
+
+		// the user shows A and B in one step: one paint draws the three objects
+		paint(true);
+		// positive control of the fixture: when B draws before A, its ask names A (hidden) and C; else nothing covers it
+		const bool askerBeforeA = order.indexOf('B') < order.indexOf('A');
+		QCOMPARE(asked, askerBeforeA ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+		QCOMPARE(cNamed, askerBeforeA);
+		// the pin of BCA (accepted, (a)): C gave back at its own draw, before A drew
+		const bool    accepted = order == "BCA";
+		std::uint64_t cKept    = 30;
+		if (accepted)
+		{
+			QVERIFY2(cAfterDraw == 0, "BCA (accepted): C did not give back at its own draw, before A was shown again");
+			cKept = 0;
+		}
+		QVERIFY2(c.bytes() == cKept, "a shown object lost its bytes for an ask that ended in the same paint");
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0);
+		QVERIFY(!residency.settlingIn(View)); // no claim, no request stays open
+
+		// the next paint: B is refused in each order (C draws without an ask in this model: it builds nothing)
+		paint(true);
+		QCOMPARE(asked, ccGLReserveResult::Refused);
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0 && c.bytes() == cKept);
+		QVERIFY(!residency.settlingIn(View));
+	}
+
+	//! The unused kinds of a shown object, named in an ask together with a hidden object, stay when the hidden object is
+	//! shown again in that paint (#147, B-3). A row per draw order of the paint.
+	//! Row BCA is a pin of accepted behaviour, not coverage of the #147 fault: accepted by the owner 2026-12-12, (a):
+	//! in this draw order C gives back its unused kinds at its own draw.
+	void unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain_data()
+	{
+		AddDrawOrders();
+	}
+
+	void unusedKindsNamedWithAHiddenObjectStayWhenThatObjectIsShownAgain()
+	{
+		QFETCH(QByteArray, order);
+		constexpr std::uintptr_t View      = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		KindCache             c(residency, Key(3), {20, 10}); // kind A: 20 bytes, kind B: 10 bytes
+		a.setOnEvict([&a]() { a.clear(); });
+		bool       cNamed   = false; // the ask of B in this paint named the unused kinds of C
+		const auto endPaint = [&]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		QCOMPARE(c.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+		endPaint();
+		// the user hides A, and C stops the use of its kind B: both keep their bytes (no asker needs them)
+		residency.beginFrame(View);
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+		QVERIFY(!a.shown() && a.bytes() == 40 && c.reservation().bytes() == 30);
+
+		// the user shows A and B in one step. B (rank 5) asks 50: the room is 10, the unused kind of C gives 10, and
+		// the hidden A gives 40. With A shown, C whole gives 20 more only: nothing covers the ask
+		ccGLReserveResult asked      = ccGLReserveResult::Taken;
+		unsigned          trimsAfter = 0; // the trims of C right after its draw in this paint
+		residency.beginFrame(View);
+		for (const char object : order)
+		{
+			switch (object)
+			{
+			case 'A':
+				a.markDrawn(1, false);
+				if (a.evictRequested())
+				{
+					a.clear();
+				}
+				break;
+			case 'B':
+				b.markDrawn(5, false);
+				asked  = b.reserveFor(50);
+				cNamed = c.reservation().trimRequested();
+				break;
+			default:
+				QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+				trimsAfter = c.trims;
+				break;
+			}
+		}
+		endPaint();
+		// positive control of the fixture: when B draws before A, its ask names A (hidden) and the unused kind of C
+		const bool askerBeforeA = order.indexOf('B') < order.indexOf('A');
+		QCOMPARE(asked, askerBeforeA ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+		QCOMPARE(cNamed, askerBeforeA);
+		if (order == "BCA")
+		{
+			// the pin of BCA (accepted, (a)): C gave back its unused kind at its own draw, before A drew
+			QVERIFY2(trimsAfter == 1 && !c.built(KindB) && c.reservation().bytes() == 20,
+			         "BCA (accepted): C did not give back its unused kind at its own draw, before A was shown again");
+		}
+		else
+		{
+			QVERIFY2(c.reservation().bytes() == 30 && c.built(KindB) && c.trims == 0,
+			         "a shown object lost its unused kinds for an ask that ended in the same paint");
+		}
+		QVERIFY(a.bytes() == 40 && b.bytes() == 0);
+		QVERIFY(!residency.settlingIn(View)); // no claim, no request stays open
+	}
+
+	//! Two asks of one object in a paint: when a hidden object named by one of them is shown again, only the claim of
+	//! that ask ends (#287). The claim of the other ask stands: the room that its targets free is kept for its holder,
+	//! and the view paints once more for it.
+	//! The user path: a cloud with its octree shown (two holders of the key of the cloud: the cache of the cloud, then
+	//! the octree, which draws after it). X (rank 1) and W (rank 9) are resident; the user hides both, they keep their
+	//! bytes; then the user shows X again, which draws after the cloud and its octree. The cache asks 60: W covers it.
+	//! The octree asks 100: W and the hidden X cover it. X draws: the ask of the octree ends, the one of the cache stays.
+	void claimOfAnAskThatDidNotEndStaysWhenAnotherAskOfTheObjectEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(120);
+		ccGLMemoryReservation x(residency, Key(1));
+		ccGLMemoryReservation cache(residency, Key(2));  // the cache of the cloud
+		ccGLMemoryReservation octree(residency, Key(2)); // the octree of the same cloud
+		ccGLMemoryReservation w(residency, Key(3));
+		ccGLMemoryReservation z(residency, Key(4)); // a shown object less important than the cloud
+		x.setOnEvict([&x]() { x.clear(); });
+		w.setOnEvict([&w]() { w.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(x, 40, 1);
+		MakeResident(w, 30, 9);
+		z.markDrawn(7, false);
+		endPaint();
+		// the user hides X and W: they keep their bytes (no asker needs them)
+		residency.beginFrame(View);
+		z.markDrawn(7, false);
+		endPaint();
+		QVERIFY(!x.shown() && !w.shown() && x.bytes() == 40 && w.bytes() == 30);
+
+		// the user shows X again: the cloud and its octree draw first. The room is 120 - 70 = 50
+		residency.beginFrame(View);
+		cache.markDrawn(5, false);
+		QCOMPARE(cache.reserveFor(60), ccGLReserveResult::Evicting);
+		// positive control of the fixture: the ask of the cache lacks 10, and W (the least important) covers it
+		QVERIFY(w.evictRequested() && !x.evictRequested());
+		octree.markDrawn(5, false);
+		QCOMPARE(octree.reserveFor(100), ccGLReserveResult::Evicting);
+		// the ask of the octree lacks 50: W (30) and the hidden X (40) cover it
+		QVERIFY(w.evictRequested() && x.evictRequested());
+		x.markDrawn(1, false);
+		z.markDrawn(7, false);
+		// the ask of the octree ended with the draw of X; the ask of the cache stands, and its request on W
+		QVERIFY(!x.evictRequested() && w.evictRequested());
+		// the open claim of the cache (60) keeps the room of 50 from the less important Z
+		QVERIFY2(residency.roomFor(z) == 0, "the claim of an ask that did not end ended with another ask of its object");
+		endPaint();
+		// W gave back at the end of the paint, for the ask of the cache
+		QVERIFY(w.bytes() == 0 && x.bytes() == 40);
+		QVERIFY2(residency.settlingIn(View), "no paint follows for the claim of an ask that did not end");
+
+		// the next paint: the cache takes its bytes from the room that W freed
+		residency.beginFrame(View);
+		cache.markDrawn(5, false);
+		QCOMPARE(cache.reserveFor(60), ccGLReserveResult::Taken);
+		endPaint();
+	}
+
+	//! A pin (green before #147 and after): when the hidden object stays hidden, the ask that names it and a shown
+	//! object is served. Both give back their bytes in the paint of the ask, whether the shown one draws before the
+	//! asker or after it, and the asker takes its bytes at its next draw.
+	void hiddenObjectAndShownObjectGiveWayToOneAsk()
+	{
+		constexpr std::uintptr_t View = 1;
+		for (const bool askerFirst : {true, false})
+		{
+			const QString       label = QString("asker first %1").arg(askerFirst);
+			ccGLMemoryResidency residency;
+			residency.budget().setLimit(80);
+			ccGLMemoryReservation a(residency, Key(1));
+			ccGLMemoryReservation b(residency, Key(2));
+			ccGLMemoryReservation c(residency, Key(3));
+			a.setOnEvict([&a]() { a.clear(); });
+			c.setOnEvict([&c]() { c.clear(); });
+			const auto drawC = [&c]()
+			{
+				c.markDrawn(9, false);
+				if (c.evictRequested())
+				{
+					c.clear();
+				}
+			};
+
+			residency.beginFrame(View);
+			MakeResident(a, 40, 1);
+			MakeResident(c, 30, 9);
+			residency.endFrame();
+			residency.releaseRequested();
+			residency.beginFrame(View);
+			drawC();
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY2(!a.shown(), qPrintable(label));
+
+			residency.beginFrame(View);
+			if (!askerFirst)
+			{
+				drawC();
+			}
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Evicting, qPrintable(label));
+			QVERIFY2(residency.settlingIn(View), qPrintable(label));
+			if (askerFirst)
+			{
+				drawC();
+			}
+			residency.endFrame();
+			residency.releaseRequested();
+			QVERIFY2(a.bytes() == 0 && c.bytes() == 0, qPrintable(label));
+
+			residency.beginFrame(View);
+			b.markDrawn(5, false);
+			QVERIFY2(b.reserveFor(60) == ccGLReserveResult::Taken, qPrintable(label));
+			QCOMPARE(b.bytes(), std::uint64_t(60));
+		}
+	}
+
+	//! A pin (#147): a request that a lower limit made stays when an ask that named the same holder ends. The unused
+	//! kind of C, named by the limit and by an ask that named the hidden A, goes when A is shown again in that paint.
+	void requestOfTheLimitStaysWhenAnAskOnTheSameHolderEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		KindCache             c(residency, Key(3), {20, 10}); // kind A: 20 bytes, kind B: 10 bytes
+		a.setOnEvict([&a]() { a.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		QCOMPARE(c.draw(9, BitA | BitB), ccGLReserveResult::Taken);
+		endPaint();
+		// A hidden, kind B of C unused: 70 bytes in use
+		residency.beginFrame(View);
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+
+		residency.beginFrame(View);
+		// as ccGui::ApplyCloudGPUBudget at the start of a paint: a lower limit names the unused kind of C (10 bytes)
+		residency.budget().setLimit(60);
+		residency.trimToLimit();
+		QVERIFY(c.reservation().trimRequested());
+		// B (rank 5) asks 30: the unused kind of C and the hidden A cover it
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(30), ccGLReserveResult::Evicting);
+		QVERIFY(c.reservation().trimRequested() && a.evictRequested());
+		// A is shown again: the ask ends, A keeps its bytes
+		a.markDrawn(1, false);
+		QVERIFY(!a.evictRequested());
+		QVERIFY2(c.reservation().trimRequested(), "the request of the limit ended with the ask");
+		QCOMPARE(c.draw(9, BitA), ccGLReserveResult::Taken);
+		endPaint();
+		QVERIFY2(!c.built(KindB) && c.trims == 1, "C did not give back its unused kind for the limit");
+		QCOMPARE(a.bytes(), std::uint64_t(40));
+		QVERIFY(residency.budget().inUse() <= residency.budget().limit());
+	}
+
+	//! When an ask ends in its paint (its hidden target is shown again) while the budget is above the limit, the
+	//! limit names its targets again: the bytes that it counted on from that ask do not come (#147).
+	//! A pinned holder grows above the limit after the ask: the limit counts the bytes named by the ask (A and C).
+	void limitNamesAgainWhenAnAskThatItCountedOnEnds()
+	{
+		constexpr std::uintptr_t View      = 1;
+		ccGLMemoryResidency      residency;
+		residency.budget().setLimit(80);
+		ccGLMemoryReservation a(residency, Key(1));
+		ccGLMemoryReservation b(residency, Key(2));
+		ccGLMemoryReservation c(residency, Key(3));
+		ccGLMemoryReservation pinned(residency, Key(4));
+		pinned.setPinned(true);
+		a.setOnEvict([&a]() { a.clear(); });
+		c.setOnEvict([&c]() { c.clear(); });
+		const auto endPaint = [&residency]()
+		{
+			residency.endFrame();
+			residency.releaseRequested();
+		};
+
+		residency.beginFrame(View);
+		MakeResident(a, 40, 1);
+		MakeResident(c, 30, 9);
+		endPaint();
+		// the user hides A: it keeps its bytes
+		residency.beginFrame(View);
+		c.markDrawn(9, false);
+		endPaint();
+
+		residency.beginFrame(View);
+		// B (rank 5) asks 60: it names the hidden A and C
+		b.markDrawn(5, false);
+		QCOMPARE(b.reserveFor(60), ccGLReserveResult::Evicting);
+		QVERIFY(a.evictRequested() && c.evictRequested());
+		// the pinned holder takes 20 above the limit: the 70 bytes named by the ask cover the 10 over it
+		pinned.markDrawn(0, false);
+		QCOMPARE(pinned.reserveFor(20), ccGLReserveResult::Taken);
+		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
+		// A is shown again: the ask ends, so neither A nor C gives back for it
+		a.markDrawn(1, false);
+		QVERIFY(!a.evictRequested());
+		// the limit names C again: the least important object (A is shown and more important)
+		QVERIFY2(c.evictRequested(), "the limit did not name its targets again when an ask that it counted on ended");
+		c.markDrawn(9, false);
+		if (c.evictRequested())
+		{
+			c.clear();
+		}
+		endPaint();
+		QVERIFY2(residency.budget().inUse() <= residency.budget().limit(),
+		         "the budget stays above the limit after an ask that the limit counted on ended");
+		// the limit names the least important object: C (A is shown and more important)
+		QCOMPARE(a.bytes(), std::uint64_t(40));
+		QCOMPARE(c.bytes(), std::uint64_t(0));
+	}
+
 	//! A picking draw changes no shown state: an object drawn in view 1, picked while view 2 is the last view, stays
 	//! shown through the next paint of view 2 (fix round 1, M-1)
 	void pickingDrawKeepsShownInTwoViews()
@@ -1522,7 +2014,7 @@ class TestGLMemoryResidency : public QObject
 		constexpr std::uintptr_t View1 = 1;
 		constexpr std::uintptr_t View2 = 2;
 		ccGLMemoryResidency      residency;
-		ccGLMemoryReservation    a(residency, 1);
+		ccGLMemoryReservation    a(residency, Key(1));
 		residency.beginFrame(View1);
 		a.markDrawn(1, false);
 		residency.endFrame();
@@ -1543,9 +2035,9 @@ class TestGLMemoryResidency : public QObject
 	void pinnedAskAboveRoomSucceedsAndNamesTargets()
 	{
 		ccGLMemoryResidency   residency;
-		ccGLMemoryReservation high(residency, 1);
-		ccGLMemoryReservation low(residency, 2);
-		ccGLMemoryReservation pinned(residency, 3);
+		ccGLMemoryReservation high(residency, Key(1));
+		ccGLMemoryReservation low(residency, Key(2));
+		ccGLMemoryReservation pinned(residency, Key(3));
 		pinned.setPinned(true);
 		residency.budget().setLimit(100);
 		residency.beginFrame();
@@ -1572,7 +2064,7 @@ class TestGLMemoryResidency : public QObject
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(90));
 
 		// positive control: the same ask from an unpinned holder is not taken
-		ccGLMemoryReservation plain(residency, 4);
+		ccGLMemoryReservation plain(residency, Key(4));
 		plain.markDrawn(0, false);
 		QVERIFY(plain.reserveFor(150) != ccGLReserveResult::Taken);
 		QCOMPARE(plain.bytes(), std::uint64_t(0));
@@ -1582,8 +2074,8 @@ class TestGLMemoryResidency : public QObject
 	void pinnedIsNeverTarget()
 	{
 		ccGLMemoryResidency   residency;
-		ccGLMemoryReservation pinned(residency, 1);
-		ccGLMemoryReservation asker(residency, 2);
+		ccGLMemoryReservation pinned(residency, Key(1));
+		ccGLMemoryReservation asker(residency, Key(2));
 		pinned.setPinned(true);
 		residency.budget().setLimit(100);
 		residency.beginFrame();
@@ -1599,14 +2091,14 @@ class TestGLMemoryResidency : public QObject
 		residency.trimToLimit();
 		QVERIFY(!pinned.evictRequested());
 
-		residency.evictOwnerNow(1);
+		residency.evictOwnerNow(Key(1));
 		QVERIFY(!pinned.evictRequested());
 		QCOMPARE(pinned.bytes(), std::uint64_t(60));
 		QVERIFY(!residency.settlingIn(0));
 
 		// no rank: bottomRank and the rank index never saw rank 9
 		QCOMPARE(residency.bottomRank(), std::int64_t(2));
-		QVERIFY(!residency.rankTakenByOther(9, 100));
+		QVERIFY(!residency.rankTakenByOther(9, Key(100)));
 
 		// positive control: unpinned, the same holder is a target of the same asker
 		pinned.setPinned(false);
@@ -1620,8 +2112,8 @@ class TestGLMemoryResidency : public QObject
 	void pinnedHasNoRow()
 	{
 		ccGLMemoryResidency   residency;
-		ccGLMemoryReservation pinned(residency, 5);
-		ccGLMemoryReservation other(residency, 6);
+		ccGLMemoryReservation pinned(residency, Key(5));
+		ccGLMemoryReservation other(residency, Key(6));
 		pinned.setPinned(true);
 		residency.budget().setLimit(100);
 		residency.beginFrame();
@@ -1630,16 +2122,16 @@ class TestGLMemoryResidency : public QObject
 		MakeResident(other, 20, 2);
 
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(50));
-		QVERIFY(!Find(residency.snapshot(), 5));
-		QVERIFY(Find(residency.snapshot(), 6));
-		QCOMPARE(residency.owners().count(5), std::size_t(0));
-		QCOMPARE(residency.owners().count(6), std::size_t(1));
-		QCOMPARE(residency.bytesOf(5), std::uint64_t(0));
+		QVERIFY(!Find(residency.snapshot(), Key(5)));
+		QVERIFY(Find(residency.snapshot(), Key(6)));
+		QCOMPARE(residency.owners().count(Key(5)), std::size_t(0));
+		QCOMPARE(residency.owners().count(Key(6)), std::size_t(1));
+		QCOMPARE(residency.bytesOf(Key(5)), std::uint64_t(0));
 
 		// positive control: unpinned, it has its row
 		pinned.setPinned(false);
-		QVERIFY(Find(residency.snapshot(), 5));
-		QCOMPARE(residency.owners().at(5).bytes, std::uint64_t(30));
+		QVERIFY(Find(residency.snapshot(), Key(5)));
+		QCOMPARE(residency.owners().at(Key(5)).bytes, std::uint64_t(30));
 	}
 
 	//! B5 (#118): an optional ask takes the room, as a Taken reserveFor
@@ -1647,7 +2139,7 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation a(residency, 1);
+		ccGLMemoryReservation a(residency, Key(1));
 		residency.beginFrame();
 		MakeResident(a, 40, 1);
 		QVERIFY(a.reserveOptional(90));
@@ -1661,8 +2153,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		ccGLMemoryReservation asker(residency, 2);
+		ccGLMemoryReservation low(residency, Key(1));
+		ccGLMemoryReservation asker(residency, Key(2));
 		residency.beginFrame();
 		MakeResident(low, 60, 9);
 		MakeResident(asker, 30, 1);
@@ -1765,8 +2257,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr unsigned       Solid = BitB;
 		ccGLMemoryResidency      residency;
 		residency.budget().setLimit(100);
-		KindCache             family(residency, 1, {30, 30});
-		ccGLMemoryReservation asker(residency, 2); // less important: it can only take unused kinds
+		KindCache             family(residency, Key(1), {30, 30});
+		ccGLMemoryReservation asker(residency, Key(2)); // less important: it can only take unused kinds
 
 		residency.beginFrame(ViewA);
 		QCOMPARE(family.draw(1, Wire), ccGLReserveResult::Taken);
@@ -1822,8 +2314,8 @@ class TestGLMemoryResidency : public QObject
 		constexpr unsigned  Colour = BitC; // a still kind built again (a colour change)
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		KindCache             mesh(residency, 2, {30, 20, 20});
+		ccGLMemoryReservation low(residency, Key(1));
+		KindCache             mesh(residency, Key(2), {30, 20, 20});
 
 		residency.beginFrame();
 		MakeResident(low, 40, 9);
@@ -1852,8 +2344,8 @@ class TestGLMemoryResidency : public QObject
 		{
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(90);
-			KindCache less(residency, 1, {10, 20});
-			KindCache asker(residency, 2, {30, 20, 20});
+			KindCache less(residency, Key(1), {10, 20});
+			KindCache asker(residency, Key(2), {30, 20, 20});
 			residency.beginFrame();
 			QCOMPARE(less.draw(9, BitA | BitB), ccGLReserveResult::Taken);
 			QCOMPARE(asker.draw(5, BitA | BitB), ccGLReserveResult::Taken);
@@ -1877,8 +2369,8 @@ class TestGLMemoryResidency : public QObject
 		{
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(90);
-			KindCache more(residency, 1, {10, 20});
-			KindCache asker(residency, 2, {30, 20, 20});
+			KindCache more(residency, Key(1), {10, 20});
+			KindCache asker(residency, Key(2), {30, 20, 20});
 			residency.beginFrame();
 			QCOMPARE(more.draw(1, BitA | BitB), ccGLReserveResult::Taken);
 			QCOMPARE(asker.draw(5, BitA | BitB), ccGLReserveResult::Taken);
@@ -1906,8 +2398,8 @@ class TestGLMemoryResidency : public QObject
 			const QString       label = deep ? "control: the unused kind is not enough" : "the unused kind is enough";
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation x(residency, 1);
-			KindCache             y(residency, 2, {30, 20});
+			ccGLMemoryReservation x(residency, Key(1));
+			KindCache             y(residency, Key(2), {30, 20});
 			residency.beginFrame();
 			MakeResident(x, 40, 5);
 			QCOMPARE(y.draw(9, BitA | BitB), ccGLReserveResult::Taken);
@@ -1937,9 +2429,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation x(residency, 1);
-		KindCache             y(residency, 2, {30, 20});
-		ccGLMemoryReservation textures(residency, 3);
+		ccGLMemoryReservation x(residency, Key(1));
+		KindCache             y(residency, Key(2), {30, 20});
+		ccGLMemoryReservation textures(residency, Key(3));
 		textures.setPinned(true);
 		residency.beginFrame();
 		MakeResident(x, 40, 5);
@@ -1967,9 +2459,9 @@ class TestGLMemoryResidency : public QObject
 			const QString       label = leaveB ? "B left" : "control: B still asked";
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation low(residency, 1);
-			KindCache             cache(residency, 2, {30, 20});
-			ccGLMemoryReservation asker(residency, 3);
+			ccGLMemoryReservation low(residency, Key(1));
+			KindCache             cache(residency, Key(2), {30, 20});
+			ccGLMemoryReservation asker(residency, Key(3));
 
 			residency.beginFrame();
 			MakeResident(low, 40, 9);
@@ -2014,8 +2506,8 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		KindCache             better(residency, 1, {30, 20});
-		ccGLMemoryReservation asker(residency, 2);
+		KindCache             better(residency, Key(1), {30, 20});
+		ccGLMemoryReservation asker(residency, Key(2));
 
 		residency.beginFrame();
 		QCOMPARE(better.draw(1, BitA | BitB), ccGLReserveResult::Taken);
@@ -2060,8 +2552,8 @@ class TestGLMemoryResidency : public QObject
 			const QString       label = leaveB ? "B left" : "control: B still asked";
 			ccGLMemoryResidency residency;
 			residency.budget().setLimit(100);
-			ccGLMemoryReservation low(residency, 1);
-			KindCache             cache(residency, 2, {30, 20, 20});
+			ccGLMemoryReservation low(residency, Key(1));
+			KindCache             cache(residency, Key(2), {30, 20, 20});
 
 			residency.beginFrame();
 			MakeResident(low, 40, 9);
@@ -2092,7 +2584,7 @@ class TestGLMemoryResidency : public QObject
 			// with no other holder to name, the same case is Taken, not Refused
 			ccGLMemoryResidency alone;
 			alone.budget().setLimit(60);
-			KindCache only(alone, 1, {30, 20, 20});
+			KindCache only(alone, Key(1), {30, 20, 20});
 			alone.beginFrame();
 			QCOMPARE(only.draw(5, BitA | BitB), ccGLReserveResult::Taken);
 			alone.endFrame();
@@ -2122,8 +2614,8 @@ class TestGLMemoryResidency : public QObject
 				const QString label = QString("asker first %1, %2").arg(askerFirst).arg(twoViews ? "two views" : "control: both views wire");
 				ccGLMemoryResidency residency;
 				residency.budget().setLimit(100);
-				KindCache             family(residency, 1, {30, 30});
-				ccGLMemoryReservation asker(residency, 2); // less important: it can only take unused kinds
+				KindCache             family(residency, Key(1), {30, 30});
+				ccGLMemoryReservation asker(residency, Key(2)); // less important: it can only take unused kinds
 
 				// one paint of each view: the family builds its wire, then its solid
 				residency.beginFrame(ViewA);
@@ -2179,9 +2671,9 @@ class TestGLMemoryResidency : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation low(residency, 1);
-		KindCache             cache(residency, 2, {30, 20});
-		ccGLMemoryReservation asker(residency, 3);
+		ccGLMemoryReservation low(residency, Key(1));
+		KindCache             cache(residency, Key(2), {30, 20});
+		ccGLMemoryReservation asker(residency, Key(3));
 
 		residency.beginFrame();
 		MakeResident(low, 30, 9);
@@ -2214,6 +2706,287 @@ class TestGLMemoryResidency : public QObject
 		// the freed room is taken by the next optional ask
 		QVERIFY(asker.reserveOptional(30));
 		QCOMPARE(low.bytes(), std::uint64_t(30));
+	}
+	//! The holders that an ask names, against a model, through random changes of the holders: the importance order of
+	//! the holder list follows every change (a draw with another rank or selected flag, an object that becomes hidden,
+	//! bytes taken and given back, the focus setting, another owner ID, a pin, a holder destroyed and a new one)
+	/** The model reads snapshot() (the rows in the order of registration, with the shown and focused state of each
+	    holder): the holders with bytes of a larger key than the asker, the largest key first, ties in the order of
+	    registration; whole objects until they cover the growth; none when they cannot (the class comment of
+	    ccGLMemoryResidency). The budget is full and no claim is open at each ask. No unused kind.
+	    Positive control: the run must hold asks that name one object, asks that name several, and refused asks.
+	**/
+	void namedObjectsFollowAModelThroughRandomChanges()
+	{
+		constexpr std::uint64_t Huge    = 1ull << 40;
+		constexpr int           Objects = 40;
+		constexpr int           Steps   = 1500;
+
+		ccGLMemoryResidency residency; // first: every reservation is destroyed before it
+		residency.budget().setLimit(Huge);
+		std::mt19937 rng(20261209u); // the same numbers on every platform (no distribution object)
+		const auto   pick = [&rng](unsigned n) { return static_cast<unsigned>(rng() % n); };
+
+		struct Object
+		{
+			std::unique_ptr<ccGLMemoryReservation> a;
+			std::unique_ptr<ccGLMemoryReservation> b;
+		};
+		std::vector<Object>                 objects(Objects);
+		std::vector<ccGLMemoryReservation*> order; // the registered holders, in the order of registration
+		std::size_t                         nextKey = 100; // the number of the next new key (Key)
+		bool                                ok     = true; // every setup call did what the model assumes
+		const auto                          make   = [&](Object& o)
+		{
+			const ccGLResidencyKey& key = Key(nextKey++);
+			o.a.reset(new ccGLMemoryReservation(residency, key));
+			o.b.reset(new ccGLMemoryReservation(residency, key));
+			// the first use registers the holder
+			ok = ok && o.a->resize(0) && o.b->resize(0);
+			order.push_back(o.a.get());
+			order.push_back(o.b.get());
+		};
+		const auto leave = [&](const ccGLMemoryReservation* h) { order.erase(std::find(order.begin(), order.end(), h)); };
+		for (Object& o : objects)
+		{
+			make(o);
+		}
+
+		// the key of a row, and its order (the class comment of ccGLMemoryResidency)
+		struct Key
+		{
+			int          shown;
+			int          focused;
+			std::int64_t rank;
+		};
+		const auto keyOf = [](const ccGLMemoryResidency::HolderInfo& row) { return Key{row.shown ? 0 : 1, row.focused ? 0 : 1, row.rank}; };
+		const auto lessImportant = [](const Key& a, const Key& b)
+		{
+			if (a.shown != b.shown)
+			{
+				return a.shown > b.shown;
+			}
+			if (a.focused != b.focused)
+			{
+				return a.focused > b.focused;
+			}
+			return a.rank > b.rank;
+		};
+
+		int oneObject      = 0;
+		int severalObjects = 0;
+		int refused        = 0;
+		for (int step = 0; step < Steps; ++step)
+		{
+			// one change
+			Object&                o = objects[pick(Objects)];
+			ccGLMemoryReservation* h = pick(2) ? o.a.get() : o.b.get();
+			switch (pick(8))
+			{
+			case 0:
+			case 1:
+			{
+				// a paint: about two objects of three draw; the others become hidden
+				residency.beginFrame();
+				for (Object& drawn : objects)
+				{
+					if (pick(3) == 0)
+					{
+						continue;
+					}
+					const std::int64_t rank     = 1 + pick(12); // few ranks: ties between objects
+					const bool         selected = pick(4) == 0;
+					drawn.a->markDrawn(rank, selected);
+					// the other holder: sometimes another selected flag, sometimes another rank
+					// one draw per statement: the compiler chooses the order of two draws in one argument list (#214)
+					const std::int64_t otherRank     = pick(10) == 0 ? rank + 1 : rank;
+					const bool         otherSelected = pick(8) == 0 ? !selected : selected;
+					drawn.b->markDrawn(otherRank, otherSelected);
+				}
+				residency.endFrame();
+				break;
+			}
+			case 2:
+			case 3:
+				// bytes taken or given back (the limit is huge: taken)
+				ok = ok && h->resize(pick(3) == 0 ? 0 : 10 + pick(40));
+				break;
+			case 4:
+				residency.setFocusSelection(!residency.focusSelection());
+				break;
+			case 5:
+			{
+				// another key: of the object, or of one holder only (the holders then are two objects)
+				const ccGLResidencyKey& key = ResidencyTestKeys::Key(nextKey++);
+				h->setKey(key);
+				if (pick(4) != 0)
+				{
+					(h == o.a.get() ? o.b : o.a)->setKey(key);
+				}
+				break;
+			}
+			case 6:
+				// a pin and its end: the holder leaves the list, then enters it again as a holder never drawn, the last one
+				h->setPinned(true);
+				h->setPinned(false);
+				leave(h);
+				order.push_back(h);
+				break;
+			default:
+				// the object is destroyed; a new one takes its place
+				leave(o.a.get());
+				leave(o.b.get());
+				make(o);
+				break;
+			}
+			QVERIFY2(ok, "a setup call of the model failed");
+
+			// the ask: a full budget, no claim, a random holder asks a random growth
+			const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
+			QCOMPARE(rows.size(), order.size());
+			for (std::size_t i = 0; i < rows.size(); ++i)
+			{
+				QCOMPARE(rows[i].bytes, order[i]->bytes());
+			}
+			const std::size_t      askerRow = pick(static_cast<unsigned>(order.size()));
+			ccGLMemoryReservation& asker    = *order[askerRow];
+			const std::uint64_t    growth   = 1 + pick(120);
+			const Key              askerKey = keyOf(rows[askerRow]);
+			residency.budget().setLimit(residency.budget().inUse());
+
+			// the model
+			std::vector<std::size_t> candidates;
+			for (std::size_t i = 0; i < rows.size(); ++i)
+			{
+				if (rows[i].bytes > 0 && rows[i].key != rows[askerRow].key && lessImportant(keyOf(rows[i]), askerKey))
+				{
+					candidates.push_back(i);
+				}
+			}
+			std::stable_sort(candidates.begin(), candidates.end(), [&](std::size_t a, std::size_t b) { return lessImportant(keyOf(rows[a]), keyOf(rows[b])); });
+			std::set<std::size_t>   named;
+			std::set<ccGLResidencyKey::Id> namedOwners;
+			std::uint64_t           freed = 0;
+			for (const std::size_t c : candidates)
+			{
+				if (freed >= growth)
+				{
+					break;
+				}
+				if (!namedOwners.insert(rows[c].key).second)
+				{
+					continue;
+				}
+				for (std::size_t i = 0; i < rows.size(); ++i)
+				{
+					if (rows[i].key == rows[c].key && rows[i].bytes > 0)
+					{
+						named.insert(i);
+						freed += rows[i].bytes;
+					}
+				}
+			}
+			const bool covered = freed >= growth;
+			if (!covered)
+			{
+				named.clear();
+				namedOwners.clear();
+			}
+
+			QCOMPARE(asker.reserveFor(asker.bytes() + growth), covered ? ccGLReserveResult::Evicting : ccGLReserveResult::Refused);
+			for (std::size_t i = 0; i < order.size(); ++i)
+			{
+				if (order[i]->evictRequested() != (named.count(i) != 0))
+				{
+					QFAIL(qPrintable(QString("step %1: holder %2 of owner %3 is %4, the model says %5").arg(step).arg(i).arg(rows[i].key.value()).arg(order[i]->evictRequested() ? "named" : "not named", named.count(i) != 0 ? "named" : "not named")));
+				}
+			}
+			oneObject += namedOwners.size() == 1 ? 1 : 0;
+			severalObjects += namedOwners.size() > 1 ? 1 : 0;
+			refused += covered ? 0 : 1;
+
+			// the next step starts with room, no claim and no request
+			residency.budget().setLimit(Huge);
+			QCOMPARE(asker.reserveFor(asker.bytes()), ccGLReserveResult::Taken);
+			residency.beginFrame();
+		}
+		// the run held every kind of ask (else the comparison above proved little)
+		QVERIFY2(oneObject >= 50 && severalObjects >= 50 && refused >= 50, qPrintable(QString("asks that named one object: %1, several: %2, refused: %3").arg(oneObject).arg(severalObjects).arg(refused)));
+	}
+
+	//! The order of registration (snapshot()) through many removals: the holder list closes the empty places of the
+	//! holders that left (more than half of 300 leave here), and the holders that stay keep their order; a new holder
+	//! is the last one. The expected rows are the shape of the fixture
+	void snapshotKeepsTheOrderOfRegistrationThroughRemovals()
+	{
+		constexpr int Count   = 300;
+		constexpr int Removed = 240; // of the first 240 holders, four of five leave: 192 holders
+		constexpr int Added   = 10;
+
+		ccGLMemoryResidency residency; // first: every reservation is destroyed before it
+		std::vector<std::unique_ptr<ccGLMemoryReservation>> holders;
+		for (int i = 0; i < Count; ++i)
+		{
+			holders.emplace_back(new ccGLMemoryReservation(residency, Key(1000 + i)));
+			QVERIFY(holders.back()->resize(1));
+		}
+		std::vector<ccGLResidencyKey::Id> expected;
+		for (int i = 0; i < Count; ++i)
+		{
+			if (i < Removed && i % 5 != 0)
+			{
+				holders[i].reset();
+			}
+			else
+			{
+				expected.push_back(Key(1000 + i));
+			}
+		}
+		for (int i = 0; i < Added; ++i)
+		{
+			holders.emplace_back(new ccGLMemoryReservation(residency, Key(2000 + i)));
+			QVERIFY(holders.back()->resize(1));
+			expected.push_back(Key(2000 + i));
+		}
+		QCOMPARE(expected.size(), std::size_t(Count - 192 + Added));
+
+		const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
+		QCOMPARE(rows.size(), expected.size());
+		for (std::size_t i = 0; i < rows.size(); ++i)
+		{
+			QVERIFY(rows[i].key == expected[i]);
+		}
+		// every holder that stays is found, with its bytes; a holder that left is not an owner any more
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				QVERIFY(residency.searchOf(*h).found);
+			}
+		}
+		QCOMPARE(residency.bytesOf(Key(1000)), std::uint64_t(1));
+		QCOMPARE(residency.bytesOf(Key(1001)), std::uint64_t(0));
+		QCOMPARE(residency.bytesOf(Key(2000 + Added - 1)), std::uint64_t(1));
+
+		// the importance order still names the least important holder: the last one registered (the largest rank)
+		residency.beginFrame();
+		std::int64_t rank = 0;
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				h->markDrawn(++rank, false);
+			}
+		}
+		residency.budget().setLimit(residency.budget().inUse()); // full
+		QCOMPARE(holders.front()->reserveFor(2), ccGLReserveResult::Evicting);
+		for (const std::unique_ptr<ccGLMemoryReservation>& h : holders)
+		{
+			if (h)
+			{
+				QCOMPARE(h->evictRequested(), h == holders.back());
+			}
+		}
 	}
 };
 

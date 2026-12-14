@@ -18,13 +18,13 @@
 #include <ccGLBufferSlot.h>
 #include <ccGenericGLDisplay.h>
 #include <ccGenericMesh.h>
-#include <ccMaterial.h>
 #include <ccMesh.h>
 #include <ccMeshGLCache.h>
 #include <ccPointCloud.h>
 #include <ccSubMesh.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -115,7 +115,7 @@ namespace
 	QImage Draw(GLTestHarness& h, ccHObject& entity, ccGenericGLDisplay* display, bool cacheEnabled = true)
 	{
 		h.context().display = display;
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		return h.render(entity);
 	}
 
@@ -156,14 +156,14 @@ class TestMeshBufferLife : public QObject
 
 void TestMeshBufferLife::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
 
 void TestMeshBufferLife::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -521,10 +521,8 @@ void TestMeshBufferLife::drawInSecondShareGroupRebuilds()
 	QCOMPARE(vertexBuilt.rebuilds, 2u);
 
 	// The first context stays alive, so the buffers of the mesh still exist in its share group.
-	// The process statics of qCC_db (programs, per-frame buffers) are released here, in their group:
-	// the draw in the second group creates them again there. The same two calls as the destructor of the harness.
-	ccGenericMesh::ReleaseOpenGLRessources(); // programs and per-frame buffers
-	ccMaterial::ReleaseTextures();            // material textures and the normal LUT texture
+	// The process statics of qCC_db (programs, per-frame buffers, textures) are released in their group by
+	// 'createSecond': the draw in the second group creates them again there.
 	QOpenGLContext* firstContext = pair.first->context().qGLContext;
 	QVERIFY(firstContext);
 

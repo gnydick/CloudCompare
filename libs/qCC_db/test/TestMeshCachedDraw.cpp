@@ -15,6 +15,8 @@
 // ##########################################################################
 
 // qCC_db
+#include <ccCone.h>
+#include <ccCylinder.h>
 #include <ccGLBufferSlot.h>
 #include <ccGLMemoryResidency.h>
 #include <ccGLProgramUniforms.h>
@@ -33,6 +35,7 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "StubDisplay.h"
@@ -124,7 +127,7 @@ namespace
 	//! Draws one entity with the GPU caches switched on or off, the view rule asserted (null image when it fails)
 	QImage RenderInView(GLTestHarness& h, ccHObject& entity, bool cacheEnabled)
 	{
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		return RenderWithViewRule(h, entity);
 	}
 
@@ -153,7 +156,7 @@ namespace
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == object.getUniqueID() && row.evictRequested)
+			if (row.key == object.glResidencyKey() && row.evictRequested)
 			{
 				return true;
 			}
@@ -166,12 +169,53 @@ namespace
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == object.getUniqueID() && row.shown)
+			if (row.key == object.glResidencyKey() && row.shown)
 			{
 				return true;
 			}
 		}
 		return false;
+	}
+
+	//! Two meshes for the tests of #267: the residency must give each one its own record
+	/** The subject: look-alikes of two helpers of the clip box (ccClipBox.cpp, DrawUnitArrow), made as there with the
+	    unique ID 0. **/
+	struct TwoMeshes
+	{
+		std::unique_ptr<ccCylinder> shaft;
+		std::unique_ptr<ccCone>     head;
+		ccMesh*                     first  = nullptr;
+		ccGenericMesh*              second = nullptr;
+
+		bool make()
+		{
+			shaft.reset(new ccCylinder(0.15f, 0.6f, nullptr, "ArrowShaft", 12, 0));
+			head.reset(new ccCone(0.3f, 0, 0.4f, 0, 0, nullptr, "ArrowHead", 24, 0));
+			first  = shaft.get();
+			second = head.get();
+			return shaft->getUniqueID() == 0 && head->getUniqueID() == 0;
+		}
+	};
+
+	//! The bytes of the caches of a mesh in the budget: both caches of a ccMesh; the index cache of a sub-mesh
+	std::uint64_t OwnCacheBytes(ccGenericMesh& mesh)
+	{
+		ccMesh* const whole = dynamic_cast<ccMesh*>(&mesh);
+		return whole ? MeshCacheBytes(*whole) : mesh.indexCache().reservedBytes();
+	}
+
+	//! The number of objects of the process residency that hold bytes
+	std::size_t RecordsWithBytes()
+	{
+		std::size_t count = 0;
+		for (const auto& entry : ccGLProcessMemoryResidency().owners())
+		{
+			if (entry.second.bytes > 0)
+			{
+				++count;
+			}
+		}
+		return count;
 	}
 
 	//! A scene of many small meshes (#59): 'count' planes of 1 x 1 on a square grid of spacing 2, children of one group
@@ -231,6 +275,8 @@ class TestMeshCachedDraw : public QObject
 	void wireStaysDuringMotion();
 	void fallbackMeshStillDrawsPoints();
 	void slowPathMeshHoldsNoBytes();
+	void meshesWithUniqueIDZeroHaveTheirOwnResidencyRecords();
+	void slowDrawOfAMeshWithUniqueIDZeroKeepsTheBuffersOfTheOther();
 	void useVBOsOffDrawsPerFrame_data();
 	void useVBOsOffDrawsPerFrame();
 	void bindingsAreZeroAfterDraw_data();
@@ -288,7 +334,7 @@ class TestMeshCachedDraw : public QObject
 
 void TestMeshCachedDraw::init()
 {
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 }
@@ -297,8 +343,8 @@ void TestMeshCachedDraw::cleanup()
 {
 	ccLog::RegisterInstance(nullptr);
 	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
-	ccGenericMesh::SetGLCacheEnabled(false);
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
@@ -307,9 +353,9 @@ void TestMeshCachedDraw::cleanup()
 void TestMeshCachedDraw::switchSetsAndReads()
 {
 	// the default of the switch is checked in TestMeshCacheDefault, a process of its own
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	QVERIFY(ccGenericMesh::IsGLCacheEnabled());
-	ccGenericMesh::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 	QVERIFY(!ccGenericMesh::IsGLCacheEnabled());
 }
 
@@ -479,8 +525,8 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 
 	const auto StateOf = [](ccMesh& mesh)
 	{
-		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
-		const auto                                                    it     = owners.find(mesh.getUniqueID());
+		const std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
+		const auto                                                    it     = owners.find(mesh.glResidencyKey());
 		return ccGLResidencyStateOf(mesh, it != owners.end() ? &it->second : nullptr, true);
 	};
 
@@ -501,7 +547,7 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QVERIFY(!Render(h, *grid.mesh, true).isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::Fallback);
 	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(StateOf(*grid.mesh), ccGLResidencyState::RamNoFastPath);
 
 	// back to the cached path: it builds again
@@ -517,13 +563,73 @@ void TestMeshCachedDraw::slowPathMeshHoldsNoBytes()
 	QVERIFY(applyMode(*slow.mesh, ctx, Mode::RGB));
 	Budget().setLimit(Budget().inUse());
 	QVERIFY(!Render(h, *slow.mesh, true).isNull());
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamOverBudget); // positive control
 	ctx.drawingFlags |= CC_NO_SHADER;
 	QVERIFY(!Render(h, *slow.mesh, true).isNull());
 	QCOMPARE(slow.mesh->lastDrawPath(), DrawPath::Fallback);
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(slow.mesh->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(StateOf(*slow.mesh), ccGLResidencyState::RamNoFastPath);
+}
+
+//! Two meshes with the unique ID 0 (the helpers of the clip box) are two objects of the residency (#267): each one
+//! has its own record. Before #267 the record was found by the unique ID, so the two meshes were one object.
+void TestMeshCachedDraw::meshesWithUniqueIDZeroHaveTheirOwnResidencyRecords()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	const std::size_t before = RecordsWithBytes();
+	TwoMeshes         meshes;
+	QVERIFY(meshes.make());
+
+	QVERIFY(!Render(h, *meshes.first, true).isNull());
+	QCOMPARE(meshes.first->lastDrawPath(), DrawPath::Cached);
+	// positive control: the count sees the object of the first mesh
+	const std::size_t withFirst = RecordsWithBytes();
+	QVERIFY(withFirst > before);
+	QVERIFY(!Render(h, *meshes.second, true).isNull());
+	QCOMPARE(meshes.second->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(OwnCacheBytes(*meshes.second) > 0);
+
+	// the second mesh is one more object
+	const std::size_t withBoth = RecordsWithBytes();
+	QVERIFY2(withBoth == withFirst + 1,
+	         qPrintable(QStringLiteral("two meshes that hold GPU bytes are not two objects of the residency: %1 object(s) with bytes with the first mesh, %2 with both").arg(withFirst).arg(withBoth)));
+}
+
+//! The slow draw of one mesh with the unique ID 0 gives back its own buffers only (#267). Before #267 it gave back
+//! the buffers of every mesh with the unique ID 0: the release of a family went by the unique ID.
+void TestMeshCachedDraw::slowDrawOfAMeshWithUniqueIDZeroKeepsTheBuffersOfTheOther()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	TwoMeshes meshes;
+	QVERIFY(meshes.make());
+	CC_DRAW_CONTEXT& ctx = h.context();
+
+	QVERIFY(!Render(h, *meshes.first, true).isNull());
+	QCOMPARE(meshes.first->lastDrawPath(), DrawPath::Cached);
+	QVERIFY(!Render(h, *meshes.second, true).isNull());
+	QCOMPARE(meshes.second->lastDrawPath(), DrawPath::Cached);
+	const std::uint64_t firstBytes = MeshCacheBytes(*meshes.first);
+	QVERIFY(firstBytes > 0);
+	QVERIFY(OwnCacheBytes(*meshes.second) > 0);
+
+	// the slow path (no shader) for the second mesh: it holds no buffer after it
+	ctx.drawingFlags |= CC_NO_SHADER;
+	QVERIFY(!Render(h, *meshes.second, true).isNull());
+	ctx.drawingFlags &= ~CC_NO_SHADER;
+	QCOMPARE(meshes.second->lastDrawPath(), DrawPath::Fallback);
+	// positive control: the slow draw did release
+	QCOMPARE(OwnCacheBytes(*meshes.second), std::uint64_t(0));
+
+	const std::uint64_t firstBytesAfter = MeshCacheBytes(*meshes.first);
+	QVERIFY2(firstBytesAfter == firstBytes,
+	         qPrintable(QStringLiteral("the slow draw of one mesh released the buffers of another mesh: %1 bytes held before, %2 after").arg(firstBytes).arg(firstBytesAfter)));
 }
 
 void TestMeshCachedDraw::useVBOsOffDrawsPerFrame_data()
@@ -571,7 +677,7 @@ void TestMeshCachedDraw::useVBOsOffDrawsPerFrame()
 	QVERIFY(!noVBO.isNull());
 	QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 	QCOMPARE(MeshCacheBytes(*grid.mesh), std::uint64_t(0));
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(h.arrayBufferBinding(), 0);
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
 
@@ -930,7 +1036,7 @@ void TestMeshCachedDraw::cloudVBODrawWorksAfterCachedDraw()
 
 	// the vertex cloud is visible, with its own display state (the scalar field) and its own VBOs
 	// (the old cloud path: the whole-cloud GPU cache of #67 is off, else the cloud holds no VBO)
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	grid.mesh->setDisplay_recursive(&display);
 	ctx.display = &display;
 	QVERIFY(ctx.useVBOs);
@@ -2038,7 +2144,7 @@ void TestMeshCachedDraw::hiddenMeshGivesWayToRefusedMesh()
 		else
 		{
 			// the scene walk reaches the hidden A: it does not draw (the image is blank, not used)
-			ccGenericMesh::SetGLCacheEnabled(true);
+			ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 			(void)h.render(a);
 		}
 		if (drawB)
@@ -2147,7 +2253,7 @@ namespace
 			// every holder of the object holds 0 bytes, and the budget is back to its value before the draw
 			QCOMPARE(grid.mesh->vertexCacheForDraw()->reservedBytes(), std::uint64_t(0));
 			QCOMPARE(indexes.reservedBytes(), std::uint64_t(0));
-			QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+			QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 			QCOMPARE(Budget().inUse(), inUse0);
 			// the failed mark stays on the cache whose build failed
 			if (failing == FailingBuild::Index)
@@ -2206,7 +2312,7 @@ void TestMeshCachedDraw::repeatedUnmapFailureReleasesFamilyWarnsOnce()
 		QCOMPARE(grid.mesh->lastDrawPath(), DrawPath::PerFrameShader);
 		QVERIFY(image == ref);
 		// all or none: the object holds no byte after the failed build
-		QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->getUniqueID()), std::uint64_t(0));
+		QCOMPARE(ccGLProcessMemoryResidency().bytesOf(grid.mesh->glResidencyKey()), std::uint64_t(0));
 		QCOMPARE(Budget().inUse(), inUse0);
 	}
 	// the release after a failed build keeps the memory of the warning: one warning, not one per frame

@@ -27,6 +27,7 @@
 
 // Local
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 #include "MeshFixtures.h"
 
 // Qt
@@ -139,9 +140,9 @@ namespace
 			{
 				return false;
 			}
-			vertex    = std::make_unique<ccMeshVertexCache>(*grid.mesh);
-			meshIndex = std::make_unique<ccMeshIndexCache>(*grid.mesh);
-			subIndex  = std::make_unique<ccMeshIndexCache>(*grid.sub);
+			vertex    = std::make_unique<ccGLCacheList::Listed<ccMeshVertexCache>>(*grid.mesh);
+			meshIndex = std::make_unique<ccGLCacheList::Listed<ccMeshIndexCache>>(*grid.mesh);
+			subIndex  = std::make_unique<ccGLCacheList::Listed<ccMeshIndexCache>>(*grid.sub);
 			return true;
 		}
 
@@ -342,6 +343,7 @@ class TestMeshGLCache : public QObject
 	void kindNotHeldFailsTheCheck();
 	void unmapFailureIsRetried();
 	void allocationFailureSetsTheMark();
+	void lateSliceErrorSetsTheMark();
 	void markClearsOnStampChangeAndOnRelease();
 	void bindingsAreZeroAfterPrepare_data();
 	void bindingsAreZeroAfterPrepare();
@@ -370,6 +372,8 @@ void TestMeshGLCache::cleanup()
 	// a failed test must not leave an injected failure for the next one
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
+	ccGLBufferTestHooks::failNextUploadMap    = false;
+	ccGLBufferTestHooks::failNextUploadSlices = false;
 }
 
 void TestMeshGLCache::firstPrepareBuildsOnlyTheAskedBuffers()
@@ -952,6 +956,42 @@ void TestMeshGLCache::unmapFailureIsRetried()
 	QCOMPARE(c.subIndex->slot(Kind::TrianglesIndexed).rebuildCount(), 1u);
 }
 
+void TestMeshGLCache::lateSliceErrorSetsTheMark()
+{
+	// #87: GL reports an error after the slices of the position upload (as a late GL_OUT_OF_MEMORY):
+	// the cache takes the path of a failed allocation (mark, one warning, no buffer; the mesh draws on the old path)
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	Caches c;
+	QVERIFY(c.make());
+
+	QString warning;
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Ready);
+	QVERIFY(c.vertex->slot(Kind::IdxPosition).entryCount() != 0);
+
+	c.grid.cloud->pointsHaveChanged();
+	ccGLBufferTestHooks::failNextUploadMap    = true;
+	ccGLBufferTestHooks::failNextUploadSlices = true;
+	const ccMeshCachePrepare prepared = c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
+	QVERIFY2(prepared == ccMeshCachePrepare::RebuildFailed, "a cache whose upload met a GL error after the slices did not fail");
+	QVERIFY(c.vertex->failed());
+	QVERIFY(warning.contains(c.grid.mesh->getName()));
+	ccGLBufferSlot& slot = c.vertex->slot(Kind::IdxPosition);
+	QVERIFY(!slot.bind());
+	QCOMPARE(slot.byteCount(), std::size_t(0));
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+	// a marked cache builds nothing and warns no more
+	warning = "old text";
+	QCOMPARE(c.prepareVertex(h.gl(), Bit(Kind::IdxPosition), warning), ccMeshCachePrepare::Marked);
+	QVERIFY(warning.isEmpty());
+}
+
 void TestMeshGLCache::allocationFailureSetsTheMark()
 {
 	GLTestHarness h;
@@ -1169,7 +1209,8 @@ void TestMeshGLCache::slotFreshnessFollowsStampsAndEntryCount()
 	const std::vector<float>     data{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
 	const std::size_t            byteCount = data.size() * sizeof(float);
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QVERIFY(!slot.isFresh(stamps, 2));
 	QVERIFY(!slot.bind());
 
@@ -1226,7 +1267,8 @@ void TestMeshGLCache::slotRefusesMoreEntriesThanOneDrawCall()
 	const ccGLBufferSlot::Stamps stamps{11, 0, 0, 0};
 	const unsigned char          bytes[4]{1, 2, 3, 4};
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), ccGLBufferSlot::MaxEntryCount, stamps), ccGLBufferSlot::Result::Ok);
 	QVERIFY(slot.isFresh(stamps, ccGLBufferSlot::MaxEntryCount));
 
@@ -1252,7 +1294,8 @@ void TestMeshGLCache::emptySlotIsFreshWithNoBuffer()
 	const unsigned               indexes[3]{0, 1, 2};
 
 	// a slot with a GL buffer
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	QCOMPARE(slot.upload(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, indexes, sizeof(indexes), 3, ccGLBufferSlot::Stamps{1, 0, 0, 0}), ccGLBufferSlot::Result::Ok);
 	QVERIFY(slot.bind());
 	h.gl()->glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
@@ -1280,7 +1323,8 @@ void TestMeshGLCache::emptySlotIsFreshWithNoBuffer()
 	QCOMPARE(slot.rebuildCount(), 2u);
 
 	// a slot that was never built is not fresh for zero stamps and 0 entries
-	ccGLBufferSlot never;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> neverStore;
+	ccGLBufferSlot& never = neverStore.slot;
 	QVERIFY(!never.isFresh(ccGLBufferSlot::Stamps{}, 0));
 
 	// an upload after an empty state gives a normal buffer

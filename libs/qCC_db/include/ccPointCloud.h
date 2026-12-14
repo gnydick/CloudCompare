@@ -20,6 +20,7 @@
 // Local
 #include "ccChangeStamp.h"
 #include "ccColorScale.h"
+#include "ccGLCacheList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccNormalVectors.h"
 #include "ccScalarField.h"
@@ -33,6 +34,8 @@
 
 // System
 #include <memory>
+#include <optional>
+#include <vector>
 
 #ifdef _MSC_VER
 // To get rid of the warnings about dominant inheritance
@@ -482,6 +485,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	}
 
 	//! Update the decompressed normals which are used by drawNormalsAsLines
+	/** With a normals table that has less entries than the cloud has points, the copy is emptied and no entry is read
+	    (#182): the draw shows no line (normalLinesOfDraw).
+	**/
 	void decompressNormals();
 
   public: // waveform (e.g. from airborne scanners)
@@ -978,13 +984,73 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	 **/
 	void releaseGLCache();
 
-	//! Sets whether clouds draw from their whole-cloud GPU caches (default: true)
-	/** drawMeOnly reads it at each draw (the path choice).
+	//! The bytes of GPU memory that a release of clouds freed (#269)
+	/** Only a release makes one (releaseGPUMemory, ReleaseGPUMemoryOfCloudsUnder): the constructor is private.
+	    So a size that a command reports as freed is the size that the release freed.
+	    [[nodiscard]] on the type: the compiler reports each call that returns one and drops it, the release
+	    functions below and any later one. In this build the report is a warning (C4834), not an error.
 	 **/
+	class [[nodiscard]] FreedGPUBytes
+	{
+	  public:
+		//! The bytes freed
+		[[nodiscard]] size_t bytes() const
+		{
+			return m_bytes;
+		}
+
+		//! A message of the "Reset all VBOs" command: its kind only (the command has the text and the log level)
+		enum class ResetVBOsMessage
+		{
+			Released,           //!< bytes were freed: their size (bytes())
+			SuggestDisableVBOs, //!< the next draw fills the GPU memory again while the 'use VBOs' option is on
+			NothingAllocated    //!< no byte was freed
+		};
+
+		//! The messages of the "Reset all VBOs" command for this release, in their order (the choice of upstream)
+		/** Bytes freed: Released, then SuggestDisableVBOs when the option is on. No byte freed: NothingAllocated only.
+		    \param useVBOsOption the 'use VBOs' option of the Display Settings (ccGui::Parameters().useVBOs)
+		 **/
+		[[nodiscard]] QCC_DB_LIB_API std::vector<ResetVBOsMessage> resetAllVBOsMessages(bool useVBOsOption) const;
+
+	  private:
+		friend class ccPointCloud;
+		explicit FreedGPUBytes(size_t bytes)
+		    : m_bytes(bytes)
+		{
+		}
+
+		size_t m_bytes;
+	};
+
+	//! Releases all the GPU memory of the cloud: its VBOs and its whole-cloud GPU cache
+	/** The stores of the list of the GPU stores whose owner is this cloud (ccGLCacheList::ReleaseOwnedBy, #273):
+	    no list by hand, so a later GPU store of a cloud is released and counted here too. As releaseVBOs() and
+	    releaseGLCache() for the two stores of today.
+	    \return the bytes freed: for each store, the bytes held before its release minus the bytes held after it
+	 **/
+	[[nodiscard]] FreedGPUBytes releaseGPUMemory();
+
+	//! Releases all the GPU memory of each cloud below 'root' (the "Reset all VBOs" command)
+	/** The clouds: the descendants of 'root' of the exact type CC_TYPES::POINT_CLOUD ('root' itself is not one of them).
+	    \return the sum of the bytes freed
+	 **/
+	[[nodiscard]] static FreedGPUBytes ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root);
+
+	//! Returns whether clouds draw from their whole-cloud GPU caches (default: true)
+	/** drawMeOnly reads it at each draw (the path choice). No product code turns it off (#211): only the tests have a
+	    route to the switch (ccGLCacheTestAccess).
+	 **/
+	static bool IsGLCacheEnabled();
+
+  private:
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type
+	friend struct ccGLCacheTestAccess;
+
+	//! Sets whether clouds draw from their whole-cloud GPU caches (test code only)
 	static void SetGLCacheEnabled(bool state);
 
-	//! Returns whether clouds draw from their whole-cloud GPU caches
-	static bool IsGLCacheEnabled();
+  public:
 
 	//! Sets whether the cached full and decimated draws skip the blocks of ccChunk::SIZE points that are outside the view (default: true)
 	/** Read at each cached draw. Off: every block is drawn (as before #69). The LOD passes never skip blocks.
@@ -1028,11 +1094,56 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	// inherited from ccHObject
 	void  drawMeOnly(CC_DRAW_CONTEXT& context) override;
 
+	//! Whether the normals table has one entry or more for each point (false with no table)
+	/** The only comparison of the normals table with the points for a draw: getDrawingParameters (the normals of the
+	    point draw), normalLinesOfDraw and decompressNormals (the normal lines) read it.
+	**/
+	bool normalsCoverPoints() const;
+
+	class NormalLines;
+
+	//! The normal lines that this draw shows, or nothing
+	/** Nothing: the lines are off, or the cloud has no point or no normals, or the normals table has less entries than
+	    the cloud has points. A short table is dropped, as getDrawingParameters drops the normals of the point draw
+	    (#182, owner rule of #209): the cloud draws as if its lines were hidden, with one warning per cloud.
+	**/
+	std::optional<NormalLines> normalLinesOfDraw();
+
+	//! The normal lines of one draw: one line per point, and the normals table has an entry for each (#182)
+	/** Only normalLinesOfDraw makes one (the constructor is private), after it compared the table with the points.
+	    drawNormalsAsLines takes one, so no draw of the lines skips that comparison.
+	    It is good for the draw that made it: not kept across a change of the cloud.
+	**/
+	class NormalLines
+	{
+	  public:
+		//! Number of lines: the number of points (never 0)
+		unsigned count() const
+		{
+			return m_count;
+		}
+
+	  private:
+		friend std::optional<NormalLines> ccPointCloud::normalLinesOfDraw();
+
+		explicit NormalLines(unsigned count)
+		    : m_count(count)
+		{
+		}
+
+		unsigned m_count;
+	};
+
+	//! The RAM copy of the normals for the lines of this draw (one entry per line), or null: not enough memory
+	/** A copy of another size (the points changed with no call of normalsHaveChanged) is filled again first. **/
+	const std::vector<CCVector3>* decompressedNormalsOf(const NormalLines& lines);
+
 	//! Draws the normals as lines (the end of drawMeOnly)
-	/** \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
+	/** \param lines the lines of this draw (normalLinesOfDraw)
+	    \param lineBuffers the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready
 	                       (the lines read them, #63), or null: the lines draw from RAM (m_points, m_decompressedNormals)
 	**/
-	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, ccPointCloudGLCache* lineBuffers);
+	void drawNormalsAsLines(CC_DRAW_CONTEXT& context, const NormalLines& lines, ccPointCloudGLCache* lineBuffers);
 	void  applyGLTransformation(const ccGLMatrix& trans) override;
 	bool  toFile_MeOnly(QFile& out, short dataVersion) const override;
 	bool  fromFile_MeOnly(QFile& in, LoadingContext& context) override;
@@ -1076,6 +1187,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Composite VBO structure
 	class VBO;
+	class VBOStore;
 
 	//! VBO set
 	struct vboSet
@@ -1102,47 +1214,139 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 		    , colorIsSF(false)
 		    , sourceSF(nullptr)
 		    , hasNormals(false)
-		    , totalMemSizeBytes(0)
 		    , updateFlags(0)
 		    , shareGroup(nullptr)
-		    , state(NEW)
 		{
 		}
 
-		std::vector<VBO*>     vbos;
-		bool                  hasColors;
-		bool                  colorIsSF;
-		ccScalarField::Shared sourceSF;
-		bool                  hasNormals;
-		size_t                totalMemSizeBytes;
-		int                   updateFlags;
+		//! Destroys the GL buffers of a VBO, then deletes it
+		struct VBODeleter
+		{
+			void operator()(VBO* vbo) const;
+		};
+
+		//! The one owner of the VBO of a chunk, or null: no VBO (the chunk draws from RAM)
+		/** A handle that goes (reset, clear, a shorter vector) destroys and deletes its VBO once (#114). **/
+		using VBOHandle = std::unique_ptr<VBO, VBODeleter>;
+
+		//! Bytes of the VBOs held: the sum over the handles (the one count; vboSize())
+		size_t heldBytes() const;
+
+		//! Drops the VBOs of the chunks from 'firstChunk' on: a chunk that failed, and the chunks after it (#114)
+		void dropFrom(size_t firstChunk);
+
+		std::vector<VBOHandle> vbos; //!< one handle per chunk
+		bool                   hasColors;
+		bool                   colorIsSF;
+		ccScalarField::Shared  sourceSF;
+		bool                   hasNormals;
+		int                    updateFlags;
 		//! The GL share group of the context that built the VBOs (compared only, never read through; #112)
 		const QOpenGLContextGroup* shareGroup;
 
+		//! The state of the VBOs: it leaves NEW only with the VBO store of the cloud (#273)
+		/** A cloud whose state is not NEW is in the list of the GPU stores. So "Reset all VBOs" and "Refresh GPU
+		    cache" reach releaseVBOs for it, as upstream: for a failed state with no VBO built too. It reads as a
+		    STATES value. A write of a STATES value does not compile. **/
+		class State
+		{
+		  public:
+			operator STATES() const
+			{
+				return m_value;
+			}
+			//! Sets INITIALIZED or FAILED
+			/** \param listed the VBO store of the cloud (ccPointCloud::vboStore): the proof that the list reaches the cloud **/
+			void set(STATES value, const ccGLCacheList::Listed<VBOStore>& listed)
+			{
+				(void)listed;
+				m_value = value;
+			}
+			//! Sets NEW (releaseVBOs)
+			void reset()
+			{
+				m_value = NEW;
+			}
+
+		  private:
+			STATES m_value = NEW;
+		};
+
 		//! Current state
-		STATES state;
+		State state;
 	};
 
 	//! Set of VBOs attached to this cloud
 	vboSet m_vboManager;
 
 	//! The bytes of the VBOs (m_vboManager) in the GPU memory budget (#112): always vboSize() outside updateVBOs
-	/** A holder of the process residency for this cloud (ownerId = getUniqueID()), beside the one of m_glCache.
+	/** A holder of the process residency for this cloud (its key: glResidencyKey()), beside the one of m_glCache.
 	    The cache and the VBOs never both hold buffers. A refused cloud holds no VBO and draws from RAM.
 	**/
 	ccGLMemoryReservation m_vboReservation;
 
+	//! The VBOs of the cloud (m_vboManager) as a store of the list of the GPU stores (#273)
+	/** A VBO is built only with the seat of this store. So the "Refresh GPU cache" command reaches the VBOs of each
+	    cloud that holds one (releaseVBOs), and the release of the GPU memory of the cloud counts them.
+	**/
+	class VBOStore
+	{
+	  public:
+		VBOStore(ccGLCacheList::Seat seat, ccPointCloud& cloud)
+		    : m_seat(seat)
+		    , m_cloud(cloud)
+		{
+		}
+		virtual ~VBOStore() = default;
+
+		//! The seat that a new VBO takes
+		ccGLCacheList::Seat seat() const
+		{
+			return m_seat;
+		}
+
+	  protected:
+		// The store of ccGLCacheList::Listed: only the list calls these
+		void releaseListed()
+		{
+			m_cloud.releaseVBOs();
+		}
+		std::size_t listedBytes() const
+		{
+			return m_cloud.vboSize();
+		}
+		ccGLCacheList::Owner listedOwner() const
+		{
+			return ccGLCacheList::Owner(&m_cloud);
+		}
+
+	  private:
+		const ccGLCacheList::Seat m_seat;
+		ccPointCloud&             m_cloud;
+	};
+
+	//! The place of the VBOs in the list (null until vboStore() makes it: a cloud whose VBO state never left NEW is not in the list)
+	/** Declared after m_vboManager and m_vboReservation, which its release works on. The destructor of the cloud ends
+	    it first: the list never runs releaseVBOs on a cloud that is going.
+	**/
+	std::unique_ptr<ccGLCacheList::Listed<VBOStore>> m_vboStore;
+
+	//! The VBO store of the cloud, made at the first call: a new VBO takes its seat, and a VBO state other than NEW takes it
+	ccGLCacheList::Listed<VBOStore>& vboStore();
+
 	//! Whole-cloud GPU buffers (null until the first call of glCache)
+	/** A ccGLCacheList::Listed<ccPointCloudGLCache>: in the list of the GPU stores for its whole life. **/
 	std::unique_ptr<ccPointCloudGLCache> m_glCache;
+
+	//! The mark of one 3D draw of the cloud in the residency (#112, #207 review): "the cloud is shown in this paint"
+	/** The only caller of markDrawn of the two holders of the cloud (m_glCache, m_vboReservation). drawMeOnly makes one
+	    before its LOD choice. The draw marks each holder at its own time (the order of the budget asks); the destructor
+	    marks the ones that an exit with no draw left (a level above 0 of an LOD cycle that draws nothing).
+	**/
+	class ResidencyShownMark;
 
 	//! Path of the last 3D draw (see lastDrawPath)
 	DrawPath m_lastDrawPath = DrawPath::Old;
-
-	//! The level 0 of the current LOD cycle drew from the cache (#112, #207): the later levels draw nothing
-	/** Written only in drawMeOnly: cleared at each level-0 frame (first stereo pass, not entity picking), set by the
-	    path choice of a level 0 of an LOD cycle (still: every point; moving: the stride draw).
-	**/
-	bool m_lodLevel0FromCache = false;
 
 	//! See vboReleaseCount
 	unsigned m_vboReleaseCount = 0;
@@ -1199,6 +1403,9 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
   protected: // Normals drawing
 	bool m_normalsDrawnAsLines;
+
+	//! Whether normalLinesOfDraw already warned that the normals table is short (one warning per cloud)
+	bool m_warnedShortNormalLines = false;
 
 	struct NormalLineParameters
 	{

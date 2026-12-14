@@ -28,7 +28,9 @@
 #include <ccScalarField.h>
 
 // Local
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 
 // CCCoreLib
 #include <CCConst.h>
@@ -198,9 +200,44 @@ namespace
 		Normals,
 		SF
 	};
+
+	//! How the box that an entity draws differs from the box of its points (#254)
+	enum class DrawnBoxCase
+	{
+		DisplayOnlyPart, //!< the entity draws outside its points box (as the cubes of an octree do)
+		GLTransformation //!< the entity is drawn moved by its GL transformation
+	};
+
+	//! The box of the display-only part of DisplayOnlyEntity: larger than the points box on each axis, with another centre
+	ccBBox DisplayOnlyBox()
+	{
+		return ccBBox(CCVector3(-3, -2, -5), CCVector3(4, 6, 7), true);
+	}
+
+	//! An entity whose drawn box is larger than its data box. It holds a cloud, so it has something to draw.
+	class DisplayOnlyEntity : public ccHObject
+	{
+	  public:
+		explicit DisplayOnlyEntity(ccHObject& child)
+		    : ccHObject(QString()) // no name: no PNG file
+		{
+			addChild(&child, DP_NONE);
+		}
+
+		~DisplayOnlyEntity() override
+		{
+			detachAllChildren();
+		}
+
+		ccBBox getOwnBB(bool withGLFeatures = false) override
+		{
+			return withGLFeatures ? DisplayOnlyBox() : ccBBox();
+		}
+	};
 } // namespace
 
 Q_DECLARE_METATYPE(Change)
+Q_DECLARE_METATYPE(DrawnBoxCase)
 Q_DECLARE_METATYPE(Short)
 
 class TestCloudGLCache : public QObject
@@ -214,6 +251,8 @@ class TestCloudGLCache : public QObject
 	void slicedUploadKeepsContent_data();
 	void slicedUploadKeepsContent();
 	void harnessResetsLastView();
+	void harnessViewHoldsTheDrawnBox_data();
+	void harnessViewHoldsTheDrawnBox();
 	void firstPrepareBuildsEachKind();
 	void secondPrepareBuildsNothing();
 	void eachChangeBuildsOnlyItsBuffer_data();
@@ -223,6 +262,7 @@ class TestCloudGLCache : public QObject
 	void missingSourceFailsCheck();
 	void shortSourceWarnsOnceOverFrames();
 	void injectedAllocationFailureMarks();
+	void lateSliceErrorMarks();
 	void bindingsZeroAfterPrepare();
 	void releaseGLCacheReleases();
 	void releaseNeedsNoContext();
@@ -237,15 +277,16 @@ void TestCloudGLCache::cleanup()
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::failNextUnmap      = false;
 	ccGLBufferTestHooks::failNextUploadMap  = false;
+	ccGLBufferTestHooks::failNextUploadSlices = false;
 }
 
 void TestCloudGLCache::glCacheSwitchDefaultsOn()
 {
 	// the first test of the process: no test has changed the switch before
 	QVERIFY(ccPointCloud::IsGLCacheEnabled());
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	QVERIFY(!ccPointCloud::IsGLCacheEnabled());
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	QVERIFY(ccPointCloud::IsGLCacheEnabled());
 }
 
@@ -281,7 +322,8 @@ void TestCloudGLCache::slicedUploadKeepsContent()
 		src[i] = static_cast<std::uint32_t>(i * 2654435761u);
 	}
 
-	ccGLBufferSlot slot;
+	StoresOfTests::SlotOfTests<ccGLBufferSlot> slotStore;
+	ccGLBufferSlot& slot = slotStore.slot;
 	const ccGLBufferSlot::Stamps stamps{1, 0, 0, 0};
 	ccGLBufferTestHooks::uploadSliceCount = 12345;
 	// no mapping: the slices alone write the buffer (an upload of 0 bytes maps nothing, and leaves the flag set)
@@ -319,6 +361,59 @@ void TestCloudGLCache::harnessResetsLastView()
 	ccPointCloud empty("empty");
 	h.render(empty);
 	QVERIFY(!h.lastView().valid);
+}
+
+void TestCloudGLCache::harnessViewHoldsTheDrawnBox_data()
+{
+	QTest::addColumn<DrawnBoxCase>("boxCase");
+	QTest::newRow("display-only part") << DrawnBoxCase::DisplayOnlyPart;
+	QTest::newRow("GL transformation") << DrawnBoxCase::GLTransformation;
+}
+
+void TestCloudGLCache::harnessViewHoldsTheDrawnBox()
+{
+	// #254: the fit view of 'render' holds all that the entity draws, not only the box of its points
+	QFETCH(DrawnBoxCase, boxCase);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	ccBBox points = cloud->getOwnBB();
+	QVERIFY(points.isValid());
+
+	// the box that the entity draws, from the test's own numbers (not from the harness)
+	ccBBox drawn;
+	std::unique_ptr<DisplayOnlyEntity> entity;
+	ccHObject*                         subject = cloud.get();
+	switch (boxCase)
+	{
+	case DrawnBoxCase::DisplayOnlyPart:
+		entity  = std::make_unique<DisplayOnlyEntity>(*cloud);
+		subject = entity.get();
+		drawn   = DisplayOnlyBox();
+		drawn += points;
+		break;
+	case DrawnBoxCase::GLTransformation:
+	{
+		ccGLMatrix move;
+		move.setTranslation(CCVector3(5 * points.getDiagVec().x, 0, 3 * points.getDiagVec().z));
+		cloud->setGLTransformation(move);
+		drawn = points * move;
+		break;
+	}
+	}
+	QVERIFY(drawn.isValid());
+
+	// positive control: the fit view of the points box alone does not hold the drawn box
+	QVERIFY(!CheckOrthoViewHoldsBox(OrthoFitVolume(points), drawn).isEmpty());
+
+	QVERIFY(!h.render(*subject).isNull());
+	QVERIFY(h.lastView().valid);
+	QCOMPARE(CheckOrthoViewHoldsBox(h.lastView(), drawn), QString());
+	QCOMPARE(CheckOrthoViewHoldsBox(h.lastView(), GLTestHarness::DrawnBox(*subject)), QString());
 }
 
 void TestCloudGLCache::firstPrepareBuildsEachKind()
@@ -627,6 +722,43 @@ void TestCloudGLCache::injectedAllocationFailureMarks()
 	QCOMPARE(counter.cacheWarnings, 1);
 }
 
+void TestCloudGLCache::lateSliceErrorMarks()
+{
+	// #87: GL reports an error after the slices of the color upload (as a late GL_OUT_OF_MEMORY):
+	// the cache takes the path of a failed allocation (mark, one warning, no buffer; the cloud draws on the old path)
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud();
+	QVERIFY(cloud);
+	ccPointCloudGLCache& cache = cloud->glCache();
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
+	QVERIFY(cache.byteCount() != 0);
+
+	WarningCounter counter;
+	cloud->colorsHaveChanged();
+	ccGLBufferTestHooks::failNextUploadMap    = true;
+	ccGLBufferTestHooks::failNextUploadSlices = true;
+	const Prepare prepared = cache.prepare(h.gl(), AllKinds, nullptr);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadMap);
+	QVERIFY(!ccGLBufferTestHooks::failNextUploadSlices);
+	QVERIFY2(prepared == Prepare::RebuildFailed, "a cache whose upload met a GL error after the slices did not fail");
+	QCOMPARE(cache.byteCount(), std::size_t(0));
+	QCOMPARE(counter.cacheWarnings, 1);
+	QCOMPARE(h.arrayBufferBinding(), 0);
+	QCOMPARE(h.gl()->glGetError(), static_cast<GLenum>(GL_NO_ERROR));
+
+	// the mark holds while no value differs: nothing is tried, no new warning
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Marked);
+	QCOMPARE(counter.cacheWarnings, 1);
+
+	// a changed value clears the mark
+	cloud->colorsHaveChanged();
+	QCOMPARE(cache.prepare(h.gl(), AllKinds, nullptr), Prepare::Ready);
+	QVERIFY(cache.byteCount() != 0);
+}
+
 void TestCloudGLCache::bindingsZeroAfterPrepare()
 {
 	GLTestHarness h;
@@ -833,7 +965,7 @@ void TestCloudGLCache::unusedNormalKindGivesRoom()
 
 	// a less important holder asks for the bytes of the normals with no room: the normals go, the positions stay
 	const std::uint64_t   normalBytes = PointCount * BytesPerEntry(Kind::NormalIndex);
-	ccGLMemoryReservation other(residency, cloud->getUniqueID() + 1000000);
+	ccGLMemoryReservation other(residency); // another object: a key of its own
 	residency.budget().setLimit(residency.budget().inUse());
 	residency.beginFrame(View);
 	other.markDrawn(9, false);

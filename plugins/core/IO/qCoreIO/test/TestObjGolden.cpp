@@ -18,6 +18,7 @@
     and describes the whole result as text: the return code, every log message, and every entity with every value
     (floats as exact hexadecimal). The text must equal the snapshot in golden/obj-reader/<row>.txt.
     The snapshots were written by the reader of BASE f343f8f3 (QTextStream + QString), before the byte parser.
+    'numbers_random' was written again by that same reader, when the order of its tokens was fixed (#214).
     A row marked 'digest' stores the SHA-256 of the text instead (large generated files).
     Set CC_OBJ_GOLDEN_WRITE=1 to write the snapshots instead of comparing (only to record a deliberate change).
 **/
@@ -56,6 +57,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <type_traits>
+#include <utility>
 
 namespace
 {
@@ -254,8 +257,11 @@ namespace
 		std::uint64_t m_state = 188;
 	};
 
-	//! A number token in one of many forms, valid or not
-	QByteArray RandomNumber(Lcg& r)
+	//! Appends a number token in one of many forms, valid or not
+	/** It returns nothing, on purpose: a call cannot stand inside an expression, where the compiler chooses the
+	    order of two calls. The tokens of a line are drawn in statement order, with every compiler (#214).
+	**/
+	void AppendRandomNumber(Lcg& r, QByteArray& out)
 	{
 		static const char* const Specials[] = {
 		    "inf", "-inf", "+inf", "INF", "nan", "-nan", "NaN", "infinity", "1e400", "-1e400", "1e-400", "4.9e-324",
@@ -265,7 +271,8 @@ namespace
 		    "9007199254740993", "0.30000000000000004", "123456789012345678901234567890", ".e1", "5.e-3", "-.5"};
 		if (r.below(10) == 0)
 		{
-			return Specials[r.below(sizeof(Specials) / sizeof(Specials[0]))];
+			out += Specials[r.below(sizeof(Specials) / sizeof(Specials[0]))];
+			return;
 		}
 		QByteArray s;
 		switch (r.below(4))
@@ -317,7 +324,23 @@ namespace
 		{
 			s = "0";
 		}
-		return s;
+		out += s;
+	}
+
+	// a token call that returns a value could stand twice in one expression again (#214)
+	static_assert(std::is_void_v<decltype(AppendRandomNumber(std::declval<Lcg&>(), std::declval<QByteArray&>()))>,
+	              "AppendRandomNumber must return nothing");
+
+	//! Appends one line: the keyword, then 'count' number tokens, drawn left to right
+	void AppendNumbersLine(Lcg& r, const char* keyword, int count, QByteArray& obj)
+	{
+		obj += keyword;
+		for (int i = 0; i < count; ++i)
+		{
+			obj += ' ';
+			AppendRandomNumber(r, obj);
+		}
+		obj += '\n';
 	}
 
 	//! vertices, texture coordinates and normals with numbers in many forms
@@ -329,15 +352,15 @@ namespace
 		QByteArray obj = "mtllib m.mtl\nv 0 0 0\n";
 		for (int i = 0; i < 20000; ++i)
 		{
-			obj += "v " + RandomNumber(r) + " " + RandomNumber(r) + " " + RandomNumber(r) + "\n";
+			AppendNumbersLine(r, "v", 3, obj);
 		}
 		for (int i = 0; i < 5000; ++i)
 		{
-			obj += "vt " + RandomNumber(r) + " " + RandomNumber(r) + "\n";
+			AppendNumbersLine(r, "vt", 2, obj);
 		}
 		for (int i = 0; i < 5000; ++i)
 		{
-			obj += "vn " + RandomNumber(r) + " " + RandomNumber(r) + " " + RandomNumber(r) + "\n";
+			AppendNumbersLine(r, "vn", 3, obj);
 		}
 		obj += "usemtl red\nf 1/1/1 2/2/2 3/3/3\n";
 		return obj;
@@ -395,6 +418,45 @@ class TestObjGolden : public QObject
 	{
 		ccLog::RegisterInstance(&s_log);
 		ccLog::SetVerbosityLevel(ccLog::LOG_VERBOSE);
+	}
+
+	//! The file of the row 'numbers_random' is the same text with every compiler (#214)
+	/** The tokens of a line are drawn left to right: the first token of the line is the first one drawn.
+	    The expected text is arithmetic, not a run. The first token, by hand, from the state 188
+	    (state = state x 6364136223846793005 + 1442695040888963407 modulo 2^64; a draw is state >> 33):
+	      draw 1 = 2014996065, modulo 10 = 5: not a special token
+	      draw 2 = 1612612229, modulo 4 = 1: the sign '+'
+	      draw 3 = 1494873534, modulo 4 = 2: not 0, so the count of integer digits is the next draw modulo 4
+	      draw 4 = 2042014980, modulo 4 = 0: no integer digit
+	      draw 5 = 1731200152, modulo 4 = 0: no '.'
+	      draw 6 = 462502977, modulo 5 = 2: no exponent
+	    so the first token is "+". The other lines and the SHA-256 come from a second implementation of the same
+	    rules (a Python script, not this program) that draws the tokens of each line left to right.
+	**/
+	void randomNumbersFileDrawsTokensLeftToRight()
+	{
+		const QByteArray        obj   = RandomNumbersFile();
+		const QList<QByteArray> lines = obj.split('\n');
+		QCOMPARE(lines.size(), 30005); // 30004 lines, and nothing after the last line end
+		QCOMPARE(lines[0], QByteArray("mtllib m.mtl"));
+		QCOMPARE(lines[1], QByteArray("v 0 0 0"));
+
+		// control: the three tokens of the first line differ, so another draw order gives another line
+		const QList<QByteArray> first = lines[2].split(' ');
+		QCOMPARE(first.size(), 4);
+		QVERIFY(first[1] != first[2] && first[2] != first[3] && first[1] != first[3]);
+
+		QCOMPARE(lines[2], QByteArray("v + +1455.9726333908388521815761600 +446e-254"));
+		QCOMPARE(lines[3], QByteArray("v 512195376092084421.5 7e-46 220.8872"));
+		QCOMPARE(lines[4], QByteArray("v 4 233745701226.4177383711097645 00001.5"));
+		QCOMPARE(lines[5], QByteArray("v 1.7976931348623157e308 0 424.2"));
+		QCOMPARE(lines[20002], QByteArray("vt 43.0544655E-978 .98"));
+		QCOMPARE(lines[25002], QByteArray("vn 7 -391.777 -987.6"));
+		QCOMPARE(lines[30002], QByteArray("usemtl red"));
+
+		// every line
+		QCOMPARE(obj.size(), 985364);
+		QCOMPARE(QCryptographicHash::hash(obj, QCryptographicHash::Sha256).toHex(), QByteArray("bf637138759453f9d688b7a1fa129f26f323be1e80aa640aea6485cf379c3119"));
 	}
 
 	void golden_data()

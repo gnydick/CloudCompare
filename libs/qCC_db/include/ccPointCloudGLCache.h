@@ -22,6 +22,7 @@
 #include "ccBlockBoxes.h"
 #include "ccGLBufferSlot.h"
 #include "ccGLCacheFailureState.h"
+#include "ccGLCacheList.h"
 #include "ccGLMemoryBudget.h"
 #include "ccGLMemoryResidency.h"
 #include "qCC_db.h"
@@ -87,8 +88,10 @@ enum class ccCloudCachePrepare
 
     Each buffer is built by the first 'prepare' that asks for it, and built again when
     the change stamp of its source, the point count or the GL share group differs.
-    The stamps: Position {points}, Color {colors}, SF {the displayed SF}, NormalIndex {normals}, NormalVector {normals},
+    The stamps: Position {points}, Color {colors}, SF {the values of the displayed SF}, NormalIndex {normals}, NormalVector {normals},
     VisibleIndex {visibility, point count, 1}, VisibleStepIndex {visibility, point count, step}.
+    The SF buffer holds the raw values, so its stamp is ccScalarField::valuesStamp (#227): a change of a display parameter
+    of the SF (display range, saturation, color scale...) builds no buffer. The display program reads these at each draw.
 
     Visible kinds (#202, as the kept kinds of the mesh cache, #7): the sequence of each one (its index list and the start of each
     block of ccChunk::SIZE points in it, ccCloudVisibleSequence) is made in 'prepare' when its buffer is not fresh, before the reserve,
@@ -126,8 +129,9 @@ enum class ccCloudCachePrepare
 class QCC_DB_LIB_API ccPointCloudGLCache
 {
   public:
-	explicit ccPointCloudGLCache(ccPointCloud& cloud);
-	~ccPointCloudGLCache();
+	//! \param seat the seat of the store: ccGLCacheList::Listed<ccPointCloudGLCache> is the only way to an object
+	ccPointCloudGLCache(ccGLCacheList::Seat seat, ccPointCloud& cloud);
+	virtual ~ccPointCloudGLCache();
 
 	ccPointCloudGLCache(const ccPointCloudGLCache&)            = delete;
 	ccPointCloudGLCache& operator=(const ccPointCloudGLCache&) = delete;
@@ -137,7 +141,7 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	    the reserve of the bytes at the peak of the builds (BudgetRefused or Evicting: nothing built), then the build of each stale buffer.
 	    A failed check builds no buffer at all, and warns once per value of the short source's stamp and the point count.
 	    An allocation failure releases every buffer, sets the failed mark with the values
-	    {points, colors, normals, displayed SF, point count}, and warns once. Later calls return Marked until one value differs.
+	    {points, colors, normals, values of the displayed SF, point count}, and warns once. Later calls return Marked until one value differs.
 	    \param gl the GL functions of the current context
 	    \param kindBits the asked buffers: a mask of ccCloudBufferBit values
 	    \param stats optional record: each build adds its bytes to bytesBufferBuilds and one to the builds counter of its kind
@@ -167,12 +171,6 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	/** A mark of the budget that the reservation can now fit is cleared here, as in 'prepare'.
 	 **/
 	bool hasFailedMark();
-
-	//! Sets the owner ID of the reservation to the current unique ID of the cloud (see ccGLMemoryReservation::setOwnerId)
-	void setOwnerId(std::uint64_t ownerId)
-	{
-		m_reservation.setOwnerId(ownerId);
-	}
 
 	//! Stores the draw of the cloud in the residency: its rank (smaller = more important) and its selected flag
 	/** A draw calls it first, before evictIfRequested(), canTry() and 'prepare' (the order key of the cloud uses them). **/
@@ -226,6 +224,15 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! Number of successful builds of the buffer of a kind (kept across release())
 	unsigned rebuildCount(ccCloudBufferKind kind) const;
 
+  protected:
+	// The store of ccGLCacheList::Listed (the "Refresh GPU cache" command, #273): only the list calls these
+	//! release()
+	void releaseListed();
+	//! byteCount()
+	std::size_t listedBytes() const;
+	//! The cloud
+	ccGLCacheList::Owner listedOwner() const;
+
   private:
 	struct Sources;
 	//! The sequence of a visible kind: its key (the stamps of its buffer), its block starts, and the index list until the upload
@@ -241,7 +248,7 @@ class QCC_DB_LIB_API ccPointCloudGLCache
 	//! The failed mark and the source checks, in the order of 'prepare' (with its warnings). Ready: a build may start.
 	ccCloudCachePrepare checks(const Sources& sources, unsigned kindBits);
 	//! Makes the sequence of each asked visible kind whose buffer is not fresh (before the reserve: its count is its size)
-	/** eturn false on std::bad_alloc (no sequence is kept for that kind) **/
+	/** \return false on std::bad_alloc (no sequence is kept for that kind) **/
 	bool updateVisibleSequences(const Sources& sources, unsigned kindBits);
 	//! Number of entries of the buffer of a kind for these sources (a visible kind: its sequence, made first)
 	std::size_t entryCountFor(ccCloudBufferKind kind, const Sources& sources) const;

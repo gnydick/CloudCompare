@@ -15,8 +15,8 @@
 // ##########################################################################
 
 // The Moving sequence of a cached mesh draw (#118, spec technique 4): while the camera moves, a cached mesh sends every
-// N-th triangle of its sequence, N = ceil(count / limit). One setting for both paths (task 15): the limit is
-// "When moved, decimate meshes over" (CC_DRAW_CONTEXT::minLODTriangleCount) x ccGLCachedMeshMovingFactor.
+// N-th triangle of its sequence, N = ceil(count / limit). The limit is the setting "When moved, decimate meshes over"
+// (CC_DRAW_CONTEXT::minLODTriangleCount): a moving frame sends at most that number of triangles (#198, owner 2026-12-04).
 // Each picture test follows the view rule (T1): the mesh is centred on the view pivot and the view holds it
 // (RenderWithViewRule); the partial view zooms toward the pivot only (T2).
 // The reference of a moving picture is a mesh made of every N-th triangle only, drawn with the cache off in the same view:
@@ -34,6 +34,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "ViewFitHelpers.h"
@@ -67,22 +68,12 @@ namespace
 		return (a + b - 1) / b;
 	}
 
-	//! The cached limit of a setting "When moved, decimate meshes over" (task 15): the reference of ccGLMovingLimit::CachedMesh
-	constexpr unsigned LimitOf(unsigned over)
-	{
-		return over * ccGLCachedMeshMovingFactor;
-	}
-
-	//! The smallest setting whose cached limit is at or above 'limit' (that limit is below limit + the factor)
-	constexpr unsigned OverFor(unsigned limit)
-	{
-		return static_cast<unsigned>(CeilDiv(limit, ccGLCachedMeshMovingFactor));
-	}
-
-	//! The setting of most tests: a low limit, N = ceil(10000 / Limit) = 4, so 2500 triangles are sent
-	constexpr unsigned Over  = OverFor(3000);
-	constexpr unsigned Limit = LimitOf(Over);
-	static_assert(CeilDiv(Count, Limit) == 4, "the factor is too large for the low limit of the tests");
+	//! The setting "When moved, decimate meshes over" of most tests, the limit of a cached moving frame:
+	//! N = ceil(10000 / 3000) = 4, so ceil(10000 / 4) = 2500 triangles are sent (at most 3000, and above 3000 / 2)
+	constexpr unsigned Over  = 3000;
+	constexpr unsigned Limit = Over;
+	static_assert(CeilDiv(Count, Limit) == 4, "the step of the low limit of the tests");
+	static_assert(CeilDiv(Count, CeilDiv(Count, Limit)) == 2500, "the count of the low limit of the tests");
 
 	//! Every step-th entry of 'source', from entry 0 (the reference of the stride: a plain loop)
 	std::vector<unsigned> EveryNth(const std::vector<unsigned>& source, std::uint64_t step)
@@ -124,7 +115,7 @@ namespace
 	class MovingScope
 	{
 	  public:
-		//! 'over': the setting "When moved, decimate meshes over" (minLODTriangleCount); the cached limit is LimitOf(over)
+		//! 'over': the setting "When moved, decimate meshes over" (minLODTriangleCount), the limit of a cached moving frame
 		MovingScope(CC_DRAW_CONTEXT& ctx, unsigned over, bool decimateMeshOnMove = true)
 		    : m_ctx(ctx)
 		    , m_saved(ctx)
@@ -175,12 +166,12 @@ namespace
 	{
 		Frame          frame;
 		WarningCounter glErrors(QStringLiteral("[ccMesh::cached.draw]"));
-		ccGenericMesh::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(cacheEnabled);
 		h.context().entityPicking.reset();
 		h.context().drawStats = &frame.stats;
 		frame.image           = RenderWithViewRule(h, mesh);
 		h.context().drawStats = nullptr;
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		frame.path     = mesh.lastDrawPath();
 		frame.glErrors = glErrors.count;
 		return frame;
@@ -217,7 +208,7 @@ namespace
                                               { return (mode != Mode::Texture || CopyTexCoords(*grid.mesh, local, drawn)) && applyMode(drawn, ctx, mode); },
                                               why);
 		// ShaderImageOfDrawn leaves the cache off
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		return ref;
 	}
 
@@ -263,6 +254,7 @@ class TestMeshMovingDraw : public QObject
 	void textureAndWireStayWhileMoving();
 	void noRoomForMovingKindsDrawsFull();
 	void decimateMeshOnMoveOffDrawsFull();
+	void lodOffDrawsFull();
 	void uncachedMeshKeepsPointReduction();
 	void pickingWhileMovingUsesFull();
 	void keptChangeWhileMovingRebuildsMoving();
@@ -274,7 +266,7 @@ class TestMeshMovingDraw : public QObject
 
 void TestMeshMovingDraw::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	ccGenericMesh::SetBlockCullingEnabled(true);
 }
 
@@ -361,7 +353,7 @@ void TestMeshMovingDraw::movingFrameSendsCeilCountOverN()
 	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
 }
 
-//! Task 15: the cached limit is "When moved, decimate meshes over" x ccGLCachedMeshMovingFactor; another setting, another count
+//! #198: a cached moving frame sends at most "When moved, decimate meshes over" triangles; another setting, another count
 void TestMeshMovingDraw::cachedLimitFollowsTheSetting()
 {
 	GLTestHarness h;
@@ -374,8 +366,8 @@ void TestMeshMovingDraw::cachedLimitFollowsTheSetting()
 	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
 	grid.mesh->setName(QString());
 
-	// two settings with two steps: N = 4 (Over) and N = 2 (the smallest limit at or above 5000)
-	const unsigned overs[] = {Over, OverFor(5000)};
+	// two settings with two steps: N = ceil(10000 / 3000) = 4 and N = ceil(10000 / 5000) = 2
+	const unsigned overs[] = {Over, 5000u};
 	std::uint64_t  sent[2] = {0, 0};
 	for (int i = 0; i < 2; ++i)
 	{
@@ -385,17 +377,18 @@ void TestMeshMovingDraw::cachedLimitFollowsTheSetting()
 			moving = Draw(h, *grid.mesh);
 		}
 		CC_CHECK_CACHED_FRAME(h, moving);
-		// the reference: every N-th triangle, N = ceil(count / (setting x factor))
-		QCOMPARE(moving.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, LimitOf(overs[i]))));
-		QVERIFY(moving.stats.trianglesSent <= LimitOf(overs[i]));
+		// the reference: every N-th triangle, N = ceil(count / setting): at most the setting, and more than half of it
+		QCOMPARE(moving.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, overs[i])));
+		QVERIFY(moving.stats.trianglesSent <= overs[i]);
+		QVERIFY(2 * moving.stats.trianglesSent > overs[i]);
 		sent[i] = moving.stats.trianglesSent;
 	}
 	// positive control: the two settings give two counts (a draw that ignores the setting fails here)
-	QCOMPARE(sent[0], CeilDiv(Count, 4));
-	QCOMPARE(sent[1], CeilDiv(Count, 2));
+	QCOMPARE(sent[0], std::uint64_t(2500));
+	QCOMPARE(sent[1], std::uint64_t(5000));
 }
 
-//! The limit of the default setting (2.5M x the factor) is above the count: N == 1, no Moving buffer, the still picture
+//! The default setting (2.5M) is above the count: N == 1, no Moving buffer, the still picture
 void TestMeshMovingDraw::defaultLimitBuildsNoMovingKind()
 {
 	GLTestHarness h;
@@ -414,7 +407,7 @@ void TestMeshMovingDraw::defaultLimitBuildsNoMovingKind()
 	Frame moving;
 	{
 		MovingScope scope(ctx, CC_DRAW_CONTEXT().minLODTriangleCount);
-		QVERIFY(LimitOf(ctx.minLODTriangleCount) > Count);
+		QVERIFY(ctx.minLODTriangleCount > Count);
 		moving = Draw(h, *grid.mesh);
 	}
 	CC_CHECK_CACHED_FRAME(h, moving);
@@ -479,7 +472,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	const Frame still = Draw(h, *grid.mesh);
 	CC_CHECK_CACHED_FRAME(h, still);
 	ccGLMemoryResidency& residency   = ccGLProcessMemoryResidency();
-	const std::uint64_t  familyBytes = residency.bytesOf(grid.mesh->getUniqueID());
+	const std::uint64_t  familyBytes = residency.bytesOf(grid.mesh->glResidencyKey());
 	QVERIFY(familyBytes > 0);
 
 	// no room left: the family holds its bytes, the Moving kinds have none
@@ -493,7 +486,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	QCOMPARE(moving.stats.trianglesSent, std::uint64_t(Count));
 	QCOMPARE(DifferingPixels(moving.image, still.image), 0);
 	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
-	QCOMPARE(residency.bytesOf(grid.mesh->getUniqueID()), familyBytes);
+	QCOMPARE(residency.bytesOf(grid.mesh->glResidencyKey()), familyBytes);
 
 	// with room again, the next moving frame sends the Moving sequence (the control: this test sees a Moving draw)
 	residency.budget().setLimit(budgetScope.limit);
@@ -505,7 +498,7 @@ void TestMeshMovingDraw::noRoomForMovingKindsDrawsFull()
 	CC_CHECK_CACHED_FRAME(h, roomy);
 	QCOMPARE(roomy.stats.trianglesSent, CeilDiv(Count, CeilDiv(Count, Limit)));
 	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
-	QVERIFY(residency.bytesOf(grid.mesh->getUniqueID()) > familyBytes);
+	QVERIFY(residency.bytesOf(grid.mesh->glResidencyKey()) > familyBytes);
 }
 
 //! "Decimate meshes on move" off: a moving frame draws every triangle
@@ -533,6 +526,47 @@ void TestMeshMovingDraw::decimateMeshOnMoveOffDrawsFull()
 	QCOMPARE(moving.stats.trianglesSent, std::uint64_t(Count));
 	QCOMPARE(DifferingPixels(moving.image, still.image), 0);
 	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
+}
+
+//! The L.O.D. of the window off (no CC_LOD_ACTIVATED flag): a moving frame draws every triangle (#200)
+void TestMeshMovingDraw::lodOffDrawsFull()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	MeshFixtures::Grid grid;
+	QVERIFY(MeshFixtures::MakeGrid(Count, grid));
+	CC_DRAW_CONTEXT& ctx = h.context();
+	QVERIFY(applyMode(*grid.mesh, ctx, Mode::RGB));
+	grid.mesh->setName(QString());
+
+	const Frame still = Draw(h, *grid.mesh);
+	CC_CHECK_CACHED_FRAME(h, still);
+
+	// the mesh is over the setting: only the L.O.D. flag differs between the two moving frames
+	QVERIFY(Count > Over);
+	Frame lodOff;
+	{
+		MovingScope scope(ctx, Over);
+		ctx.drawingFlags &= ~CC_LOD_ACTIVATED;
+		QVERIFY(!grid.mesh->lodWanted(ctx));
+		lodOff = Draw(h, *grid.mesh);
+	}
+	CC_CHECK_CACHED_FRAME(h, lodOff);
+	QCOMPARE(lodOff.stats.trianglesSent, std::uint64_t(Count));
+	QCOMPARE(DifferingPixels(lodOff.image, still.image), 0);
+	QCOMPARE(MovingBuilds(*grid.mesh), 0u);
+
+	// positive control: the L.O.D. on, the same frame is decimated
+	Frame lodOn;
+	{
+		MovingScope scope(ctx, Over);
+		lodOn = Draw(h, *grid.mesh);
+	}
+	CC_CHECK_CACHED_FRAME(h, lodOn);
+	QVERIFY(lodOn.stats.trianglesSent < std::uint64_t(Count));
+	QCOMPARE(MovingBuilds(*grid.mesh), 1u);
 }
 
 //! The cache off: a moving mesh above the L.O.D. threshold keeps today's reduction (points at every d-th triangle)
@@ -621,8 +655,8 @@ void TestMeshMovingDraw::keptChangeWhileMovingRebuildsMoving()
 	QVERIFY(MeshFixtures::HideVertices(grid, 0.1));
 
 	// the reference of a moving frame: every N-th kept triangle, N from the count of the kept list
-	constexpr unsigned KeptOver  = OverFor(1000);
-	constexpr unsigned KeptLimit = LimitOf(KeptOver);
+	constexpr unsigned KeptOver  = 1000;
+	constexpr unsigned KeptLimit = KeptOver;
 	std::uint64_t      n         = 0;
 	auto               check     = [&](unsigned expectedBuilds) -> bool
 	{
@@ -683,9 +717,8 @@ void TestMeshMovingDraw::movingFrameCullsItsOwnBlocks()
 
 	constexpr unsigned B          = static_cast<unsigned>(ccMeshBlockTriangles);
 	constexpr unsigned BigCount   = 8 * B;
-	// the smallest cached limit at or above 4 B, below 8 B: N = 2
-	constexpr unsigned BlockOver = OverFor(4 * B);
-	static_assert(LimitOf(BlockOver) < BigCount, "the factor is too large for the block test");
+	// the setting 4 B of a mesh of 8 B triangles: N = 2
+	constexpr unsigned BlockOver = 4 * B;
 	MeshFixtures::Grid grid;
 	QVERIFY(MeshFixtures::MakeGrid(BigCount, grid));
 	CC_DRAW_CONTEXT& ctx = h.context();
@@ -856,8 +889,8 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	QVERIFY(rgbaBytes > 0);
 	// the rebuild of the colors needs rgbaBytes more (its old copy lives until the new one is built): the Moving kinds hold that
 	QVERIFY(movingBytes >= rgbaBytes);
-	const std::uint64_t meshBytes  = residency.bytesOf(m.getUniqueID());
-	const std::uint64_t otherBytes = residency.bytesOf(o.getUniqueID());
+	const std::uint64_t meshBytes  = residency.bytesOf(m.glResidencyKey());
+	const std::uint64_t otherBytes = residency.bytesOf(o.glResidencyKey());
 	QVERIFY(otherBytes > 0);
 	const unsigned rgbaBuilds = m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount();
 
@@ -869,8 +902,8 @@ void TestMeshMovingDraw::stillRebuildAfterStopKeepsFamilyAndOthers()
 	CC_CHECK_CACHED_FRAME(h, rebuilt[1]);
 	QCOMPARE(m.vertexCacheForDraw()->slot(Kind::IdxRGBA).rebuildCount(), rgbaBuilds + 1);
 	QCOMPARE(MovingBytes(m), std::uint64_t(0));
-	QCOMPARE(residency.bytesOf(m.getUniqueID()), meshBytes - movingBytes);
-	QCOMPARE(residency.bytesOf(o.getUniqueID()), otherBytes);
+	QCOMPARE(residency.bytesOf(m.glResidencyKey()), meshBytes - movingBytes);
+	QCOMPARE(residency.bytesOf(o.glResidencyKey()), otherBytes);
 	QCOMPARE(DifferingPixels(rebuilt[0].image, first[0].image), 0);
 	QVERIFY(residency.budget().inUse() <= residency.budget().limit());
 }

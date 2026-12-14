@@ -278,6 +278,7 @@ ccGLWindowInterface::ccGLWindowInterface(QObject* parent /*=nullptr*/, bool sile
     , m_initialized(false)
     , m_trihedronGLList(GL_INVALID_LIST_ID)
     , m_pivotGLList(GL_INVALID_LIST_ID)
+    , m_pivotSphereGLList(GL_INVALID_LIST_ID)
     , m_projectiveViewportCenterOffset(0.0, 0.0)
     , m_lastMousePos(-1.0, -1.0)
     , m_validModelviewMatrix(false)
@@ -902,14 +903,10 @@ void ccGLWindowInterface::uninitializeGL()
 		glFunc->glDeleteLists(m_trihedronGLList, 1);
 		m_trihedronGLList = GL_INVALID_LIST_ID;
 	}
-	if (m_pivotGLList != GL_INVALID_LIST_ID)
-	{
-		glFunc->glDeleteLists(m_pivotGLList, 1);
-		m_pivotGLList = GL_INVALID_LIST_ID;
-	}
+	releasePivotSymbol(glFunc);
 
 	cancelAutoPickRequest();
-	m_autoPickRead.releaseGL(glFunc);
+	m_autoPick.releaseGL(glFunc);
 
 	m_initialized = false;
 }
@@ -937,14 +934,7 @@ void ccGLWindowInterface::onResizeGL(int w, int h)
 			initGLFilter(w, h, true);
 
 		// pivot symbol is dependent on the screen size!
-		if (m_pivotGLList != GL_INVALID_LIST_ID)
-		{
-			if (functions())
-			{
-				functions()->glDeleteLists(m_pivotGLList, 1);
-			}
-			m_pivotGLList = GL_INVALID_LIST_ID;
-		}
+		releasePivotSymbol(functions());
 
 		logGLError("ccGLWindowInterface::onResizeGL");
 	}
@@ -1928,9 +1918,9 @@ void ccGLWindowInterface::getContext(CC_DRAW_CONTEXT& CONTEXT)
 	CONTEXT.minLODPointCount         = guiParams.minLoDCloudSize;
 	CONTEXT.decimateMeshOnMove       = guiParams.decimateMeshOnMove && m_mouseMoved;
 	CONTEXT.minLODTriangleCount      = guiParams.minLoDMeshSize;
-	CONTEXT.higherLODLevelsAvailable = false;
-	CONTEXT.moreLODPointsAvailable   = false;
-	CONTEXT.currentLODLevel          = 0;
+	CONTEXT.higherLODLevelsAvailable.clear();
+	CONTEXT.moreLODPointsAvailable.clear();
+	CONTEXT.currentLODLevel = 0;
 	// a mouse drag or the 3D mouse moves the camera: level 0 of a cached cloud is then a stride draw (#65)
 	CONTEXT.cameraMoving = m_mouseMoved;
 
@@ -4325,7 +4315,7 @@ bool ccGLWindowInterface::IsAsyncAutoPickEnabled()
 
 bool ccGLWindowInterface::autoPickRequestPending() const
 {
-	return m_autoPickRead.pending();
+	return m_autoPick.pending();
 }
 
 QPoint ccGLWindowInterface::autoPickPixel() const
@@ -4335,17 +4325,30 @@ QPoint ccGLWindowInterface::autoPickPixel() const
 
 void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
 {
-	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
-	m_autoPickPassSkipped = false;
-
-	if (!m_autoPickPivotAtCenter)
+	const AutoPickPaintTurn* const turn = renderingParams.autoPickTurn;
+	if (!turn || m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
 	{
+		// no paint of the view (screen capture), stereo, capture mode or asynchronous read off: the synchronous read,
+		// as before #73. The pass changes nothing of the asynchronous state: the pending request (of an older camera)
+		// still ends, and a pass that waits for that end still waits (#256, #83). When a paint of the view gives the
+		// point of this read to the pivot, the pivot drops the point of that request: it is of an older paint (#266).
+		if (m_autoPickPivotAtCenter)
+		{
+			syncAutoPick(CONTEXT, renderingParams);
+		}
 		return;
 	}
 
-	if (m_stereoModeEnabled || m_captureMode.enabled || !IsAsyncAutoPickEnabled())
+	asyncAutoPickAfterScene(AutoPickAsyncPass(*turn), CONTEXT, renderingParams);
+}
+
+void ccGLWindowInterface::asyncAutoPickAfterScene(const AutoPickAsyncPass& pass, CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams)
+{
+	// this pass is the newest one: only its own skip (below) asks for a pass after the pending request
+	m_autoPick.newestPass(pass);
+
+	if (!m_autoPickPivotAtCenter)
 	{
-		syncAutoPick(CONTEXT, renderingParams);
 		return;
 	}
 
@@ -4355,17 +4358,17 @@ void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, Rendering
 	{
 		return;
 	}
-	if (m_autoPickRead.pending())
+	std::optional<AutoPickNoRequest> noRequest = m_autoPick.claim(pass);
+	if (!noRequest)
 	{
-		// a pending request is not replaced. When it ends, a new 3D pass starts the request of
-		// the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
-		m_autoPickPassSkipped = true;
+		// a pending request is not replaced, and this pass waits for its end. When it ends, a new 3D pass starts the
+		// request of the camera of that time (pollAutoPickRequest), so a still view ends with the point of its last frame.
 		return;
 	}
 
 	ccGLCameraParameters camera;
 	getGLCameraParameters(camera);
-	if (!startAutoPickRequest(camera, CONTEXT.drawStats))
+	if (!startAutoPickRequest(std::move(*noRequest), camera, CONTEXT.drawStats))
 	{
 		// no PBO or no query
 		syncAutoPick(CONTEXT, renderingParams);
@@ -4391,7 +4394,7 @@ void ccGLWindowInterface::syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams
 	}
 }
 
-bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+bool ccGLWindowInterface::startAutoPickRequest(AutoPickNoRequest&& noRequest, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
 {
 	ccQOpenGLFunctions* glFunc = functions();
 	if (!glFunc)
@@ -4403,7 +4406,7 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	bool         started;
 	{
 		DepthSourceBinding depthSource(*this);
-		started = m_autoPickRead.start(glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
+		started = m_autoPick.start(std::move(noRequest), glFunc, pixel.x(), toGLRow(pixel.y()), camera, stats);
 	}
 	if (started)
 	{
@@ -4412,9 +4415,29 @@ bool ccGLWindowInterface::startAutoPickRequest(const ccGLCameraParameters& camer
 	return started;
 }
 
+std::uint64_t ccGLWindowInterface::AutoPickPaintTurn::NextNumber()
+{
+	// one count for the process: the numbers of the paints of one view grow, which is all that the order needs.
+	// No other code reaches the count.
+	static std::atomic<std::uint64_t> s_paints{0};
+	return s_paints.fetch_add(1) + 1;
+}
+
+ccGLWindowInterface::AutoPickPaintTurn::AutoPickPaintTurn()
+    : m_number(NextNumber())
+{
+}
+
+ccGLWindowInterface::AutoPickPaintTurn ccGLWindowInterface::beginAutoPickPaint(ccGLDrawStats* stats)
+{
+	// the request of an older paint ends (if it is ready) before this paint takes its number
+	pollAutoPickRequest(stats, AutoPickPollSite::PaintStart);
+	return AutoPickPaintTurn();
+}
+
 void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPollSite site)
 {
-	if (!m_autoPickRead.pending())
+	if (!m_autoPick.pending())
 	{
 		return;
 	}
@@ -4431,33 +4454,33 @@ void ccGLWindowInterface::pollAutoPickRequest(ccGLDrawStats* stats, AutoPickPoll
 
 	QElapsedTimer pollTimer;
 	pollTimer.start();
-	CCVector3d                           P;
-	const ccGLAsyncPointRead::PollResult result = m_autoPickRead.poll(glFunc, P, stats);
+	const std::optional<AutoPickEnd> end = m_autoPick.poll(glFunc, stats);
 	if (stats)
 	{
 		// at least 1 ns: 0 means "no poll" in the record
 		stats->pickPollNs = std::max<qint64>(1, pollTimer.nsecsElapsed());
 	}
 
-	switch (result)
+	if (!end)
 	{
-	case ccGLAsyncPointRead::PollResult::NotPending:
+		if (m_autoPick.pending())
+		{
+			// not ready: polls again if no paint comes
+			m_autoPickPollTimer.start();
+		}
 		return;
-	case ccGLAsyncPointRead::PollResult::NotReady:
-		// polls again if no paint comes
-		m_autoPickPollTimer.start();
-		return;
-	case ccGLAsyncPointRead::PollResult::NoPoint:
-		break;
-	case ccGLAsyncPointRead::PollResult::Point:
-		applyAutoPickPivot(P);
-		break;
 	}
 
-	// the request ended. A newer 3D pass got none (it was pending): a new 3D pass starts the request of its camera
-	if (m_autoPickPassSkipped)
+	// the request ended. Its point has the number of the paint that started the request: the pivot drops it when
+	// a newer paint gave a point already (applyAutoPickPivot)
+	if (end->picked())
 	{
-		m_autoPickPassSkipped = false;
+		applyAutoPickPivot(AutoPickPoint(*end, end->point()));
+	}
+
+	// A newer 3D pass got no request (this one was pending): a new 3D pass starts the request of its camera
+	if (end->passWaited())
+	{
 		deprecate3DLayer();
 		switch (site)
 		{
@@ -4488,21 +4511,28 @@ void ccGLWindowInterface::holdAutoPickPollForTest(bool state)
 
 bool ccGLWindowInterface::autoPickPassSkipped() const
 {
-	return m_autoPickPassSkipped;
+	return m_autoPick.passSkipped();
 }
 
-void ccGLWindowInterface::applyAutoPickPivot(const CCVector3d& P)
+void ccGLWindowInterface::applyAutoPickPivot(const AutoPickPoint& point)
 {
-	if (m_autoPickPivotAtCenter && !m_mouseMoved)
+	if (!m_autoPickPivotAtCenter || m_mouseMoved)
 	{
-		setPivotPoint(P, true, false);
+		// the pivot takes no point now: the point has no place in the order of the points
+		return;
+	}
+	// a point of an older paint than the last point taken is dropped (#266). Only a point that the pivot took makes
+	// an older result stale. The reason: in upstream (synchronous only), a later paint with no point keeps the
+	// earlier pivot, so this reading matches upstream.
+	if (const std::optional<CCVector3d> P = m_autoPickNewest.take(point))
+	{
+		setPivotPoint(*P, true, false);
 	}
 }
 
 void ccGLWindowInterface::cancelAutoPickRequest()
 {
-	m_autoPickRead.cancel();
-	m_autoPickPassSkipped = false;
+	m_autoPick.cancel();
 	m_autoPickPollTimer.stop();
 }
 
@@ -5491,7 +5521,8 @@ void ccGLWindowInterface::doPaintGL()
 
 	// auto-pick: the request of a former frame, polled before this frame queues any draw (so it never waits).
 	// A ready point becomes the pivot before the camera of this frame is read.
-	pollAutoPickRequest(drawStats, AutoPickPollSite::PaintStart);
+	// The passes of this paint take the proof of that test (autoPickAfterScene).
+	const AutoPickPaintTurn autoPickTurn = beginAutoPickPaint(drawStats);
 
 	// context initialization
 	CC_DRAW_CONTEXT CONTEXT;
@@ -5500,6 +5531,7 @@ void ccGLWindowInterface::doPaintGL()
 
 	// rendering parameters
 	RenderingParams renderingParams;
+	renderingParams.autoPickTurn   = &autoPickTurn;
 	renderingParams.drawBackground = false;
 	renderingParams.draw3DPass     = false;
 	renderingParams.drawForeground = true;
@@ -5589,7 +5621,7 @@ void ccGLWindowInterface::doPaintGL()
 			if (renderingParams.hasAutoPivotCandidates[0])
 				pivot /= 2;
 		}
-		applyAutoPickPivot(pivot);
+		applyAutoPickPivot(AutoPickPoint(autoPickTurn, pivot));
 	}
 #ifdef DEBUG_TIMINGS
 	debugTimings.push_back(m_timer.nsecsElapsed());
@@ -5767,10 +5799,18 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		if (CONTEXT.decimateCloudOnMove)
 		{
 			// ccLog::Print(QString("[LOD] Rendering level %1").arg(m_currentLODState.level));
-			m_currentLODState.inProgress     = true;
-			CONTEXT.currentLODLevel          = m_currentLODState.level;
-			CONTEXT.higherLODLevelsAvailable = false;
-			CONTEXT.moreLODPointsAvailable   = false;
+			m_currentLODState.inProgress = true;
+			CONTEXT.currentLODLevel      = m_currentLODState.level;
+			if (m_currentLODState.level == 0)
+			{
+				// a level-0 frame starts an LOD cycle (#215): the clouds flag their visible cells for it. The frames of
+				// the later levels keep it (the next state is a copy of this one)
+				m_currentLODState.cycle = ccLODCycle::Next();
+			}
+			CONTEXT.lodCycle = m_currentLODState.cycle;
+			// a new round of the one-way LOD flags (#215): each cloud of the scene adds its answer in its draw
+			CONTEXT.higherLODLevelsAvailable.clear();
+			CONTEXT.moreLODPointsAvailable.clear();
 		}
 	}
 
@@ -7589,18 +7629,27 @@ void ccGLWindowInterface::processMouseMoveEvent(QMouseEvent* event)
 
 void ccGLWindowInterface::processMouseReleaseEvent(QMouseEvent* event)
 {
+	// every release ends the moving state, before any return: the next paint is not a moving frame (#106)
+	const bool mouseHasMoved = m_mouseMoved;
+	m_mouseButtonPressed     = false;
+	m_mouseMoved             = false;
+
 	if (m_ignoreMouseReleaseEvent)
 	{
+		// the release of a double-click: no click action (picking, signal, 2D items)
 		m_ignoreMouseReleaseEvent = false;
+		if (mouseHasMoved)
+		{
+			// the last paint of the drag was a moving frame
+			toBeRefreshed();
+			refresh(false);
+		}
 		return;
 	}
 
-	bool mouseHasMoved = m_mouseMoved;
 	// setLODEnabled(false, false); //DGM: why?
 
 	// reset to default state
-	m_mouseButtonPressed = false;
-	m_mouseMoved         = false;
 	setWindowCursor(m_defaultCursorShape);
 
 	const auto devicePixelRatio = getDevicePixelRatio();
@@ -7853,6 +7902,63 @@ static void glDrawUnitCircle(QOpenGLContext* context, unsigned char dim, unsigne
 	glFunc->glEnd();
 }
 
+//! The sphere of the pivot symbol: 10 pixels of radius, in the unit of the symbol (the radius of its circles; #210)
+/** The one definition of the sphere: the GPU cache draw and the display list both draw this sphere.
+    \param symbolRadius radius of the circles of the symbol (pixels)
+**/
+static std::unique_ptr<ccSphere> MakePivotSphere(double symbolRadius)
+{
+	std::unique_ptr<ccSphere> sphere(new ccSphere(static_cast<PointCoordinateType>(10.0 / symbolRadius)));
+	sphere->setColor(ccColor::yellow);
+	sphere->showColors(true);
+	sphere->setVisible(true);
+	sphere->setEnabled(true);
+	return sphere;
+}
+
+void ccGLWindowInterface::drawPivotSphere(ccSphere& sphere, bool intoDisplayList)
+{
+	ccQOpenGLFunctions* glFunc = functions();
+	if (!glFunc)
+	{
+		assert(false);
+		return;
+	}
+
+	// force lighting for proper sphere display
+	glFunc->glPushAttrib(GL_LIGHTING_BIT);
+	glEnableSunLight(glFunc);
+	CC_DRAW_CONTEXT CONTEXT;
+	getContext(CONTEXT);
+	CONTEXT.drawingFlags = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED;
+	if (intoDisplayList)
+	{
+		// a display list cannot hold a draw from GPU buffers with a shader: the sphere draws with glBegin
+		CONTEXT.drawingFlags |= CC_NO_SHADER;
+	}
+	CONTEXT.display = nullptr;
+	sphere.draw(CONTEXT);
+	glFunc->glPopAttrib(); // GL_LIGHTING_BIT
+}
+
+void ccGLWindowInterface::releasePivotSymbol(ccQOpenGLFunctions* glFunc)
+{
+	for (GLuint* list : {&m_pivotGLList, &m_pivotSphereGLList})
+	{
+		if (*list != GL_INVALID_LIST_ID)
+		{
+			if (glFunc)
+			{
+				glFunc->glDeleteLists(*list, 1);
+			}
+			*list = GL_INVALID_LIST_ID;
+		}
+	}
+
+	// the GPU buffers of the sphere go with it
+	m_pivotSphere.reset();
+}
+
 void ccGLWindowInterface::drawPivot()
 {
 	if (!m_viewportParams.objectCenteredView
@@ -7879,28 +7985,34 @@ void ccGLWindowInterface::drawPivot()
 	// compute actual symbol radius
 	double symbolRadius = CC_DISPLAYED_PIVOT_RADIUS_PERCENT * std::min(glWidth(), glHeight()) / 2.0;
 
+	// the small sphere draws from the GPU cache of its mesh (#210); its display list is the backup:
+	// "Use VBOs" off (as getContext reads it), or the mesh GPU caches off
+	const bool sphereFromGPUCache = getDisplayParameters().useVBOs && ccGenericMesh::IsGLCacheEnabled();
+	if (sphereFromGPUCache)
+	{
+		if (!m_pivotSphere)
+		{
+			m_pivotSphere = MakePivotSphere(symbolRadius);
+		}
+	}
+	else
+	{
+		// the display list draws: the sphere holds no GPU buffer
+		m_pivotSphere.reset();
+
+		if (m_pivotSphereGLList == GL_INVALID_LIST_ID)
+		{
+			m_pivotSphereGLList = glFunc->glGenLists(1);
+			glFunc->glNewList(m_pivotSphereGLList, GL_COMPILE);
+			drawPivotSphere(*MakePivotSphere(symbolRadius), true);
+			glFunc->glEndList();
+		}
+	}
+
 	if (m_pivotGLList == GL_INVALID_LIST_ID)
 	{
 		m_pivotGLList = glFunc->glGenLists(1);
 		glFunc->glNewList(m_pivotGLList, GL_COMPILE);
-
-		// draw a small sphere
-		{
-			ccSphere sphere(static_cast<PointCoordinateType>(10.0 / symbolRadius));
-			sphere.setColor(ccColor::yellow);
-			sphere.showColors(true);
-			sphere.setVisible(true);
-			sphere.setEnabled(true);
-			// force lighting for proper sphere display
-			glFunc->glPushAttrib(GL_LIGHTING_BIT);
-			glEnableSunLight(glFunc);
-			CC_DRAW_CONTEXT CONTEXT;
-			getContext(CONTEXT);
-			CONTEXT.drawingFlags = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED | CC_NO_SHADER;
-			CONTEXT.display      = nullptr;
-			sphere.draw(CONTEXT);
-			glFunc->glPopAttrib(); // GL_LIGHTING_BIT
-		}
 
 		// draw 3 circles
 		glFunc->glPushAttrib(GL_COLOR_BUFFER_BIT | GL_LINE_BIT);
@@ -7950,6 +8062,15 @@ void ccGLWindowInterface::drawPivot()
 	// the pivot symbol is not a part of the scene: it writes no depth (hitTestPaintedFrame reads the depths of the scene)
 	glFunc->glPushAttrib(GL_DEPTH_BUFFER_BIT);
 	glFunc->glDepthMask(GL_FALSE);
+	// the sphere first, then the circles (as the one display list did before #210)
+	if (m_pivotSphere)
+	{
+		drawPivotSphere(*m_pivotSphere, false);
+	}
+	else
+	{
+		glFunc->glCallList(m_pivotSphereGLList);
+	}
 	glFunc->glCallList(m_pivotGLList);
 	glFunc->glPopAttrib(); // GL_DEPTH_BUFFER_BIT
 

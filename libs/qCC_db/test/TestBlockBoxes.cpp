@@ -39,7 +39,11 @@ namespace
 		std::vector<CCVector3>                pts(n);
 		for (CCVector3& p : pts)
 		{
-			p = CCVector3(d(rng), d(rng), d(rng));
+			// one draw per statement: the order of the draws is the same with every compiler (#214)
+			const float x = d(rng);
+			const float y = d(rng);
+			const float z = d(rng);
+			p             = CCVector3(x, y, z);
 		}
 		return pts;
 	}
@@ -206,7 +210,11 @@ class TestBlockBoxes : public QObject
 			{
 				Perspective(5, 5, 100, proj);
 			}
-			Translate(u(rng) * 10, u(rng) * 10, -30 + u(rng) * 40, view); // some boxes end up behind the eye
+			// one draw per statement: the order of the draws is the same with every compiler (#214)
+			const double tx = u(rng) * 10;
+			const double ty = u(rng) * 10;
+			const double tz = -30 + u(rng) * 40; // some boxes end up behind the eye
+			Translate(tx, ty, tz, view);
 			Multiply(proj, view, mvp);
 
 			ccBlockBoxes::Box box;

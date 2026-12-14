@@ -26,7 +26,7 @@ namespace
 {
 	void IndexObject(ccHObject* object, ccGLTreeIndex& out)
 	{
-		out.byId.emplace(object->getUniqueID(), object);
+		out.byKey.emplace(object->glResidencyKey().id(), object);
 		if (ccGLPriorityHolderOf(object) == object)
 		{
 			out.priorityObjects.push_back(object);

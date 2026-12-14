@@ -32,6 +32,7 @@
 
 // Local
 #include "CachedDrawTestHelpers.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "MeshFixtures.h"
 #include "ViewFitHelpers.h"
@@ -105,7 +106,7 @@ namespace
 	{
 		CullCompare    result;
 		WarningCounter glErrors(QStringLiteral("[ccMesh::cached.draw]"));
-		ccGenericMesh::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 		auto draw = [&]() { return projection ? h.renderWithView(mesh, *projection, *modelView) : RenderWithViewRule(h, mesh); };
 
 		ccGenericMesh::SetBlockCullingEnabled(true);
@@ -348,7 +349,7 @@ class TestMeshCulling : public QObject
 
 void TestMeshCulling::cleanup()
 {
-	ccGenericMesh::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetMeshCacheEnabled(true);
 	ccGenericMesh::SetBlockCullingEnabled(true);
 	ccGLBufferTestHooks::failNextBoxTable = false;
 }

@@ -27,6 +27,7 @@
 #include <QOpenGLContext>
 #include <QObject>
 #include <QOpenGLFramebufferObject>
+#include <QStringList>
 #include <QTest>
 
 // System
@@ -194,6 +195,122 @@ namespace
 		gl->glGetIntegerv(name, &value);
 		return value;
 	}
+
+	//! What the polls of FrameOrderRun did, as counts and states. It holds no time: no check on it can read a clock.
+	struct FrameOrderRecord
+	{
+		//! Why the run stopped early (empty: it made all its reads)
+		QString stopped;
+		int     frames = 0;
+		//! Results taken
+		int reads = 0;
+		//! Tests of a pending read, at the start of a frame
+		int polls = 0;
+		//! Of those: the tests that came back with no result (the GPU had not passed the marker)
+		int notReadyPolls = 0;
+		//! Of those: the ones that changed the depth of the caller or ended the request
+		int notReadyPollsWithEffect = 0;
+		//! Results that are not the depth of the quad
+		int           wrongDepths     = 0;
+		std::uint32_t requestsStarted = 0;
+		std::uint32_t readsNotReady   = 0;
+	};
+
+	//! The app's frame order: scene, start (marker after the scene), overlay; the next frame tests the read before its scene
+	/** At most FrameThrottle::QueuedFrames frames are queued, as with swapBuffers. So when a frame begins,
+	    the GPU still has the scene of the frame before it: the marker of that frame is not passed yet.
+	    \param maxPollNs the longest test of a pending read: a measure to print, never a part of the record
+	**/
+	FrameOrderRecord FrameOrderRun(QOpenGLFunctions_2_1* gl, FrameThrottle& throttle, int readCount, qint64& maxPollNs)
+	{
+		//! The value that no depth read gives
+		constexpr GLfloat NoDepth = -1.0f;
+
+		FrameOrderRecord   record;
+		ccGLDrawStats      stats;
+		ccGLAsyncDepthRead read;
+		QElapsedTimer      total;
+		total.start();
+		maxPollNs = 0;
+		while (record.reads < readCount && record.stopped.isEmpty())
+		{
+			// the swapBuffers limit: outside the poll
+			if (!throttle.beginFrame())
+			{
+				record.stopped = "the frame throttle wait failed";
+				break;
+			}
+			// the frame begins: test the pending request before any draw of this frame
+			if (read.state() == ccGLAsyncDepthRead::State::Pending)
+			{
+				GLfloat       depth = NoDepth;
+				QElapsedTimer pollTimer;
+				pollTimer.start();
+				const bool ready = read.poll(gl, depth, &stats);
+				maxPollNs = std::max(maxPollNs, pollTimer.nsecsElapsed());
+				++record.polls;
+				if (ready)
+				{
+					++record.reads;
+					if (qAbs(depth - QuadDepth) >= 1.0e-6f)
+					{
+						++record.wrongDepths;
+					}
+				}
+				else
+				{
+					++record.notReadyPolls;
+					if (depth != NoDepth || read.state() != ccGLAsyncDepthRead::State::Pending)
+					{
+						++record.notReadyPollsWithEffect;
+					}
+				}
+			}
+			DrawHeavy(gl, SceneQuads); // the scene
+			if (read.state() == ccGLAsyncDepthRead::State::Idle && record.reads < readCount)
+			{
+				if (!read.start(gl, ReadX, ReadY, &stats))
+				{
+					record.stopped = "start failed";
+				}
+			}
+			DrawHeavy(gl, OverlayQuads); // the overlay, after the marker
+			throttle.endFrame();
+			++record.frames;
+			// liveness only: a run that never ends stops here
+			if (total.elapsed() >= PollTimeoutMs)
+			{
+				record.stopped = "the reads never became ready";
+			}
+		}
+		record.requestsStarted = stats.pickRequestsStarted;
+		record.readsNotReady   = stats.pickReadsNotReady;
+		read.releaseGL(gl);
+		return record;
+	}
+
+	//! Why the polls of a run wait for the GPU, or read without a result, from what they did (no clock)
+	/** In FrameOrderRun the GPU is behind when a frame begins. A poll that does not wait then comes back
+	    with no result, and changes nothing. A poll that waits always comes back with the result.
+	    \return empty when the polls did not wait
+	**/
+	QString FrameOrderWaitFault(const FrameOrderRecord& record)
+	{
+		QStringList faults;
+		if (record.notReadyPolls == 0)
+		{
+			faults << "no poll came back without a result: the poll waits for the GPU";
+		}
+		if (record.notReadyPollsWithEffect != 0)
+		{
+			faults << QString("%1 poll(s) with no result changed the depth or ended the request").arg(record.notReadyPollsWithEffect);
+		}
+		if (record.readsNotReady != 0)
+		{
+			faults << QString("%1 read(s) before the marker was ready").arg(record.readsNotReady);
+		}
+		return faults.join("; ");
+	}
 } // namespace
 
 class TestGLAsyncDepthRead : public QObject
@@ -258,8 +375,10 @@ class TestGLAsyncDepthRead : public QObject
 		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
 	}
 
-	//! The app's frame order: scene, start (marker after the scene), overlay; the next frame polls before its scene
-	//! At most FrameThrottle::QueuedFrames frames are queued, as with swapBuffers
+	//! In the app's frame order (FrameOrderRun), a poll never waits for the GPU (FrameOrderWaitFault)
+	/** The check reads what the polls did, never a clock: the load of the machine cannot fail it (#256).
+	    The poll time is printed only (a measure).
+	**/
 	void pollNeverWaitsInFrameOrder()
 	{
 		GLTestHarness h;
@@ -270,65 +389,29 @@ class TestGLAsyncDepthRead : public QObject
 		QVERIFY(fbo);
 		DrawQuad(gl);
 
-		constexpr int      Reads = 20;
-		ccGLDrawStats      stats;
-		ccGLAsyncDepthRead read;
-		qint64             maxPollNs     = 0;
-		int                notReadyPolls = 0;
-		int                totalPolls    = 0;
-		int                frames        = 0;
-		int                reads         = 0;
-		FrameThrottle      throttle;
+		constexpr int Reads = 20;
+		FrameThrottle throttle;
 		if (!throttle.init())
 		{
 			qWarning("No sync objects (glFenceSync): the frame throttle cannot model swapBuffers");
 			CC_GL_SKIP();
 		}
-		QElapsedTimer total;
-		total.start();
-		while (reads < Reads)
-		{
-			// the swapBuffers limit: not timed, outside the poll
-			QVERIFY2(throttle.beginFrame(), "the frame throttle wait failed");
-			// the frame begins: test the pending request before any draw of this frame
-			if (read.state() == ccGLAsyncDepthRead::State::Pending)
-			{
-				GLfloat       depth = -1.0f;
-				QElapsedTimer pollTimer;
-				pollTimer.start();
-				const bool ready = read.poll(gl, depth, &stats);
-				maxPollNs        = std::max(maxPollNs, pollTimer.nsecsElapsed());
-				++totalPolls;
-				if (ready)
-				{
-					++reads;
-					QVERIFY(qAbs(depth - QuadDepth) < 1.0e-6f);
-				}
-				else
-				{
-					++notReadyPolls;
-				}
-			}
-			DrawHeavy(gl, SceneQuads); // the scene
-			if (read.state() == ccGLAsyncDepthRead::State::Idle && reads < Reads)
-			{
-				QVERIFY(read.start(gl, ReadX, ReadY, &stats));
-			}
-			DrawHeavy(gl, OverlayQuads); // the overlay, after the marker
-			throttle.endFrame();
-			++frames;
-			QVERIFY2(total.elapsed() < PollTimeoutMs, "the reads never became ready");
-		}
+		qint64                 maxPollNs = 0;
+		const FrameOrderRecord record    = FrameOrderRun(gl, throttle, Reads, maxPollNs);
 
-		qInfo("pollNeverWaitsInFrameOrder: max poll time = %.3f ms over %d polls (%d not ready), %d reads, %d frames",
-		      maxPollNs / 1.0e6, totalPolls, notReadyPolls, reads, frames);
-		QCOMPARE(stats.pickRequestsStarted, std::uint32_t(Reads));
-		QCOMPARE(stats.pickReadsNotReady, std::uint32_t(0));
-		// positive control: the polls saw pending reads, so the timing covers the case where the GPU is behind
-		QVERIFY2(notReadyPolls > 0, "the GPU was never behind: the test did not exercise a pending read");
-		QVERIFY2(maxPollNs < 1000000, qPrintable(QString("a poll took %1 ms").arg(maxPollNs / 1.0e6)));
+		qInfo("pollNeverWaitsInFrameOrder: %d polls (%d not ready), %d reads, %d frames; max poll time = %.3f ms (a measure, not a check)",
+		      record.polls,
+		      record.notReadyPolls,
+		      record.reads,
+		      record.frames,
+		      maxPollNs / 1.0e6);
+		QVERIFY2(record.stopped.isEmpty(), qPrintable(record.stopped));
+		QCOMPARE(record.reads, Reads);
+		QCOMPARE(record.requestsStarted, std::uint32_t(Reads));
+		QCOMPARE(record.wrongDepths, 0);
+		const QString why = FrameOrderWaitFault(record);
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
-		read.releaseGL(gl);
 	}
 
 	//! Measurement only (no assert on time): a poll queued after more scene draws waits for them

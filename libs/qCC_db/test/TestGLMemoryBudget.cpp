@@ -142,7 +142,7 @@ class TestGLMemoryBudget : public QObject
 		ccGLMemoryBudget&   budget = residency.budget();
 		budget.setLimit(1000);
 		{
-			ccGLMemoryReservation r(residency, 1);
+			ccGLMemoryReservation r(residency);
 			QCOMPARE(r.bytes(), std::uint64_t(0));
 			QVERIFY(r.resize(600));
 			QCOMPARE(budget.inUse(), std::uint64_t(600));
@@ -165,8 +165,8 @@ class TestGLMemoryBudget : public QObject
 	{
 		ccGLMemoryResidency   residency;
 		ccGLMemoryBudget&     budget = residency.budget();
-		ccGLMemoryReservation a(residency, 1);
-		ccGLMemoryReservation b(residency, 2);
+		ccGLMemoryReservation a(residency);
+		ccGLMemoryReservation b(residency);
 		budget.setLimit(1000);
 		QVERIFY(a.resize(500));
 		QVERIFY(b.resize(500));
@@ -191,7 +191,7 @@ class TestGLMemoryBudget : public QObject
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(1000);
 		{
-			ccGLMemoryReservation r(residency, 1);
+			ccGLMemoryReservation r(residency);
 			QVERIFY(r.resize(300));
 			r.clear();
 			QVERIFY(r.resize(200));

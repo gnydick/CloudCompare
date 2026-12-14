@@ -77,6 +77,7 @@ const std::array<Property, ccNavlibPropertyCount>& ccNavlibProperties()
 	                                                                    Property::SelectionExtents,
 	                                                                    Property::SelectionEmpty,
 	                                                                    Property::PivotPosition,
+	                                                                    Property::PivotUser,
 	                                                                    Property::PivotVisible,
 	                                                                    Property::HitLookFrom,
 	                                                                    Property::HitDirection,
@@ -121,6 +122,8 @@ const char* ccNavlibPropertyName(Property property)
 		return navlib::selection_empty_k;
 	case Property::PivotPosition:
 		return navlib::pivot_position_k;
+	case Property::PivotUser:
+		return navlib::pivot_user_k;
 	case Property::PivotVisible:
 		return navlib::pivot_visible_k;
 	case Property::HitLookFrom:

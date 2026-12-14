@@ -25,15 +25,14 @@
 #include <ccGLMemoryResidency.h>
 #include <ccGLObjectPriority.h>
 #include <ccGLObjectResidency.h>
-#include <ccGenericMesh.h>
 #include <ccLog.h>
-#include <ccMaterial.h>
 #include <ccPointCloud.h>
 #include <ccPointCloudGLCache.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
@@ -136,8 +135,8 @@ namespace
 		ctx.currentLODLevel          = 0;
 		ctx.stereoPassIndex          = 0;
 		ctx.cameraMoving             = false;
-		ctx.moreLODPointsAvailable   = false;
-		ctx.higherLODLevelsAvailable = false;
+		ctx.moreLODPointsAvailable.clear();
+		ctx.higherLODLevelsAvailable.clear();
 	}
 
 	//! One frame of one cloud, with its statistics (the view rule asserted: null image when it fails)
@@ -175,7 +174,7 @@ namespace
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 		{
-			if (row.ownerId == cloud.getUniqueID() && row.evictRequested)
+			if (row.key == cloud.glResidencyKey() && row.evictRequested)
 			{
 				return true;
 			}
@@ -191,6 +190,15 @@ namespace
 	std::uint64_t VBOBytes(unsigned count, bool withColors, bool withNormals)
 	{
 		return static_cast<std::uint64_t>(count) * (3 * sizeof(PointCoordinateType) + (withColors ? 4 : 0) + (withNormals ? sizeof(float) : 0));
+	}
+
+	//! Cloud size of the tests of a failed chunk of the old VBOs (#114): two full chunks and a part of a third one
+	constexpr unsigned ThreeChunkCount = 2 * 65536 + 4000;
+
+	//! Chunk VBO objects of all clouds that exist now (the tests compare it with its value at their start)
+	int ChunkVBOsAlive()
+	{
+		return ccGLBufferTestHooks::cloudChunkVBOsAlive.load();
 	}
 
 	//! Pixels of the image that differ from its corner pixel (the background: the cloud is centered)
@@ -254,20 +262,24 @@ class TestCloudBudget : public QObject
 	void largeRefusedCloudWithoutCacheIsBounded();
 	void changedUniqueIDKeepsRank();
 	void colorOverrideDrawIsNoFastPath();
+	void vboFirstChunkFailureDropsEveryChunk();
+	void vboLaterChunkFailureOfFirstBuildKeepsEarlierChunks();
+	void vboLaterChunkFailureOfUpdateDropsLaterChunks();
 };
 
 void TestCloudBudget::init()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	Budget().setLimit(std::numeric_limits<std::uint64_t>::max());
 	QCOMPARE(Budget().inUse(), std::uint64_t(0));
 }
 
 void TestCloudBudget::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	ccGLBufferTestHooks::failNextAllocation = false;
 	ccGLBufferTestHooks::onAllocate         = nullptr;
+	ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = -1;
 	Budget().setLimit(ccGLMemoryBudget::FallbackLimit);
 	// every cloud of a test is gone: its reservation too
 	QCOMPARE(Budget().inUse(), std::uint64_t(0));
@@ -652,7 +664,9 @@ void TestCloudBudget::reservationCoversBuildPeak()
 	// the points change: the stale position buffer stays alive until its new copy is built.
 	// Each allocation sees the old copy and the new one reserved.
 	a.cloud->pointsHaveChanged();
-	std::uint64_t inUseAtAllocation = 0;
+	const std::uint64_t createdBuffers  = ccGLBufferSlot::CreatedBufferCount();
+	const std::uint64_t liveBuffers     = ccGLBufferSlot::LiveBufferCount();
+	std::uint64_t       inUseAtAllocation = 0;
 	ccGLBufferTestHooks::onAllocate = [&inUseAtAllocation]() { inUseAtAllocation = Budget().inUse(); };
 	QVERIFY(!Frame(h, *a.cloud, stats).isNull());
 	ccGLBufferTestHooks::onAllocate = nullptr;
@@ -661,6 +675,9 @@ void TestCloudBudget::reservationCoversBuildPeak()
 	// after the build, the reservation is the bytes held
 	QCOMPARE(Budget().inUse(), ResidentBytes(Count));
 	QCOMPARE(Budget().inUse(), std::uint64_t(a.cloud->glCache().byteCount()));
+	// the build wrote a new GL buffer object and the old one is destroyed (#227): the bytes held are those of the new one
+	QCOMPARE(ccGLBufferSlot::CreatedBufferCount(), createdBuffers + 1);
+	QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveBuffers);
 
 	// a peak above the limit refuses the build: the cloud is resident with none of its points for this frame
 	Budget().setLimit(ResidentBytes(Count)); // equal: no drop below the held bytes
@@ -983,7 +1000,7 @@ void TestCloudBudget::smallRefusedCloudHoldsNoVBOs()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	QVERIFY(a.create(SmallCount));
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
@@ -1019,7 +1036,7 @@ void TestCloudBudget::plannedVBOBytesMatchesBuild()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	for (const bool colors : {true, false})
 	{
 		for (const bool normals : {true, false})
@@ -1053,7 +1070,7 @@ void TestCloudBudget::vboReservationFollowsRelease()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	QVERIFY(a.create(SmallCount));
 	const std::uint64_t full = VBOBytes(SmallCount, true, false);
@@ -1082,7 +1099,7 @@ void TestCloudBudget::vboEvictedForHigherPriority()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1130,7 +1147,7 @@ void TestCloudBudget::vboEvictionAtEndOfPaintNeedsContext()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1171,7 +1188,7 @@ void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
 	GLTestHarnessPair pair;
 	if (!pair.createFirst())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	TestCloud a;
 	TestCloud b;
 	QVERIFY(a.create(SmallCount));
@@ -1190,9 +1207,7 @@ void TestCloudBudget::vboTargetOfAnotherShareGroupWaitsForItsDraw()
 	pair.first->context().display = nullptr;
 
 	// the paint of another window whose context does not share with the cloud's: no context switch, no release there
-	// (the statics of the first group go first, as GLTestHarnessPair asks; nothing draws in the second harness)
-	ccGenericMesh::ReleaseOpenGLRessources();
-	ccMaterial::ReleaseTextures();
+	// (the statics of the first group go first: 'createSecond' releases them; nothing draws in the second harness)
 	if (!pair.createSecond(GLTestHarnessPair::Sharing::NotShared))
 		CC_GL_SKIP();
 	QVERIFY(QOpenGLContext::currentContext()->shareGroup() != pair.first->context().qGLContext->shareGroup());
@@ -1235,7 +1250,7 @@ void TestCloudBudget::hiddenTargetReleasesAtOnce()
 
 	// the end of the paint (the window calls it with its context current): A gives back every byte at once
 	ccGLProcessMemoryResidency().releaseRequested();
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(a.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(a.cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(a.cloud->glCache().byteCount(), std::size_t(0));
 	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
 	QVERIFY(!EvictRequested(*a.cloud));
@@ -1256,7 +1271,7 @@ void TestCloudBudget::largeRefusedCloudWithoutCacheIsBounded()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	// above 4 x 1,048,576 points: the bounded pass (no LOD structure) sends every 2nd point
 	constexpr unsigned Large = 5000000;
 	TestCloud          a;
@@ -1308,7 +1323,7 @@ void TestCloudBudget::changedUniqueIDKeepsRank()
 	int holders = 0;
 	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 	{
-		if (row.ownerId == a.cloud->getUniqueID())
+		if (row.key == a.cloud->glResidencyKey())
 		{
 			QCOMPARE(row.rank, std::int64_t(rank.toLongLong()));
 			++holders;
@@ -1328,7 +1343,7 @@ void TestCloudBudget::changedUniqueIDKeepsRank()
 	holders = 0;
 	for (const ccGLMemoryResidency::HolderInfo& row : ccGLProcessMemoryResidency().snapshot())
 	{
-		if (row.ownerId == a.cloud->getUniqueID())
+		if (row.key == a.cloud->glResidencyKey())
 		{
 			++holders;
 		}
@@ -1344,11 +1359,11 @@ void TestCloudBudget::colorOverrideDrawIsNoFastPath()
 	GLTestHarness h;
 	if (!h.create())
 		CC_GL_SKIP();
-	ccPointCloud::SetGLCacheEnabled(false);
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
 	const auto StateOf = [](ccPointCloud& cloud)
 	{
-		const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
-		const auto                                                    it     = owners.find(cloud.getUniqueID());
+		const std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> owners = ccGLProcessMemoryResidency().owners();
+		const auto                                                    it     = owners.find(cloud.glResidencyKey());
 		return ccGLResidencyStateOf(cloud, it != owners.end() ? &it->second : nullptr, true);
 	};
 
@@ -1376,8 +1391,127 @@ void TestCloudBudget::colorOverrideDrawIsNoFastPath()
 	NewFrame();
 	QVERIFY(Draw(h, overridden, stats));
 	QCOMPARE(overridden.cloud->vboSize(), std::size_t(0));
-	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(overridden.cloud->getUniqueID()), std::uint64_t(0));
+	QCOMPARE(ccGLProcessMemoryResidency().bytesOf(overridden.cloud->glResidencyKey()), std::uint64_t(0));
 	QCOMPARE(StateOf(*overridden.cloud), ccGLResidencyState::RamNoFastPath);
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboFirstChunkFailureDropsEveryChunk()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
+	const int aliveAtStart = ChunkVBOsAlive();
+	TestCloud a;
+	QVERIFY(a.create(SmallCount)); // two chunks
+	const std::uint64_t full = VBOBytes(SmallCount, true, false);
+
+	// positive control: the cloud holds one VBO per chunk
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(Budget().inUse(), full);
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart + 2);
+
+	// an update of the VBOs fails on chunk 0: the VBO of chunk 1 goes too, and no byte stays in the budget (#114)
+	a.cloud->colorsHaveChanged();
+	ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = 0;
+	NewFrame();
+	SetContext(h, a.display, false, true);
+	const QImage image = Frame(h, *a.cloud, stats);
+	QVERIFY2(!image.isNull(), "view rule or GL failed");
+	QCOMPARE(ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure, -1); // the hook was used
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart);                            // no VBO object stays
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+	QVERIFY(DrawnPixels(image) > 0); // the cloud draws from RAM
+
+	// the release frees nothing a second time
+	a.cloud->releaseVBOs();
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart);
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboLaterChunkFailureOfFirstBuildKeepsEarlierChunks()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
+	const int aliveAtStart = ChunkVBOsAlive();
+	TestCloud a;
+	QVERIFY(a.create(ThreeChunkCount));
+	const std::uint64_t twoChunks = VBOBytes(2 * 65536, true, false);
+
+	// the first build fails on chunk 2: chunks 0 and 1 stay in VRAM, as upstream
+	ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = 2;
+	ccGLDrawStats stats;
+	NewFrame();
+	SetContext(h, a.display, false, true);
+	QImage image = Frame(h, *a.cloud, stats);
+	QVERIFY2(!image.isNull(), "view rule or GL failed");
+	QCOMPARE(ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure, -1); // the hook was used
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart + 2);
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), twoChunks);
+	QCOMPARE(Budget().inUse(), twoChunks); // the reservation holds the bytes of the VBOs still held
+	QVERIFY(DrawnPixels(image) > 0);
+
+	// the next frame draws the same picture: two chunks from their VBOs, the last one from RAM
+	NewFrame();
+	const QImage next = Frame(h, *a.cloud, stats);
+	QVERIFY2(!next.isNull(), "view rule or GL failed");
+	QCOMPARE(next, image);
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart + 2);
+	QCOMPARE(Budget().inUse(), twoChunks);
+
+	// the release destroys each VBO once: a second destruction of the VBO of chunk 2 gives a count below the start
+	a.cloud->releaseVBOs();
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart);
+	QCOMPARE(a.cloud->vboSize(), std::size_t(0));
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
+	h.context().display = nullptr;
+}
+
+void TestCloudBudget::vboLaterChunkFailureOfUpdateDropsLaterChunks()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+	ccGLCacheTestAccess::SetCloudCacheEnabled(false);
+	const int aliveAtStart = ChunkVBOsAlive();
+	TestCloud a;
+	QVERIFY(a.create(ThreeChunkCount));
+	const std::uint64_t full     = VBOBytes(ThreeChunkCount, true, false);
+	const std::uint64_t oneChunk = VBOBytes(65536, true, false);
+
+	// positive control: the cloud holds one VBO per chunk
+	ccGLDrawStats stats;
+	NewFrame();
+	QVERIFY(Draw(h, a, stats));
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), full);
+	QCOMPARE(Budget().inUse(), full);
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart + 3);
+
+	// an update fails on chunk 1: only chunk 0 stays (chunk 2 holds the old colors, it goes too),
+	// and the reservation holds the bytes of chunk 0 only (#114)
+	a.cloud->colorsHaveChanged();
+	ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = 1;
+	NewFrame();
+	SetContext(h, a.display, false, true);
+	const QImage image = Frame(h, *a.cloud, stats);
+	QVERIFY2(!image.isNull(), "view rule or GL failed");
+	QCOMPARE(ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure, -1); // the hook was used
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart + 1);
+	QCOMPARE(std::uint64_t(a.cloud->vboSize()), oneChunk);
+	QCOMPARE(Budget().inUse(), oneChunk);
+	QVERIFY(DrawnPixels(image) > 0);
+
+	a.cloud->releaseVBOs();
+	QCOMPARE(ChunkVBOsAlive(), aliveAtStart);
+	QCOMPARE(Budget().inUse(), std::uint64_t(0));
 	h.context().display = nullptr;
 }
 

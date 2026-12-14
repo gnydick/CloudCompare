@@ -184,8 +184,8 @@ class TestGLObjectPriority : public QObject
 		QVERIFY(first.getUniqueID() < later.getUniqueID());
 		first.setMetaData(RankKey, QVariant(3));
 		later.setMetaData(RankKey, QVariant(3));
-		ccGLMemoryReservation rf(residency, first.getUniqueID());
-		ccGLMemoryReservation rl(residency, later.getUniqueID());
+		ccGLMemoryReservation rf(residency, first.glResidencyKey());
+		ccGLMemoryReservation rl(residency, later.glResidencyKey());
 
 		// the later object draws first: no holder has its rank yet
 		rl.markDrawn(ccGLRankOf(later, residency), false);
@@ -238,8 +238,8 @@ class TestGLObjectPriority : public QObject
 		ccGLMemoryResidency   residency;
 		ccHObject             a("a");
 		ccHObject             b("b");
-		ccGLMemoryReservation ra(residency, a.getUniqueID());
-		ccGLMemoryReservation rb(residency, b.getUniqueID());
+		ccGLMemoryReservation ra(residency, a.glResidencyKey());
+		ccGLMemoryReservation rb(residency, b.glResidencyKey());
 		ra.markDrawn(1, false);
 		rb.markDrawn(2, false);
 
@@ -249,7 +249,7 @@ class TestGLObjectPriority : public QObject
 		QCOMPARE(ccGLRankOf(a, residency), std::int64_t(2));
 		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
 		{
-			QCOMPARE(row.rank, row.ownerId == b.getUniqueID() ? std::int64_t(1) : std::int64_t(2));
+			QCOMPARE(row.rank, row.key == b.glResidencyKey() ? std::int64_t(1) : std::int64_t(2));
 		}
 	}
 
@@ -259,9 +259,9 @@ class TestGLObjectPriority : public QObject
 		ccHObject             a("a");
 		ccHObject             b("b");
 		ccHObject             c("c");
-		ccGLMemoryReservation ra(residency, a.getUniqueID());
-		ccGLMemoryReservation rb(residency, b.getUniqueID());
-		ccGLMemoryReservation rc(residency, c.getUniqueID());
+		ccGLMemoryReservation ra(residency, a.glResidencyKey());
+		ccGLMemoryReservation rb(residency, b.glResidencyKey());
+		ccGLMemoryReservation rc(residency, c.glResidencyKey());
 		ra.markDrawn(1, false);
 		rb.markDrawn(2, false);
 		rc.markDrawn(3, false);
@@ -281,15 +281,15 @@ class TestGLObjectPriority : public QObject
 		ccGLMemoryResidency   residency;
 		ccHObject             a("a");
 		ccHObject             b("b");
-		ccGLMemoryReservation ra(residency, a.getUniqueID());
-		ccGLMemoryReservation rb(residency, b.getUniqueID());
+		ccGLMemoryReservation ra(residency, a.glResidencyKey());
+		ccGLMemoryReservation rb(residency, b.glResidencyKey());
 		ra.markDrawn(5, false);
 		rb.markDrawn(6, false);
 		ccGLMoveToTop(b, residency); // rank 4
 		ccGLMoveToBottom(a, residency);
 		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
 		{
-			QCOMPARE(row.rank, row.ownerId == b.getUniqueID() ? std::int64_t(4) : std::int64_t(7));
+			QCOMPARE(row.rank, row.key == b.glResidencyKey() ? std::int64_t(4) : std::int64_t(7));
 		}
 	}
 };

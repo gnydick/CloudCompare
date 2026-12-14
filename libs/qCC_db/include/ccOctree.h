@@ -19,7 +19,10 @@
 
 // Local
 #include "ccBBox.h"
+#include "ccChangeStamp.h"
+#include "ccGLDisplayList.h"
 #include "ccGenericGLDisplay.h"
+#include "ccOctreeDisplayStamps.h"
 
 // CCCoreLib
 #include <DgmOctree.h>
@@ -28,7 +31,14 @@
 // Qt
 #include <QObject>
 
+// System
+#include <memory>
+#include <optional>
+
+class QOpenGLFunctions_2_1;
 class ccGenericPointCloud;
+class ccOctreeCellPaint;
+class ccOctreeGLCache;
 class ccOctreeFrustumIntersector;
 class ccCameraSensor;
 
@@ -109,7 +119,46 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	void setDisplayMode(DisplayMode mode);
 
 	//! Draws the octree
+	/** From its GPU buffers (ccOctreeGLCache, #176) when the GPU copies of the clouds are on (ccPointCloud::IsGLCacheEnabled
+	    and the "use VBOs" setting of the context) and the cache can draw the display. Else on the old path: glBegin
+	    for WIRE, a display list for the other modes. The picture is the same on both.
+	    A shown draw that the cached path makes frees the display list (#272); an entity picking draw of the cached
+	    path keeps it (the shown draw can still be on the old path).
+	    The display list is compiled again when the level, the mode, what the cloud shows or a change stamp of the
+	    cloud or of the octree differs from the ones of its compilation (#230).
+	    \param pickingColor an entity picking draw: every cell is drawn in this color, with no light, on both paths
+	    (the frustum intersector gives no color and no line width; the display list is neither used nor compiled)
+	**/
 	void draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor = nullptr);
+
+	//! The path of a draw
+	enum class DrawPath
+	{
+		None,    //!< nothing was drawn
+		OldPath, //!< glBegin (WIRE) or the display list
+		Cached   //!< the GPU buffers of the display
+	};
+	//! The path of the last call of draw()
+	DrawPath lastDrawPath() const
+	{
+		return m_lastDrawPath;
+	}
+
+	//! Change stamp of the organization of the octree: its cells, their sizes and their places (read by the GPU buffer cache)
+	/** Touched by clear(), build(), multiplyBoundingBox() and translateBoundingBox(). **/
+	inline ccChangeStamp& structureStamp() const
+	{
+		return m_structureStamp;
+	}
+
+	//! Number of GPU buffer builds of the display of this octree, since its creation
+	unsigned glBufferBuildCount() const;
+
+	//! Number of compilations of the display list of the old path, since the creation of this octree
+	unsigned glListBuildCount() const
+	{
+		return m_glList.buildCount();
+	}
 
 	//! Intersects octree with a camera sensor
 	bool intersectWithFrustum(ccCameraSensor*        sensor,
@@ -122,6 +171,11 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	                  double                      pickWidth_pix = 3.0) const;
 
   public: // HELPERS
+	//! The color of the mean scalar value of a set of points (nullptr: the displayed scalar field shows no color for it)
+	/** The mean reads the output scalar field of the cloud; the displayed scalar field gives the color. **/
+	static const ccColor::Rgb* ComputeMeanSFColor(CCCoreLib::ReferenceCloud* subset,
+	                                              ccGenericPointCloud*       sourceCloud);
+
 	//! Computes the average color of a set of points
 	static ccColor::Rgb ComputeAverageColor(CCCoreLib::ReferenceCloud* subset,
 	                                        ccGenericPointCloud*       sourceCloud);
@@ -189,6 +243,34 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	                                 void**                                  additionalParameters,
 	                                 CCCoreLib::NormalizedProgress*          nProgress = nullptr);
 
+	//! The GPU buffer cache for a draw in this context (nullptr: the old path draws)
+	ccOctreeGLCache* glCacheForDraw(const CC_DRAW_CONTEXT& context);
+
+	//! Draws the cubes of MEAN_CUBES from the cache, with the GL state of the box draw of the old path
+	/** \return false when nothing was drawn (the GL state is restored)
+	 **/
+	bool drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, ccOctreeGLCache& cache, const ccOctreeCellPaint& paint, const ccGLDisplayListTakeover& takeover);
+
+	//! Sends the cells of MEAN_POINTS or MEAN_CUBES with glBegin (into the display list that is compiled, or to the screen)
+	/** \return the number of glBegin/glEnd pairs
+	 **/
+	unsigned drawCellsOnOldPath(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, const ccOctreeCellPaint& paint);
+
+	//! What the display list of the old path is the picture of
+	struct DisplayListKey
+	{
+		ccOctreeDisplayStamps stamps; //!< 'normals' is 0 when the list holds no normal
+		DisplayMode           mode;
+		bool                  lit;
+
+		bool operator==(const DisplayListKey& other) const
+		{
+			return stamps == other.stamps && mode == other.mode && lit == other.lit;
+		}
+	};
+	//! The key of the display list for the state of now (no value: the cloud has no change stamp)
+	std::optional<DisplayListKey> readDisplayListKey(const ccOctreeCellPaint& paint) const;
+
   protected: // MEMBERS
 	//! Associated cloud (as a ccGenericPointCloud)
 	ccGenericPointCloud* m_theAssociatedCloudAsGPC;
@@ -199,10 +281,19 @@ class QCC_DB_LIB_API ccOctree : public QObject
 	//! Display mode
 	DisplayMode m_displayMode;
 
-	//! OpenGL display list
-	GLuint m_glListID;
-	//! Whether the display (list) should be refreshed or not
-	bool m_glListIsDeprecated;
+	//! OpenGL display list of the old path, with the key of its compilation and its number of glBegin/glEnd pairs
+	/** Compiled and replayed by draw() on the old path; freed by clear() (as upstream), and by the cached path when a
+	    shown draw of it takes over (#272, through ccGLDisplayListTakeover). **/
+	ccGLDisplayList<DisplayListKey> m_glList;
+
+	//! GPU buffers of the display (made by the first draw that can use them)
+	std::unique_ptr<ccOctreeGLCache> m_glCache;
+	//! See structureStamp
+	mutable ccChangeStamp m_structureStamp;
+	//! Change stamp of the result of m_frustumIntersector (touched by intersectWithFrustum; read by the GPU buffer cache)
+	mutable ccChangeStamp m_frustumStamp;
+	//! See lastDrawPath
+	DrawPath m_lastDrawPath;
 
 	//! For frustum intersection
 	ccOctreeFrustumIntersector* m_frustumIntersector;

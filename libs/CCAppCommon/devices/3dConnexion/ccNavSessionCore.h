@@ -44,10 +44,11 @@
       and only the commit, the motion start, the motion end and pivot.visible in a motion hold a writable view;
     - a pure function plans the whole frame, and the plan is applied in one fixed order, or not at all;
     - a frame applies only when the read stamp (epoch, target ID) of the last view.affine read is current;
-    - the motion record (a view ID and its saved pivot) changes only in its start and end functions;
-      the end acts on the view of the record through the view finder, writes the saved pivot back,
-      then runs the release helper; an end that the driver did not ask for posts one motion = false write;
-    - the driver pivot goes to a view only between the motion start and the motion end;
+    - the motion record (a view ID) changes only in its start and end functions;
+      the end acts on the view of the record through the view finder, and runs the release helper;
+      an end that the driver did not ask for posts one motion = false write;
+    - the session never writes the pivot of a view (#234): cc3DMouseView has no pivot setter,
+      the frame record and the frame plan hold no pivot, and pivot.position (get) is the pivot of the view;
       no code path writes pivot.position or pivot.user to the port.
 **/
 class ccNavSessionCore : public QObject

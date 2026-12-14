@@ -17,6 +17,8 @@
 #include "GLTestHarness.h"
 
 // qCC_db
+#include <ccColorScale.h>
+#include <ccColorScalesManager.h>
 #include <ccGenericMesh.h>
 #include <ccGenericPointCloud.h>
 #include <ccMaterial.h>
@@ -27,6 +29,7 @@
 #include <QDir>
 #include <QOffscreenSurface>
 #include <QOpenGLFramebufferObject>
+#include <QOpenGLFunctions>
 #include <QOpenGLVersionFunctionsFactory>
 #include <QSurfaceFormat>
 
@@ -88,6 +91,36 @@ namespace
 		return mesh.hasMaterials();
 	}
 
+	//! The route of the harness to the GL texture that a color scale keeps (#245)
+	/** A scale builds one texture at its first draw and keeps it (ccColorScale::getTexture), with no look at the
+	    context. ccColorScale has no call that drops the texture alone, and the member is protected: this type names
+	    it as a derived class does. No object of this type exists.
+	**/
+	struct ColorScaleTexture : ccColorScale
+	{
+		//! Destroys the texture of a scale (a GL context of the share group of the texture is current)
+		static void Release(ccColorScale& scale)
+		{
+			(scale.*(&ColorScaleTexture::m_texture)).clear();
+		}
+	};
+
+	//! Destroys the texture of every scale of the manager: the default scales, and the scales added to it
+	/** These scales are one object each for the whole process. The next draw of a scale builds its texture again. **/
+	void ReleaseColorScaleTextures()
+	{
+		if (ccColorScalesManager* manager = ccColorScalesManager::GetUniqueInstance())
+		{
+			for (const ccColorScale::Shared& scale : manager->map())
+			{
+				if (scale)
+				{
+					ColorScaleTexture::Release(*scale);
+				}
+			}
+		}
+	}
+
 	//! Whether a GL_RENDERER string names a software renderer
 	bool IsSoftwareRenderer(const QString& renderer)
 	{
@@ -114,16 +147,55 @@ GLTestHarness::GLTestHarness()
 
 GLTestHarness::~GLTestHarness()
 {
-	if (m_context && m_surface && m_context->makeCurrent(m_surface.get()))
+	// the static GL resources of qCC_db belong to this context (or to its share group)
+	if (releaseProcessStatics())
 	{
-		// the static GL resources of qCC_db belong to this context (or to its share group)
-		ccGenericMesh::ReleaseOpenGLRessources();
-		ccMaterial::ReleaseTextures();
-		// the DrawNormals program (and its failure flag): the next harness builds it in its own context
-		ccPointCloud::ReleaseShaders();
 		m_fbo.reset();
 		m_context->doneCurrent();
 	}
+}
+
+bool GLTestHarness::releaseProcessStatics()
+{
+	if (!m_context || !m_surface || !m_context->makeCurrent(m_surface.get()))
+	{
+		return false;
+	}
+
+	ccMaterial::ReleaseTextures();
+	// programs, the normal LUT texture and the per-frame VBOs of the meshes
+	ccGenericMesh::ReleaseOpenGLRessources();
+	// the per-frame VBOs of the clouds, and the DrawNormals program (and its failure flag): the next harness
+	// builds them in its own context
+	ccPointCloud::ReleaseOpenGLRessources();
+	// the texture of each scale of the manager: the application has no such call, its contexts are one share group
+	// that lives as long as the scales (#245)
+	ReleaseColorScaleTextures();
+	return true;
+}
+
+QString GLTestHarness::NoContextLack(const QString& detail /*=QString()*/)
+{
+	QString lack = QStringLiteral("No OpenGL 2.1 compatibility context");
+	if (!detail.isEmpty())
+	{
+		lack += QStringLiteral(": ") + detail;
+	}
+	const QString noDesktop = TestMachine::NoDesktopReason();
+	if (!noDesktop.isEmpty())
+	{
+		lack += QStringLiteral(" (") + noDesktop + QStringLiteral(")");
+	}
+	return lack;
+}
+
+//! The answer of the running test function for a machine with no usable OpenGL context (#79)
+/** \return false: the result of GLTestHarness::create
+ **/
+static bool NoContext(const QString& detail = QString())
+{
+	TestMachine::Lacks(GLTestHarness::NoContextLack(detail), __FILE__, __LINE__);
+	return false;
 }
 
 bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
@@ -150,7 +222,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	}
 	if (!context->create())
 	{
-		return false;
+		return NoContext();
 	}
 
 	auto surface = std::make_unique<QOffscreenSurface>();
@@ -158,7 +230,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	surface->create();
 	if (!surface->isValid() || !context->makeCurrent(surface.get()))
 	{
-		return false;
+		return NoContext(QStringLiteral("the context cannot be made current on an offscreen surface"));
 	}
 
 	QOpenGLFunctions_2_1* gl = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context.get());
@@ -166,7 +238,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	{
 		// no compatibility profile
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("the context has no compatibility profile"));
 	}
 
 	// which implementation draws (the images of two implementations are not comparable)
@@ -178,11 +250,10 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	const QString renderer = glString(GL_RENDERER);
 	qInfo("GLTestHarness: GL_VENDOR = '%s', GL_RENDERER = '%s', GL_VERSION = '%s'",
 	      qPrintable(glString(GL_VENDOR)), qPrintable(renderer), qPrintable(glString(GL_VERSION)));
-	if (qgetenv("CC_TEST_REQUIRE_GL") == "1" && IsSoftwareRenderer(renderer))
+	if (TestMachine::MustHaveAll() && IsSoftwareRenderer(renderer))
 	{
-		qCritical("GLTestHarness: CC_TEST_REQUIRE_GL is 1 and GL_RENDERER '%s' is a software renderer", qPrintable(renderer));
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("GL_RENDERER '%1' is a software renderer").arg(renderer));
 	}
 
 	QOpenGLFramebufferObjectFormat fboFormat;
@@ -194,7 +265,7 @@ bool GLTestHarness::create(QOpenGLContext* shareWith /*=nullptr*/)
 	{
 		fbo.reset();
 		context->doneCurrent();
-		return false;
+		return NoContext(QStringLiteral("the context has no framebuffer object"));
 	}
 	fbo->release();
 
@@ -263,6 +334,11 @@ bool GLTestHarnessPair::createSecond(Sharing sharing)
 			return false;
 		}
 	}
+	else if (first && !first->releaseProcessStatics())
+	{
+		// the statics of the first group would stay, and a draw in the second group would use them
+		return false;
+	}
 
 	second = std::make_unique<GLTestHarness>();
 	if (!second->create(shareWith))
@@ -303,6 +379,19 @@ double GLTestHarness::DrawnFraction(const QImage& image)
 	}
 
 	return static_cast<double>(drawn) / (static_cast<double>(rgba.width()) * rgba.height());
+}
+
+ccBBox GLTestHarness::DrawnBox(ccHObject& entity)
+{
+	// the box that the display fits its view to (ccGLWindowInterface::getVisibleObjectsBB): the display box,
+	// with the GL features (the cubes of an octree, not only its points) and the GL transformations of the children
+	ccBBox box = entity.getDisplayBB_recursive(true);
+	// 'draw' applies the entity's own GL transformation, and none of its ancestors'
+	if (box.isValid() && entity.isGLTransEnabled())
+	{
+		box = box * entity.getGLTransformation();
+	}
+	return box;
 }
 
 QImage GLTestHarness::render(ccHObject& entity)
@@ -362,7 +451,7 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 		m_gl->glDisable(GL_LIGHT0);
 	}
 
-	ccBBox box = entity.getBB_recursive(false, true);
+	const ccBBox box = DrawnBox(entity);
 	if (box.isValid() && projection && modelView)
 	{
 		m_gl->glMatrixMode(GL_PROJECTION);
@@ -374,7 +463,7 @@ QImage GLTestHarness::renderImpl(ccHObject& entity, const ccGLMatrixd* projectio
 	}
 	else if (box.isValid())
 	{
-		// orthographic view on the box, with a margin of 5% on each side
+		// orthographic view on the drawn box, with a margin of 5% on each side
 		const OrthoViewVolume view = OrthoFitVolume(box);
 		m_gl->glMatrixMode(GL_PROJECTION);
 		m_gl->glOrtho(view.minCorner.x, view.maxCorner.x,
@@ -433,6 +522,32 @@ GLint GLTestHarness::elementArrayBufferBinding()
 		m_gl->glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING, &binding);
 	}
 	return binding;
+}
+
+int GLTestHarness::LiveBufferObjectCount()
+{
+	return CountBufferObjects(BufferNameScanLimit);
+}
+
+int GLTestHarness::CountBufferObjects(unsigned lastName)
+{
+	QOpenGLContext* current = QOpenGLContext::currentContext();
+	if (!current)
+	{
+		return -1;
+	}
+
+	// the functions of the context itself: they stay valid until the end of its destruction (see QOpenGLContext::aboutToBeDestroyed)
+	QOpenGLFunctions* gl    = current->functions();
+	int               count = 0;
+	for (GLuint name = 1; name <= lastName; ++name)
+	{
+		if (gl->glIsBuffer(name) == GL_TRUE)
+		{
+			++count;
+		}
+	}
+	return count;
 }
 
 const std::array<Mode, 12>& allModes()

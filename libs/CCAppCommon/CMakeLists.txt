@@ -56,6 +56,12 @@ if( BUILD_TESTING )
 
 	find_package( Qt6 REQUIRED COMPONENTS Test )
 
+	# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+	cc_fork_test_folder()
+
+	# the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
+	include( ${CMAKE_CURRENT_SOURCE_DIR}/../qCC_db/test/NoDesktopTests.cmake )
+
 	# Display settings dialog: the GPU memory budget for clouds (#71)
 	# (the text of the automatic value needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
 	add_executable( TestDisplaySettingsDlg
@@ -80,11 +86,19 @@ if( BUILD_TESTING )
 	add_test( NAME TestDisplaySettingsDlg COMMAND TestDisplaySettingsDlg )
 
 	# GPU memory panel: the priority list (#112)
+	# Two functions show the panel on the screen: they need a desktop, and are skipped with the text of the lack on a
+	# machine with none (CC_TEST_REQUIRE_GL=1: they fail there. #79)
 	add_executable( TestGPUMemoryPanel
 		test/TestGPUMemoryPanel.cpp
 	)
 
 	set_target_properties( TestGPUMemoryPanel PROPERTIES AUTOMOC ON )
+
+	target_include_directories( TestGPUMemoryPanel
+		PRIVATE
+			# TestWindowFocus.h only (header only: no link to GLTestHarness)
+			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+	)
 
 	target_link_libraries( TestGPUMemoryPanel
 		PRIVATE
@@ -94,6 +108,8 @@ if( BUILD_TESTING )
 	)
 
 	add_test( NAME TestGPUMemoryPanel COMMAND TestGPUMemoryPanel )
+	# with no desktop, the functions that show a window on the screen are skipped (#79)
+	cc_add_no_desktop_tests( TestGPUMemoryPanel )
 
 	# Scene selection: the selection read from the 'selected' flags, as ccViewer uses it (#221; no GL)
 	add_executable( TestSceneSelection

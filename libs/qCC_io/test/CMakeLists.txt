@@ -38,6 +38,8 @@ target_link_libraries(TestFileRoundTrip
 )
 
 add_test( NAME TestFileRoundTrip COMMAND TestFileRoundTrip )
+# a test function of the fork is in this program (binSubMeshesGetTheirMesh, #213): ctest shows its QTest text (#27)
+cc_qtest_detail_for_tests( TestFileRoundTrip )
 
 # DepthMap Filter tests
 add_executable( TestDepthMapFilter

@@ -20,8 +20,10 @@
 // Local
 #include "../include/ccBox.h"
 #include "../include/ccCameraSensor.h"
+#include "../include/ccGLDrawStats.h"
 #include "../include/ccIncludeGL.h"
 #include "../include/ccNormalVectors.h"
+#include "../include/ccOctreeGLCache.h"
 #include "../include/ccPointCloud.h"
 #include "../include/ccProgressDialog.h"
 #include "../include/ccScalarField.h"
@@ -43,12 +45,12 @@ ccOctree::ccOctree(ccGenericPointCloud* aCloud)
     , m_theAssociatedCloudAsGPC(aCloud)
     , m_displayedLevel(1)
     , m_displayMode(WIRE)
-    , m_glListID(0)
-    , m_glListIsDeprecated(true)
+    , m_lastDrawPath(DrawPath::None)
     , m_frustumIntersector(nullptr)
 {
 }
 
+// here: the cache type is complete (the header only declares it)
 ccOctree::~ccOctree()
 {
 	if (m_frustumIntersector)
@@ -62,8 +64,8 @@ void ccOctree::setDisplayedLevel(int level)
 {
 	if (level != m_displayedLevel)
 	{
-		m_displayedLevel     = level;
-		m_glListIsDeprecated = true;
+		// the display list: its key holds the level
+		m_displayedLevel = level;
 	}
 }
 
@@ -71,8 +73,8 @@ void ccOctree::setDisplayMode(DisplayMode mode)
 {
 	if (m_displayMode != mode)
 	{
-		m_displayMode        = mode;
-		m_glListIsDeprecated = true;
+		// the display list: its key holds the mode
+		m_displayMode = mode;
 	}
 }
 
@@ -81,23 +83,25 @@ void ccOctree::clear()
 	// warn the others that the octree organization is going to change
 	Q_EMIT updated();
 
-	QOpenGLContext* context = QOpenGLContext::currentContext();
+	QOpenGLFunctions_2_1* glFunc  = nullptr;
+	QOpenGLContext*       context = QOpenGLContext::currentContext();
 	if (context)
 	{
 		// get the set of OpenGL functions (version 2.1)
-		auto* glFunc = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context);
+		glFunc = QOpenGLVersionFunctionsFactory::get<QOpenGLFunctions_2_1>(context);
 		assert(glFunc != nullptr);
+	}
+	// with no current context: GL keeps the list, and the octree forgets it
+	m_glList.free(glFunc);
 
-		if (glFunc && glFunc->glIsList(m_glListID))
-		{
-			glFunc->glDeleteLists(m_glListID, 1);
-		}
+	if (m_glCache)
+	{
+		// no GL call: the buffers are freed through ccGLBufferSlot
+		m_glCache->release();
 	}
 
-	m_glListID           = 0;
-	m_glListIsDeprecated = true;
-
 	DgmOctree::clear();
+	m_structureStamp.touch();
 }
 
 ccBBox ccOctree::getSquareBB() const
@@ -115,6 +119,7 @@ void ccOctree::multiplyBoundingBox(PointCoordinateType multFactor)
 	{
 		m_cellSize[i] *= multFactor;
 	}
+	m_structureStamp.touch();
 }
 
 void ccOctree::translateBoundingBox(const CCVector3& T)
@@ -122,6 +127,7 @@ void ccOctree::translateBoundingBox(const CCVector3& T)
 	m_dimMin += T;
 	m_dimMax += T;
 	m_pointsBoundingBox += T;
+	m_structureStamp.touch();
 }
 
 int ccOctree::build(CCCoreLib::GenericProgressCallback* progressCb /*=nullptr*/)
@@ -138,7 +144,9 @@ int ccOctree::build(CCCoreLib::GenericProgressCallback* progressCb /*=nullptr*/)
 		assert(false);
 	}
 
-	return CCCoreLib::DgmOctree::build(progressCb);
+	const int result = CCCoreLib::DgmOctree::build(progressCb);
+	m_structureStamp.touch();
+	return result;
 }
 
 int ccOctree::build(const CCVector3&                    octreeMin,
@@ -169,13 +177,227 @@ int ccOctree::build(const CCVector3&                    octreeMin,
 		assert(false);
 	}
 
-	return CCCoreLib::DgmOctree::build(octreeMin, octreeMax, pointsMinFilter, pointsMaxFilter, progressCb);
+	const int result = CCCoreLib::DgmOctree::build(octreeMin, octreeMax, pointsMinFilter, pointsMaxFilter, progressCb);
+	m_structureStamp.touch();
+	return result;
 }
 
 /*** RENDERING METHODS ***/
 
+//! The material of a lit cloud, on both faces (the octree is lit as its cloud)
+static void ApplyCloudMaterial(QOpenGLFunctions_2_1* glFunc)
+{
+	glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, CC_DEFAULT_CLOUD_AMBIENT_COLOR.rgba);
+	glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, CC_DEFAULT_CLOUD_SPECULAR_COLOR.rgba);
+	glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, CC_DEFAULT_CLOUD_DIFFUSE_COLOR.rgba);
+	glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, CC_DEFAULT_CLOUD_EMISSION_COLOR.rgba);
+	glFunc->glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, CC_DEFAULT_CLOUD_SHININESS);
+}
+
+//! How a draw paints the cells in MEAN_POINTS and MEAN_CUBES
+/** Made by Shown and Picking only: the paint of an entity picking draw has no cell color and no light, whatever the
+    cloud shows (#230). Each draw path reads the paint, never the display state of the cloud.
+**/
+class ccOctreeCellPaint
+{
+  public:
+	//! The paint of a shown draw: the colors and the normals that the cloud shows
+	static ccOctreeCellPaint Shown(const glDrawParams& cloudParams)
+	{
+		const ccOctreeCellColor color = cloudParams.showSF ? ccOctreeCellColor::SF : cloudParams.showColors ? ccOctreeCellColor::Rgb
+		                                                                                                   : ccOctreeCellColor::None;
+		return ccOctreeCellPaint(color, cloudParams.showNorms, nullptr);
+	}
+	//! The paint of an entity picking draw: one color, no light
+	static ccOctreeCellPaint Picking(const ccColor::Rgb& pickingColor)
+	{
+		return ccOctreeCellPaint(ccOctreeCellColor::None, false, &pickingColor);
+	}
+
+	ccOctreeCellColor color() const
+	{
+		return m_color;
+	}
+	//! One normal per cell, and the light
+	bool lit() const
+	{
+		return m_lit;
+	}
+	//! The picking color (nullptr: a shown draw)
+	const ccColor::Rgb* pickingColor() const
+	{
+		return m_pickingColor;
+	}
+	//! The paint as the cell functions of the old path read it (DrawCellAsAPoint, DrawCellAsAPrimitive)
+	glDrawParams cellParams() const
+	{
+		glDrawParams params;
+		params.showSF     = (m_color == ccOctreeCellColor::SF);
+		params.showColors = (m_color == ccOctreeCellColor::Rgb);
+		params.showNorms  = m_lit;
+		return params;
+	}
+
+  private:
+	ccOctreeCellPaint(ccOctreeCellColor color, bool lit, const ccColor::Rgb* pickingColor)
+	    : m_color(color)
+	    , m_lit(lit)
+	    , m_pickingColor(pickingColor)
+	{
+	}
+
+	ccOctreeCellColor   m_color;
+	bool                m_lit;
+	const ccColor::Rgb* m_pickingColor;
+};
+
+ccOctreeGLCache* ccOctree::glCacheForDraw(const CC_DRAW_CONTEXT& context)
+{
+	// the switches of the GPU copies of the clouds: the octree is a display of its cloud
+	if (!ccPointCloud::IsGLCacheEnabled() || !context.useVBOs)
+	{
+		return nullptr;
+	}
+	if (!m_glCache)
+	{
+		// the cache reads the change stamps of a ccPointCloud
+		ccPointCloud* cloud = dynamic_cast<ccPointCloud*>(m_theAssociatedCloudAsGPC);
+		if (!cloud)
+		{
+			return nullptr;
+		}
+		// in the list of the GPU stores for its whole life (the "Refresh GPU cache" command, #273)
+		m_glCache.reset(new ccGLCacheList::Listed<ccOctreeGLCache>(*this, *cloud));
+	}
+	return m_glCache.get();
+}
+
+std::optional<ccOctree::DisplayListKey> ccOctree::readDisplayListKey(const ccOctreeCellPaint& paint) const
+{
+	// the change stamps of a ccPointCloud (as the GPU buffer cache)
+	const ccPointCloud* cloud = dynamic_cast<const ccPointCloud*>(m_theAssociatedCloudAsGPC);
+	if (!cloud)
+	{
+		return std::nullopt;
+	}
+	DisplayListKey key{ccOctreeDisplayStamps::Read(*this, *cloud, m_displayedLevel, paint.color()), m_displayMode, paint.lit()};
+	if (!key.lit)
+	{
+		// the list holds no normal
+		key.stamps.normals = 0;
+	}
+	return key;
+}
+
+bool ccOctree::drawCubesFromCache(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, ccOctreeGLCache& cache, const ccOctreeCellPaint& paint, const ccGLDisplayListTakeover& takeover)
+{
+	// the box of the old path shows the colors of the cells (RGB or SF) as its colors, and is lit when the normals are shown
+	const bool colored = (paint.color() != ccOctreeCellColor::None);
+	const bool lit     = paint.lit();
+
+	// the GL state of that box draw (the glBegin path of ccGenericMesh::drawMeOnly, with no material of its own):
+	// the cube program reads the materials and the current color from the GL state
+	glFunc->glPushAttrib(GL_LIGHTING_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT);
+	glFunc->glDisable(GL_COLOR_MATERIAL);
+	if (paint.pickingColor())
+	{
+		// as the box with the picking color as its temporary color: no material, no blending
+		ccGL::Color(glFunc, *paint.pickingColor());
+	}
+	else
+	{
+		ccGL::Color(glFunc, ccColor::whiteRGB);
+		if (context.defaultMat && (colored ? lit : true))
+		{
+			context.defaultMat->applyGL(context.qGLContext, lit, colored);
+		}
+		glFunc->glEnable(GL_BLEND);
+	}
+
+	const bool drawn = cache.drawCubes(context.qGLContext, glFunc, m_displayedLevel, paint.color(), lit, context.drawStats, takeover);
+
+	glFunc->glPopAttrib(); // GL_LIGHTING_BIT | GL_COLOR_BUFFER_BIT | GL_CURRENT_BIT
+	return drawn;
+}
+
+unsigned ccOctree::drawCellsOnOldPath(CC_DRAW_CONTEXT& context, QOpenGLFunctions_2_1* glFunc, const ccOctreeCellPaint& paint)
+{
+	glDrawParams cellParams = paint.cellParams();
+
+	if (m_displayMode == MEAN_POINTS)
+	{
+		void* additionalParameters[]{reinterpret_cast<void*>(&cellParams),
+		                             reinterpret_cast<void*>(m_theAssociatedCloudAsGPC),
+		                             reinterpret_cast<void*>(glFunc)};
+
+		if (paint.lit())
+		{
+			glFunc->glEnable(GL_RESCALE_NORMAL);
+			ApplyCloudMaterial(glFunc);
+			glFunc->glPushAttrib(GL_LIGHTING_BIT);
+			glFunc->glEnable(GL_LIGHTING);
+		}
+
+		glFunc->glBegin(GL_POINTS);
+		executeFunctionForAllCellsAtLevel(m_displayedLevel,
+		                                  &DrawCellAsAPoint,
+		                                  additionalParameters);
+		glFunc->glEnd();
+
+		if (paint.lit())
+		{
+			glFunc->glPopAttrib(); // GL_LIGHTING_BIT
+		}
+		return 1;
+	}
+	else if (m_displayMode == MEAN_CUBES)
+	{
+		// by default we use a box as primitive
+		PointCoordinateType cs = getCellSize(m_displayedLevel);
+		CCVector3           dims(cs, cs, cs);
+		ccBox               box(dims);
+		box.showColors(paint.color() != ccOctreeCellColor::None);
+		box.showNormals(paint.lit());
+
+		// trick: replace all normal indexes so that they point on the first one
+		if (box.arePerTriangleNormalsEnabled())
+		{
+			for (unsigned i = 0; i < box.size(); ++i)
+			{
+				box.setTriangleNormalIndexes(i, 0, 0, 0);
+			}
+		}
+
+		// fake context (with no entity picking flag: the box must not take a picking color of its own)
+		CC_DRAW_CONTEXT fakeContext = context;
+		fakeContext.drawingFlags    = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED | CC_NO_SHADER;
+		fakeContext.display         = nullptr;
+		if (paint.pickingColor())
+		{
+			// the box draws the picking color as its temporary color, with no light
+			box.setTempColor(*paint.pickingColor());
+			fakeContext.drawingFlags &= ~CC_LIGHT_ENABLED;
+		}
+
+		void* additionalParameters[]{reinterpret_cast<void*>(&cellParams),
+		                             reinterpret_cast<void*>(m_theAssociatedCloudAsGPC),
+		                             reinterpret_cast<void*>(&box),
+		                             reinterpret_cast<void*>(&fakeContext)};
+
+		// one glBegin/glEnd pair per box
+		return executeFunctionForAllCellsAtLevel(m_displayedLevel,
+		                                         &DrawCellAsAPrimitive,
+		                                         additionalParameters);
+	}
+
+	assert(false);
+	return 0;
+}
+
 void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=nullptr*/)
 {
+	m_lastDrawPath = DrawPath::None;
+
 	if (!m_theAssociatedCloudAsGPC
 	    || m_thePointsAndTheirCellCodes.empty())
 	{
@@ -193,133 +415,109 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 
 	glFunc->glPushAttrib(GL_LIGHTING_BIT);
 
+	// the GPU buffers of the display (#176); nullptr: the old path (glBegin and display list) draws
+	ccOctreeGLCache* cache  = glCacheForDraw(context);
+	bool             cached = false;
+	// a shown draw that the cache makes takes the place of the display list of the old path: the cache frees the list
+	// in the same step (#272). An entity picking draw is not the picture of the list (the shown draw can be on the old
+	// path while the picking draw is cached, #244): the list stays
+	const ccGLDisplayListTakeover takeover = pickingColor ? ccGLDisplayListTakeover::OfNoList() : ccGLDisplayListTakeover::Of(m_glList);
+
 	if (m_displayMode == WIRE)
 	{
-		// this display mode is too heavy to be stored as a GL list
-		//(therefore we always render it dynamically)
-
 		glFunc->glDisable(GL_LIGHTING);
 		ccGL::Color(glFunc, pickingColor ? *pickingColor : ccColor::green);
 
-		void* additionalParameters[]{reinterpret_cast<void*>(m_frustumIntersector),
-		                             reinterpret_cast<void*>(glFunc)};
-		executeFunctionForAllCellsAtLevel(m_displayedLevel,
-		                                  &DrawCellAsABox,
-		                                  additionalParameters);
+		// an entity picking draw reads no intersector: with none, both paths draw every cell in the current color (#230)
+		const ccOctreeFrustumIntersector* intersector = pickingColor ? nullptr : m_frustumIntersector;
+
+		cached = cache && cache->drawWire(glFunc, m_displayedLevel, intersector, m_frustumStamp.current(), context.drawStats, takeover);
+		if (!cached)
+		{
+			// this display mode is too heavy to be stored as a GL list
+			//(therefore we always render it dynamically)
+			void* additionalParameters[]{const_cast<void*>(static_cast<const void*>(intersector)),
+			                             reinterpret_cast<void*>(glFunc)};
+			const unsigned cells = executeFunctionForAllCellsAtLevel(m_displayedLevel,
+			                                                         &DrawCellAsABox,
+			                                                         additionalParameters);
+			if (context.drawStats)
+			{
+				// DrawCellAsABox: 3 glBegin/glEnd pairs per cell
+				context.drawStats->octreeDrawCalls += static_cast<std::uint64_t>(cells) * 3;
+				context.drawStats->octreeCellsSent += cells;
+			}
+		}
 	}
 	else
 	{
-		glDrawParams glParams;
-		m_theAssociatedCloudAsGPC->getDrawingParameters(glParams);
+		glDrawParams cloudParams;
+		m_theAssociatedCloudAsGPC->getDrawingParameters(cloudParams);
 
-		if (pickingColor)
+		// every path below reads the paint, never the display state of the cloud
+		const ccOctreeCellPaint paint = pickingColor ? ccOctreeCellPaint::Picking(*pickingColor) : ccOctreeCellPaint::Shown(cloudParams);
+
+		if (paint.pickingColor())
 		{
-			ccGL::Color(glFunc, *pickingColor);
-			glParams.showSF     = false;
-			glParams.showColors = false;
-			glParams.showNorms  = false;
+			glFunc->glDisable(GL_LIGHTING);
+			ccGL::Color(glFunc, *paint.pickingColor());
 		}
-		else if (!glParams.showColors)
+		else if (!cloudParams.showColors)
 		{
 			ccGL::Color(glFunc, ccColor::white);
 		}
 
-		if (glParams.showNorms)
+		if (paint.lit())
 		{
 			glFunc->glDisable(GL_RESCALE_NORMAL);
-			glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, CC_DEFAULT_CLOUD_AMBIENT_COLOR.rgba);
-			glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, CC_DEFAULT_CLOUD_SPECULAR_COLOR.rgba);
-			glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, CC_DEFAULT_CLOUD_DIFFUSE_COLOR.rgba);
-			glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, CC_DEFAULT_CLOUD_EMISSION_COLOR.rgba);
-			glFunc->glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, CC_DEFAULT_CLOUD_SHININESS);
+			ApplyCloudMaterial(glFunc);
 			glFunc->glEnable(GL_LIGHTING);
 
 			glFunc->glEnable(GL_COLOR_MATERIAL);
 			glFunc->glColorMaterial(GL_FRONT_AND_BACK, GL_DIFFUSE);
 		}
 
-		// shall we recompile the GL list?
-		if (m_glListIsDeprecated)
+		if (cache)
 		{
-			if (m_glListID == 0)
-			{
-				m_glListID = glFunc->glGenLists(1);
-			}
-			glFunc->glNewList(m_glListID, GL_COMPILE);
-
 			if (m_displayMode == MEAN_POINTS)
 			{
-				void* additionalParameters[]{reinterpret_cast<void*>(&glParams),
-				                             reinterpret_cast<void*>(m_theAssociatedCloudAsGPC),
-				                             reinterpret_cast<void*>(glFunc)};
-
-				if (glParams.showNorms)
+				if (paint.lit())
 				{
+					// as in the display list of the old path
 					glFunc->glEnable(GL_RESCALE_NORMAL);
-					glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, CC_DEFAULT_CLOUD_AMBIENT_COLOR.rgba);
-					glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, CC_DEFAULT_CLOUD_SPECULAR_COLOR.rgba);
-					glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, CC_DEFAULT_CLOUD_DIFFUSE_COLOR.rgba);
-					glFunc->glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, CC_DEFAULT_CLOUD_EMISSION_COLOR.rgba);
-					glFunc->glMaterialf(GL_FRONT_AND_BACK, GL_SHININESS, CC_DEFAULT_CLOUD_SHININESS);
-					glFunc->glPushAttrib(GL_LIGHTING_BIT);
-					glFunc->glEnable(GL_LIGHTING);
+					ApplyCloudMaterial(glFunc);
 				}
-
-				glFunc->glBegin(GL_POINTS);
-				executeFunctionForAllCellsAtLevel(m_displayedLevel,
-				                                  &DrawCellAsAPoint,
-				                                  additionalParameters);
-				glFunc->glEnd();
-
-				if (glParams.showNorms)
-				{
-					glFunc->glPopAttrib(); // GL_LIGHTING_BIT
-				}
+				cached = cache->drawPoints(glFunc, m_displayedLevel, paint.color(), paint.lit(), context.drawStats, takeover);
 			}
 			else if (m_displayMode == MEAN_CUBES)
 			{
-				// by default we use a box as primitive
-				PointCoordinateType cs = getCellSize(m_displayedLevel);
-				CCVector3           dims(cs, cs, cs);
-				ccBox               box(dims);
-				box.showColors(glParams.showColors || glParams.showSF);
-				box.showNormals(glParams.showNorms);
+				cached = drawCubesFromCache(context, glFunc, *cache, paint, takeover);
+			}
+		}
 
-				// trick: replace all normal indexes so that they point on the first one
-				if (box.arePerTriangleNormalsEnabled())
-				{
-					for (unsigned i = 0; i < box.size(); ++i)
-					{
-						box.setTriangleNormalIndexes(i, 0, 0, 0);
-					}
-				}
-
-				// fake context
-				CC_DRAW_CONTEXT fakeContext = context;
-				fakeContext.drawingFlags    = CC_DRAW_3D | CC_DRAW_FOREGROUND | CC_LIGHT_ENABLED | CC_NO_SHADER;
-				fakeContext.display         = nullptr;
-
-				void* additionalParameters[]{reinterpret_cast<void*>(&glParams),
-				                             reinterpret_cast<void*>(m_theAssociatedCloudAsGPC),
-				                             reinterpret_cast<void*>(&box),
-				                             reinterpret_cast<void*>(&fakeContext)};
-
-				executeFunctionForAllCellsAtLevel(m_displayedLevel,
-				                                  &DrawCellAsAPrimitive,
-				                                  additionalParameters);
+		if (!cached)
+		{
+			unsigned drawCalls = 0;
+			if (paint.pickingColor())
+			{
+				// never the display list: it holds the colors and the normals of a shown draw (#230)
+				drawCalls = drawCellsOnOldPath(context, glFunc, paint);
 			}
 			else
 			{
-				assert(false);
+				// the GL list is compiled again when its key differs (a cloud with no change stamp: at each draw);
+				// the pairs that the list replays
+				drawCalls = m_glList.call(glFunc, readDisplayListKey(paint), [&]()
+				                          { return drawCellsOnOldPath(context, glFunc, paint); });
 			}
-
-			glFunc->glEndList();
-			m_glListIsDeprecated = false;
+			if (context.drawStats)
+			{
+				context.drawStats->octreeDrawCalls += drawCalls;
+				context.drawStats->octreeCellsSent += getCellNumber(static_cast<unsigned char>(m_displayedLevel));
+			}
 		}
 
-		glFunc->glCallList(m_glListID);
-
-		if (glParams.showNorms)
+		if (paint.lit())
 		{
 			glFunc->glDisable(GL_COLOR_MATERIAL);
 			// DGM FIXME: is it still true with Qt5.4+?
@@ -329,13 +527,33 @@ void ccOctree::draw(CC_DRAW_CONTEXT& context, ccColor::Rgb* pickingColor /*=null
 	}
 
 	glFunc->glPopAttrib();
+
+	m_lastDrawPath = cached ? DrawPath::Cached : DrawPath::OldPath;
+	if (!pickingColor && !cache && m_glCache)
+	{
+		// the GPU copies are off, and the old path draws the shown octree: no GPU buffer stays (the failed mark stays).
+		// With the copies on, each draw of the cache settles its buffers itself: a draw that the budget refuses keeps the
+		// buffers of the entity picking draw (#244)
+		m_glCache->releaseBuffers();
+	}
+}
+
+unsigned ccOctree::glBufferBuildCount() const
+{
+	return m_glCache ? m_glCache->totalRebuildCount() : 0;
+}
+
+const ccColor::Rgb* ccOctree::ComputeMeanSFColor(CCCoreLib::ReferenceCloud* subset, ccGenericPointCloud* sourceCloud)
+{
+	const ScalarType mean = CCCoreLib::ScalarFieldTools::computeMeanScalarValue(subset);
+	return sourceCloud->geScalarValueColor(mean);
 }
 
 bool ccOctree::DrawCellAsABox(const CCCoreLib::DgmOctree::octreeCell& cell,
                               void**                                  additionalParameters,
                               CCCoreLib::NormalizedProgress*          nProgress /*=nullptr*/)
 {
-	ccOctreeFrustumIntersector* ofi    = static_cast<ccOctreeFrustumIntersector*>(additionalParameters[0]);
+	const ccOctreeFrustumIntersector* ofi    = static_cast<const ccOctreeFrustumIntersector*>(additionalParameters[0]);
 	QOpenGLFunctions_2_1*       glFunc = static_cast<QOpenGLFunctions_2_1*>(additionalParameters[1]);
 	assert(glFunc != nullptr);
 
@@ -347,10 +565,14 @@ bool ccOctree::DrawCellAsABox(const CCCoreLib::DgmOctree::octreeCell& cell,
 	if (ofi)
 		vis = ofi->positionFromFrustum(cell.truncatedCode, cell.level);
 
+	// with no intersector: no color call, so the current color of the caller (green, or the picking color)
 	// outside
 	if (vis == ccOctreeFrustumIntersector::CELL_OUTSIDE_FRUSTUM)
 	{
-		ccGL::Color(glFunc, ccColor::green);
+		if (ofi)
+		{
+			ccGL::Color(glFunc, ccColor::green);
+		}
 	}
 	else
 	{
@@ -410,8 +632,7 @@ bool ccOctree::DrawCellAsAPoint(const CCCoreLib::DgmOctree::octreeCell& cell,
 
 	if (glParams->showSF)
 	{
-		ScalarType          dist = CCCoreLib::ScalarFieldTools::computeMeanScalarValue(cell.points);
-		const ccColor::Rgb* col  = cloud->geScalarValueColor(dist);
+		const ccColor::Rgb* col = ComputeMeanSFColor(cell.points, cloud);
 		ccGL::Color(glFunc, col ? *col : ccColor::lightGreyRGB);
 	}
 	else if (glParams->showColors)
@@ -454,8 +675,7 @@ bool ccOctree::DrawCellAsAPrimitive(const CCCoreLib::DgmOctree::octreeCell& cell
 
 	if (glParams->showSF)
 	{
-		ScalarType          dist = CCCoreLib::ScalarFieldTools::computeMeanScalarValue(cell.points);
-		const ccColor::Rgb* rgb  = cloud->geScalarValueColor(dist);
+		const ccColor::Rgb* rgb = ComputeMeanSFColor(cell.points, cloud);
 		if (rgb)
 			primitive->setColor(*rgb);
 	}
@@ -553,6 +773,8 @@ bool ccOctree::intersectWithFrustum(ccCameraSensor* sensor, std::vector<unsigned
 	// get points of cells in frustum
 	std::vector<std::pair<unsigned, CCVector3>> pointsToTest;
 	m_frustumIntersector->computeFrustumIntersectionWithOctree(pointsToTest, inCameraFrustum, globalPlaneCoefficients, globalCorners, globalEdges, globalCenter);
+	// the colors and the line widths of the WIRE display changed
+	m_frustumStamp.touch();
 
 	// project points
 	for (const auto& idVecPair : pointsToTest)

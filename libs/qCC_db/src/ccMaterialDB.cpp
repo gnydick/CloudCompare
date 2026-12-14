@@ -21,7 +21,7 @@
 #include <cassert>
 
 ccMaterialDB::GLTextures::GLTextures()
-    : m_reservation(ccGLProcessMemoryResidency(), 0) // pinned: in no list of the residency, so the owner ID is never read
+    : m_reservation(ccGLProcessMemoryResidency()) // an object of its own in the residency (a new key, #267); pinned: in no list
 {
 	m_reservation.setPinned(true);
 }

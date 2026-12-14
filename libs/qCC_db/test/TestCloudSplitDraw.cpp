@@ -32,7 +32,9 @@
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 
 // Qt
 #include <QImage>
@@ -88,7 +90,7 @@ namespace
 	Frame Draw(GLTestHarness& h, ccHObject& entity, ccPointCloud& cloud, std::optional<std::size_t> limit)
 	{
 		Frame frame;
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 		h.context().entityPicking.reset();
 		h.context().drawStats = &frame.stats;
 		{
@@ -218,7 +220,7 @@ class TestCloudSplitDraw : public QObject
   private Q_SLOTS:
 	void cleanup()
 	{
-		ccPointCloud::SetGLCacheEnabled(true);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(true);
 	}
 
 	//! The seam: the limit of GL with no override, the limit of the override while it lives, clamped to [1, GLMax]
@@ -400,7 +402,8 @@ class TestCloudSplitDraw : public QObject
 		const unsigned char          bytes[4]{1, 2, 3, 4};
 		const std::size_t            above = ccGLBufferSlot::MaxEntryCount + 1;
 
-		ccGLSplitDrawBufferSlot splitSlot;
+		StoresOfTests::SlotOfTests<ccGLSplitDrawBufferSlot> splitSlotStore;
+		ccGLSplitDrawBufferSlot& splitSlot = splitSlotStore.slot;
 		QCOMPARE(splitSlot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), above, stamps), ccGLBufferSlot::Result::Ok);
 		QVERIFY(splitSlot.isFresh(stamps, above));
 		QCOMPARE(splitSlot.entryCount(), above);
@@ -410,7 +413,8 @@ class TestCloudSplitDraw : public QObject
 		QVERIFY(called);
 
 		// positive control: the slot of one draw call refuses the same build
-		ccGLBufferSlot oneCallSlot;
+		StoresOfTests::SlotOfTests<ccGLBufferSlot> oneCallSlotStore;
+		ccGLBufferSlot& oneCallSlot = oneCallSlotStore.slot;
 		QCOMPARE(oneCallSlot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), above, stamps), ccGLBufferSlot::Result::AllocationFailed);
 		QCOMPARE(h.arrayBufferBinding(), 0);
 	}

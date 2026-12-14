@@ -1,10 +1,18 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+cc_fork_test_folder()
+
+# the tests of a test program on a machine with no desktop (#79): cc_add_no_desktop_tests
+include( ${CMAKE_CURRENT_SOURCE_DIR}/../../qCC_db/test/NoDesktopTests.cmake )
+
 # Auto-pick of the pivot through the asynchronous depth read of a 3D view (#73)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowAutoPick
     TestWindowAutoPick.cpp
+    GLWindowTestAccess.h
     WindowTestHelpers.h
 )
 
@@ -23,7 +31,9 @@ target_link_libraries( TestWindowAutoPick
 )
 
 add_test( NAME TestWindowAutoPick COMMAND TestWindowAutoPick )
-# timing asserts (poll time) and a window on the screen: never in parallel with another test
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowAutoPick )
+# a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowAutoPick PROPERTIES RUN_SERIAL TRUE )
 
 # Measures and console line of the LOD frame-rate test (#65); no GL
@@ -42,7 +52,8 @@ target_link_libraries( TestLODFrameRateResult
 add_test( NAME TestLODFrameRateResult COMMAND TestLODFrameRateResult )
 
 # LOD frame-rate test of a 3D view: LOD stays on, no mouse needed (#65)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and buffer swaps.
 add_executable( TestWindowLODFrameRate
     TestWindowLODFrameRate.cpp
@@ -64,6 +75,8 @@ target_link_libraries( TestWindowLODFrameRate
 )
 
 add_test( NAME TestWindowLODFrameRate COMMAND TestWindowLODFrameRate )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowLODFrameRate )
 # frame times and a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowLODFrameRate PROPERTIES RUN_SERIAL TRUE )
 
@@ -90,7 +103,8 @@ target_link_libraries( TestCloudBudgetSetting
 add_test( NAME TestCloudBudgetSetting COMMAND TestCloudBudgetSetting )
 
 # Level 0 of a cached cloud while the camera moves, and the frame after it stops (#65)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The view is shown on the screen: the test needs real paints and mouse events.
 add_executable( TestWindowCloudLOD
     TestWindowCloudLOD.cpp
@@ -112,11 +126,14 @@ target_link_libraries( TestWindowCloudLOD
 )
 
 add_test( NAME TestWindowCloudLOD COMMAND TestWindowCloudLOD )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowCloudLOD )
 # a window on the screen: never in parallel with another test
 set_tests_properties( TestWindowCloudLOD PROPERTIES RUN_SERIAL TRUE )
 
 # The frame of the GPU memory residency is one paint of one view: two views in turn, and stereo (#112)
-# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
 # The views are shown on the screen: the test needs real paints.
 add_executable( TestWindowGPUResidency
     TestWindowGPUResidency.cpp
@@ -138,6 +155,8 @@ target_link_libraries( TestWindowGPUResidency
 )
 
 add_test( NAME TestWindowGPUResidency COMMAND TestWindowGPUResidency )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 
@@ -191,6 +210,8 @@ add_test( NAME TestPaintedFrameHit COMMAND TestPaintedFrameHit )
 # The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
 add_executable( TestWindowHit
     TestWindowHit.cpp
+    GLWindowTestAccess.h
+    WindowTestHelpers.h
 )
 
 set_target_properties( TestWindowHit PROPERTIES AUTOMOC ON )
@@ -208,3 +229,51 @@ target_link_libraries( TestWindowHit
 )
 
 add_test( NAME TestWindowHit COMMAND TestWindowHit )
+
+# The sphere of the pivot symbol draws from GPU buffers; the display list is its backup (#210)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The view is not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowPivotSymbol
+    TestWindowPivotSymbol.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowPivotSymbol PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowPivotSymbol
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowPivotSymbol
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowPivotSymbol COMMAND TestWindowPivotSymbol )
+
+# The "Refresh GPU cache" command reaches the GPU caches of the objects of every DB, of the views and of the process helpers (#33)
+# (needs an OpenGL 2.1 compatibility context; set CC_TEST_REQUIRE_GL=1 to fail without one)
+# The views are not on the screen (Qt::WA_DontShowOnScreen). GLTestHarness gives the rule for the context.
+add_executable( TestWindowRefreshGPUCache
+    TestWindowRefreshGPUCache.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowRefreshGPUCache PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowRefreshGPUCache
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowRefreshGPUCache
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowRefreshGPUCache COMMAND TestWindowRefreshGPUCache )

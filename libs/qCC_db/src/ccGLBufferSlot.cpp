@@ -28,15 +28,20 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
 bool     ccGLBufferTestHooks::failNextUploadMap   = false;
 bool     ccGLBufferTestHooks::failNextUploadUnmap = false;
+bool     ccGLBufferTestHooks::failNextUploadSlices = false;
 bool     ccGLBufferTestHooks::failNextMeshStreamBufferCreation = false;
 unsigned ccGLBufferTestHooks::uploadSliceCount   = 0;
 std::function<void()> ccGLBufferTestHooks::onAllocate;
+int      ccGLBufferTestHooks::cloudChunkVBOBuildsBeforeFailure = -1;
+bool     ccGLBufferTestHooks::failNextCloudVBOTableResize      = false;
+std::atomic<int> ccGLBufferTestHooks::cloudChunkVBOsAlive{0};
 
 ccGLBindingReset::~ccGLBindingReset()
 {
@@ -70,6 +75,8 @@ namespace
 {
 	//! GL buffer objects that slots hold (ccGLBufferSlot::LiveBufferCount): written by CountedBuffer only
 	std::atomic<std::uint64_t> s_liveBuffers{0};
+	//! GL buffer objects that slots created (ccGLBufferSlot::CreatedBufferCount): written by CountedBuffer::create only
+	std::atomic<std::uint64_t> s_createdBuffers{0};
 	//! upload() calls per route (ccGLBufferSlot::MappedUploadCount, SlicedUploadCount): written by upload() only
 	std::atomic<std::uint64_t> s_mappedUploads{0};
 	std::atomic<std::uint64_t> s_slicedUploads{0};
@@ -102,12 +109,17 @@ namespace
 		return unmapped;
 	}
 
-	//! Copies byteCount bytes into the bound buffer with glBufferSubData, in slices of UploadSliceBytes, in order
+	//! Copies byteCount bytes into the bound buffer with glBufferSubData, in slices of UploadSliceBytes, in order, then reads the GL error
 	/** In slices: one very large glBufferSubData call can stall or fail in a driver.
-	    \return the number of glBufferSubData calls
+	    A driver can report GL_OUT_OF_MEMORY at a slice, not at glBufferData (#87): the one read of the error after the loop
+	    is the only way to the slice count, so no caller takes the content as written without it.
+	    \return the number of glBufferSubData calls; none when GL reported an error (the content of the buffer is not defined)
 	**/
-	unsigned WriteSliced(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
+	[[nodiscard]] std::optional<unsigned> WriteSliced(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
 	{
+		// the read after the loop speaks for the slices only
+		DropPendingErrors(gl);
+
 		const char* bytes  = static_cast<const char*>(src);
 		unsigned    slices = 0;
 		for (std::size_t offset = 0; offset < byteCount; offset += ccGLBufferSlot::UploadSliceBytes)
@@ -116,13 +128,49 @@ namespace
 			gl->glBufferSubData(target, static_cast<GLintptr>(offset), static_cast<GLsizeiptr>(size), bytes + offset);
 			++slices;
 		}
+		if (ccGLBufferTestHooks::failNextUploadSlices)
+		{
+			// a real GL error after the slices: offset + size is past the end of the data store (GL_INVALID_VALUE)
+			ccGLBufferTestHooks::failNextUploadSlices = false;
+			gl->glBufferSubData(target, static_cast<GLintptr>(byteCount), 1, bytes);
+		}
+
+		if (gl->glGetError() != GL_NO_ERROR)
+		{
+			// GL_OUT_OF_MEMORY (undefined content), or a slice that GL refused (not written): its errors must not speak for a later call
+			DropPendingErrors(gl);
+			return std::nullopt;
+		}
 		return slices;
+	}
+
+	//! Writes byteCount bytes (at least 1) of src into the bound buffer: the mapped route, then the sliced route when the mapping fails
+	/** The one write of upload(): it counts the route (MappedUploadCount, SlicedUploadCount).
+	    \return the number of glBufferSubData calls (0 on the mapped route); none when the content of the buffer is not defined
+	**/
+	[[nodiscard]] std::optional<unsigned> WriteContent(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
+	{
+		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204).
+		// glBufferData with the bytes (one step, no mapping) was slower: a 400 MB build took 160 to 171 ms, not 115 to 122 ms (#227)
+		if (WriteMapped(gl, target, src, byteCount))
+		{
+			s_mappedUploads.fetch_add(1, std::memory_order_relaxed);
+			return 0u;
+		}
+		// the data store is still there after a failed mapping: the slices write every byte of it
+		s_slicedUploads.fetch_add(1, std::memory_order_relaxed);
+		return WriteSliced(gl, target, src, byteCount);
 	}
 } // namespace
 
 std::uint64_t ccGLBufferSlot::LiveBufferCount()
 {
 	return s_liveBuffers.load(std::memory_order_relaxed);
+}
+
+std::uint64_t ccGLBufferSlot::CreatedBufferCount()
+{
+	return s_createdBuffers.load(std::memory_order_relaxed);
 }
 
 std::uint64_t ccGLBufferSlot::MappedUploadCount()
@@ -154,6 +202,7 @@ bool ccGLBufferSlot::CountedBuffer::create(QOpenGLBuffer::Type type)
 	}
 	m_counted = true;
 	s_liveBuffers.fetch_add(1, std::memory_order_relaxed);
+	s_createdBuffers.fetch_add(1, std::memory_order_relaxed);
 	return true;
 }
 
@@ -167,12 +216,13 @@ void ccGLBufferSlot::CountedBuffer::destroy()
 	}
 }
 
-ccGLBufferSlot::ccGLBufferSlot()
-    : ccGLBufferSlot(EntryLimit::OneDrawCall)
+ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat seat)
+    : ccGLBufferSlot(seat, EntryLimit::OneDrawCall)
 {
 }
 
-ccGLBufferSlot::ccGLBufferSlot(EntryLimit limit)
+// the seat is a proof only: it has no value to keep
+ccGLBufferSlot::ccGLBufferSlot(ccGLCacheList::Seat, EntryLimit limit)
     : m_maxEntryCount(limit == EntryLimit::OneDrawCall ? MaxEntryCount : (std::numeric_limits<std::size_t>::max)())
     , m_shareGroup(nullptr)
     , m_stamps{}
@@ -257,22 +307,17 @@ ccGLBufferSlot::Result ccGLBufferSlot::allocate(QOpenGLFunctions_2_1* gl, QOpenG
 		return Result::AllocationFailed;
 	}
 
-	// a buffer of another share group (or of the other type) cannot be used here
-	if (!m_buffer.isCreated() || m_shareGroup != group || m_buffer.type() != type)
+	// Every build writes a new GL buffer object; the old one is destroyed first (#227).
+	// The data store of an object is written by one build only: a second write-only mapping of a
+	// GL_STATIC_DRAW buffer made a driver keep it in system memory, and every later draw of it was slow.
+	// release() also clears the description: the content is not valid until the build ends.
+	release();
+	if (!m_buffer.create(type))
 	{
 		release();
-		if (!m_buffer.create(type))
-		{
-			release();
-			return Result::AllocationFailed;
-		}
-		m_shareGroup = group;
+		return Result::AllocationFailed;
 	}
-
-	// the content is not valid until the build ends
-	m_stamps     = Stamps{};
-	m_entryCount = 0;
-	m_byteCount  = 0;
+	m_shareGroup = group;
 
 	const GLenum target = static_cast<GLenum>(type);
 	if (!m_buffer.bind())
@@ -309,25 +354,22 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 		return result;
 	}
 
-	const GLenum target = static_cast<GLenum>(type);
-	unsigned     slices = 0;
+	const GLenum            target = static_cast<GLenum>(type);
+	std::optional<unsigned> slices = 0u;
 	if (byteCount != 0 && src)
 	{
-		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204)
-		if (WriteMapped(gl, target, src, byteCount))
-		{
-			s_mappedUploads.fetch_add(1, std::memory_order_relaxed);
-		}
-		else
-		{
-			// the data store is still there after a failed mapping: the slices write every byte of it
-			slices = WriteSliced(gl, target, src, byteCount);
-			s_slicedUploads.fetch_add(1, std::memory_order_relaxed);
-		}
+		slices = WriteContent(gl, target, src, byteCount);
 	}
 	gl->glBindBuffer(target, 0);
 
-	ccGLBufferTestHooks::uploadSliceCount = slices;
+	if (!slices)
+	{
+		// the content of the buffer is not defined: as a failed allocation (#87), the caches take their failure path
+		release();
+		return Result::AllocationFailed;
+	}
+
+	ccGLBufferTestHooks::uploadSliceCount = *slices;
 	finish(byteCount, entryCount, stamps);
 	return Result::Ok;
 }

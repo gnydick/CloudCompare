@@ -19,6 +19,7 @@
 // ##########################################################################
 
 // Local
+#include "ccGLCacheList.h"
 #include "qCC_db.h"
 
 // Qt
@@ -26,9 +27,11 @@
 
 // System
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 
 class QOpenGLContextGroup;
 class QOpenGLFunctions_2_1;
@@ -38,9 +41,17 @@ class QOpenGLFunctions_2_1;
     its entry count, its byte count, and the GL share group of the context that built it.
     A caller asks isFresh() before a draw, and builds the buffer again when the answer is false.
 
+    Each build (upload or rebuild) writes a new GL buffer object; the old one is destroyed before the new one
+    is created (#227). So the data store of a GL buffer object is written by one build only, and at the swap
+    the slot holds one object at most. The one route is allocate(): the slot has no call that writes a held buffer.
+    Not checked here: a caller that binds the buffer (bind) can still write it with its own GL calls.
+
     The GL buffer is freed only through its QOpenGLBuffer. The destructor and release()
     need no current context, and never make one current.
     upload(), rebuild() and bind() need a current context, on the calling thread.
+
+    A slot is built only with a seat of the list of the GPU stores (ccGLCacheList::Seat, #273): only a store of
+    that list has one, so the "Refresh GPU cache" command reaches every class that holds a slot.
 **/
 class QCC_DB_LIB_API ccGLBufferSlot
 {
@@ -61,7 +72,9 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	**/
 	static constexpr GLenum CacheUsage = GL_STATIC_DRAW;
 
-	ccGLBufferSlot();
+	//! A slot of a store of the list of the GPU stores
+	/** \param seat the seat of the store (ccGLCacheList::Listed gives it to the constructor of the store) **/
+	explicit ccGLBufferSlot(ccGLCacheList::Seat seat);
 	~ccGLBufferSlot();
 
 	ccGLBufferSlot(const ccGLBufferSlot&)            = delete;
@@ -85,15 +98,16 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	enum class Result
 	{
 		Ok,
-		AllocationFailed, //!< no GL memory, a GL error at the allocation, or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
+		AllocationFailed, //!< no GL memory, a GL error at the allocation or after the slices of upload() (#87), or more entries than the slot takes (MaxEntryCount; none for a ccGLSplitDrawBufferSlot)
 		UnmapFailed       //!< glUnmapBuffer returned GL_FALSE: the content is lost, try again later
 	};
 
-	//! Sizes the buffer with glBufferData, then copies src into it. Leaves the binding at 0.
+	//! Replaces the buffer by a new one, sized with glBufferData, then copies src into it. Leaves the binding at 0.
 	/** The copy goes through one write-only mapping (glMapBuffer), as in rebuild(): the mapped route.
 	    With glBufferSubData the next draw of a large buffer waited for the copy (#204).
 	    When the mapping fails (no pointer, or glUnmapBuffer returns GL_FALSE), the same call writes every byte again
-	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok.
+	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok,
+	    unless GL reports an error after the slices (a driver can report GL_OUT_OF_MEMORY there, #87): then AllocationFailed.
 	    MappedUploadCount() and SlicedUploadCount() tell which route ran.
 	    On a failure the buffer is released.
 	    \param gl the GL functions of the current context
@@ -112,7 +126,7 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	              std::size_t           entryCount,
 	              const Stamps&         stamps);
 
-	//! Sizes the buffer, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
+	//! Replaces the buffer by a new one, sizes it, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
 	/** On a failure the buffer is released.
 	    'fill' runs on the calling thread and must write every byte. It is not called if byteCount is 0.
 	    It can hand the memory to worker threads, if it waits for them. It must not call GL.
@@ -155,17 +169,24 @@ class QCC_DB_LIB_API ccGLBufferSlot
 
 	//! Number of GL buffer objects that slots hold: created by a slot, not yet destroyed by it (#59)
 	/** Every slot of the process counts (mesh, cloud and spare slots). A buffer counts from its creation until
-	    release(), the next creation of its slot, or the end of its slot. A buffer that Qt freed with its share group
+	    release(), the next build of its slot, or the end of its slot. A buffer that Qt freed with its share group
 	    counts until then too. GL thread only, like the slots; the counter itself is atomic.
 	**/
 	static std::uint64_t LiveBufferCount();
+
+	//! Number of GL buffer objects that the slots of the process created, from its start (never goes down; #227)
+	/** Every slot of the process counts. With LiveBufferCount it shows a build that replaced the buffer object of its slot:
+	    this count grows by one and LiveBufferCount stays. GL thread only, like the slots; the counter itself is atomic.
+	**/
+	static std::uint64_t CreatedBufferCount();
 
 	//! Number of upload() calls of the process that wrote their bytes through the mapping (the mapped route)
 	/** Every slot of the process counts. An upload of 0 bytes writes nothing and counts in neither route.
 	    GL thread only, like the slots; the counter itself is atomic. A reader takes the difference of two readings.
 	**/
 	static std::uint64_t MappedUploadCount();
-	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed)
+	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed),
+	//! also when GL then reported an error (AllocationFailed)
 	/** See MappedUploadCount. **/
 	static std::uint64_t SlicedUploadCount();
 
@@ -176,10 +197,11 @@ class QCC_DB_LIB_API ccGLBufferSlot
 		OneDrawCall, //!< at most MaxEntryCount: one draw call can take every entry
 		None         //!< any count (the byte count is a GLsizeiptr): see ccGLSplitDrawBufferSlot
 	};
-	explicit ccGLBufferSlot(EntryLimit limit);
+	ccGLBufferSlot(ccGLCacheList::Seat seat, EntryLimit limit);
 
   private:
-	//! Creates (if needed), binds and sizes the buffer. On Ok the buffer is bound.
+	//! Destroys the buffer, then creates, binds and sizes a new one (#227). On Ok the new buffer is bound.
+	/** The only route to a write of the buffer of the slot: upload() and rebuild() write what this call created. **/
 	Result allocate(QOpenGLFunctions_2_1* gl, QOpenGLBuffer::Type type, GLenum usage, std::size_t byteCount, std::size_t entryCount);
 	//! Stores the description of a finished build
 	void finish(std::size_t byteCount, std::size_t entryCount, const Stamps& stamps);
@@ -239,10 +261,46 @@ class QCC_DB_LIB_API ccGLBufferSlot
 class QCC_DB_LIB_API ccGLSplitDrawBufferSlot : public ccGLBufferSlot
 {
   public:
-	ccGLSplitDrawBufferSlot()
-	    : ccGLBufferSlot(EntryLimit::None)
+	//! See ccGLBufferSlot::ccGLBufferSlot
+	explicit ccGLSplitDrawBufferSlot(ccGLCacheList::Seat seat)
+	    : ccGLBufferSlot(seat, EntryLimit::None)
 	{
 	}
+};
+
+//! The slots of an array member of a store: 'Count' slots of the class 'Slot', each built with the seat of the store
+/** A slot has no default constructor, so an array of slots is built from this call (no slot is copied or moved). **/
+template <class Slot, std::size_t Count>
+std::array<Slot, Count> ccGLMakeSlots(ccGLCacheList::Seat seat);
+
+//! A QOpenGLBuffer that only a store of the list of the GPU stores can build (#273)
+/** For the code of upstream that works on a QOpenGLBuffer itself: the chunk VBOs of a cloud (ccPointCloud::VBO).
+    Other code holds its buffers in ccGLBufferSlot. The base class is private: no code can copy the handle of the
+    buffer into a QOpenGLBuffer that is outside a store. The functions of QOpenGLBuffer that the VBOs call are here.
+    destroy() needs no current context (QOpenGLBuffer queues the buffer in its share group).
+**/
+class ccGLListedBuffer : private QOpenGLBuffer
+{
+  public:
+	//! \param seat the seat of the store that holds the buffer
+	ccGLListedBuffer(ccGLCacheList::Seat seat, QOpenGLBuffer::Type type)
+	    : QOpenGLBuffer(type)
+	{
+		static_cast<void>(seat);
+	}
+
+	ccGLListedBuffer(const ccGLListedBuffer&)            = delete;
+	ccGLListedBuffer& operator=(const ccGLListedBuffer&) = delete;
+
+	using QOpenGLBuffer::allocate;
+	using QOpenGLBuffer::bind;
+	using QOpenGLBuffer::create;
+	using QOpenGLBuffer::destroy;
+	using QOpenGLBuffer::isCreated;
+	using QOpenGLBuffer::release;
+	using QOpenGLBuffer::setUsagePattern;
+	using QOpenGLBuffer::size;
+	using QOpenGLBuffer::write;
 };
 
 //! Failure injection for the tests of ccGLBufferSlot and of the caches that hold slots (GL thread only)
@@ -260,6 +318,11 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	//! The next upload() of at least 1 byte maps and copies, then takes its unmap as failed (as when glUnmapBuffer returns GL_FALSE), then the flag resets
 	/** That upload writes every byte again through the sliced route. **/
 	static bool failNextUploadUnmap;
+	//! The next sliced route of upload() ends with one more glBufferSubData call, out of the range of the buffer, then the flag resets
+	/** So GL reports an error after the slices, as a driver that reports GL_OUT_OF_MEMORY at a slice, not at glBufferData (#87).
+	    Only the sliced route reads it: set failNextUploadMap or failNextUploadUnmap too.
+	**/
+	static bool failNextUploadSlices;
 	//! The next creation of a per-frame VBO of the mesh shader path (ccGenericMesh::drawMeOnly) fails, then the flag resets
 	/** The mark of that failure stays for the process (as a real failure): a test that sets it needs a process of its own. **/
 	static bool failNextMeshStreamBufferCreation;
@@ -267,6 +330,15 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static unsigned uploadSliceCount;
 	//! Called at the start of each buffer allocation of upload() and rebuild(), when set (the tests observe the state then)
 	static std::function<void()> onAllocate;
+	//! Chunk VBOs of a cloud (ccPointCloud::updateVBOs) that still build before one fails; -1: no failure (#114)
+	/** N >= 0: the next N builds of a chunk VBO run, then one fails as a GL allocation failure, then the value is -1. **/
+	static int cloudChunkVBOBuildsBeforeFailure;
+	//! The next growth of the table of the chunk VBOs of a cloud (ccPointCloud::updateVBOs) fails as with no memory, then the flag resets (#273)
+	/** The cloud then has the failed state of its VBOs, with no VBO built. **/
+	static bool failNextCloudVBOTableResize;
+	//! Chunk VBO objects of all clouds that exist now: +1 per construction, -1 per destruction (#114)
+	/** A value below 0 shows an object destroyed twice. Atomic: a cloud can go on any thread. **/
+	static std::atomic<int> cloudChunkVBOsAlive;
 };
 
 //! Sets the GL_ARRAY_BUFFER and GL_ELEMENT_ARRAY_BUFFER bindings to 0 when it goes out of scope
@@ -288,3 +360,25 @@ class QCC_DB_LIB_API ccGLBindingReset
   private:
 	QOpenGLFunctions_2_1* m_gl;
 };
+
+namespace ccGLBufferSlotDetail
+{
+	//! One slot of ccGLMakeSlots (the index only repeats the call)
+	template <class Slot>
+	Slot MakeSlot(ccGLCacheList::Seat seat, std::size_t)
+	{
+		return Slot(seat);
+	}
+
+	template <class Slot, std::size_t... Index>
+	std::array<Slot, sizeof...(Index)> MakeSlots(ccGLCacheList::Seat seat, std::index_sequence<Index...>)
+	{
+		return {{MakeSlot<Slot>(seat, Index)...}};
+	}
+} // namespace ccGLBufferSlotDetail
+
+template <class Slot, std::size_t Count>
+std::array<Slot, Count> ccGLMakeSlots(ccGLCacheList::Seat seat)
+{
+	return ccGLBufferSlotDetail::MakeSlots<Slot>(seat, std::make_index_sequence<Count>());
+}

@@ -57,47 +57,49 @@ class TestDecimStep : public QObject
 		QCOMPARE(old, 2u);
 	}
 
-	//! Task 15: the cached limit is the setting "When moved, decimate ... over" times the factor of its kind
-	void cachedLimitIsSettingTimesFactor()
+	//! #198: a stride of step(count) over 'count' elements draws ceil(count / step) of them: at most the limit, and
+	//! more than half of it when the count is above the limit (the step is the smallest one that keeps the limit)
+	void stepDrawsAtMostTheLimit()
 	{
-		for (unsigned setting : {1u, 1000u, 2500000u, 50000000u})
+		for (unsigned limit : {1u, 2u, 3u, 1000u, 2500000u, 50000000u, 4294967295u})
 		{
-			const std::uint64_t meshLimit  = std::uint64_t(setting) * ccGLCachedMeshMovingFactor;
-			const std::uint64_t cloudLimit = std::uint64_t(setting) * ccGLCachedCloudMovingFactor;
-			if (meshLimit <= 0xFFFFFFFFull)
+			for (unsigned count : {1u, 2u, 999u, 1000u, 1001u, 3000u, 10000000u, 100000001u, 4294967295u})
 			{
-				QCOMPARE(ccGLMovingLimit::CachedMesh(setting), ccGLMovingLimit::Of(static_cast<unsigned>(meshLimit)));
-			}
-			if (cloudLimit <= 0xFFFFFFFFull)
-			{
-				QCOMPARE(ccGLMovingLimit::CachedCloud(setting), ccGLMovingLimit::Of(static_cast<unsigned>(cloudLimit)));
-			}
-			for (unsigned count : {1u, 3000u, 10000000u, 4294967295u})
-			{
-				QCOMPARE(ccGLMovingLimit::CachedMesh(setting).step(count),
-				         ccGLDecimStepExact(count, static_cast<unsigned>(std::min<std::uint64_t>(meshLimit, 0xFFFFFFFFull))));
-				QCOMPARE(ccGLMovingLimit::CachedCloud(setting).step(count),
-				         ccGLDecimStepExact(count, static_cast<unsigned>(std::min<std::uint64_t>(cloudLimit, 0xFFFFFFFFull))));
+				const std::uint64_t step  = ccGLMovingLimit::Of(limit).step(count);
+				const std::uint64_t drawn = (std::uint64_t(count) + step - 1) / step;
+				QVERIFY(drawn <= limit);
+				if (count <= limit)
+				{
+					QCOMPARE(step, std::uint64_t(1)); // no reduction at or below the limit
+				}
+				else
+				{
+					QVERIFY(2 * drawn > limit);
+					// the step below it draws more than the limit
+					QVERIFY((std::uint64_t(count) + step - 2) / (step - 1) > limit);
+				}
 			}
 		}
 	}
 
-	//! The product saturates (no wrap), and a setting of 0 is the smallest limit (as Of(0))
-	void cachedLimitEdges()
+	//! Arithmetic cases: 10,000 over 3,000 is step 4 (2,500 drawn); 300,000 over 100,000 is step 3 (100,000 drawn)
+	void stepCases()
 	{
-		QCOMPARE(ccGLMovingLimit::CachedMesh(4294967295u), ccGLMovingLimit::Of(4294967295u));
-		QCOMPARE(ccGLMovingLimit::CachedCloud(4294967295u), ccGLMovingLimit::Of(4294967295u));
-		QCOMPARE(ccGLMovingLimit::CachedMesh(4294967295u).step(4294967295u), 1u);
-		QCOMPARE(ccGLMovingLimit::CachedMesh(0), ccGLMovingLimit::Of(1));
-		QCOMPARE(ccGLMovingLimit::CachedCloud(0), ccGLMovingLimit::Of(1));
-		QVERIFY(ccGLMovingLimit::CachedMesh(0).any());
+		QCOMPARE(ccGLMovingLimit::Of(3000).step(10000), 4u);
+		QCOMPARE(ccGLMovingLimit::Of(5000).step(10000), 2u);
+		QCOMPARE(ccGLMovingLimit::Of(100000).step(300000), 3u);
+		QCOMPARE(ccGLMovingLimit::Of(100000).step(300001), 4u);
+		QCOMPARE(ccGLMovingLimit::Of(4294967295u).step(4294967295u), 1u);
 	}
 
-	//! Positive control: the factors are not 1, so a draw that used the setting alone would fail the tests above
-	void factorsAreNotOne()
+	//! No limit: step 1 for every count. A limit of 0 is the smallest limit (as Of(1))
+	void limitEdges()
 	{
-		QVERIFY(ccGLMovingLimit::CachedMesh(1000) != ccGLMovingLimit::Of(1000));
-		QVERIFY(ccGLMovingLimit::CachedCloud(1000) != ccGLMovingLimit::Of(1000));
+		QCOMPARE(ccGLMovingLimit::None().step(4294967295u), 1u);
+		QVERIFY(!ccGLMovingLimit::None().any());
+		QCOMPARE(ccGLMovingLimit::Of(0), ccGLMovingLimit::Of(1));
+		QVERIFY(ccGLMovingLimit::Of(0).any());
+		QVERIFY(ccGLMovingLimit::Of(1000) != ccGLMovingLimit::Of(1001));
 	}
 };
 

@@ -140,6 +140,10 @@ endif()
 # Keep this call after InstallPlugins and DeployQt: at install time it scans the files they installed
 InstallRuntimeDlls( DEST_FOLDER "${CCVIEWER_DEST_FOLDER}" )
 
+# Copy the DLLs that the OpenCascade toolkits of the qSTEP plugin load (Windows)
+# Keep this call after InstallPlugins: at install time it scans the installed plugin
+InstallQStepRuntimeDlls( DEST_FOLDER "${CCVIEWER_DEST_FOLDER}" )
+
 # Add a 'fake' custom target to force the recompilation of ccApplication.ccp in order to
 # always get an up-to-date version number (based on the current date)
 add_custom_target(CC_VIEWER_UPDATE_VERSION ALL COMMAND ${CMAKE_COMMAND} -E touch_nocreate ${CMAKE_CURRENT_SOURCE_DIR}/ccViewerApplication.cpp)

@@ -23,6 +23,7 @@
 #include <ccMesh.h>
 
 // Local
+#include "TestMachine.h"
 #include "ViewFitHelpers.h"
 
 // Qt
@@ -40,9 +41,12 @@ class QOpenGLFramebufferObject;
 
 //! Offscreen OpenGL 2.1 context with a framebuffer, for the tests that draw
 /** The process needs a QGuiApplication (QTEST_MAIN gives one).
-    The destructor makes the context current, releases the static GL resources of qCC_db
-    (shader programs, per-frame VBOs, textures), then releases the context.
-    Destroy every entity that owns GL objects before the harness.
+    The harness owns its context: the context ends in the destructor only, and the destructor first makes it
+    current and releases the static GL resources of qCC_db (releaseProcessStatics: shader programs, textures,
+    the per-frame VBOs of the meshes and of the clouds, the texture of each color scale of ccColorScalesManager).
+    A test has no release call to make for them (#179, #245).
+    A test destroys its objects that hold GL buffers or GL textures (an entity with a GPU cache, a slot, a color
+    scale of its own that was drawn) before the harness, with the context of the harness current.
     Keep one harness alive at a time: the destructor releases process statics of qCC_db,
     and a draw in another live harness would use them. A harness created with 'shareWith'
     is the one exception (the statics are created again on the next draw).
@@ -62,11 +66,19 @@ class GLTestHarness
 	//! Creates the surface, the context and the framebuffer. The context is current on return.
 	/** \param shareWith optional context to share GL objects with
 	    It prints the GL_VENDOR, GL_RENDERER and GL_VERSION strings (qInfo).
-	    When the environment variable CC_TEST_REQUIRE_GL is "1", a software renderer is refused.
+	    On a machine that must have all (TestMachine::MustHaveAll: CC_TEST_REQUIRE_GL is "1"), a software renderer
+	    is refused.
 	    It gives the shader folder (ShaderDir) to qCC_db: ccPointCloud::SetShaderPath.
+	    With no usable context, it gives the answer of the running test function (TestMachine::Lacks, #79): the
+	    function is skipped with the text of the lack, or fails on a machine that must have all. The caller then
+	    returns from the test function: if (!h.create()) CC_GL_SKIP();
 	    \return false when no 2.1 compatibility context exists, or when the renderer is refused
 	**/
-	bool create(QOpenGLContext* shareWith = nullptr);
+	[[nodiscard]] bool create(QOpenGLContext* shareWith = nullptr);
+
+	//! The text of the lack of a machine with no usable OpenGL context: 'detail' says which part is missing
+	/** The text names the missing desktop too, when the machine has none (TestMachine::NoDesktopReason). **/
+	static QString NoContextLack(const QString& detail = QString());
 
 	//! The shader folder of the source tree of this build (qCC/shaders; set by CMake: CC_TEST_SHADER_DIR)
 	static QString ShaderDir();
@@ -82,7 +94,15 @@ class GLTestHarness
 	//! The GL functions of the context (nullptr before a successful 'create')
 	QOpenGLFunctions_2_1* gl();
 
-	//! Clears a 256 x 256 FBO, sets an orthographic view on the entity's box, draws, reads back.
+	//! The box that 'render' fits its view to: all that the entity and its enabled children draw
+	/** The display box of the entity (ccHObject::getDisplayBB_recursive, as the 3D view uses it), in the frame
+	    that 'render' draws in. It holds the display-only parts (the cubes of an octree, not only its points)
+	    and follows the GL transformations of the entity and of its children.
+	    The one source of that box: 'render' and the view rule check (RenderWithViewRule) both read it.
+	**/
+	static ccBBox DrawnBox(ccHObject& entity);
+
+	//! Clears a 256 x 256 FBO, sets an orthographic view on the entity's drawn box (DrawnBox), draws, reads back.
 	/** The view looks down the Z axis. X and Y are scaled separately, so the box fills the image.
 	    The context stays current on return.
 	    When the environment variable CC_TEST_DUMP_DIR is set and the entity has a name,
@@ -123,7 +143,36 @@ class GLTestHarness
 	//! Current GL_ELEMENT_ARRAY_BUFFER binding
 	GLint elementArrayBufferBinding();
 
+	//! Largest buffer name that LiveBufferObjectCount reads
+	static constexpr unsigned BufferNameScanLimit = 65536;
+
+	//! Number of buffer objects of the current context (of its share group), as GL itself reports them
+	/** It asks GL for each name from 1 to BufferNameScanLimit (glIsBuffer), so it sees every buffer object: those of
+	    the slots (ccGLBufferSlot), the per-frame VBOs of the clouds and of the meshes, and the buffers of a test.
+	    A name is a buffer object from its first binding to its deletion.
+	    Unchecked here: a buffer with a name above the limit is not counted. A reader proves that the count sees the
+	    buffers it speaks about (the count grows when they are created).
+	    \return the count, or -1 with no current context
+	**/
+	static int LiveBufferObjectCount();
+
   private:
+	// GLTestHarnessPair releases the statics of its first harness before it creates an unshared second one
+	friend struct GLTestHarnessPair;
+
+	//! Makes the context current and releases the static GL resources of qCC_db, which are of its share group
+	/** The one place of the test code that lists them. The same three calls as the quit of the application
+	    (ccApplicationBase): textures, then the statics of the meshes, then the statics of the clouds.
+	    Then one more, which the application does not make: the texture of each color scale of ccColorScalesManager.
+	    The contexts of the application are one share group for the whole process; each harness is a group (#245).
+	    The context stays current on return.
+	    \return false when the harness has no context, or the context cannot be made current (nothing is released)
+	**/
+	bool releaseProcessStatics();
+
+	//! Number of buffer objects of the current context with a name from 1 to 'lastName' (glIsBuffer); -1 with no current context
+	static int CountBufferObjects(unsigned lastName);
+
 	//! The body of 'render' and 'renderWithView': no matrices given means the fit view of 'render'
 	QImage renderImpl(ccHObject& entity, const ccGLMatrixd* projection, const ccGLMatrixd* modelView);
 
@@ -136,13 +185,13 @@ class GLTestHarness
 };
 
 //! Draws an entity (GLTestHarness::render) and checks the view rule on the view of that render
-/** The box of the rule is the box that 'render' fits: the box of the enabled entities of the tree.
+/** The box of the rule is the box that 'render' fits: GLTestHarness::DrawnBox.
     \return the image, or a null image when GL fails or the rule does not hold (the reason goes to qWarning)
 **/
 inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
 {
 	const QImage  image = h.render(entity);
-	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), entity.getBB_recursive(false, true));
+	const QString why   = CheckOrthoViewHoldsBox(h.lastView(), GLTestHarness::DrawnBox(entity));
 	if (!why.isEmpty())
 	{
 		qWarning("view rule: %s", qPrintable(why));
@@ -156,10 +205,10 @@ inline QImage RenderWithViewRule(GLTestHarness& h, ccHObject& entity)
     Both harnesses are on the heap, so a test can destroy one before the objects it built
     ('first.reset()'). The second one is destroyed first.
     A draw creates process statics of qCC_db in one share group (see GLTestHarness).
-    With Sharing::NotShared, a test may draw in the second harness only after the statics of the
-    first group are released: it destroys the first harness, or, with the first context current,
-    it calls ccGenericMesh::ReleaseOpenGLRessources() and ccMaterial::ReleaseTextures()
-    before it creates the second one. It then draws no more in the first harness.
+    With Sharing::NotShared, 'createSecond' releases the statics of the first group before it creates the
+    second harness, so a draw in the second group creates its own (#179). A test has no release call to make.
+    Unchecked here: the test then draws no more in the first harness (a draw there would create the statics
+    again in the first group).
 **/
 struct GLTestHarnessPair
 {
@@ -176,29 +225,27 @@ struct GLTestHarnessPair
 	//! Creates the first harness. Its context is current on return.
 	/** \return false when GLTestHarness::create fails (the caller skips: CC_GL_SKIP)
 	 **/
-	bool createFirst();
+	[[nodiscard]] bool createFirst();
 
 	//! Creates the second harness. Its context is current on return.
-	/** \return false when GLTestHarness::create fails, or with Sharing::Shared and no first harness
-	 **/
-	bool createSecond(Sharing sharing);
+	/** With Sharing::NotShared and a first harness, it first releases the statics of qCC_db in the first group.
+	    \return false when GLTestHarness::create fails, with Sharing::Shared and no first harness,
+	            or with Sharing::NotShared when the first context cannot be made current
+	**/
+	[[nodiscard]] bool createSecond(Sharing sharing);
 };
 
-//! Skips a GL test when no GL context exists
-/** Fails the test instead when the environment variable CC_TEST_REQUIRE_GL is "1".
+//! Ends a GL test function when no GL context exists
+/** GLTestHarness::create gave the answer of the function already (TestMachine: a skip, or a failure when the
+    environment variable CC_TEST_REQUIRE_GL is "1"). A function with no answer yet gets it here, so a use after
+    another refusal (GLTestHarnessPair::createSecond) is no silent pass.
     Use: if (!h.create()) CC_GL_SKIP();
 **/
 #define CC_GL_SKIP() \
 	do \
 	{ \
-		if (qgetenv("CC_TEST_REQUIRE_GL") == "1") \
-		{ \
-			QFAIL("No OpenGL 2.1 compatibility context, and CC_TEST_REQUIRE_GL is 1"); \
-		} \
-		else \
-		{ \
-			QSKIP("No OpenGL 2.1 compatibility context"); \
-		} \
+		TestMachine::Lacks(GLTestHarness::NoContextLack(), __FILE__, __LINE__); \
+		return; \
 	} while (false)
 
 //! Display modes of a mesh

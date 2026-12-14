@@ -36,12 +36,12 @@
 
 namespace
 {
-	//! Whether a row of the snapshot belongs to 'ownerId'
-	bool Listed(const ccGLMemoryResidency& residency, std::uint64_t ownerId)
+	//! Whether a row of the snapshot belongs to the object of 'key'
+	bool Listed(const ccGLMemoryResidency& residency, ccGLResidencyKey::Id key)
 	{
 		for (const ccGLMemoryResidency::HolderInfo& row : residency.snapshot())
 		{
-			if (row.ownerId == ownerId)
+			if (row.key == key)
 			{
 				return true;
 			}
@@ -62,7 +62,7 @@ class TestGLResidencyThreads : public QObject
 		const std::size_t    before    = residency.snapshot().size();
 		{
 			ccPointCloud cloud("never drawn");
-			QVERIFY(!Listed(residency, cloud.getUniqueID()));
+			QVERIFY(!Listed(residency, cloud.glResidencyKey()));
 			QCOMPARE(residency.snapshot().size(), before);
 		}
 		QCOMPARE(residency.snapshot().size(), before);
@@ -73,15 +73,15 @@ class TestGLResidencyThreads : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(100);
-		ccGLMemoryReservation drawn(residency, 1);
-		ccGLMemoryReservation sized(residency, 2);
-		ccGLMemoryReservation idle(residency, 3);
+		ccGLMemoryReservation drawn(residency);
+		ccGLMemoryReservation sized(residency);
+		ccGLMemoryReservation idle(residency);
 		QCOMPARE(residency.snapshot().size(), std::size_t(0));
 		drawn.markDrawn(1, false);
 		QVERIFY(sized.resize(10));
-		QVERIFY(Listed(residency, 1));
-		QVERIFY(Listed(residency, 2));
-		QVERIFY(!Listed(residency, 3));
+		QVERIFY(Listed(residency, drawn.key()));
+		QVERIFY(Listed(residency, sized.key()));
+		QVERIFY(!Listed(residency, idle.key()));
 		QCOMPARE(residency.budget().inUse(), std::uint64_t(10));
 	}
 
@@ -90,7 +90,7 @@ class TestGLResidencyThreads : public QObject
 	{
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 		// a holder drawn on the GUI thread: the list is not empty while the worker runs
-		ccGLMemoryReservation guiHolder(residency, 0xC0FFEE);
+		ccGLMemoryReservation guiHolder(residency);
 		guiHolder.markDrawn(residency.bottomRank(), false);
 
 		constexpr int     Clouds = 20000;
@@ -115,13 +115,13 @@ class TestGLResidencyThreads : public QObject
 			const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
 			QVERIFY(!rows.empty());
 			guiHolder.markDrawn(residency.bottomRank(), false);
-			(void)residency.rankTakenByOther(1, 0xC0FFEE);
+			(void)residency.rankTakenByOther(1, guiHolder.key());
 			++reads;
 		}
 		worker.join();
 		QCOMPARE(made.load(), Clouds);
 		qInfo("workerCloudsWhileGuiReadsList: %d clouds on the worker, %zu reads of the list on the GUI thread", Clouds, reads);
-		QVERIFY(Listed(residency, 0xC0FFEE));
+		QVERIFY(Listed(residency, guiHolder.key()));
 	}
 
 	//! Holders registered and deregistered on a worker thread while the GUI thread reads: the mutex keeps the list whole
@@ -129,7 +129,7 @@ class TestGLResidencyThreads : public QObject
 	{
 		ccGLMemoryResidency residency;
 		residency.budget().setLimit(1ull << 30);
-		ccGLMemoryReservation guiHolder(residency, 1);
+		ccGLMemoryReservation guiHolder(residency);
 		guiHolder.markDrawn(1, false);
 
 		constexpr int     Holders = 20000;
@@ -139,7 +139,7 @@ class TestGLResidencyThreads : public QObject
             {
                 for (int i = 0; i < Holders; ++i)
                 {
-                    ccGLMemoryReservation holder(residency, 1000 + static_cast<std::uint64_t>(i));
+                    ccGLMemoryReservation holder(residency); // a new key from the worker thread
                     holder.markDrawn(1000 + i, false);
                 }
                 done.store(true);
@@ -150,7 +150,7 @@ class TestGLResidencyThreads : public QObject
 			const std::vector<ccGLMemoryResidency::HolderInfo> rows = residency.snapshot();
 			QVERIFY(!rows.empty());
 			QVERIFY(rows.size() <= 2);
-			(void)residency.bytesOf(1);
+			(void)residency.bytesOf(guiHolder.key());
 		}
 		worker.join();
 		QCOMPARE(residency.snapshot().size(), std::size_t(1));

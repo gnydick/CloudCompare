@@ -176,17 +176,6 @@ namespace
 			return true;
 		}
 
-		//! Refuses a point that is not finite
-		[[nodiscard]] bool setPivot(const CCVector3d& pivot)
-		{
-			if (!IsFinite(pivot))
-			{
-				return false;
-			}
-			m_pivot = pivot;
-			return true;
-		}
-
 		const std::optional<ccGLMatrixd>& affine() const
 		{
 			return m_affine;
@@ -199,21 +188,15 @@ namespace
 		{
 			return m_fov_rad;
 		}
-		const std::optional<CCVector3d>& pivot() const
-		{
-			return m_pivot;
-		}
-
 		bool empty() const
 		{
-			return !m_affine && !m_extents && !m_fov_rad && !m_pivot;
+			return !m_affine && !m_extents && !m_fov_rad;
 		}
 
 	  private:
 		std::optional<ccGLMatrixd> m_affine;
 		std::optional<ccNav::Box>  m_extents;
 		std::optional<double>      m_fov_rad;
-		std::optional<CCVector3d>  m_pivot;
 	};
 
 	//! The read-only view of one call: accessor code gets only this, so no view setter is reachable from it
@@ -303,9 +286,10 @@ namespace
 		const CCVector3d           axis;
 	};
 
-	//! The view writes of one frame. Make and ForPivot are its only constructors; only CameraWriter applies it.
+	//! The view writes of one frame. Make is its only constructor; only CameraWriter applies it.
 	/** Make computes each value from the view state and the record with pure functions, and checks each one.
 	    So a plan exists only when all its values are finite: a frame applies whole, or not at all.
+	    A plan holds no pivot: the view keeps its own (#234), and the camera center follows that pivot.
 	**/
 	class FramePlan
 	{
@@ -317,11 +301,10 @@ namespace
 
 			FramePlan plan;
 
-			// 1. pivot
-			plan.m_pivot           = record.pivot();
-			const CCVector3d pivot = record.pivot() ? *record.pivot() : params.getPivotPoint();
+			// the pivot of the view: the session reads it, and never writes it
+			const CCVector3d pivot = params.getPivotPoint();
 
-			// 5. fov (computed first: the orthographic focal distance of this frame depends on it)
+			// 4. fov (computed first: the orthographic focal distance of this frame depends on it)
 			float fovForFocal_deg = params.fov_deg;
 			if (record.fov_rad())
 			{
@@ -334,7 +317,7 @@ namespace
 				fovForFocal_deg = fov_deg;
 			}
 
-			// 4. focal distance: from view.extents of this frame (orthographic), or the one that the commit read
+			// 3. focal distance: from view.extents of this frame (orthographic), or the one that the commit read
 			double focal = params.getFocalDistance();
 			if (!params.perspectiveView && record.extents())
 			{
@@ -347,7 +330,7 @@ namespace
 				focal = std::copysign(absFocal, focal); // the sign stays
 			}
 
-			// 2. rotation and 3. camera center
+			// 1. rotation and 2. camera center
 			std::optional<CCVector3d> cameraCenter;
 			if (record.affine())
 			{
@@ -384,13 +367,8 @@ namespace
 				}
 				cameraCenter = write.cameraCenter;
 			}
-			else if (record.pivot())
-			{
-				// a pivot write keeps the eye and the rotation
-				cameraCenter = ccCameraPose::CameraCenterForPivot(params, pivot, focal);
-			}
 
-			// bubble view: the rotation only (steps 3 and 4 do not run)
+			// bubble view: the rotation only (steps 2 and 3 do not run)
 			if (!state.bubble)
 			{
 				plan.m_cameraCenter = cameraCenter;
@@ -409,24 +387,6 @@ namespace
 			return plan;
 		}
 
-		//! The pivot write of the motion start and the motion end: the pivot and the camera center; the eye stays
-		/** The same planning as a frame with a pivot only (ccCameraPose::CameraCenterForPivot), with no motion frame mark.
-		**/
-		static std::optional<FramePlan> ForPivot(const ViewState& state, const CCVector3d& pivot)
-		{
-			FrameRecord record;
-			if (!record.setPivot(pivot))
-			{
-				return std::nullopt;
-			}
-			std::optional<FramePlan> plan = Make(state, record);
-			if (plan)
-			{
-				plan->m_markFrame = false;
-			}
-			return plan;
-		}
-
 	  private:
 		friend class CameraWriter;
 
@@ -435,10 +395,6 @@ namespace
 		//! The view writes, in the fixed order of the spec ("Frame pipeline"), then the motion frame mark
 		void apply(cc3DMouseView& view) const
 		{
-			if (m_pivot)
-			{
-				view.setPivotPoint(*m_pivot);
-			}
 			if (m_lockedAngles)
 			{
 				view.setLockedRotationAngles(m_lockedAngles->first, m_lockedAngles->second);
@@ -459,14 +415,9 @@ namespace
 			{
 				view.setFov(*m_fov_deg);
 			}
-			if (m_markFrame)
-			{
-				view.markMotionFrame();
-			}
+			view.markMotionFrame();
 		}
 
-		bool                                     m_markFrame = true;
-		std::optional<CCVector3d>                m_pivot;
 		std::optional<std::pair<double, double>> m_lockedAngles;
 		std::optional<ccGLMatrixd>               m_baseViewMat;
 		std::optional<CCVector3d>                m_cameraCenter;
@@ -561,16 +512,6 @@ namespace
 		{
 			const OwnWriteScope scope(m_ownWrite);
 			plan.apply(view.writable());
-		}
-
-		//! The one pivot write routine of the motion start and the motion end (the eye and the rotation stay)
-		void writePivot(TargetView& view, const CCVector3d& pivot)
-		{
-			const std::optional<FramePlan> plan = FramePlan::ForPivot(ViewState(view.reader()), pivot);
-			if (plan)
-			{
-				applyFrame(view, *plan);
-			}
 		}
 
 		//! The start helper (spec, "Redraw and LOD")
@@ -712,8 +653,8 @@ namespace
 } // namespace
 
 //! The one write that the session sends to the navlib: motion = false. The engine can only post it; the session takes and clears.
-/** It holds a flag, not a value: no other property and no other value can wait (owner ruling "Driver picks":
-    the session never writes pivot.position or pivot.user). Two posts before a send give one write.
+/** It holds a flag, not a value: no other property and no other value can wait
+    (the session never writes pivot.position or pivot.user to the port). Two posts before a send give one write.
 **/
 class ccNavSessionCore::MotionFalsePost
 {
@@ -750,7 +691,7 @@ class ccNavSessionCore::MotionFalsePost
 /** withTarget is the only way for an accessor to get a view, and it gives a ViewReader only:
     a camera accessor with no valid target cannot reach a view, and no accessor can call a view setter.
     CameraWriter is the only code that calls a view setter: the commit, the motion start, the motion end
-    and pivot.visible in a motion use it.
+    and pivot.visible in a motion use it. The view type has no pivot setter (#234).
 **/
 class ccNavSessionCore::Engine
 {
@@ -808,11 +749,16 @@ class ccNavSessionCore::Engine
 			return withTarget([&](const TargetView& view)
 			                  { return getFocusDistance(view.reader(), value); });
 		case Property::PivotPosition:
-			// the kept driver pivot (a pending one included), or the view's pivot when none is kept
+			// the pivot of the view at this read: CloudCompare owns it (#234)
 			return withTarget([&](const TargetView& view)
 			                  {
-				                  const std::optional<CCVector3d> kept = keptPivotOf(view.id());
-				                  value                                = ccNav::Point{kept ? *kept : view.reader().viewportParameters().getPivotPoint()};
+				                  value = ccNav::Point{view.reader().viewportParameters().getPivotPoint()};
+				                  return Result::Ok; });
+		case Property::PivotUser:
+			// the pivot is the application's, at each read: the navlib is to take pivot.position, not its own pick
+			return withTarget([&](const TargetView&)
+			                  {
+				                  value = true;
 				                  return Result::Ok; });
 		case Property::PivotVisible: // the kept flag: no view
 			value = m_pivotVisible;
@@ -895,10 +841,11 @@ class ccNavSessionCore::Engine
 				                  const double* fov = As<double>(value);
 				                  return (fov && m_record.setFov(*fov)) ? afterMutation() : Result::InvalidArgument; });
 		case Property::PivotPosition:
-			return withTarget([&](const TargetView& view)
+			// accepted and dropped: no engine state and no view takes the driver's point (#234)
+			return withTarget([&](const TargetView&)
 			                  {
 				                  const ccNav::Point* pivot = As<ccNav::Point>(value);
-				                  return pivot ? setPivot(view, pivot->p) : Result::InvalidArgument; });
+				                  return (pivot && IsFinite(pivot->p)) ? Result::Ok : Result::InvalidArgument; });
 		case Property::PivotVisible: // no target test: it acts only on the view of the motion record
 			if (const bool* visible = As<bool>(value))
 			{
@@ -934,6 +881,7 @@ class ccNavSessionCore::Engine
 		case Property::ViewPerspective:
 		case Property::ViewRotatable:
 		case Property::ViewFocusDistance:
+		case Property::PivotUser:
 		case Property::ModelExtents:
 		case Property::SelectionExtents:
 		case Property::SelectionEmpty:
@@ -988,7 +936,6 @@ class ccNavSessionCore::Engine
 		m_hit         = {};
 		m_transaction = 0;
 		m_motion      = false;
-		m_keptPivot.reset();
 		m_pivotVisible = false;
 		m_targetID.reset();
 		m_readStamp.reset();
@@ -1009,7 +956,7 @@ class ccNavSessionCore::Engine
 		Forced  // any other cause: one queued motion = false write tells the driver
 	};
 
-	//! The motion record: nothing, or one view ID with the saved pivot of that view (spec, "Motion state")
+	//! The motion record: nothing, or the ID of the view in a motion (spec, "Motion state")
 	/** start and end are its only mutators. The engine calls each from one function (startMotion, endMotion).
 	**/
 	class MotionRecord
@@ -1017,93 +964,47 @@ class ccNavSessionCore::Engine
 	  public:
 		std::optional<int> viewID() const
 		{
-			return m_entry ? std::optional<int>(m_entry->viewID) : std::nullopt;
+			return m_viewID;
 		}
 
-		//! The record takes the view ID and its pivot; the start helper runs; the kept driver pivot, then the kept symbol flag go to the view
-		void start(TargetView& view, CameraWriter& writer, const std::optional<CCVector3d>& keptPivot, bool keptVisible)
+		//! The record takes the view ID; the start helper runs; the kept symbol flag goes to the view
+		void start(TargetView& view, CameraWriter& writer, bool keptVisible)
 		{
-			m_entry = Entry{view.id(), view.reader().viewportParameters().getPivotPoint()};
+			m_viewID = view.id();
 			writer.beginMotion(view);
-			if (keptPivot)
-			{
-				writer.writePivot(view, *keptPivot);
-			}
 			if (keptVisible)
 			{
 				writer.showPivotSymbol(view, true);
 			}
 		}
 
-		//! On the view of the record, through the view finder: the saved pivot goes back, then the release helper runs
+		//! On the view of the record, through the view finder: the release helper runs
 		/** The record is empty after it on each path (a closed view and an exception included).
 		    \return true when the record held a view
 		**/
 		[[nodiscard]] bool end(const ViewSource& views, CameraWriter& writer)
 		{
-			const std::optional<Entry> entry = std::exchange(m_entry, std::nullopt);
-			if (!entry)
+			const std::optional<int> viewID = std::exchange(m_viewID, std::nullopt);
+			if (!viewID)
 			{
 				return false;
 			}
-			if (std::optional<TargetView> view = views.find(entry->viewID))
+			try
 			{
-				// the release helper runs on every path out of this block, a throw of the pivot write included
-				const ReleaseScope release(*view, writer);
-				try
+				if (std::optional<TargetView> view = views.find(*viewID))
 				{
-					writer.writePivot(*view, entry->savedPivot);
+					writer.endMotion(*view);
 				}
-				catch (...)
-				{
-					// the end goes on: the release helper, then the caller's motion = false write
-				}
+			}
+			catch (...)
+			{
+				// the end goes on: the caller's motion = false write
 			}
 			return true;
 		}
 
 	  private:
-		struct Entry
-		{
-			int        viewID;
-			CCVector3d savedPivot;
-		};
-
-		//! Runs the release helper at scope exit; a throw of the helper itself is caught (a destructor throws nothing)
-		class ReleaseScope
-		{
-		  public:
-			ReleaseScope(TargetView& view, CameraWriter& writer)
-			    : m_view(view)
-			    , m_writer(writer)
-			{
-			}
-			~ReleaseScope()
-			{
-				try
-				{
-					m_writer.endMotion(m_view);
-				}
-				catch (...)
-				{
-				}
-			}
-			ReleaseScope(const ReleaseScope&)            = delete;
-			ReleaseScope& operator=(const ReleaseScope&) = delete;
-
-		  private:
-			TargetView&   m_view;
-			CameraWriter& m_writer;
-		};
-
-		std::optional<Entry> m_entry;
-	};
-
-	//! The kept driver pivot and the view it was set for (spec, "Pivot")
-	struct KeptPivot
-	{
-		int        viewID;
-		CCVector3d point;
+		std::optional<int> m_viewID;
 	};
 
 	//! The target when it is valid: active application, no modal widget, a view, and the view usable
@@ -1137,8 +1038,7 @@ class ccNavSessionCore::Engine
 		return view;
 	}
 
-	//! A target change: a camera epoch change, a motion end for the old view,
-	//! then no kept driver pivot when the target is a different view ("no valid target" keeps it: a dialog, an application switch)
+	//! A target change: a camera epoch change, and a motion end for the old view
 	void changeTarget(std::optional<int> targetID)
 	{
 		m_targetID = targetID;
@@ -1147,23 +1047,13 @@ class ccNavSessionCore::Engine
 		{
 			endMotion(EndCause::Forced);
 		}
-		if (targetID && m_keptPivot && m_keptPivot->viewID != *targetID)
-		{
-			m_keptPivot.reset();
-		}
-	}
-
-	//! The kept driver pivot of a view, or nothing
-	std::optional<CCVector3d> keptPivotOf(int viewID) const
-	{
-		return (m_keptPivot && m_keptPivot->viewID == viewID) ? std::optional<CCVector3d>(m_keptPivot->point) : std::nullopt;
 	}
 
 	//! The only caller of MotionRecord::start
 	void startMotion(TargetView& view)
 	{
 		m_lastMotionFrame_ms = m_clock_ms();
-		m_motionRecord.start(view, m_writer, keptPivotOf(view.id()), m_pivotVisible);
+		m_motionRecord.start(view, m_writer, m_pivotVisible);
 	}
 
 	//! The only caller of MotionRecord::end. An end that the driver did not ask for posts one motion = false write.
@@ -1190,21 +1080,6 @@ class ccNavSessionCore::Engine
 		{
 			startMotion(*view);
 		}
-	}
-
-	//! The session keeps the driver pivot; it goes to the view only in a motion of that view, through the commit
-	Result setPivot(const TargetView& view, const CCVector3d& pivot)
-	{
-		if (!IsFinite(pivot))
-		{
-			return Result::InvalidArgument;
-		}
-		m_keptPivot = KeptPivot{view.id(), pivot};
-		if (m_motionRecord.viewID() != view.id())
-		{
-			return Result::Ok; // outside a motion: the session only keeps the value
-		}
-		return m_record.setPivot(pivot) ? afterMutation() : Result::InvalidArgument;
 	}
 
 	//! The session keeps the flag; in a motion, the view of the record shows or hides the symbol
@@ -1423,13 +1298,7 @@ class ccNavSessionCore::Engine
 		}
 		if (m_motionRecord.viewID() != view->id())
 		{
-			startMotion(*view);
-			// the start keeps the eye and the rotation, but it can change the pivot: plan from the state it left
-			plan = FramePlan::Make(ViewState(view->reader()), frame);
-			if (!plan)
-			{
-				return Result::NoDataAvailable;
-			}
+			startMotion(*view); // it writes no camera value: the plan stays valid
 		}
 
 		m_writer.applyFrame(*view, *plan);
@@ -1463,7 +1332,6 @@ class ccNavSessionCore::Engine
 	HitQuery                  m_hit;
 	long                      m_transaction  = 0;
 	bool                      m_motion       = false; // the last motion value of the driver (false after a forced end)
-	std::optional<KeptPivot>  m_keptPivot;            // the driver pivot (spec, "Pivot")
 	bool                      m_pivotVisible = false; // the kept pivot.visible flag
 	qint64                    m_lastMotionFrame_ms = 0; // the motion start or the last frame that passed the stamp test
 	quint64                   m_epoch        = 0;

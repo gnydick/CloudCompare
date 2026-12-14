@@ -307,13 +307,28 @@ class QCC_DB_LIB_API ccScalarField : public CCCoreLib::ScalarField
 	}
 
 	//! Change stamp of the display parameters and values (read by GPU buffer caches)
-	/** Touched by each internal change (see markModified).
+	/** Touched by each internal change (see markDisplayModified and markValuesModified).
+	    For a buffer that reads a display parameter (colors computed from the values, a list filtered by the display range).
 	    setModificationFlag does not touch it.
 	    A copy takes a new value.
 	**/
 	inline ccChangeStamp& changeStamp() const
 	{
 		return m_changeStamp;
+	}
+
+	//! Change stamp of the values alone (read by GPU buffer caches, #227)
+	/** For a buffer that holds the raw values and reads no display parameter: a change of a display parameter
+	    (display range, saturation range, color scale, ramp steps, log or symmetrical scale, grey NaN, zero shown)
+	    does not touch it.
+	    Touched by the notice of a values change: computeMinAndMax (also at the end of fromFile).
+	    A value write alone (setValue, addElement, fill... of CCCoreLib::ScalarField) touches no stamp: these writes are
+	    not seen by this class (unchecked).
+	    A copy takes a new value.
+	**/
+	inline ccChangeStamp& valuesStamp() const
+	{
+		return m_valuesStamp;
 	}
 
 	//! Imports the parameters from another scalar field
@@ -388,9 +403,14 @@ class QCC_DB_LIB_API ccScalarField : public CCCoreLib::ScalarField
 	bool m_modified;
 
   private:
-	//! Turns the modification flag on and touches the change stamp
-	void markModified();
+	//! A display parameter has changed: turns the modification flag on and touches the change stamp
+	void markDisplayModified();
+
+	//! The values have changed: touches the values stamp, then as markDisplayModified
+	void markValuesModified();
 
 	//! Change stamp (see changeStamp)
 	mutable ccChangeStamp m_changeStamp;
+	//! Change stamp of the values (see valuesStamp)
+	mutable ccChangeStamp m_valuesStamp;
 };

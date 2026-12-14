@@ -23,15 +23,20 @@
 // qCC_db
 #include <ccPointCloud.h>
 
+// qCC_db tests (ShownTestWindow)
+#include <TestWindowFocus.h>
+
 // Qt
 #include <QCoreApplication>
 #include <QDir>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
 #include <QSettings>
+#include <QSignalSpy>
 #include <QSurfaceFormat>
 #include <QTemporaryDir>
 #include <QTest>
+#include <QWidget>
 
 // System
 #include <memory>
@@ -73,10 +78,29 @@ inline bool IsolateSettings(const QTemporaryDir& dir, const QString& testName)
 	return QDir::fromNativeSeparators(QSettings().fileName()).startsWith(QDir::fromNativeSeparators(dir.path()));
 }
 
-//! A grid of n x n x nz points, 10 units wide, centred on the origin
-inline std::unique_ptr<ccPointCloud> GridCloud(const QString& name, unsigned n, unsigned nz)
+//! Runs the event loop until 'ended' is true, with no paint of the view (the timers of the view still run)
+/** The wait of a test for the end of work that the GPU does behind the paints (the auto-pick request of a view):
+    the end of the work ends the wait, not a count of paints or a time (#263).
+    \param view the widget of the view
+    \param paints the spy of the 3D paints of the view
+    eturn false when a 3D paint came, or when 'ended' is still false after waitMs
+ **/
+template <class Ended>
+[[nodiscard]] bool WaitWithoutPaint(QWidget& view, const QSignalSpy& paints, Ended ended, int waitMs)
 {
-	std::unique_ptr<ccPointCloud> cloud(new ccPointCloud(name));
+	const qsizetype count = paints.count();
+	view.setUpdatesEnabled(false);
+	const bool done = QTest::qWaitFor(ended, waitMs);
+	view.setUpdatesEnabled(true);
+	return done && paints.count() == count;
+}
+
+//! A grid of n x n x nz points, 10 units wide, centred on the origin
+/** \tparam Cloud the class of the cloud (ccPointCloud, or a class of a test that derives from it) **/
+template <class Cloud = ccPointCloud>
+std::unique_ptr<Cloud> GridCloud(const QString& name, unsigned n, unsigned nz)
+{
+	std::unique_ptr<Cloud> cloud(new Cloud(name));
 	if (!cloud->reserve(n * n * nz))
 	{
 		return {};

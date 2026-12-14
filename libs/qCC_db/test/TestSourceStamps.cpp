@@ -367,27 +367,30 @@ class TestSourceStamps : public QObject
 	{
 		QTest::addColumn<SFAction>("action");
 		QTest::addColumn<bool>("changes");
+		// #227: the values stamp moves on the notice of a values change only (no display parameter moves it)
+		QTest::addColumn<bool>("valuesChange");
 
-		QTest::newRow("setColorScale (new scale)") << SFAction::SetColorScale << true;
-		QTest::newRow("setColorRampSteps") << SFAction::SetColorRampSteps << true;
-		QTest::newRow("computeMinAndMax") << SFAction::ComputeMinAndMax << true;
-		QTest::newRow("setMinDisplayed") << SFAction::SetMinDisplayed << true;
-		QTest::newRow("setMaxDisplayed") << SFAction::SetMaxDisplayed << true;
-		QTest::newRow("setSaturationStart") << SFAction::SetSaturationStart << true;
-		QTest::newRow("setSaturationStop") << SFAction::SetSaturationStop << true;
-		QTest::newRow("setLogScale") << SFAction::SetLogScale << true;
-		QTest::newRow("setSymmetricalScale") << SFAction::SetSymmetricalScale << true;
-		QTest::newRow("showNaNValuesInGrey") << SFAction::ShowNaNValuesInGrey << true;
-		QTest::newRow("alwaysShowZero") << SFAction::AlwaysShowZero << true;
-		QTest::newRow("fromFile (round trip)") << SFAction::FromFile << true;
-		QTest::newRow("setValue alone") << SFAction::SetValue << false;
-		QTest::newRow("setModificationFlag(false)") << SFAction::ClearModificationFlag << false;
+		QTest::newRow("setColorScale (new scale)") << SFAction::SetColorScale << true << false;
+		QTest::newRow("setColorRampSteps") << SFAction::SetColorRampSteps << true << false;
+		QTest::newRow("computeMinAndMax") << SFAction::ComputeMinAndMax << true << true;
+		QTest::newRow("setMinDisplayed") << SFAction::SetMinDisplayed << true << false;
+		QTest::newRow("setMaxDisplayed") << SFAction::SetMaxDisplayed << true << false;
+		QTest::newRow("setSaturationStart") << SFAction::SetSaturationStart << true << false;
+		QTest::newRow("setSaturationStop") << SFAction::SetSaturationStop << true << false;
+		QTest::newRow("setLogScale") << SFAction::SetLogScale << true << false;
+		QTest::newRow("setSymmetricalScale") << SFAction::SetSymmetricalScale << true << false;
+		QTest::newRow("showNaNValuesInGrey") << SFAction::ShowNaNValuesInGrey << true << false;
+		QTest::newRow("alwaysShowZero") << SFAction::AlwaysShowZero << true << false;
+		QTest::newRow("fromFile (round trip)") << SFAction::FromFile << true << true;
+		QTest::newRow("setValue alone") << SFAction::SetValue << false << false;
+		QTest::newRow("setModificationFlag(false)") << SFAction::ClearModificationFlag << false << false;
 	}
 
 	void scalarField()
 	{
 		QFETCH(SFAction, action);
 		QFETCH(bool, changes);
+		QFETCH(bool, valuesChange);
 
 		ccScalarField sf("sf");
 		QVERIFY(FillSF(sf));
@@ -403,7 +406,8 @@ class TestSourceStamps : public QObject
 		}
 		ccScalarField& subject = (action == SFAction::FromFile ? target : sf);
 
-		const std::uint64_t before = subject.changeStamp().current();
+		const std::uint64_t before       = subject.changeStamp().current();
+		const std::uint64_t valuesBefore = subject.valuesStamp().current();
 
 		switch (action)
 		{
@@ -464,6 +468,7 @@ class TestSourceStamps : public QObject
 		}
 
 		QCOMPARE(subject.changeStamp().current() != before, changes);
+		QCOMPARE(subject.valuesStamp().current() != valuesBefore, valuesChange);
 	}
 
 	void copyTakesANewValue()
@@ -472,6 +477,7 @@ class TestSourceStamps : public QObject
 		QVERIFY(FillSF(a));
 		ccScalarField b(a);
 		QVERIFY(b.changeStamp().current() != a.changeStamp().current());
+		QVERIFY(b.valuesStamp().current() != a.valuesStamp().current());
 	}
 
 	void colorScale_data()

@@ -22,16 +22,20 @@
 #include <ccChunk.h>
 #include <ccGLBufferSlot.h>
 #include <ccGLDrawStats.h>
+#include <ccGLMemoryResidency.h>
 #include <ccLog.h>
-#include <ccMeshGLCacheRelease.h>
+#include <ccGLCacheList.h>
 #include <ccPointCloud.h>
+#include <ccColorScale.h>
 #include <ccPointCloudGLCache.h>
 #include <ccScalarField.h>
 
 // Local
 #include "CachedDrawTestHelpers.h"
 #include "CloudFixtures.h"
+#include "GLCacheTestAccess.h"
 #include "GLTestHarness.h"
+#include "StoresOfTests.h"
 #include "StubDisplay.h"
 #include "ViewFitHelpers.h"
 
@@ -50,6 +54,7 @@
 
 namespace
 {
+	using CachedDrawTestHelpers::ColouredFraction;
 	using CachedDrawTestHelpers::DifferingPixels;
 	using CloudFixtures::BlockCount;
 	using CloudFixtures::DecimatedPointCount;
@@ -183,7 +188,7 @@ namespace
 	/** The picking table is reset first, so the picking color is the same on each render. **/
 	QImage Render(GLTestHarness& h, ccPointCloud& cloud, bool cacheEnabled)
 	{
-		ccPointCloud::SetGLCacheEnabled(cacheEnabled);
+		ccGLCacheTestAccess::SetCloudCacheEnabled(cacheEnabled);
 		h.context().entityPicking.reset();
 		return RenderWithViewRule(h, cloud);
 	}
@@ -245,16 +250,78 @@ namespace
 		int cacheWarnings = 0;
 	};
 
+	//! The change of the displayed SF that a row of sfDisplayChangeBuildsNoBuffer makes (#227)
+	enum class SFChange
+	{
+		MinDisplayed,
+		MaxDisplayed,
+		SaturationStart,
+		SaturationStop,
+		ColorRampSteps,
+		ColorScale,
+		SymmetricalScale,
+		LogScale,
+		HideValues, //!< grey display off, then the display start at the middle: points vanish
+		AlwaysShowZero,
+		ImportParameters,
+		ValuesWithNotice //!< control: every value written, then the notice of a values change (computeMinAndMax)
+	};
+
+	//! Points of a cloud of the "Reset all VBOs" tests (#269)
+	constexpr unsigned ResetCloudPoints = 70000;
+
+	//! The bytes that a cloud of ResetCloudPoints points holds on the GPU in the RGB mode, on either path
+	/** The positions and the colors, per point: the cache holds one buffer of each, the old path one pair per chunk. **/
+	constexpr std::size_t ResetCloudBytes = std::size_t(ResetCloudPoints) * (3 * sizeof(PointCoordinateType) + 4);
+
+	//! Adds a cloud of ResetCloudPoints points to 'parent' (which owns it), shown in 'display' with its colors
+	/** \return the cloud (nullptr on a failure) **/
+	ccPointCloud* AddResetCloud(ccHObject& parent, StubDisplay& display)
+	{
+		std::unique_ptr<ccPointCloud> made = MakeCloud(ResetCloudPoints);
+		if (!made || !parent.addChild(made.get()))
+		{
+			return nullptr;
+		}
+		ccPointCloud* cloud = made.release(); // the tree owns it
+		cloud->showColors(true);
+		cloud->setDisplay(&display);
+		return cloud;
+	}
+
+	//! Runs the "Reset all VBOs" release on 'root', then checks a cloud that held VBOs (the old path)
+	/** \return empty when the VBOs of the cloud went, once, and the release reported their size; else the fault **/
+	QString ResetOldPathFault(const ccHObject& root, const ccPointCloud& cloud)
+	{
+		const std::size_t held     = cloud.vboSize();
+		const unsigned    releases = cloud.vboReleaseCount();
+		const std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+		if (cloud.vboSize() != 0)
+		{
+			return QString("the cloud still holds %1 VBO bytes (reported: %2)").arg(cloud.vboSize()).arg(reported);
+		}
+		if (reported != held)
+		{
+			return QString("reported %1 bytes, the cloud held %2").arg(reported).arg(held);
+		}
+		if (cloud.vboReleaseCount() != releases + 1)
+		{
+			return QString("%1 releases of the VBOs, not 1").arg(cloud.vboReleaseCount() - releases);
+		}
+		return QString();
+	}
+
 	//! The release that a row of releaseThenRebuild makes
 	enum class Release
 	{
 		SetDisplayOther,
 		RemoveFromDisplay,
-		ReleaseWalk
+		ReleaseList
 	};
 } // namespace
 
 Q_DECLARE_METATYPE(CloudMode)
+Q_DECLARE_METATYPE(SFChange)
 Q_DECLARE_METATYPE(Release)
 
 class TestCloudCachedDraw : public QObject
@@ -275,6 +342,15 @@ class TestCloudCachedDraw : public QObject
 	void decimatedEqualsOld();
 	void releaseThenRebuild_data();
 	void releaseThenRebuild();
+	void resetAllVBOsFreesTheCacheOfATreeCloud();
+	void resetAllVBOsReportsTheBytesFreed();
+	void resetAllVBOsReachesTheTreeCloudsOnly();
+	void resetAllVBOsFreesTheVBOsOfTheOldPath();
+	void resetAllVBOsMessagesWhenNothingFreed();
+	void resetAllVBOsMessagesOfFreedBytes();
+	void resetAllVBOsReachesEachGPUStoreOfACloud();
+	void resetAllVBOsEndsTheFailedStateOfTheVBOs();
+	void refreshGPUCacheFreesTheVBOsOfTheOldPath();
 	void cacheAndVboSetNeverBothHold();
 	void enteringDrawFreesVBOsBeforeBuild();
 	void shortSourceDrawsWithoutIt();
@@ -289,16 +365,19 @@ class TestCloudCachedDraw : public QObject
 	void visibilityAllHiddenDrawsNothing();
 	void visibilityTableRemovedDrawsAll();
 	void sfRangeChangeEqualsFreshRender();
+	void sfDisplayChangeBuildsNoBuffer_data();
+	void sfDisplayChangeBuildsNoBuffer();
 	void shortTableDrawsAsHidden_data();
 	void shortTableDrawsAsHidden();
-	void shortNormalsWithLinesLeavesCache();
+	void shortNormalsWithLinesStaysCached();
 };
 
 void TestCloudCachedDraw::cleanup()
 {
-	ccPointCloud::SetGLCacheEnabled(true);
-	ccGLBufferTestHooks::failNextAllocation = false;
-	ccGLBufferTestHooks::onAllocate         = nullptr;
+	ccGLCacheTestAccess::SetCloudCacheEnabled(true);
+	ccGLBufferTestHooks::failNextAllocation          = false;
+	ccGLBufferTestHooks::failNextCloudVBOTableResize = false;
+	ccGLBufferTestHooks::onAllocate                  = nullptr;
 }
 
 void TestCloudCachedDraw::imageCompareCanFail()
@@ -498,7 +577,7 @@ void TestCloudCachedDraw::releaseThenRebuild_data()
 	QTest::addColumn<Release>("release");
 	QTest::newRow("setDisplay(other)") << Release::SetDisplayOther;
 	QTest::newRow("removeFromDisplay") << Release::RemoveFromDisplay;
-	QTest::newRow("ccReleaseMeshGLCaches(root)") << Release::ReleaseWalk;
+	QTest::newRow("ccGLCacheList::ReleaseAll") << Release::ReleaseList;
 }
 
 void TestCloudCachedDraw::releaseThenRebuild()
@@ -547,8 +626,8 @@ void TestCloudCachedDraw::releaseThenRebuild()
 	case Release::RemoveFromDisplay:
 		cloud->removeFromDisplay(&display);
 		break;
-	case Release::ReleaseWalk:
-		QCOMPARE(ccReleaseMeshGLCaches(&root), 0u); // no mesh in the tree
+	case Release::ReleaseList:
+		ccGLCacheList::ReleaseAll(); // the "Refresh GPU cache" command
 		break;
 	}
 	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
@@ -563,6 +642,303 @@ void TestCloudCachedDraw::releaseThenRebuild()
 		QCOMPARE(cloud->glCache().rebuildCount(kind), 2u);
 	}
 	QCOMPARE(cloud->glCache().rebuildCount(Kind::SF), 0u);
+}
+
+// "Reset all VBOs" (MainWindow::doActionResetAllVBOs calls ccPointCloud::ReleaseGPUMemoryOfCloudsUnder on the DB root, #269):
+// the whole-cloud cache of a cloud of the tree goes, as its VBOs do, and the next draw builds it again.
+void TestCloudCachedDraw::resetAllVBOsFreesTheCacheOfATreeCloud()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display; // an entity draws only in its own display
+
+	const QImage first = Render(h, *cloud, true);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	// positive control: the cache holds the positions and the colors, and the budget counts them
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().reservedBytes(), std::uint64_t(ResetCloudBytes));
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(cloud->glCache().reservedBytes(), std::uint64_t(0));
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+
+	// the next draw builds the buffers again: the same picture
+	const QImage next = Render(h, *cloud, true);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(DifferingPixels(next, first), 0);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Position), 2u);
+	QCOMPARE(cloud->glCache().rebuildCount(Kind::Color), 2u);
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The size that the command reports is the bytes that the release freed (#269): the bytes of the cache, by arithmetic.
+void TestCloudCachedDraw::resetAllVBOsReportsTheBytesFreed()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cloud->glCache().byteCount(), ResetCloudBytes); // positive control
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), ResetCloudBytes);
+	// nothing is left: a second command frees 0 bytes (its "No VBO allocated" line)
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
+	// one cloud alone reports its own bytes
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	QCOMPARE(cloud->releaseGPUMemory().bytes(), ResetCloudBytes);
+	QCOMPARE(cloud->glCache().byteCount(), std::size_t(0));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The scope of the command is the scope of upstream: the clouds of the tree, at any depth, on either path.
+// A cloud outside the tree keeps its buffers (the "Refresh GPU cache" command reaches those).
+void TestCloudCachedDraw::resetAllVBOsReachesTheTreeCloudsOnly()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay display;
+	ccHObject   root("root");
+	ccHObject*  group = new ccHObject("group");
+	QVERIFY(root.addChild(group));
+	ccHObject     outsideOwner("not in the tree");
+	ccPointCloud* cached  = AddResetCloud(root, display);
+	ccPointCloud* nested  = AddResetCloud(*group, display); // drawn on the old path: it holds VBOs
+	ccPointCloud* outside = AddResetCloud(outsideOwner, display);
+	QVERIFY(cached && nested && outside);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *nested, false).isNull());
+	QVERIFY(!Render(h, *cached, true).isNull());
+	QVERIFY(!Render(h, *outside, true).isNull());
+	// positive control: each cloud holds its bytes, on its path
+	QCOMPARE(nested->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(nested->vboSize(), ResetCloudBytes);
+	QCOMPARE(cached->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(cached->glCache().byteCount(), ResetCloudBytes);
+	QCOMPARE(outside->glCache().byteCount(), ResetCloudBytes);
+
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), 2 * ResetCloudBytes);
+	QCOMPARE(nested->vboSize(), std::size_t(0));
+	QCOMPARE(cached->glCache().byteCount(), std::size_t(0));
+	QCOMPARE(outside->glCache().byteCount(), ResetCloudBytes);
+
+	for (ccPointCloud* cloud : {cached, nested, outside})
+	{
+		cloud->setDisplay(nullptr);
+	}
+	h.context().display = nullptr;
+}
+
+// The behaviour of upstream stays: the VBOs of a cloud of the old path go, and their size is reported.
+void TestCloudCachedDraw::resetAllVBOsFreesTheVBOsOfTheOldPath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	const QImage first = Render(h, *cloud, false);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes); // positive control
+
+	// control: the check can fail. A release that does not reach the cloud (a tree without it) leaves its VBO bytes,
+	// and the check names them
+	const ccHObject treeWithoutTheCloud("another tree");
+	QCOMPARE(ResetOldPathFault(treeWithoutTheCloud, *cloud), QString("the cloud still holds 1120000 VBO bytes (reported: 0)"));
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+
+	QCOMPARE(ResetOldPathFault(root, *cloud), QString());
+	// nothing is left: the check sees a second release that frees nothing as a fault of the count (control)
+	QCOMPARE(ResetOldPathFault(root, *cloud), QString("0 releases of the VBOs, not 1"));
+
+	QCOMPARE(DifferingPixels(Render(h, *cloud, false), first), 0);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The messages of the command when no cloud holds GPU memory: "nothing allocated" only, with the "use VBOs" option
+// on or off (the choice of upstream, 6147c051). No GL: an empty tree frees 0 bytes.
+void TestCloudCachedDraw::resetAllVBOsMessagesWhenNothingFreed()
+{
+	using Message = ccPointCloud::FreedGPUBytes::ResetVBOsMessage;
+
+	const ccHObject                   root("root");
+	const ccPointCloud::FreedGPUBytes freed = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root);
+	QCOMPARE(freed.bytes(), std::size_t(0));
+
+	QCOMPARE(freed.resetAllVBOsMessages(false), std::vector<Message>{Message::NothingAllocated});
+	QCOMPARE(freed.resetAllVBOsMessages(true), std::vector<Message>{Message::NothingAllocated});
+}
+
+// The messages of the command after a release that freed bytes: "released", then the advice to turn the "use VBOs"
+// option off only when that option is on (the choice of upstream, 6147c051).
+void TestCloudCachedDraw::resetAllVBOsMessagesOfFreedBytes()
+{
+	using Message = ccPointCloud::FreedGPUBytes::ResetVBOsMessage;
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	QVERIFY(!Render(h, *cloud, true).isNull());
+	const ccPointCloud::FreedGPUBytes freed = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root);
+	QCOMPARE(freed.bytes(), ResetCloudBytes); // positive control: bytes were freed
+
+	QCOMPARE(freed.resetAllVBOsMessages(false), std::vector<Message>{Message::Released});
+	QCOMPARE(freed.resetAllVBOsMessages(true), (std::vector<Message>{Message::Released, Message::SuggestDisableVBOs}));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// The release of a cloud reads the list of the GPU stores, not a list by hand (#273): a GPU store of the cloud that
+// ccPointCloud does not name (a store class of a later change) is released and its bytes are reported. No GL.
+void TestCloudCachedDraw::resetAllVBOsReachesEachGPUStoreOfACloud()
+{
+	using TestStore = ccGLCacheList::Listed<StoresOfTests::StoreOfTests<ccGLCacheList::Seat>>;
+
+	ccHObject                     root("root");
+	std::unique_ptr<ccPointCloud> made = MakeCloud(10);
+	QVERIFY(made && root.addChild(made.get()));
+	ccPointCloud*                 cloud   = made.release(); // the tree owns it
+	std::unique_ptr<ccPointCloud> outside = MakeCloud(10);  // in no tree
+	QVERIFY(outside);
+
+	// a store of the cloud of the tree, and one of the other cloud
+	TestStore ofTheCloud(ccGLCacheList::Owner(cloud), 1000);
+	TestStore ofTheOther(ccGLCacheList::Owner(outside.get()), 77);
+
+	const std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+	QVERIFY2(ofTheCloud.bytes == 0, qPrintable(QString("a GPU store of the cloud keeps %1 bytes after the release of the cloud").arg(ofTheCloud.bytes)));
+	QCOMPARE(ofTheCloud.releases, 1);
+	QCOMPARE(reported, std::size_t(1000));
+	// the scope stays the clouds of the tree
+	QCOMPARE(ofTheOther.releases, 0);
+	QCOMPARE(ofTheOther.bytes, std::size_t(77));
+
+	// one cloud alone: its stores, and their bytes
+	QCOMPARE(outside->releaseGPUMemory().bytes(), std::size_t(77));
+	QCOMPARE(ofTheOther.releases, 1);
+	QCOMPARE(ofTheCloud.releases, 1);
+}
+
+// "Reset all VBOs" ends the failed state of the VBOs of a cloud that holds no VBO, as upstream (#273): releaseVBOs
+// runs on each cloud of the tree, so the next draw tries the VBOs again. The failure here is the one of the table of
+// the chunk VBOs (no memory): the cloud has built no VBO then.
+void TestCloudCachedDraw::resetAllVBOsEndsTheFailedStateOfTheVBOs()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     root("root");
+	ccPointCloud* cloud = AddResetCloud(root, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+
+	ccGLBufferTestHooks::failNextCloudVBOTableResize = true;
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	// positive controls: the failure ran; the cloud holds no VBO; the failed state stays: the next draw does not try again
+	QVERIFY(!ccGLBufferTestHooks::failNextCloudVBOTableResize);
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QCOMPARE(cloud->vboSize(), std::size_t(0));
+	const unsigned releases = cloud->vboReleaseCount();
+
+	// no byte to report: the command says "nothing allocated", as upstream
+	QCOMPARE(ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes(), std::size_t(0));
+
+	QVERIFY(!Render(h, *cloud, false).isNull());
+	QVERIFY2(cloud->vboSize() == ResetCloudBytes, qPrintable(QString("the failed state of the VBOs stays after \"Reset all VBOs\": the cloud holds %1 VBO bytes after the next draw").arg(cloud->vboSize())));
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
+}
+
+// "Refresh GPU cache" (ccGLCacheList::ReleaseAll, #273): the VBOs of a cloud of the old path go, with no current context,
+// the budget gets their bytes back, and the next draw builds them again.
+void TestCloudCachedDraw::refreshGPUCacheFreesTheVBOsOfTheOldPath()
+{
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	StubDisplay   display;
+	ccHObject     owner("not the DB tree");
+	ccPointCloud* cloud = AddResetCloud(owner, display);
+	QVERIFY(cloud);
+	h.context().drawingFlags = CC_DRAW_3D;
+	h.context().display      = &display;
+	ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
+
+	const QImage first = Render(h, *cloud, false);
+	QVERIFY(!first.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	// positive control: the cloud holds its VBOs, and the budget counts them
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(ResetCloudBytes));
+	const unsigned releases = cloud->vboReleaseCount();
+
+	h.doneCurrent();
+	ccGLCacheList::ReleaseAll();
+	QVERIFY2(cloud->vboSize() == 0, qPrintable(QString("the cloud keeps %1 VBO bytes after the release").arg(cloud->vboSize())));
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
+	QCOMPARE(cloud->vboReleaseCount(), releases + 1);
+
+	// the next draw builds the VBOs again: the same picture, the same sizes
+	QCOMPARE(DifferingPixels(Render(h, *cloud, false), first), 0);
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(cloud->vboSize(), ResetCloudBytes);
+	QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(ResetCloudBytes));
+
+	cloud->setDisplay(nullptr);
+	h.context().display = nullptr;
 }
 
 void TestCloudCachedDraw::cacheAndVboSetNeverBothHold()
@@ -796,6 +1172,9 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld_data()
 }
 
 //! #202: a cloud with a visibility table draws from the cache, the visible points only, with the picture of the old path
+/** The rows with the scalar field also show colours of its scale (#245): a later row has a new GL context, and a scale
+    with no texture in it draws near-black points, in both pictures.
+**/
 void TestCloudCachedDraw::visibilityCachedEqualsOld()
 {
 	QFETCH(CloudMode, mode);
@@ -833,6 +1212,14 @@ void TestCloudCachedDraw::visibilityCachedEqualsOld()
 	// positive control: the old path sends every point (its program drops the hidden ones), and it draws some
 	QCOMPARE(oldStats.pointsSent, std::uint64_t(count));
 	QVERIFY(GLTestHarness::DrawnFraction(old) > 0.0);
+	if (mode == CloudMode::SF)
+	{
+		// every colour of the scale of the fixture (blue, green, yellow, red and between) has a channel at 255 and one at 0
+		QVERIFY2(ColouredFraction(cached) > 0.9 && ColouredFraction(old) > 0.9,
+		         qPrintable(QString("the scalar-field picture shows no colour of its scale: %1 of the drawn pixels of the cached picture have a colour, %2 of the old one")
+		                        .arg(ColouredFraction(cached))
+		                        .arg(ColouredFraction(old))));
+	}
 
 	QCOMPARE(DifferingPixels(cached, old), 0);
 }
@@ -1077,6 +1464,155 @@ void TestCloudCachedDraw::sfRangeChangeEqualsFreshRender()
 	cloud.reset();
 }
 
+namespace
+{
+	//! A color scale of the test alone, of three colors
+	/** Not a default scale of ccColorScalesManager: those are shared by every test of the process, and these tests
+	    need scales with colors of their own (a change of scale that shows in the picture).
+	    The stale texture is no reason any more: the GLTestHarness releases the texture of each default scale when the
+	    last context of its share group ends (#245), so a default scale draws its colors in every harness.
+	**/
+	ccColorScale::Shared MakeScale(const QColor& low, const QColor& middle, const QColor& high)
+	{
+		ccColorScale::Shared scale = ccColorScale::Create("test");
+		scale->insert(ccColorScaleElement(0.0, low), false);
+		scale->insert(ccColorScaleElement(0.5, middle), false);
+		scale->insert(ccColorScaleElement(1.0, high), true);
+		return scale;
+	}
+
+	//! Makes one change of the displayed SF of the cloud
+	void ApplySFChange(ccPointCloud& cloud, SFChange change)
+	{
+		ccScalarField&   sf     = *cloud.getCurrentDisplayedScalarField();
+		const ScalarType middle = (sf.getMin() + sf.getMax()) / 2;
+		switch (change)
+		{
+		case SFChange::MinDisplayed:
+			sf.setMinDisplayed(middle);
+			return;
+		case SFChange::MaxDisplayed:
+			sf.setMaxDisplayed(middle);
+			return;
+		case SFChange::SaturationStart:
+			sf.setSaturationStart(middle);
+			return;
+		case SFChange::SaturationStop:
+			sf.setSaturationStop(middle);
+			return;
+		case SFChange::ColorRampSteps:
+			sf.setColorRampSteps(16);
+			return;
+		case SFChange::ColorScale:
+			sf.setColorScale(MakeScale(Qt::black, Qt::gray, Qt::white));
+			return;
+		case SFChange::SymmetricalScale:
+			sf.setSymmetricalScale(true);
+			return;
+		case SFChange::LogScale:
+			sf.setLogScale(true);
+			return;
+		case SFChange::HideValues:
+			sf.showNaNValuesInGrey(false);
+			sf.setMinDisplayed(middle);
+			return;
+		case SFChange::AlwaysShowZero:
+			sf.alwaysShowZero(true);
+			return;
+		case SFChange::ImportParameters:
+		{
+			ccScalarField other(sf);
+			other.setColorScale(MakeScale(Qt::black, Qt::gray, Qt::white));
+			other.setMaxDisplayed(middle);
+			sf.importParametersFrom(other);
+			return;
+		}
+		case SFChange::ValuesWithNotice:
+			for (unsigned i = 0; i < sf.currentSize(); ++i)
+			{
+				sf.setValue(i, sf.getMin() + sf.getMax() - sf.getValue(i));
+			}
+			sf.computeMinAndMax();
+			return;
+		}
+	}
+} // namespace
+
+void TestCloudCachedDraw::sfDisplayChangeBuildsNoBuffer_data()
+{
+	QTest::addColumn<SFChange>("change");
+	QTest::addColumn<bool>("valuesChange");
+	QTest::addColumn<bool>("pictureMustDiffer");
+
+	QTest::newRow("setMinDisplayed") << SFChange::MinDisplayed << false << true;
+	QTest::newRow("setMaxDisplayed") << SFChange::MaxDisplayed << false << true;
+	QTest::newRow("setSaturationStart") << SFChange::SaturationStart << false << true;
+	QTest::newRow("setSaturationStop") << SFChange::SaturationStop << false << true;
+	QTest::newRow("setColorRampSteps") << SFChange::ColorRampSteps << false << false;
+	QTest::newRow("setColorScale") << SFChange::ColorScale << false << true;
+	QTest::newRow("setSymmetricalScale") << SFChange::SymmetricalScale << false << true;
+	QTest::newRow("setLogScale") << SFChange::LogScale << false << true;
+	QTest::newRow("hide values below the middle") << SFChange::HideValues << false << true;
+	QTest::newRow("alwaysShowZero") << SFChange::AlwaysShowZero << false << false;
+	QTest::newRow("importParametersFrom") << SFChange::ImportParameters << false << true;
+	// control: the test can see a build of the SF buffer
+	QTest::newRow("control: values written, with their notice") << SFChange::ValuesWithNotice << true << true;
+}
+
+//! #227: a change of a display parameter of the shown SF builds no buffer of the cloud cache (the SF buffer holds the raw
+//! values: the display program reads every display parameter at the draw), and the picture is the picture of the old path
+//! in the new state. A change of the values, with its notice, builds the SF buffer again, and only that one.
+void TestCloudCachedDraw::sfDisplayChangeBuildsNoBuffer()
+{
+	QFETCH(SFChange, change);
+	QFETCH(bool, valuesChange);
+	QFETCH(bool, pictureMustDiffer);
+
+	GLTestHarness h;
+	if (!h.create())
+		CC_GL_SKIP();
+
+	constexpr unsigned Count = 70000; // two blocks
+	std::unique_ptr<ccPointCloud> cloud = MakeCloud(Count);
+	QVERIFY(cloud);
+	QVERIFY(ApplyMode(*cloud, h.context(), CloudMode::SF));
+	cloud->getCurrentDisplayedScalarField()->setColorScale(MakeScale(Qt::blue, Qt::green, Qt::red));
+
+	ccGLDrawStats first;
+	h.context().drawStats = &first;
+	const QImage before   = Render(h, *cloud, true);
+	QVERIFY(!before.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	// positive control: the first draw builds the SF buffer
+	QCOMPARE(first.buildsSF, 1u);
+
+	ApplySFChange(*cloud, change);
+
+	ccGLDrawStats second;
+	h.context().drawStats = &second;
+	const QImage after    = Render(h, *cloud, true);
+	h.context().drawStats = nullptr;
+	QVERIFY(!after.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
+	QCOMPARE(second.buildsSF, valuesChange ? 1u : 0u);
+	QCOMPARE(second.bytesBufferBuilds, valuesChange ? std::uint64_t(Count) * sizeof(float) : std::uint64_t(0));
+	QCOMPARE(second.bytesStreamUploads, std::uint64_t(0));
+	if (pictureMustDiffer)
+	{
+		// the new state is on the picture: a draw that kept the old parameters would fail here
+		QVERIFY(DifferingPixels(before, after) > 0);
+	}
+
+	// the old path (the upstream draw: the same program, the raw values sent per frame) in the same state
+	const QImage old = Render(h, *cloud, false);
+	QVERIFY(!old.isNull());
+	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+	QCOMPARE(DifferingPixels(after, old), 0);
+
+	h.makeCurrent();
+	cloud.reset();
+}
+
 //! Characterization test (#209): it pins what the draw does TODAY with a color, normal or SF table one entry shorter
 //! than the cloud. It is not a statement of the wanted behaviour (an owner decision, #209).
 /** getDrawingParameters drops a table with less entries than points on both paths: the cloud draws as if that table
@@ -1163,14 +1699,12 @@ void TestCloudCachedDraw::shortTableDrawsAsHidden()
 	h.context().display = nullptr;
 }
 
-//! Characterization test (#209): it pins what the draw does TODAY when the normals table gets shorter than the cloud
-//! while the normal lines are shown. It is not a statement of the wanted behaviour (an owner decision, #209).
-/** The lines ask the cache for the NormalVector kind even when the point draw drops the normals: the check refuses the
-    whole cloud (one warning) and it draws on the old path; the RAM lines read the decompressed copy of the full table,
-    made when the lines were turned on. No exception: nothing decompresses the short table in this flow (turning the
-    lines on, or normalsHaveChanged, would: #182, TestNormalLines::shortNormalsTableKeepsOldBehaviour).
+//! #182 (owner rule of #209): the normals table gets shorter than the cloud while the normal lines are shown.
+//! The lines are dropped as the normals of the point draw are: the cloud stays on the cached path, the cache warns nothing.
+/** The lines ask the cache for no NormalVector kind in such a draw, so the check of the cache refuses nothing.
+    TestNormalLines::shortNormalsTableDrawsNoLines pins the picture and the warning of the cloud.
 **/
-void TestCloudCachedDraw::shortNormalsWithLinesLeavesCache()
+void TestCloudCachedDraw::shortNormalsWithLinesStaysCached()
 {
 	GLTestHarness h;
 	if (!h.create())
@@ -1194,15 +1728,18 @@ void TestCloudCachedDraw::shortNormalsWithLinesLeavesCache()
 	cloud->normals()->resize(Count - 1);
 
 	WarningCounter warnings;
+	ccGLDrawStats  stats;
+	h.context().drawStats = &stats;
 	for (int frame = 0; frame < 2; ++frame)
 	{
 		QVERIFY(!Render(h, *cloud, true).isNull());
-		QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
+		QCOMPARE(cloud->lastDrawPath(), DrawPath::Cached);
 	}
-	QCOMPARE(warnings.cacheWarnings, 1);
 	QVERIFY(!Render(h, *cloud, false).isNull());
+	h.context().drawStats = nullptr;
 	QCOMPARE(cloud->lastDrawPath(), DrawPath::Old);
-	QCOMPARE(warnings.cacheWarnings, 1);
+	QCOMPARE(warnings.cacheWarnings, 0);
+	QCOMPARE(stats.normalLinesSent, std::uint64_t(0));
 
 	cloud->setDisplay(nullptr);
 	h.context().display = nullptr;

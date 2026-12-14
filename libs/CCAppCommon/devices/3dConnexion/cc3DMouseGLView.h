@@ -44,7 +44,6 @@ class cc3DMouseGLView final : public cc3DMouseView
 	ccBBox                      visibleObjectsBox() const override;
 	bool                        hitTest(const CCVector3d& origin, const CCVector3d& direction, double aperture, const ccBBox* selectionBox, CCVector3d& hit) override;
 	bool                        cursorOnNearPlane(CCVector3d& P) override;
-	void                        setPivotPoint(const CCVector3d& P) override;
 	void                        setBaseViewMat(const ccGLMatrixd& mat) override;
 	void                        setLockedRotationAngles(double vertAngle_rad, double orthoAngle_rad) override;
 	void                        setCameraPos(const CCVector3d& C) override;

@@ -294,7 +294,8 @@ class TestNavSessionFrame : public QObject
 		                            Property::ViewPerspective,
 		                            Property::ViewRotatable,
 		                            Property::ViewFocusDistance,
-		                            Property::PivotPosition};
+		                            Property::PivotPosition,
+		                            Property::PivotUser};
 		for (Property property : getters)
 		{
 			Value        value;
@@ -460,20 +461,6 @@ class TestNavSessionFrame : public QObject
 		}
 	}
 
-	void orthoPivotWriteKeepsFocalDistance()
-	{
-		Rig rig;
-		SetOrtho(*rig.view, true);
-		QCOMPARE(rig.view->params.getFocalDistance(), 10.0);
-		QCOMPARE(rig.session->open(), 0L);
-		QCOMPARE(rig.set(Property::Motion, true), Result::Ok); // the driver pivot goes to the view only in a motion
-		rig.readAffine();
-
-		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(4, 5, 6)}), Result::Ok);
-		QVERIFY(Near(rig.view->params.getPivotPoint(), CCVector3d(4, 5, 6), 0.0));
-		QVERIFY(std::abs(rig.view->params.getFocalDistance() - 10.0) < Tolerance);
-	}
-
 	void extentsZComeFromReportedEye()
 	{
 		Rig rig;
@@ -637,7 +624,7 @@ class TestNavSessionFrame : public QObject
 		Rig rig;
 		SetOrtho(*rig.view, true);
 		QCOMPARE(rig.session->open(), 0L);
-		QCOMPARE(rig.set(Property::Motion, true), Result::Ok); // in a motion: the commit writes the pivot
+		QCOMPARE(rig.set(Property::Motion, true), Result::Ok);
 		rig.view->writes.clear();
 		rig.readAffine();
 
@@ -649,8 +636,8 @@ class TestNavSessionFrame : public QObject
 		QCOMPARE(rig.set(Property::PivotPosition, ccNav::Point{CCVector3d(4, 5, 6)}), Result::Ok);
 		rig.set(Property::Transaction, 0L);
 
-		const QStringList expected = {QStringLiteral("pivot"),
-		                              QStringLiteral("rotation"),
+		// no pivot write: the driver's pivot.position is dropped (#234)
+		const QStringList expected = {QStringLiteral("rotation"),
 		                              QStringLiteral("camera"),
 		                              QStringLiteral("focal"),
 		                              QStringLiteral("fov"),

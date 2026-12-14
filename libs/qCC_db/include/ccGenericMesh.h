@@ -43,6 +43,7 @@ class ccColorScale;
 class ccGenericPointCloud;
 class ccGLCacheFailureState;
 class ccMeshIndexCache;
+class ccMeshMaterialState;
 class ccMeshVertexCache;
 class ccPointCloud;
 class ccScalarField;
@@ -76,7 +77,6 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	// inherited methods (ccDrawableObject)
 	void showNormals(bool state) override;
 	void setDisplay(ccGenericGLDisplay* win) override;            // releases the GPU caches
-	void removeFromDisplay(const ccGenericGLDisplay* win) override; // releases the GPU caches
 
 	//! Releases the GPU buffers that this mesh owns, and clears the failed marks of their caches
 	/** Here: the index buffers. The next draw that needs a buffer builds it again.
@@ -387,14 +387,22 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		return m_lastDrawPath;
 	}
 
-	//! Sets whether meshes draw from their per-mesh GPU caches (default: true)
+	//! Returns whether meshes draw from their per-mesh GPU caches (default: true)
+	/** No product code turns it off (#211): only the tests have a route to the switch (ccGLCacheTestAccess).
+	 **/
+	static bool IsGLCacheEnabled();
+
+  private:
+	//! The route of the tests to SetGLCacheEnabled. No product file defines this type
+	friend struct ccGLCacheTestAccess;
+
+	//! Sets whether meshes draw from their per-mesh GPU caches (test code only)
 	/** With 'false', every mesh uses the per-frame shader path or the immediate mode, and keeps its L.O.D.
 	    The buffers that exist stay as they are.
 	**/
 	static void SetGLCacheEnabled(bool state);
 
-	//! Returns whether meshes draw from their per-mesh GPU caches
-	static bool IsGLCacheEnabled();
+  public:
 
 	//! Sets whether the cached draws skip the blocks of ccMeshBlockTriangles triangles that are outside the view (default: true)
 	/** Read at each cached draw (#19). Off: every block is drawn. The draw of the visible blocks equals the draw of every block
@@ -474,8 +482,8 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		//! Color-based entity picking
 		bool entityPickingMode = false;
 		//! The limit of the Moving sequence of a cached draw (#118): a limit only in a moving frame
-		/** ccGLMovingLimit::CachedMesh(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and decimateMeshOnMove is on,
-		    out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
+		/** ccGLMovingLimit::Of(CC_DRAW_CONTEXT::minLODTriangleCount) when the camera moves (cameraMoving) and
+		    DecimationOnMoveAllowed is true, out of entity picking (R5). Else none: the draw sends the Full or the Kept sequence (R3).
 		**/
 		ccGLMovingLimit movingLimit = ccGLMovingLimit::None();
 		//! Whether the displayed SF may hide some values
@@ -555,6 +563,24 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 		{
 			return cacheRefused || filterHiddenSF || filterHiddenVertices || severalMaterials();
 		}
+
+		//! The rule of the look of the materials and the textures of a draw
+		enum class MaterialLook
+		{
+			Shader,  //!< the rule of the one-material block of the upstream shader path
+			GlBegin, //!< the rule of the upstream glBegin loop, run by run
+		};
+
+		//! The rule of the material look of a shader draw: the rule of the path that upstream takes for these flags (#158)
+		/** Computed from the flags: it cannot disagree with them. Upstream draws from RAM only, so its path is the
+		    choice of fallBackDisplay: its shader for one material with no filter, its glBegin loop for the others.
+		    The cached draw also draws the meshes that upstream draws with glBegin (a filter, several materials), so
+		    it takes the rule from here and not from its own path (ccMeshMaterialState).
+		 **/
+		MaterialLook materialLook() const
+		{
+			return fallBackDisplay() ? MaterialLook::GlBegin : MaterialLook::Shader;
+		}
 	};
 
 	//! Evaluates the display flags of one draw (for internal use)
@@ -572,6 +598,12 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	    on move and the LOD is activated.
 	**/
 	bool lodWanted(const CC_DRAW_CONTEXT& context) const;
+
+	//! Returns whether the context lets a moving mesh be decimated (for internal use)
+	/** True when "Decimate meshes on move" is on and the LOD is activated (CC_LOD_ACTIVATED).
+	    The one rule of both draw paths: lodWanted (per-frame) and DisplayFlags::movingLimit (cached) read it (#200).
+	**/
+	static bool DecimationOnMoveAllowed(const CC_DRAW_CONTEXT& context);
 
   protected:
 	// inherited from ccHObject
@@ -637,14 +669,14 @@ class QCC_DB_LIB_API ccGenericMesh : public CCCoreLib::GenericIndexedMesh
 	bool prepareCachedDraw(QOpenGLFunctions_2_1* glFunc, const DisplayFlags& flags, CachedDraw& draw);
 
 	//! Draws the visible blocks of the sequence of a cached draw from the GPU caches: one draw call per run, in sequence order
-	/** The program 'draw.prog' is bound (see prepareCachedDraw). Each run with a visible triangle first makes the state calls
-	    of its material: the material (the default one for an index outside the set), the texture and the program.
+	/** 'state' holds the bound program of the draw (drawMeOnly makes it). Each run with a visible triangle first takes the
+	    state of its material from it: the material (the default one for an index outside the set), the texture and the program.
 	    No run table: one run of the whole sequence, with no material state. No visible block: no draw call, no bind.
 	    A run with one visible range: glDrawArrays or glDrawElements; with more: glMultiDrawArrays or glMultiDrawElements.
 	    Leaves both buffer bindings at 0.
 	    The draw statistics go to context.drawStats (null: nothing is counted).
 	**/
-	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const DisplayFlags& flags, const CachedDraw& draw);
+	void drawSequence(QOpenGLFunctions_2_1* glFunc, const CC_DRAW_CONTEXT& context, const CachedDraw& draw, ccMeshMaterialState& state);
 
 	//! Reasons why prepareCachedDraw refuses a draw whose buffers are ready (they show a defect of the caches)
 	enum class CachedDrawRefusal

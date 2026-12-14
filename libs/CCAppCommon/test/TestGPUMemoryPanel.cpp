@@ -28,6 +28,10 @@
 // qCC_glWindow
 #include <ccGuiParameters.h>
 
+// qCC_db tests
+#include <GLCacheTestAccess.h>
+#include <TestWindowFocus.h>
+
 // Qt
 #include <QAction>
 #include <QCheckBox>
@@ -43,11 +47,14 @@
 
 // System
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace
 {
 	constexpr quint64 MiB = 1ull << 20;
+	//! Longest wait for the panel to come on the screen (ms)
+	constexpr int WaitMs = 5000;
 
 	enum Columns
 	{
@@ -129,7 +136,7 @@ class TestGPUMemoryPanel : public QObject
 	//! A holder of 'object' with the given bytes and rank
 	ccGLMemoryReservation& hold(ccHObject* object, std::uint64_t bytes, std::int64_t rank)
 	{
-		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->getUniqueID()));
+		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->glResidencyKey()));
 		ccGLMemoryReservation& holder = *m_holders.back();
 		holder.markDrawn(rank, false);
 		if (bytes && !holder.resize(bytes))
@@ -162,7 +169,7 @@ class TestGPUMemoryPanel : public QObject
 		m_objects.clear();
 		ccGLProcessMemoryResidency().budget().setLimit(1024 * MiB);
 		ccGui::Set(m_saved);
-		ccGenericMesh::SetGLCacheEnabled(m_savedMeshCache);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(m_savedMeshCache);
 		QSettings().remove("GPUMemoryPanel");
 	}
 
@@ -312,14 +319,14 @@ class TestGPUMemoryPanel : public QObject
 
 	void refreshKeepsScroll()
 	{
+		CC_NEED_DESKTOP(desktop);
 		for (int i = 0; i < 60; ++i)
 		{
 			hold(newObject(QString("o%1").arg(i)), MiB, i + 1);
 		}
 		ccGPUMemoryPanel panel(root());
 		panel.resize(300, 200);
-		panel.show();
-		QVERIFY(QTest::qWaitForWindowExposed(&panel));
+		QVERIFY(ShownTestWindow::OnScreen(desktop, panel, WaitMs));
 		QTreeWidget* tree   = panel.findChild<QTreeWidget*>("gpuMemoryTree");
 		QScrollBar*  scroll = tree->verticalScrollBar();
 		QVERIFY(scroll->maximum() > 10);
@@ -329,6 +336,18 @@ class TestGPUMemoryPanel : public QObject
 
 		panel.refresh();
 		QCOMPARE(scroll->value(), value);
+	}
+
+	//! The shown panel never has the keyboard focus of the desktop: a key that the person at the computer types never reaches it (#255)
+	void panelTakesNoKeyboardFocus()
+	{
+		CC_NEED_DESKTOP(desktop);
+		ccGPUMemoryPanel panel(root());
+		panel.resize(300, 200);
+		const std::optional<ShownTestWindow> shown = ShownTestWindow::OnScreen(desktop, panel, WaitMs);
+		QVERIFY(shown);
+		const QString why = shown->keyboardFocusFault();
+		QVERIFY2(why.isEmpty(), qPrintable(why));
 	}
 
 	void rejectedDropWritesNothing()
@@ -410,7 +429,7 @@ class TestGPUMemoryPanel : public QObject
 	void pinnedHolderHasNoRow()
 	{
 		ccHObject* object = newObject("T");
-		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->getUniqueID()));
+		m_holders.push_back(std::make_unique<ccGLMemoryReservation>(ccGLProcessMemoryResidency(), object->glResidencyKey()));
 		ccGLMemoryReservation& pinned = *m_holders.back();
 		pinned.setPinned(true);
 		QCOMPARE(pinned.reserveFor(10 * MiB), ccGLReserveResult::Taken);
@@ -483,7 +502,7 @@ class TestGPUMemoryPanel : public QObject
 		panel.refresh();
 		QCOMPARE(Cell(*tree, "never drawn", ColReason), QString("GPU copy off"));
 		QCOMPARE(Cell(*tree, "mesh", ColReason), QString("Not drawn")); // positive control: the mesh cache is on
-		ccGenericMesh::SetGLCacheEnabled(false);
+		ccGLCacheTestAccess::SetMeshCacheEnabled(false);
 		panel.refresh();
 		QCOMPARE(Cell(*tree, "mesh", ColReason), QString("GPU copy off"));
 	}

@@ -39,6 +39,10 @@ target_link_libraries( TestCoreIOFilters
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
 
+# a test folder of the fork: ctest shows the QTest text of each test of the folder below this line (#27)
+# (the upstream test above the line keeps the upstream output)
+cc_fork_test_folder()
+
 # Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
 add_executable( BenchObjLoad
     ${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
@@ -89,3 +93,41 @@ target_link_libraries( TestObjReadFailure
 )
 
 add_test( NAME TestObjReadFailure COMMAND TestObjReadFailure )
+
+# The OBJ load reads the numbers from the bytes of the file: less than one heap allocation per line (#188; Windows)
+add_executable( TestObjParseWork
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjParseWork.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+)
+
+set_target_properties( TestObjParseWork PROPERTIES AUTOMOC ON )
+
+# TestHeapCount.h: the heap allocation counter of the tests (Windows)
+target_include_directories( TestObjParseWork PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
+
+target_link_libraries( TestObjParseWork
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjParseWork COMMAND TestObjParseWork )
+
+# The triangle tables of the mesh grow in few steps during an OBJ load: few heap allocations of 1 MB or more (#190; Windows)
+add_executable( TestObjMeshGrowth
+    ${CMAKE_CURRENT_LIST_DIR}/TestObjMeshGrowth.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+)
+
+set_target_properties( TestObjMeshGrowth PROPERTIES AUTOMOC ON )
+
+# TestHeapCount.h: the heap allocation counter of the tests (Windows)
+target_include_directories( TestObjMeshGrowth PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
+
+target_link_libraries( TestObjMeshGrowth
+    PRIVATE
+        QCoreIOFilterSources
+        Qt6::Test
+)
+
+add_test( NAME TestObjMeshGrowth COMMAND TestObjMeshGrowth )

@@ -36,6 +36,7 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncDepthRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLAsyncPointRead.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLBufferSlot.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLInstancing.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawSplit.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLDrawStats.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccGLMemoryBudget.cpp
@@ -51,20 +52,23 @@ target_sources( ${PROJECT_NAME}
 	    ${CMAKE_CURRENT_LIST_DIR}/ccIndexedTransformation.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccIndexedTransformationBuffer.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccKdTree.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccLODCycle.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccLog.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterial.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialDB.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMaterialSet.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMesh.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshBufferFill.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccGLCacheList.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCache.cpp
-	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGLCacheRelease.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshMaterialState.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMeshGroup.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccMinimumSpanningTreeForNormsDirection.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccNormalCompressor.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccNormalVectors.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccObject.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctree.cpp
+	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeGLCache.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeProxy.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccOctreeSpinBox.cpp
 	    ${CMAKE_CURRENT_LIST_DIR}/ccPlanarEntityInterface.cpp

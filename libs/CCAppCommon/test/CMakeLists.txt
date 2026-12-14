@@ -1,5 +1,8 @@
 find_package(Qt6 REQUIRED COMPONENTS Test)
 
+# a test folder of the fork: ctest shows the QTest text of each test of the folder (#27)
+cc_fork_test_folder()
+
 # 3D mouse back-end setting: offered values, setting text, settings reader and log helper (no SDK, no GL)
 add_executable( Test3DMouseSetting
     Test3DMouseSetting.cpp

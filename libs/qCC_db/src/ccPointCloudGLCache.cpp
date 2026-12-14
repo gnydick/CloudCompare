@@ -216,7 +216,9 @@ struct ccPointCloudGLCache::Sources
 	std::uint64_t points  = 0;
 	std::uint64_t colors  = 0;
 	std::uint64_t normals = 0;
-	std::uint64_t sfStamp = 0; //!< stamp of the displayed SF (0 when none is displayed)
+	//! Values stamp of the displayed SF (0 when none is displayed). Not its change stamp: no buffer of this cache reads
+	//! a display parameter of the SF (the display program reads them at the draw, #227)
+	std::uint64_t sfValuesStamp = 0;
 	std::uint64_t visibilityStamp = 0;
 
 	const RGBAColorsTableType*   colorTable  = nullptr;
@@ -231,7 +233,7 @@ struct ccPointCloudGLCache::Sources
 	//! Values of the failed mark
 	Values markValues() const
 	{
-		return Values{points, colors, normals, sfStamp, pointCount, visibilityStamp};
+		return Values{points, colors, normals, sfValuesStamp, pointCount, visibilityStamp};
 	}
 
 	//! Change stamp values that the buffer of a kind is built from
@@ -244,7 +246,7 @@ struct ccPointCloudGLCache::Sources
 		case Kind::Color:
 			return Stamps{colors, 0, 0, 0};
 		case Kind::SF:
-			return Stamps{sfStamp, 0, 0, 0};
+			return Stamps{sfValuesStamp, 0, 0, 0};
 		case Kind::NormalIndex:
 		case Kind::NormalVector:
 			return Stamps{normals, 0, 0, 0};
@@ -260,10 +262,11 @@ struct ccPointCloudGLCache::Sources
 	}
 };
 
-ccPointCloudGLCache::ccPointCloudGLCache(ccPointCloud& cloud)
+ccPointCloudGLCache::ccPointCloudGLCache(ccGLCacheList::Seat seat, ccPointCloud& cloud)
     : m_cloud(cloud)
+    , m_slots(ccGLMakeSlots<ccGLSplitDrawBufferSlot, static_cast<std::size_t>(ccCloudBufferKind::Count)>(seat))
     , m_use(ccGLProcessMemoryResidency())
-    , m_reservation(ccGLProcessMemoryResidency(), cloud.getUniqueID())
+    , m_reservation(ccGLProcessMemoryResidency(), cloud.glResidencyKey())
 {
 	// a target drawn earlier in the frame gives back at the end of the paint (no GL call: the slots release through QOpenGLBuffer)
 	m_reservation.setOnEvict([this]() { evictIfRequested(); });
@@ -323,7 +326,7 @@ ccPointCloudGLCache::Sources ccPointCloudGLCache::readSources() const
 	s.colors                       = m_cloud.colorsStamp().current();
 	s.normals                      = m_cloud.normalsStamp().current();
 	const ccScalarField::Shared sf = m_cloud.getCurrentDisplayedScalarField();
-	s.sfStamp                      = sf ? sf->changeStamp().current() : 0;
+	s.sfValuesStamp                = sf ? sf->valuesStamp().current() : 0;
 	// through const access: a non-const access counts as a write
 	const ccPointCloud& cloud = m_cloud;
 	s.visibilityStamp         = cloud.visibilityStamp().current();
@@ -434,6 +437,21 @@ bool ccPointCloudGLCache::bindForDraw(ccCloudBufferKind kind)
 		ccLog::Warning(QString("[Cloud GPU cache] Cloud '%1' draws nothing: the buffer (%2) cannot be bound").arg(m_cloud.getName(), KindName(kind)));
 	}
 	return false;
+}
+
+void ccPointCloudGLCache::releaseListed()
+{
+	release();
+}
+
+std::size_t ccPointCloudGLCache::listedBytes() const
+{
+	return byteCount();
+}
+
+ccGLCacheList::Owner ccPointCloudGLCache::listedOwner() const
+{
+	return ccGLCacheList::Owner(&m_cloud);
 }
 
 void ccPointCloudGLCache::release()
@@ -670,7 +688,7 @@ ccCloudCachePrepare ccPointCloudGLCache::checks(const Sources& s, unsigned kindB
 	     ShortNormalsCode,
 	     s.normals,
 	     "the normals table has less entries than the cloud has points"},
-	    {ccCloudBufferBit(Kind::SF), s.sf && s.sf->size() >= s.pointCount, ShortSFCode, s.sfStamp, "the displayed scalar field has less values than the cloud has points"},
+	    {ccCloudBufferBit(Kind::SF), s.sf && s.sf->size() >= s.pointCount, ShortSFCode, s.sfValuesStamp, "the displayed scalar field has less values than the cloud has points"},
 	    {VisibleKinds, s.visibility && s.visibility->size() >= s.pointCount, ShortVisibilityCode, s.visibilityStamp, "the visibility table has less entries than the cloud has points"},
 	    {ccCloudBufferBit(Kind::VisibleStepIndex), s.visibleStep >= 2, VisibleStepCode, s.visibleStep, "the visible points of a decimated draw were asked with no step"},
 	};

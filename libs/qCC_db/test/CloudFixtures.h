@@ -18,10 +18,13 @@
 
 // Clouds and point counts shared by the tests of the cloud draw paths
 
+#include "FixtureDraws.h"
+
 // qCC_db
 #include <ccChunk.h>
 #include <ccGenericPointCloud.h>
 #include <ccPointCloud.h>
+#include <ccPointCloudLOD.h>
 #include <ccScalarField.h>
 
 // CCCoreLib
@@ -32,6 +35,7 @@
 
 // System
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <memory>
 
@@ -90,36 +94,32 @@ namespace CloudFixtures
 		{
 			return nullptr;
 		}
-		std::uint32_t state = 12345u;
-		auto          next  = [&state]()
-		{
-			state = state * 1664525u + 1013904223u;
-			return static_cast<double>(state >> 8) / static_cast<double>(1u << 24);
-		};
+		// 5 numbers per point, in this order: x, y, z, normal x, normal y
+		FixtureDraws::Stream  draws(12345u);
+		std::array<double, 5> u{};
 		for (unsigned i = 0; i < count; ++i)
 		{
+			draws.next(u);
 			switch (order)
 			{
 			case PointOrder::Random:
-				cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * next()),
-				                          static_cast<PointCoordinateType>(10.0 * next()),
-				                          static_cast<PointCoordinateType>(next())));
+				cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(10.0 * u[0]),
+				                          static_cast<PointCoordinateType>(10.0 * u[1]),
+				                          static_cast<PointCoordinateType>(u[2])));
 				break;
 			case PointOrder::Scan:
 			{
 				unsigned column = 0;
 				unsigned row    = 0;
 				ScanCell(i, count, column, row);
-				// one draw per statement: the order of the draws is the same with every compiler
-				const double x = 10.0 * (column + next()) / ScanGridSide;
-				const double y = 10.0 * (row + next()) / ScanGridSide;
-				const double z = next();
-				cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(x), static_cast<PointCoordinateType>(y), static_cast<PointCoordinateType>(z)));
+				const double x = 10.0 * (column + u[0]) / ScanGridSide;
+				const double y = 10.0 * (row + u[1]) / ScanGridSide;
+				cloud->addPoint(CCVector3(static_cast<PointCoordinateType>(x), static_cast<PointCoordinateType>(y), static_cast<PointCoordinateType>(u[2])));
 				break;
 			}
 			}
 			cloud->addColor(ccColor::Rgb(static_cast<ColorCompType>(64 + i % 192), static_cast<ColorCompType>(i % 251), static_cast<ColorCompType>(255 - i % 200)));
-			CCVector3 n(static_cast<PointCoordinateType>(next() - 0.5), static_cast<PointCoordinateType>(next() - 0.5), 1);
+			CCVector3 n(static_cast<PointCoordinateType>(u[3] - 0.5), static_cast<PointCoordinateType>(u[4] - 0.5), 1);
 			n.normalize();
 			cloud->addNorm(n);
 		}
@@ -135,6 +135,74 @@ namespace CloudFixtures
 		}
 		sf->computeMinAndMax();
 		cloud->setCurrentDisplayedScalarField(index);
+		return cloud;
+	}
+
+	//! A cloud that tells whether its LOD structure is being built (the state is not public in ccPointCloud)
+	class LODBuildProbeCloud : public ccPointCloud
+	{
+	  public:
+		explicit LODBuildProbeCloud(const QString& name = QString())
+		    : ccPointCloud(name)
+		{
+		}
+
+		//! Whether the build thread of the LOD structure runs its build now
+		/** The states of a build go one way: not initialized, under construction, initialized. True before and after
+		    a draw means true during the draw.
+		**/
+		bool lodUnderConstruction() const
+		{
+			return m_lod && m_lod->isUnderConstruction();
+		}
+	};
+
+	//! A cloud of points in a cube, with a chosen number of points in each of the 8 octants of the cube
+	/** The cube has its low corner at 'origin' and the side 'side'. Each corner of the cube is a point of the cloud (the
+	    first point of its octant), so the box of the cloud is the cube, and the octree of the cloud splits it at its mid planes:
+	    the 8 cells of octree level 1 are the 8 octants, with the point counts given.
+	    The other points of an octant lie at random (deterministic) inside it, 2 % of the side or more away from the mid
+	    planes and from the faces of the cube.
+	    Octant o: bit 0 is the high half in X, bit 1 in Y, bit 2 in Z. Points only: no color, no normal, no SF.
+	    \tparam Cloud the class of the cloud (ccPointCloud, or a class of a test that derives from it)
+	    \param pointsPerOctant the number of points of each octant, 1 or more (the corner)
+	    \return null if an octant has no point, or if an allocation fails
+	**/
+	template <class Cloud = ccPointCloud>
+	std::unique_ptr<Cloud> MakeOctantCloud(const std::array<unsigned, 8>& pointsPerOctant, const CCVector3& origin, PointCoordinateType side)
+	{
+		unsigned count = 0;
+		for (unsigned octantCount : pointsPerOctant)
+		{
+			if (octantCount == 0)
+			{
+				return nullptr;
+			}
+			count += octantCount;
+		}
+		auto cloud = std::make_unique<Cloud>(QString());
+		if (!cloud->reserve(count))
+		{
+			return nullptr;
+		}
+		// 3 numbers per point after the corner, in this order: x, y, z
+		FixtureDraws::Stream  draws(24680u);
+		std::array<double, 3> u{};
+		for (unsigned octant = 0; octant < 8; ++octant)
+		{
+			const bool high[3] = {(octant & 1u) != 0, (octant & 2u) != 0, (octant & 4u) != 0};
+			// the corner of the cube in this octant
+			cloud->addPoint(origin + CCVector3(high[0] ? side : 0, high[1] ? side : 0, high[2] ? side : 0));
+			for (unsigned i = 1; i < pointsPerOctant[octant]; ++i)
+			{
+				// each coordinate in [0.02, 0.48] of the side (low half) or in [0.52, 0.98] (high half)
+				draws.next(u);
+				const double x = (high[0] ? 0.52 : 0.02) + 0.46 * u[0];
+				const double y = (high[1] ? 0.52 : 0.02) + 0.46 * u[1];
+				const double z = (high[2] ? 0.52 : 0.02) + 0.46 * u[2];
+				cloud->addPoint(origin + CCVector3(static_cast<PointCoordinateType>(x * side), static_cast<PointCoordinateType>(y * side), static_cast<PointCoordinateType>(z * side)));
+			}
+		}
 		return cloud;
 	}
 

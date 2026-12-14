@@ -20,6 +20,7 @@
 // Local
 #include "ccBBox.h"
 #include "ccDrawableObject.h"
+#include "ccGLResidencyKey.h"
 #include "ccObject.h"
 
 class QIcon;
@@ -39,6 +40,16 @@ class QCC_DB_LIB_API ccHObject : public ccObject
 
 	//! Default destructor
 	~ccHObject() override;
+
+	//! The key of this object in the GPU memory residency (#267): the GPU stores of the object are holders of this key
+	/** Each object has its own key, from its construction to its end; a copy of an object has a new one. The unique ID
+	    has no part in it (several objects can have one unique ID). A store of another object takes this key only on
+	    purpose, to be one object of the residency with this one (the index cache of a sub-mesh; the octree of a cloud).
+	**/
+	const ccGLResidencyKey& glResidencyKey() const
+	{
+		return m_glResidencyKey;
+	}
 
 	//! Static factory
 	/** \warning Objects depending on other structures (such as meshes
@@ -339,6 +350,11 @@ class QCC_DB_LIB_API ccHObject : public ccObject
 	//! Returns whether the object is actually displayed (visible) in a given display or not
 	virtual bool isDisplayedIn(const ccGenericGLDisplay* display) const;
 
+	//! Removes the object from its display: every GPU store that it shows goes first, whatever its class (#284)
+	/** The stores of the list of the GPU stores whose owner is the object, or an object that it shows
+	    (ccGLCacheList::ReleaseShownBy): no class names its stores here. **/
+	void removeFromDisplay(const ccGenericGLDisplay* win) override;
+
 	//! Returns whether the object and all its ancestors are enabled
 	virtual bool isBranchEnabled() const;
 
@@ -544,6 +560,9 @@ class QCC_DB_LIB_API ccHObject : public ccObject
 
 	//! Flag to safely handle dependencies when the object is being deleted
 	bool m_isDeleting;
+
+	//! See glResidencyKey(). It has no default: each constructor of the class asks the residency for a new one
+	const ccGLResidencyKey m_glResidencyKey;
 };
 
 /*** Helpers ***/

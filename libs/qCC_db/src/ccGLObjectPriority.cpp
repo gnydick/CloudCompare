@@ -55,7 +55,7 @@ namespace
 	void WriteRank(ccHObject& object, ccGLMemoryResidency& residency, std::int64_t rank)
 	{
 		object.setMetaData(RankKey, QVariant(static_cast<qlonglong>(rank)));
-		residency.setRankOf(object.getUniqueID(), rank);
+		residency.setRankOf(object.glResidencyKey(), rank);
 	}
 } // namespace
 
@@ -67,7 +67,7 @@ std::int64_t ccGLRankOf(ccHObject& object, ccGLMemoryResidency& residency)
 	const qlonglong rank = IsInteger(value) ? value.toLongLong(&ok) : 0;
 	if (ok && !(value.typeId() == QMetaType::ULongLong && value.toULongLong() > static_cast<qulonglong>(INT64_MAX))
 	    && rank >= -RankBound && rank <= RankBound
-	    && !residency.rankTakenByOther(rank, object.getUniqueID()))
+	    && !residency.rankTakenByOther(rank, object.glResidencyKey()))
 	{
 		residency.noteRank(rank);
 		return rank;

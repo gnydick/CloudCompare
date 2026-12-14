@@ -26,6 +26,7 @@
 #include <ccGLDrawStats.h>
 #include <ccGLUtils.h>
 #include <ccGenericGLDisplay.h>
+#include <ccLODCycle.h>
 
 // qCC
 #include "ccGuiParameters.h"
@@ -39,6 +40,8 @@
 #include <QTimer>
 
 // system
+#include <cassert>
+#include <cstdint>
 #include <list>
 #include <memory>
 #include <optional>
@@ -58,6 +61,7 @@ class ccGlFilter;
 class ccInteractor;
 class ccPolyline;
 class ccShader;
+class ccSphere;
 
 struct HotZone;
 struct ccViewVolume;
@@ -1055,6 +1059,8 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		unsigned startIndex;
 		//! Currently LOD progress indicator
 		unsigned progressIndicator;
+		//! The LOD cycle of the level (#215): draw3D takes a new one at each level-0 frame, the later levels keep it
+		ccLODCycle cycle;
 	};
 
 	//! Stereo rendering pass
@@ -1063,6 +1069,40 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		MONO_OR_LEFT_RENDERING_PASS = 0,
 		RIGHT_RENDERING_PASS        = 1
 	};
+
+	//! Proof that a paint of the view tested the pending auto-pick request at its start (#73)
+	/** Only beginAutoPickPaint builds one, and it tests the pending request first. It cannot be copied or kept.
+	    A 3D pass needs one to change the asynchronous state of the auto-pick (AutoPickAsync): to start a request,
+	    or to say which pass waits for the pending one. A render that is no paint of the view (screen capture)
+	    has none, so it cannot change that state.
+	**/
+	class AutoPickPaintTurn;
+
+	//! Proof that a 3D pass of a paint of the view takes the asynchronous read of the auto-pick (#83)
+	/** Only autoPickAfterScene builds one, from the proof of the paint, and only when the pass is mono, not in capture
+	    mode, and the asynchronous read is on. The functions of AutoPickAsync that a 3D pass calls take one. So a pass
+	    with the synchronous read (stereo, capture mode, asynchronous read off, screen capture) cannot change the
+	    asynchronous state: a pass that waits for the pending request still waits after it.
+	**/
+	class AutoPickAsyncPass;
+
+	//! The place of a paint of the view in the order of its paints (#266)
+	/** Only the proof of a paint (AutoPickPaintTurn) makes one: each proof has the next number. No code builds one
+	    from a count, so no code gives an older paint the number of a newer one.
+	**/
+	class AutoPickPaintNumber;
+
+	//! The end of a request of the auto-pick: what the read found, and the number of the paint that started it (#266)
+	/** Only the asynchronous state (AutoPickAsync::poll) builds one, with the number that the request holds since its start.
+	 **/
+	class AutoPickEnd;
+
+	//! A point that the auto-pick gives to the pivot, with the number of the paint that it comes from (#266)
+	/** No code builds one from a point alone: the point of a synchronous read comes with the proof of its paint, the
+	    point of a request with the end of that request. applyAutoPickPivot takes this type only, and the point in
+	    it is read only through the comparison of the paints (AutoPickNewest::take).
+	**/
+	class AutoPickPoint;
 
 	//! Rendering params
 	struct RenderingParams
@@ -1090,6 +1130,9 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		/** Up to 2 candidates, if stereo mode is enabled **/
 		CCVector3d autoPivotCandidates[2];
 		bool       hasAutoPivotCandidates[2] = {false, false};
+
+		//! The proof of the paint that owns the pass (doPaintGL sets it). None: the pass is no paint of the view.
+		const AutoPickPaintTurn* autoPickTurn = nullptr;
 	};
 
 	//! Draws the background layer
@@ -1133,6 +1176,21 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Draws pivot point symbol in 3D
 	void drawPivot();
+
+	//! Draws the sphere of the pivot symbol, with the sun light (#210)
+	/** The one draw of the sphere: the GPU cache draw and the display list (the backup) both come here,
+	    so they have the same GL state and the same sphere (see drawPivot).
+	    \param sphere the sphere of the symbol
+	    \param intoDisplayList whether a display list is being compiled: the sphere then draws with glBegin (CC_NO_SHADER);
+	           else the sphere draws from its mesh GPU cache (ccGenericMesh picks the path)
+	**/
+	void drawPivotSphere(ccSphere& sphere, bool intoDisplayList);
+
+	//! Releases the GL objects of the pivot symbol: its display lists and the GPU buffers of its sphere
+	/** The next draw of the symbol builds them again. Call it with the GL context of the view current.
+	    \param glFunc the GL functions (nullptr: the display lists are forgotten, not deleted)
+	**/
+	void releasePivotSymbol(ccQOpenGLFunctions* glFunc);
 
   protected: // other methods
 	// Qt-equivalent shortcuts
@@ -1362,9 +1420,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Whether a 3D pass got no request because one was pending (a new pass follows when it ends; the tests read it)
 	bool autoPickPassSkipped() const;
 
-	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
-	void holdAutoPickPollForTest(bool state);
-
 	//! Fills the fields of the camera parameters that are not matrices (viewport, pixel size, projection mode...)
 	/** It reads members only: it starts no computation on the scene.
 	**/
@@ -1428,8 +1483,17 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! Trihedron GL list
 	GLuint m_trihedronGLList;
 
-	//! Pivot center GL list
+	//! Pivot symbol GL list: the 3 circles and the 3 axis lines
 	GLuint m_pivotGLList;
+	//! Pivot symbol GL list: the sphere, drawn with glBegin (#210)
+	/** The backup of m_pivotSphere: it draws when "Use VBOs" is off or the mesh GPU caches are off.
+	    It has the fixed-function look; the GPU cache draw has the look of the mesh shader (owner ruling of 2026-12-03).
+	 **/
+	GLuint m_pivotSphereGLList;
+	//! Sphere of the pivot symbol, while it draws from its mesh GPU cache (null while the display list draws; #210)
+	/** Its radius depends on the size of the view: releasePivotSymbol deletes it with the display lists.
+	 **/
+	std::unique_ptr<ccSphere> m_pivotSphere;
 
 	//! Viewport parameters (zoom, etc.)
 	ccViewportParameters m_viewportParams;
@@ -1764,19 +1828,37 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	class DepthSourceBinding;
 
 	//! The auto-pick step of a 3D pass, after the scene and before the pivot symbol (draw3D)
-	/** Mono, asynchronous read on: starts a request (startAutoPickRequest) when the frame ends its LOD cycle,
-	    the mouse does not move the view, and no request is pending.
-	    Stereo, capture, asynchronous read off or not supported: the synchronous read (syncAutoPick).
+	/** The one place that chooses the read of the pass, and the only builder of AutoPickAsyncPass:
+	    a pass of a paint of the view (renderingParams.autoPickTurn), mono, not in capture mode, asynchronous read on:
+	    the asynchronous step (asyncAutoPickAfterScene).
+	    Any other pass (stereo, capture mode, asynchronous read off, or no proof: screen capture): the synchronous
+	    read (syncAutoPick), and no change of the asynchronous state.
 	**/
 	void autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+	//! The auto-pick step of a 3D pass with the asynchronous read
+	/** Starts a request (startAutoPickRequest) when the frame ends its LOD cycle, the mouse does not move the view,
+	    and no request is pending (AutoPickAsync::claim). Asynchronous read not supported: the synchronous read (syncAutoPick).
+	**/
+	void asyncAutoPickAfterScene(const AutoPickAsyncPass& pass, CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
 	//! The synchronous read of the centre pixel (as before #73): a pivot candidate of the pass
 	void syncAutoPick(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
 
+	//! The asynchronous state of the auto-pick (defined below)
+	class AutoPickAsync;
+
+	//! The order of the points that the pivot takes from the auto-pick (defined below)
+	class AutoPickNewest;
+
+	//! Proof that no request is pending for the newest pass (defined below)
+	class AutoPickNoRequest;
+
 	//! Starts the request of the centre pixel of the main FBO (if any), with the camera of the frame in it
-	/** \return false when the asynchronous read is not supported (no PBO or no query)
-	 **/
-	bool startAutoPickRequest(const ccGLCameraParameters& camera, ccGLDrawStats* stats);
+	/** \param noRequest the proof that no request is pending (AutoPickAsync::claim)
+	    \return false when the asynchronous read is not supported (no PBO or no query)
+	**/
+	bool startAutoPickRequest(AutoPickNoRequest&& noRequest, const ccGLCameraParameters& camera, ccGLDrawStats* stats);
 
 	//! Caller of pollAutoPickRequest
 	enum class AutoPickPollSite
@@ -1785,9 +1867,14 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		Timer       //!< the poll timer (no paint)
 	};
 
-	//! Tests the pending request without waiting. Ready: applies its point (applyAutoPickPivot).
-	/** The start of each paint (before the scene) and the poll timer call it. 'stats' gets the poll time.
-	    When the request ends and a newer 3D pass got none (m_autoPickPassSkipped), the 3D layer is
+	//! The start of a paint of the view, before its first draw: tests the pending request (pollAutoPickRequest)
+	/** \return the proof for the passes of this paint (RenderingParams::autoPickTurn)
+	 **/
+	AutoPickPaintTurn beginAutoPickPaint(ccGLDrawStats* stats);
+
+	//! Tests the pending request without waiting. Ready: gives its point to the pivot (applyAutoPickPivot).
+	/** The start of each paint (beginAutoPickPaint) and the poll timer call it. 'stats' gets the poll time.
+	    When the request ends and a newer 3D pass got none (AutoPickEnd::passWaited), the 3D layer is
 	    deprecated, so a new pass starts the request of the camera of that time: the paint that polls
 	    draws it (PaintStart), or a redraw is asked (Timer).
 	**/
@@ -1797,7 +1884,11 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	void onAutoPickPollTimer();
 
 	//! Sets an auto-picked point as the pivot, when the auto-pick is on and the mouse does not move the view
-	void applyAutoPickPivot(const CCVector3d& P);
+	/** The only place that gives a point of the auto-pick to the pivot. A point of an older paint than the last
+	    point that the pivot took is dropped (AutoPickNewest::take): the pivot comes from the newest paint that gave
+	    a point (#266). So the point of a request that ends after a newer synchronous read changes nothing.
+	**/
+	void applyAutoPickPivot(const AutoPickPoint& point);
 
 	//! Drops the pending request (resize, FBO change, release of the GL state)
 	void cancelAutoPickRequest();
@@ -1808,11 +1899,332 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	//! GL row (origin: lower left) of a pixel row of the view (origin: upper left)
 	int toGLRow(int y) const;
 
-	//! The asynchronous read of the auto-pick
-	ccGLAsyncPointRead m_autoPickRead;
+  protected: // auto-pick: the proofs of a paint and of its pass, and the point for the pivot (declared with RenderingParams)
+	class AutoPickPaintNumber
+	{
+	  public:
+		//! Whether this paint came before 'other'
+		bool olderThan(const AutoPickPaintNumber& other) const
+		{
+			return m_value < other.m_value;
+		}
 
-	//! The last 3D pass could start a request but one was pending (set and cleared by autoPickAfterScene)
-	bool m_autoPickPassSkipped = false;
+	  private:
+		//! The only builder: each proof of a paint takes the next number
+		friend class AutoPickPaintTurn;
+
+		explicit AutoPickPaintNumber(std::uint64_t value)
+		    : m_value(value)
+		{
+		}
+
+		std::uint64_t m_value;
+	};
+
+	class AutoPickPaintTurn
+	{
+	  public:
+		AutoPickPaintTurn(const AutoPickPaintTurn&)            = delete;
+		AutoPickPaintTurn& operator=(const AutoPickPaintTurn&) = delete;
+
+		//! The number of the paint: larger than the number of every paint before it
+		AutoPickPaintNumber number() const
+		{
+			return m_number;
+		}
+
+	  private:
+		//! The only builder: it tests the pending request first
+		friend AutoPickPaintTurn ccGLWindowInterface::beginAutoPickPaint(ccGLDrawStats* stats);
+
+		//! Takes the next number (NextNumber). User-provided, so the type is no aggregate: "AutoPickPaintTurn{}" builds none
+		AutoPickPaintTurn();
+
+		//! The next number of the process (the paints of one view get growing numbers); the count is inside the function
+		static std::uint64_t NextNumber();
+
+		AutoPickPaintNumber m_number;
+	};
+
+	class AutoPickAsyncPass
+	{
+	  public:
+		AutoPickAsyncPass(const AutoPickAsyncPass&)            = delete;
+		AutoPickAsyncPass& operator=(const AutoPickAsyncPass&) = delete;
+
+		//! The number of the paint of the pass: a request that the pass starts holds it
+		AutoPickPaintNumber paint() const
+		{
+			return m_paint;
+		}
+
+	  private:
+		//! The only builder: it chooses the read of the pass first
+		friend void ccGLWindowInterface::autoPickAfterScene(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& renderingParams);
+
+		//! From the proof of the paint: a render that is no paint of the view has no pass of this kind
+		explicit AutoPickAsyncPass(const AutoPickPaintTurn& turn)
+		    : m_paint(turn.number())
+		{
+		}
+
+		AutoPickPaintNumber m_paint;
+	};
+
+	class AutoPickEnd
+	{
+	  public:
+		//! Whether the read found an object at the pixel (point() is then its point)
+		bool picked() const
+		{
+			return m_picked;
+		}
+
+		//! The point of the object at the pixel, with the camera of the paint that started the request
+		const CCVector3d& point() const
+		{
+			return m_point;
+		}
+
+		//! Whether a newer 3D pass got no request because this one was pending: a new pass must follow
+		bool passWaited() const
+		{
+			return m_passWaited;
+		}
+
+	  private:
+		//! The only builder (AutoPickAsync::poll)
+		friend class AutoPickAsync;
+		//! Reads the paint
+		friend class AutoPickPoint;
+
+		AutoPickEnd(AutoPickPaintNumber paint, bool picked, const CCVector3d& point, bool passWaited)
+		    : m_paint(paint)
+		    , m_picked(picked)
+		    , m_point(point)
+		    , m_passWaited(passWaited)
+		{
+		}
+
+		AutoPickPaintNumber m_paint;
+		bool                m_picked;
+		CCVector3d          m_point;
+		bool                m_passWaited;
+	};
+
+	class AutoPickPoint
+	{
+	  public:
+		//! The point of the synchronous read of a paint of the view
+		AutoPickPoint(const AutoPickPaintTurn& turn, const CCVector3d& point)
+		    : m_paint(turn.number())
+		    , m_point(point)
+		{
+		}
+
+		//! The point that an ended request gives: its paint is the one that started the request
+		AutoPickPoint(const AutoPickEnd& end, const CCVector3d& point)
+		    : m_paint(end.m_paint)
+		    , m_point(point)
+		{
+		}
+
+	  private:
+		//! The only reader of the point: it compares the paint first
+		friend class AutoPickNewest;
+
+		AutoPickPaintNumber m_paint;
+		CCVector3d          m_point;
+	};
+
+  private: // auto-pick: the asynchronous state, and the order of the points of the pivot
+	//! Proof that no request is pending for the newest pass, so the pass can start one (#83, #266)
+	/** Only AutoPickAsync::claim builds one, and only when no request is pending. AutoPickAsync::start takes one, so
+	    a pass starts no request over a pending one. It holds the number of the paint of the pass.
+	**/
+	class AutoPickNoRequest
+	{
+	  public:
+		AutoPickNoRequest(AutoPickNoRequest&&)                 = default;
+		AutoPickNoRequest(const AutoPickNoRequest&)            = delete;
+		AutoPickNoRequest& operator=(const AutoPickNoRequest&) = delete;
+
+	  private:
+		//! The only builder (claim) and the only reader (start)
+		friend class AutoPickAsync;
+
+		explicit AutoPickNoRequest(AutoPickPaintNumber paint)
+		    : m_paint(paint)
+		{
+		}
+
+		AutoPickPaintNumber m_paint;
+	};
+
+	//! The asynchronous state of the auto-pick: the request, the paint that started it, and whether a newer 3D pass waits for its end
+	/** A 3D pass changes it only with the proof that it takes the asynchronous read (AutoPickAsyncPass, built from
+	    the proof of its paint): newestPass and claim take one, and start takes the proof that claim gives. The poll,
+	    the cancel and the release need none.
+	    'A pass waits' is a field of the record of the request: only claim sets it, and only when a request is pending
+	    (#83). The record ends with the request (poll, cancel, releaseGL), and passSkipped is false with no pending request.
+	**/
+	class AutoPickAsync
+	{
+	  public:
+		//! Whether a request waits for its depth
+		bool pending() const
+		{
+			return m_read.pending();
+		}
+
+		//! The newest 3D pass of the view could start a request but one was pending (and still is)
+		bool passSkipped() const
+		{
+			return m_read.pending() && m_request && m_request->passWaits;
+		}
+
+		//! A 3D pass with the asynchronous read begins its auto-pick step: it is the newest pass, and it waits for nothing yet
+		void newestPass(const AutoPickAsyncPass&)
+		{
+			if (m_request)
+			{
+				m_request->passWaits = false;
+			}
+		}
+
+		//! The newest pass asks for a request of its own
+		/** A pending request is not replaced: the pass then waits for its end, and a new pass must follow that end
+		    (AutoPickEnd::passWaited).
+		    \return the proof that no request is pending (for start); or nothing: one is pending, and the pass waits
+		**/
+		[[nodiscard]] std::optional<AutoPickNoRequest> claim(const AutoPickAsyncPass& pass)
+		{
+			if (m_read.pending())
+			{
+				if (m_request)
+				{
+					m_request->passWaits = true;
+				}
+				return std::nullopt;
+			}
+			// the record of a request that ended with its GL objects, if any
+			m_request.reset();
+			return AutoPickNoRequest(pass.paint());
+		}
+
+		//! Starts the request of the newest pass (ccGLAsyncPointRead::start); the request holds the number of its paint
+		bool start(AutoPickNoRequest&& noRequest, QOpenGLFunctions_2_1* gl, int x, int y, const ccGLCameraParameters& camera, ccGLDrawStats* stats)
+		{
+			m_request.reset();
+			if (!m_read.start(gl, x, y, camera, stats))
+			{
+				return false;
+			}
+			m_request = Request{noRequest.m_paint, false};
+			return true;
+		}
+
+		//! Tests the pending request without waiting (ccGLAsyncPointRead::poll)
+		/** \return the end of the request, when this poll saw it: no request is pending after it, and no pass waits
+		 **/
+		[[nodiscard]] std::optional<AutoPickEnd> poll(QOpenGLFunctions_2_1* gl, ccGLDrawStats* stats)
+		{
+			CCVector3d point(0, 0, 0);
+			bool       picked = false;
+			switch (m_read.poll(gl, point, stats))
+			{
+			case ccGLAsyncPointRead::PollResult::NotPending:
+			case ccGLAsyncPointRead::PollResult::NotReady:
+				return std::nullopt;
+			case ccGLAsyncPointRead::PollResult::NoPoint:
+				break;
+			case ccGLAsyncPointRead::PollResult::Point:
+				picked = true;
+				break;
+			}
+
+			// the request ended: its record ends with it
+			std::optional<Request> request;
+			request.swap(m_request);
+			if (!request)
+			{
+				// start is the only code that makes a request pending, and it makes the record: not reached.
+				// A point with no paint has no place in the order of the points, so it is dropped (debug and release)
+				assert(false);
+				return std::nullopt;
+			}
+			return AutoPickEnd(request->paint, picked, point, request->passWaits);
+		}
+
+		//! Drops the pending request; no pass waits for it any more
+		void cancel()
+		{
+			m_read.cancel();
+			m_request.reset();
+		}
+
+		//! Deletes the GL objects (ccGLAsyncPointRead::releaseGL). A pending request is dropped with them.
+		void releaseGL(QOpenGLFunctions_2_1* gl)
+		{
+			m_read.releaseGL(gl);
+			m_request.reset();
+		}
+
+	  private:
+		//! What the state holds for the request since its start
+		struct Request
+		{
+			//! The paint whose pass started the request
+			AutoPickPaintNumber paint;
+			//! A newer pass got no request, because this one was pending
+			bool passWaits;
+		};
+
+		ccGLAsyncPointRead     m_read;
+		std::optional<Request> m_request;
+	};
+
+	//! The order of the points that the pivot takes from the auto-pick: the newest paint wins (#266)
+	/** The only reader of the point in an AutoPickPoint. So no code gives a point of the auto-pick to the pivot
+	    without the comparison of its paint with the paint of the last point taken.
+	**/
+	class AutoPickNewest
+	{
+	  public:
+		//! The point for the pivot; or nothing: the point is of an older paint than the last point taken
+		/** A point that is given is the last point taken from then on.
+		    Only a point that the pivot took makes an older result stale. The reason: in upstream (synchronous
+		    only), a later paint with no point keeps the earlier pivot, so this reading matches upstream.
+		**/
+		[[nodiscard]] std::optional<CCVector3d> take(const AutoPickPoint& point)
+		{
+			if (m_last && point.m_paint.olderThan(*m_last))
+			{
+				return std::nullopt;
+			}
+			m_last = point.m_paint;
+			return point.m_point;
+		}
+
+	  private:
+		//! The paint of the last point taken (none yet: every point is taken)
+		std::optional<AutoPickPaintNumber> m_last;
+	};
+
+	//! The asynchronous state of the auto-pick
+	AutoPickAsync m_autoPick;
+
+	//! The order of the points that the pivot took from the auto-pick (applyAutoPickPivot)
+	AutoPickNewest m_autoPickNewest;
+
+	//! The route of the tests to holdAutoPickPollForTest. No product file defines this type
+	friend struct ccGLWindowTestAccess;
+
+	//! Test hook: while held, polls do not test the pending request (it stays pending). Never held in the application.
+	/** Private, and no class that derives from the view is a friend: held by product code, the auto-pick would stop
+	    with no sign (#83). Only the tests have a route to it (ccGLWindowTestAccess).
+	**/
+	void holdAutoPickPollForTest(bool state);
 
 	//! Test hook (holdAutoPickPollForTest)
 	bool m_autoPickPollHeldForTest = false;

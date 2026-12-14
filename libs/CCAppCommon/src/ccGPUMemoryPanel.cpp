@@ -259,24 +259,25 @@ void ccGPUMemoryPanel::refresh()
 		}
 	}
 
-	ccGLMemoryResidency&                                          residency   = ccGLProcessMemoryResidency();
-	const std::map<std::uint64_t, ccGLMemoryResidency::OwnerInfo> owners      = residency.owners();
-	const bool                                                    cloudCopies = ccGui::Parameters().useVBOs;
+	ccGLMemoryResidency&                                                 residency   = ccGLProcessMemoryResidency();
+	const std::map<ccGLResidencyKey::Id, ccGLMemoryResidency::OwnerInfo> owners      = residency.owners();
+	const bool                                                           cloudCopies = ccGui::Parameters().useVBOs;
 
 	// every object of the tree that holds a GPU priority, drawn or not (owner ruling: "Everything should have a row if
 	// it's in the file"), then the other owners of the residency that the tree holds. One walk of the tree
 	const ccGLTreeIndex     index   = ccGLIndexTree(m_root ? m_root() : nullptr);
 	std::vector<ccHObject*> objects = index.priorityObjects;
 	{
-		std::unordered_set<std::uint64_t> listed;
+		// by the key of the residency of each object (#267), not by its unique ID: two objects can have one unique ID
+		std::unordered_set<ccGLResidencyKey::Id> listed;
 		for (const ccHObject* object : objects)
 		{
-			listed.insert(object->getUniqueID());
+			listed.insert(object->glResidencyKey().id());
 		}
 		for (const auto& entry : owners)
 		{
-			const auto it = index.byId.find(static_cast<unsigned>(entry.first));
-			if (listed.count(entry.first) == 0 && it != index.byId.end())
+			const auto it = index.byKey.find(entry.first);
+			if (listed.count(entry.first) == 0 && it != index.byKey.end())
 			{
 				objects.push_back(it->second);
 			}
@@ -285,8 +286,8 @@ void ccGPUMemoryPanel::refresh()
 
 	struct Shown
 	{
-		std::uint64_t      ownerId;
-		ccHObject*         object;
+		ccGLResidencyKey::Id key; //!< the name of the key of the object: what its row stores (its number)
+		ccHObject*           object;
 		std::uint64_t      bytes;
 		ccGLResidencyState state;
 		std::int64_t       place;
@@ -294,7 +295,7 @@ void ccGPUMemoryPanel::refresh()
 	std::vector<Shown> shown;
 	for (ccHObject* object : objects)
 	{
-		const std::uint64_t                   id    = object->getUniqueID();
+		const ccGLResidencyKey::Id            id    = object->glResidencyKey().id();
 		const auto                            it    = owners.find(id);
 		const ccGLMemoryResidency::OwnerInfo* owner = (it != owners.end()) ? &it->second : nullptr;
 		std::int64_t                          place = PlaceOf(*object, owner ? owner->rank : ccGLMemoryResidency::RankUnset);
@@ -319,7 +320,7 @@ void ccGPUMemoryPanel::refresh()
 	const qulonglong       selectedId = selected ? idOf(selected) : 0;
 	const QSignalBlocker   blocker(m_tree); // no selection signal while the rows move
 
-	// the row objects by owner ID (each one is kept when its object is still listed)
+	// the row objects by the number of the key of their object (each one is kept when its object is still listed)
 	std::unordered_map<qulonglong, QTreeWidgetItem*> existing;
 	QList<QTreeWidgetItem*>                          rows;
 	rows.reserve(m_tree->topLevelItemCount());
@@ -338,11 +339,12 @@ void ccGPUMemoryPanel::refresh()
 		QString name = s.object->getName();
 		if (name.isEmpty())
 		{
-			name = tr("Unnamed (%1)").arg(s.ownerId);
+			// the unique ID is the label, as before #267 (the key only finds the object)
+			name = tr("Unnamed (%1)").arg(s.object->getUniqueID());
 		}
 
 		QTreeWidgetItem* item = nullptr;
-		const auto       it   = existing.find(s.ownerId);
+		const auto       it   = existing.find(s.key.value());
 		if (it != existing.end())
 		{
 			item = it->second;
@@ -351,7 +353,7 @@ void ccGPUMemoryPanel::refresh()
 		else
 		{
 			item = new QTreeWidgetItem;
-			item->setData(ColObject, OwnerRole, QVariant::fromValue<qulonglong>(s.ownerId));
+			item->setData(ColObject, OwnerRole, QVariant::fromValue<qulonglong>(s.key.value()));
 			item->setFlags((item->flags() | Qt::ItemIsDragEnabled) & ~Qt::ItemIsDropEnabled);
 			item->setTextAlignment(ColVram, Qt::AlignRight | Qt::AlignVCenter);
 		}
@@ -420,14 +422,21 @@ void ccGPUMemoryPanel::applyRowOrder()
 {
 	// one walk of the tree for every row
 	const ccGLTreeIndex     index = ccGLIndexTree(m_root ? m_root() : nullptr);
+	// a row stores the number of the key of its object (no number gives a key back: the objects by that number)
+	std::unordered_map<qulonglong, ccHObject*> byKeyNumber;
+	byKeyNumber.reserve(index.byKey.size());
+	for (const auto& entry : index.byKey)
+	{
+		byKeyNumber.emplace(entry.first.value(), entry.second);
+	}
 	std::vector<ccHObject*> ordered;
 	ordered.reserve(static_cast<std::size_t>(m_tree->topLevelItemCount()));
 	for (int i = 0; i < m_tree->topLevelItemCount(); ++i)
 	{
 		QTreeWidgetItem* item = m_tree->topLevelItem(i);
 		item->setText(ColPlace, QString::number(i + 1));
-		const auto it = index.byId.find(static_cast<unsigned>(item->data(ColObject, OwnerRole).toULongLong()));
-		ordered.push_back(it != index.byId.end() ? it->second : nullptr);
+		const auto it = byKeyNumber.find(item->data(ColObject, OwnerRole).toULongLong());
+		ordered.push_back(it != byKeyNumber.end() ? it->second : nullptr);
 	}
 	ccGLSetRankOrder(ordered, ccGLProcessMemoryResidency());
 	Q_EMIT priorityChanged();

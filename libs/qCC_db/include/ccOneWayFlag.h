@@ -1,3 +1,5 @@
+#pragma once
+
 // ##########################################################################
 // #                                                                        #
 // #                               QCC_DB                                   #
@@ -14,39 +16,37 @@
 // #                                                                        #
 // ##########################################################################
 
-#include "../include/ccMeshGLCacheRelease.h"
-
-// Local
-#include "../include/ccGenericMesh.h"
-#include "../include/ccHObject.h"
-#include "../include/ccHObjectCaster.h"
-#include "../include/ccPointCloud.h"
-
-unsigned ccReleaseMeshGLCaches(ccHObject* root)
+//! A yes/no answer that several parties give together: any yes makes it yes
+/** A party adds its answer with |= and cannot take back the yes of another party: the flag has no assignment
+    from a bool, so "flag = false" (and "flag = true") does not compile. The owner of the flag starts a new round
+    with clear(). It reads as a bool.
+    First use (#215): the LOD flags of a frame (CC_DRAW_CONTEXT), which each cloud of the view answers in its draw.
+**/
+class ccOneWayFlag
 {
-	if (!root)
+  public:
+	//! No yes yet
+	constexpr ccOneWayFlag() = default;
+
+	//! Adds one answer: a yes stays, a no changes nothing
+	ccOneWayFlag& operator|=(bool answer)
 	{
-		return 0;
+		m_yes = m_yes || answer;
+		return *this;
 	}
 
-	// one walk of the tree: every object, 'root' included
-	ccHObject::Container objects;
-	objects.push_back(root);
-	root->filterChildren(objects, true, CC_TYPES::OBJECT, false);
-
-	unsigned meshCount = 0;
-	for (ccHObject* object : objects)
+	//! Starts a new round: no yes yet (for the owner of the flag)
+	void clear()
 	{
-		if (object->isKindOf(CC_TYPES::MESH))
-		{
-			ccHObjectCaster::ToGenericMesh(object)->releaseGLCache();
-			++meshCount;
-		}
-		else if (object->isA(CC_TYPES::POINT_CLOUD))
-		{
-			ccHObjectCaster::ToPointCloud(object)->releaseGLCache();
-		}
+		m_yes = false;
 	}
 
-	return meshCount;
-}
+	//! Whether a party said yes in this round
+	constexpr operator bool() const
+	{
+		return m_yes;
+	}
+
+  private:
+	bool m_yes = false;
+};

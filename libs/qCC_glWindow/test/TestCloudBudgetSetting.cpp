@@ -98,7 +98,7 @@ class TestCloudBudgetSetting : public QObject
 		ccGLMemoryResidency& residency = ccGLProcessMemoryResidency();
 		residency.budget().setLimit(4ull << 20);
 		residency.beginFrame();
-		ccGLMemoryReservation holder(residency, 1);
+		ccGLMemoryReservation holder(residency);
 		QVERIFY(holder.resize(3ull << 20));
 
 		// positive control: a setting that still holds the bytes names nothing

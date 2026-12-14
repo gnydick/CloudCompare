@@ -19,6 +19,13 @@ sudo apt install libqt5svg5-dev libqt5opengl5-dev qt5-default qttools5-dev qttoo
 sudo apt install qt6-base-dev qt6-svg-dev qt6-tools-dev qt6-tools-dev-tools
 ```
 
+CloudCompare also needs the [Boost](https://www.boost.org/) headers, version 1.70 or later (header-only: no Boost library is linked or shipped).
+The core library `qCC_db` uses `boost::multi_index`, and CMake finds Boost with `find_package(Boost 1.70 REQUIRED CONFIG)`.
+
+- On Windows: vcpkg (`boost-headers` and `boost-multi-index`), conda-forge (`libboost-devel`), or the archive from boost.org. Add its folder (the one with `BoostConfig.cmake`, or its install prefix) to `CMAKE_PREFIX_PATH`.
+- On macOS: `brew install boost`.
+- On Linux (Debian/Ubuntu): `sudo apt install libboost-dev`.
+
 ## 2. Cloning
 
 The command to clone CloudCompare is:
@@ -31,7 +38,7 @@ or plugins.
 ## 3. CMake Configuration
 
 When doing a basic build of CloudCompare, the only CMake arguments that is required
-is the `CMAKE_PREFIX_PATH` to tell CMake where to find your Qt installation.
+is the `CMAKE_PREFIX_PATH` to tell CMake where to find your Qt installation (and Boost, when it is not installed in a standard location).
 
 This is only required on **Windows** and **macOs** as on Linux Qt is installed in a standard location
 that CMake will find.
