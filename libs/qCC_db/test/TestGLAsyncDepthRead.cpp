@@ -196,15 +196,6 @@ namespace
 		return value;
 	}
 
-	//! How a frame of FrameOrderRun tests its pending read
-	enum class FramePoll
-	{
-		//! One ccGLAsyncDepthRead::poll
-		Once,
-		//! Positive control, a poll that waits for the GPU: it polls until the result is there
-		UntilReady
-	};
-
 	//! What the polls of FrameOrderRun did, as counts and states. It holds no time: no check on it can read a clock.
 	struct FrameOrderRecord
 	{
@@ -230,7 +221,7 @@ namespace
 	    the GPU still has the scene of the frame before it: the marker of that frame is not passed yet.
 	    \param maxPollNs the longest test of a pending read: a measure to print, never a part of the record
 	**/
-	FrameOrderRecord FrameOrderRun(QOpenGLFunctions_2_1* gl, FrameThrottle& throttle, FramePoll framePoll, int readCount, qint64& maxPollNs)
+	FrameOrderRecord FrameOrderRun(QOpenGLFunctions_2_1* gl, FrameThrottle& throttle, int readCount, qint64& maxPollNs)
 	{
 		//! The value that no depth read gives
 		constexpr GLfloat NoDepth = -1.0f;
@@ -255,11 +246,7 @@ namespace
 				GLfloat       depth = NoDepth;
 				QElapsedTimer pollTimer;
 				pollTimer.start();
-				bool ready = read.poll(gl, depth, &stats);
-				while (framePoll == FramePoll::UntilReady && !ready && total.elapsed() < PollTimeoutMs)
-				{
-					ready = read.poll(gl, depth, &stats);
-				}
+				const bool ready = read.poll(gl, depth, &stats);
 				maxPollNs = std::max(maxPollNs, pollTimer.nsecsElapsed());
 				++record.polls;
 				if (ready)
@@ -323,48 +310,6 @@ namespace
 			faults << QString("%1 read(s) before the marker was ready").arg(record.readsNotReady);
 		}
 		return faults.join("; ");
-	}
-	//! Draws the quad in a new framebuffer of the current context, reads its depth with 'read', and waits for the value
-	/** \return empty when the read gives the depth of the quad with no GL error; else what went wrong
-	 **/
-	QString ReadQuadDepthFault(QOpenGLFunctions_2_1* gl, ccGLAsyncDepthRead& read)
-	{
-		auto fbo = MakeFbo(gl);
-		if (!fbo)
-		{
-			return "no framebuffer";
-		}
-		DrawQuad(gl);
-		if (gl->glGetError() != GL_NO_ERROR)
-		{
-			return "GL error before the read (the test, not the class)";
-		}
-		if (!read.start(gl, ReadX, ReadY, nullptr))
-		{
-			return "start failed";
-		}
-		GLfloat       depth = -1.0f;
-		QElapsedTimer timer;
-		timer.start();
-		bool ready = false;
-		while (!ready && timer.elapsed() < PollTimeoutMs)
-		{
-			ready = read.poll(gl, depth, nullptr);
-		}
-		const GLenum error = gl->glGetError();
-		if (error != GL_NO_ERROR)
-		{
-			return QString("GL error 0x%1").arg(error, 0, 16);
-		}
-		if (!ready)
-		{
-			return "the read never became ready";
-		}
-		if (qAbs(depth - QuadDepth) >= 1.0e-6f)
-		{
-			return QString("depth = %1").arg(depth);
-		}
-		return {};
 	}
 } // namespace
 
@@ -452,7 +397,7 @@ class TestGLAsyncDepthRead : public QObject
 			CC_GL_SKIP();
 		}
 		qint64                 maxPollNs = 0;
-		const FrameOrderRecord record    = FrameOrderRun(gl, throttle, FramePoll::Once, Reads, maxPollNs);
+		const FrameOrderRecord record    = FrameOrderRun(gl, throttle, Reads, maxPollNs);
 
 		qInfo("pollNeverWaitsInFrameOrder: %d polls (%d not ready), %d reads, %d frames; max poll time = %.3f ms (a measure, not a check)",
 		      record.polls,
@@ -466,62 +411,6 @@ class TestGLAsyncDepthRead : public QObject
 		QCOMPARE(record.wrongDepths, 0);
 		const QString why = FrameOrderWaitFault(record);
 		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
-	}
-
-	//! Positive control of FrameOrderWaitFault: it names a run whose polls wait for the GPU
-	void frameOrderWaitFaultSeesPollsThatWait()
-	{
-		// the rules, on written records
-		{
-			FrameOrderRecord good;
-			good.polls         = 25;
-			good.reads         = 20;
-			good.notReadyPolls = 5;
-			QVERIFY2(FrameOrderWaitFault(good).isEmpty(), qPrintable(FrameOrderWaitFault(good)));
-
-			FrameOrderRecord withEffect  = good;
-			withEffect.notReadyPollsWithEffect = 2;
-			QCOMPARE(FrameOrderWaitFault(withEffect), QString("2 poll(s) with no result changed the depth or ended the request"));
-
-			FrameOrderRecord readEarly = good;
-			readEarly.readsNotReady    = 1;
-			QCOMPARE(FrameOrderWaitFault(readEarly), QString("1 read(s) before the marker was ready"));
-		}
-
-		// a real run, same frames and same GPU work, with a poll that waits for the GPU
-		GLTestHarness h;
-		if (!h.create())
-			CC_GL_SKIP();
-		QOpenGLFunctions_2_1* gl  = h.gl();
-		auto                  fbo = MakeFbo(gl);
-		QVERIFY(fbo);
-		DrawQuad(gl);
-
-		constexpr int Reads = 20;
-		FrameThrottle throttle;
-		if (!throttle.init())
-		{
-			qWarning("No sync objects (glFenceSync): the frame throttle cannot model swapBuffers");
-			CC_GL_SKIP();
-		}
-		qint64                 maxPollNs = 0;
-		const FrameOrderRecord record    = FrameOrderRun(gl, throttle, FramePoll::UntilReady, Reads, maxPollNs);
-
-		qInfo("frameOrderWaitFaultSeesPollsThatWait: %d polls (%d not ready), %d reads, %d frames; max poll time = %.3f ms (a measure, not a check)",
-		      record.polls,
-		      record.notReadyPolls,
-		      record.reads,
-		      record.frames,
-		      maxPollNs / 1.0e6);
-		QVERIFY2(record.stopped.isEmpty(), qPrintable(record.stopped));
-		QCOMPARE(record.reads, Reads);
-		QCOMPARE(record.wrongDepths, 0);
-		// the check of pollNeverWaitsInFrameOrder, on this run: it fails (each run prints it as XFAIL; a pass here is an XPASS failure)
-		const QString why = FrameOrderWaitFault(record);
-		QEXPECT_FAIL("", "positive control: the polls of this run wait for the GPU", Continue);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QCOMPARE(why, QString("no poll came back without a result: the poll waits for the GPU"));
 		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
 	}
 
@@ -697,71 +586,6 @@ class TestGLAsyncDepthRead : public QObject
 		gl->glDeleteQueries(1, &callerQuery);
 		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
 		read.releaseGL(gl);
-	}
-
-	//! The context of the GL objects ends with no releaseGL (a context that is created again, #81):
-	//! a read in the next context gives the depth, with GL objects of that context
-	void contextEndThenReadInNewContext()
-	{
-		GLTestHarnessPair pair;
-		if (!pair.createFirst())
-			CC_GL_SKIP();
-		ccGLAsyncDepthRead read;
-		// positive control: with no end of the context, the checks pass (twice: the second read uses the objects again)
-		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
-		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
-		// a request is pending when the context ends
-		QVERIFY(read.start(pair.first->gl(), ReadX, ReadY, nullptr));
-
-		// the context ends first: the subject of the test (the GL objects of 'read' end with it)
-		pair.first.reset();
-		QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
-
-		QVERIFY(pair.createSecond(GLTestHarnessPair::Sharing::NotShared));
-		QOpenGLFunctions_2_1* gl = pair.second->gl();
-		QCOMPARE(ReadQuadDepthFault(gl, read), QString());
-		read.releaseGL(gl);
-		QCOMPARE(static_cast<int>(gl->glGetError()), GL_NO_ERROR);
-	}
-
-	//! GL objects of a live context are not used in another context: no request there, and no GL call with their names
-	void otherLiveContextGivesNoRequest()
-	{
-		GLTestHarnessPair pair;
-		if (!pair.createFirst())
-			CC_GL_SKIP();
-		ccGLAsyncDepthRead read;
-		QCOMPARE(ReadQuadDepthFault(pair.first->gl(), read), QString());
-		const int firstBuffers = GLTestHarness::LiveBufferObjectCount();
-		QVERIFY(firstBuffers > 0);
-
-		QVERIFY(pair.createSecond(GLTestHarnessPair::Sharing::NotShared));
-		QOpenGLFunctions_2_1* gl2 = pair.second->gl();
-		{
-			auto fbo = MakeFbo(gl2);
-			QVERIFY(fbo);
-			DrawQuad(gl2);
-			const int secondBuffers = GLTestHarness::LiveBufferObjectCount();
-			QVERIFY(!read.start(gl2, ReadX, ReadY, nullptr));
-			QCOMPARE(read.state(), ccGLAsyncDepthRead::State::Idle);
-			GLfloat depth = -1.0f;
-			QVERIFY(!read.poll(gl2, depth, nullptr));
-			QCOMPARE(depth, -1.0f);
-			// a release in the wrong context deletes nothing of it, and keeps the objects of the first context
-			read.releaseGL(gl2);
-			QCOMPARE(static_cast<int>(gl2->glGetError()), GL_NO_ERROR);
-			QCOMPARE(GLTestHarness::LiveBufferObjectCount(), secondBuffers);
-		}
-
-		// the first context still has its objects: the read works there, and the release deletes them
-		pair.first->makeCurrent();
-		QOpenGLFunctions_2_1* gl1 = pair.first->gl();
-		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers);
-		QCOMPARE(ReadQuadDepthFault(gl1, read), QString());
-		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers);
-		read.releaseGL(gl1);
-		QCOMPARE(GLTestHarness::LiveBufferObjectCount(), firstBuffers - 1);
-		QCOMPARE(static_cast<int>(gl1->glGetError()), GL_NO_ERROR);
 	}
 };
 

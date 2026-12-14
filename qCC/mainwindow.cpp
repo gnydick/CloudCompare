@@ -83,8 +83,6 @@
 #include <ui_mainWindow.h>
 
 // CCAppCommon
-#include <ccAutoPickPivotControl.h>
-#include <ccAutoPickPivotSetting.h>
 #include <ccCameraParamEditDlg.h>
 #include <ccDisplaySettingsDlg.h>
 #include <ccGPUMemoryPanel.h>
@@ -203,7 +201,6 @@ MainWindow::MainWindow()
     , m_3DMouseManager(nullptr)
     , m_viewModePopupButton(nullptr)
     , m_pivotVisibilityPopupButton(nullptr)
-    , m_autoPickPivotControl(nullptr)
     , m_firstShow(true)
     , m_pickingHub(nullptr)
     , m_cpeDlg(nullptr)
@@ -278,16 +275,6 @@ MainWindow::MainWindow()
 			m_pivotVisibilityPopupButton->setStatusTip(m_pivotVisibilityPopupButton->toolTip());
 			m_ui->toolBarView->insertWidget(m_ui->actionZoomAndCenter, m_pivotVisibilityPopupButton);
 			m_pivotVisibilityPopupButton->setEnabled(false);
-		}
-
-		// auto-pick rotation center: the button opens the menu "Never" / "On Center" / "Always" (#236)
-		{
-			QToolButton* button = qobject_cast<QToolButton*>(m_ui->toolBarView->widgetForAction(m_ui->actionAutoPickRotationCenter));
-			assert(button);
-			// no 3D view yet: the saved state (the one that a new 3D view gets)
-			QSettings settings;
-			m_autoPickPivotControl = new ccAutoPickPivotControl(*m_ui->actionAutoPickRotationCenter, button, ccAutoPickPivotSetting::Load(settings), this);
-			connect(m_autoPickPivotControl, &ccAutoPickPivotControl::stateChosen, this, &MainWindow::setActiveWindowAutoPickPivotState);
 		}
 	}
 
@@ -858,7 +845,7 @@ void MainWindow::connectActions()
 	        { setViewerPerspectiveView(getActiveGLWindow()); });
 
 	connect(m_ui->actionEnableStereo, &QAction::toggled, this, &MainWindow::toggleActiveWindowStereoVision);
-	// actionAutoPickRotationCenter: m_autoPickPivotControl takes its toggle (setActiveWindowAutoPickPivotState)
+	connect(m_ui->actionAutoPickRotationCenter, &QAction::toggled, this, &MainWindow::toggleActiveWindowAutoPickRotCenter);
 
 	connect(m_ui->actionSetViewTop, &QAction::triggered, this, [=]()
 	        { setView(CC_TOP_VIEW); });
@@ -6763,7 +6750,8 @@ ccGLWindowInterface* MainWindow::new3DViewInternal(bool allowEntitySelection, bo
 	// restore options
 	{
 		QSettings settings;
-		ccAutoPickPivotSetting::Apply(*view3D, ccAutoPickPivotSetting::Load(settings));
+		bool      autoPickRotationCenter = settings.value(ccPS::AutoPickRotationCenter(), true).toBool();
+		view3D->setAutoPickPivotAtCenter(autoPickRotationCenter);
 
 		bool rotationAxisLocked = settings.value(ccPS::View3dRotationAxisLocked(), false).toBool();
 		if (rotationAxisLocked)
@@ -10561,17 +10549,19 @@ void MainWindow::setCustomLightPosition()
 	win->redraw();
 }
 
-void MainWindow::setActiveWindowAutoPickPivotState(const ccAutoPickPivotSetting::State& state)
+void MainWindow::toggleActiveWindowAutoPickRotCenter(bool state)
 {
 	ccGLWindowInterface* win = getActiveGLWindow();
 	if (win)
 	{
-		ccAutoPickPivotSetting::Apply(*win, state);
-	}
+		win->setAutoPickPivotAtCenter(state);
 
-	// save the option (with no 3D view too: the next 3D view gets it, and the button shows it)
-	QSettings settings;
-	ccAutoPickPivotSetting::Save(settings, state);
+		// save the option
+		{
+			QSettings settings;
+			settings.setValue(ccPS::AutoPickRotationCenter(), state);
+		}
+	}
 }
 
 void MainWindow::toggleActiveWindowShowCursorCoords(bool state)
@@ -11823,12 +11813,14 @@ void MainWindow::on3DViewActivated(QMdiSubWindow* mdiWin)
 		m_ui->actionShowCursor3DCoordinates->setChecked(win->cursorCoordinatesShown());
 		m_ui->actionShowCursor3DCoordinates->blockSignals(false);
 
+		m_ui->actionAutoPickRotationCenter->blockSignals(true);
+		m_ui->actionAutoPickRotationCenter->setChecked(win->autoPickPivotAtCenter());
+		m_ui->actionAutoPickRotationCenter->blockSignals(false);
+
 		m_ui->actionToggleClippingPlanes->blockSignals(true);
 		m_ui->actionToggleClippingPlanes->setChecked(win->clippingPlanesEnabled());
 		m_ui->actionToggleClippingPlanes->blockSignals(false);
 	}
-
-	updateAutoPickPivotControl(win);
 
 	m_ui->actionLockRotationAxis->setEnabled(win != nullptr);
 	m_ui->actionLockView3DRotationAxis->setEnabled(win != nullptr);
@@ -11870,23 +11862,6 @@ void MainWindow::updateViewModePopUpMenu(ccGLWindowInterface* win)
 	{
 		m_viewModePopupButton->setIcon(QIcon());
 		m_viewModePopupButton->setEnabled(false);
-	}
-}
-
-void MainWindow::updateAutoPickPivotControl(ccGLWindowInterface* win)
-{
-	if (!m_autoPickPivotControl)
-		return;
-
-	if (win)
-	{
-		m_autoPickPivotControl->show(ccAutoPickPivotSetting::Of(*win));
-	}
-	else
-	{
-		// no 3D view: the saved state (the one that a new 3D view gets)
-		QSettings settings;
-		m_autoPickPivotControl->show(ccAutoPickPivotSetting::Load(settings));
 	}
 }
 

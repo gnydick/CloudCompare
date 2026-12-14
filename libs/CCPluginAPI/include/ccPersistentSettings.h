@@ -106,10 +106,6 @@ namespace ccPS
 	{
 		return QStringLiteral("AutoPickRotationCenter");
 	}
-	inline QString AutoPickRotationCenterMode()
-	{
-		return QStringLiteral("AutoPickRotationCenterMode");
-	}
 	inline QString View3dRotationAxisLocked()
 	{
 		return QStringLiteral("View3dRotationAxisLocked");

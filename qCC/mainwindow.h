@@ -23,9 +23,6 @@
 // CCCoreLib
 #include <AutoSegmentationTools.h>
 
-// CCAppCommon
-#include <ccAutoPickPivotSetting.h>
-
 // CCPluginAPI
 #include <ccMainAppInterface.h>
 #include <ccPickingListener.h>
@@ -40,7 +37,6 @@ class QToolBar;
 class QToolButton;
 
 class cc3DMouseManager;
-class ccAutoPickPivotControl;
 class ccCameraParamEditDlg;
 class ccClippingBoxTool;
 class ccComparisonDlg;
@@ -261,8 +257,7 @@ class MainWindow : public QMainWindow
 	void setPivotAlwaysOn();
 	void setPivotRotationOnly();
 	void setPivotOff();
-	//! Gives a state of the auto-pick rotation center button to the active 3D view, and saves it
-	void setActiveWindowAutoPickPivotState(const ccAutoPickPivotSetting::State& state);
+	void toggleActiveWindowAutoPickRotCenter(bool);
 	void toggleActiveWindowShowCursorCoords(bool);
 
 	//! Handles new label
@@ -604,9 +599,6 @@ class MainWindow : public QMainWindow
 	//! Updates the pivot visibility pop-menu based for a given window (or an absence of!)
 	void updatePivotVisibilityPopUpMenu(ccGLWindowInterface* win);
 
-	//! Shows the auto-pick state of a given window on the auto-pick rotation center button (no window: the saved state)
-	void updateAutoPickPivotControl(ccGLWindowInterface* win);
-
 	//! Checks whether stereo mode can be stopped (if necessary) or not
 	bool checkStereoMode(ccGLWindowInterface* win);
 
@@ -640,9 +632,6 @@ class MainWindow : public QMainWindow
 
 	//! Pivot visibility pop-up menu button
 	QToolButton* m_pivotVisibilityPopupButton;
-
-	//! Menu and highlight of the auto-pick rotation center button
-	ccAutoPickPivotControl* m_autoPickPivotControl;
 
 	//! Flag: first time the window is made visible
 	bool m_firstShow;

@@ -186,12 +186,6 @@ namespace
 			return decltype(TestPollHookCall<TestWindow>(0))::value;
 		}
 
-		//! Positive control of CanCallPollHook: the same test on a function that a derived class can call
-		static constexpr bool CanCallPendingRead()
-		{
-			return decltype(TestPendingReadCall<TestWindow>(0))::value;
-		}
-
 		//! While held, the pending request stays pending (the polls do not test it)
 		void holdPoll(bool state)
 		{
@@ -273,16 +267,11 @@ namespace
 		}
 
 	  private:
-		// the first function of each pair exists only when the call in its return type is one that this class can make
+		// the first function of the pair exists only when the call in its return type is one that this class can make
 		template <class Window>
 		static auto TestPollHookCall(int) -> decltype(std::declval<Window&>().holdAutoPickPollForTest(true), std::true_type());
 		template <class Window>
 		static std::false_type TestPollHookCall(...);
-
-		template <class Window>
-		static auto TestPendingReadCall(int) -> decltype(std::declval<const Window&>().autoPickRequestPending(), std::true_type());
-		template <class Window>
-		static std::false_type TestPendingReadCall(...);
 
 		PaintPollRecord              m_paintRecord;
 		std::vector<PaintPollRecord> m_paintRecords;
@@ -296,11 +285,7 @@ namespace
 		//! Box centre: (0, 0, -5). The centre pixel shows the first plane (z = 0), so the pick moves the pivot.
 		CenterHit,
 		//! Two 2 x 2 planes at x = -4 and x = +4 (z = 0). The centre pixel shows nothing.
-		EmptyCenter,
-		//! Two 2 x 2 planes at (x = -4, z = -3) and (x = +4, z = +3). Box centre: (0, 0, 0).
-		//! The centre pixel shows nothing, and the depth range of the view holds points off the planes
-		//! (with planes at one Z, a view down -Z has a depth range with no room for another Z).
-		EmptyCenterDeep
+		EmptyCenter
 	};
 
 	//! One 3D view, on the screen (real paints and buffer swaps)
@@ -354,10 +339,6 @@ namespace
 				add(2, -4, 0, 0);
 				add(2, 4, 0, 0);
 				break;
-			case Scene::EmptyCenterDeep:
-				add(2, -4, 0, -3);
-				add(2, 4, 0, 3);
-				break;
 			}
 		}
 
@@ -366,24 +347,14 @@ namespace
 		 **/
 		QString fitView()
 		{
-			return fitView(ccGLMatrixd(), true);
-		}
-
-		//! Mono, the given rotation of the view and the given projection; then the view rule (FitViewToObjects)
-		/** \param viewMat the rotation of the view (identity: the camera looks down -Z)
-		    \param perspective perspective (object-centred), else orthographic
-		    \return FitViewToObjects: empty when the rule holds
-		**/
-		QString fitView(const ccGLMatrixd& viewMat, bool perspective)
-		{
 			if (win->stereoModeIsEnabled())
 			{
 				win->disableStereoMode();
 			}
 			ccViewportParameters params = win->getViewportParameters();
-			params.perspectiveView      = perspective;
+			params.perspectiveView      = true;
 			params.objectCenteredView   = true;
-			params.viewMat              = viewMat;
+			params.viewMat.toIdentity();
 			win->setViewportParameters(params);
 			return FitViewToObjects(*win);
 		}
@@ -503,71 +474,6 @@ namespace
 	{
 		return (a - b).norm() <= tolerance;
 	}
-
-	//! Shift of the pivot from the centre ray in the tests of the re-centre mode (#236), along X and Y
-	constexpr double OffRayX = -2.0;
-	constexpr double OffRayY = 1.5;
-	//! Z of that pivot: not the Z of the planes (0), so "the depth of the pivot" is not "the depth of the scene"
-	constexpr double OffRayZ = -1.0;
-
-	//! Largest difference between two window depths (0..1) that the tests take as the same depth
-	constexpr double DepthTolerance = 1.0e-9;
-
-	//! Puts the pivot off the centre ray, at 'z', with no change of the camera
-	/** The view matrix of the tests is the identity (fitView), so the pivot does not change the view.
-	    \return the pivot
-	**/
-	CCVector3d SetOffRayPivot(View& view, double z)
-	{
-		const CCVector3d camera = view.cameraCenter();
-		const CCVector3d pivot(camera.x + OffRayX, camera.y + OffRayY, z);
-		view.win->setPivotPoint(pivot, false, false);
-		return pivot;
-	}
-
-	//! Largest distance from the optical axis to the ray of the centre pixel, at 'distance' from the camera
-	/** The centre pixel is at most 1 pixel from the axis. Field of view of 90 degrees at most: a pixel is
-	    2 * distance / height wide at most. The limit is 2 pixels.
-	**/
-	double CentreRayTolerance(const View& view, double distance)
-	{
-		return 4.0 * distance / view.win->glHeight();
-	}
-
-	//! Distance on the screen (GL pixels) between two window positions
-	double PixelDistance(const CCVector3d& a, const CCVector3d& b)
-	{
-		return std::hypot(a.x - b.x, a.y - b.y);
-	}
-
-	//! One paint with the auto-pick, and the end of its read. 'async': the read mode
-	/** \return empty, or why the read did not run as the mode says
-	 **/
-	QString PickOnce(View& view, bool async)
-	{
-		ccGLWindowInterface::SetAsyncAutoPickEnabled(async);
-		if (!view.paintNow())
-		{
-			return "no paint";
-		}
-		const ccGLDrawStats& stats = view.win->lastDrawStats();
-		if (async)
-		{
-			if (stats.pickRequestsStarted != 1 || stats.pickReadsSynchronous != 0)
-			{
-				return "no asynchronous request";
-			}
-			if (!view.waitRequestEndsWithoutPaint())
-			{
-				return "the request did not end";
-			}
-		}
-		else if (stats.pickRequestsStarted != 0 || stats.pickReadsSynchronous != 1)
-		{
-			return "no synchronous read";
-		}
-		return {};
-	}
 } // namespace
 
 //! Gives the view of the test case with a scene, in the view rule, and leaves the test when that fails
@@ -633,7 +539,6 @@ class TestWindowAutoPick : public QObject
 			m_view->win->setMouseMovedState(false);
 			m_view->win->holdPoll(false);
 			m_view->win->setAutoPickPivotAtCenter(true);
-			m_view->win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::OnlyOnObject);
 		}
 	}
 
@@ -797,85 +702,6 @@ class TestWindowAutoPick : public QObject
 		QVERIFY2(records.size() >= static_cast<size_t>(Paints), qPrintable(QString("%1 records for %2 paints").arg(records.size()).arg(Paints)));
 		// positive control: the paints polled pending requests (the timer polls the others)
 		QVERIFY2(polls >= Paints / 4, qPrintable(QString("%1 polls in %2 paints").arg(polls).arg(records.size())));
-	}
-
-	//! Positive control of PaintWaitFault: it names each paint that makes the auto-pick wait for the GPU
-	void paintWaitFaultSeesPaintsThatWait()
-	{
-		// the rules, on written records
-		{
-			PaintPollRecord drewNothing;
-			drewNothing.pendingAtContext = true;
-			drewNothing.syncReads        = 1;
-			QVERIFY(PaintWaitFault(drewNothing).isEmpty());
-
-			PaintPollRecord noRequest;
-			noRequest.tookContext     = true;
-			noRequest.pendingAtEnd    = true;
-			noRequest.requestsStarted = 1;
-			QVERIFY2(PaintWaitFault(noRequest).isEmpty(), qPrintable(PaintWaitFault(noRequest)));
-
-			PaintPollRecord polledNotReady;
-			polledNotReady.tookContext      = true;
-			polledNotReady.pendingAtContext = true;
-			polledNotReady.polledAtContext  = true;
-			polledNotReady.pendingAtEnd     = true;
-			QVERIFY2(PaintWaitFault(polledNotReady).isEmpty(), qPrintable(PaintWaitFault(polledNotReady)));
-
-			// a poll after the first draw of the paint ended the request
-			PaintPollRecord endedAfterDraws = polledNotReady;
-			endedAfterDraws.pendingAtEnd    = false;
-			QCOMPARE(PaintWaitFault(endedAfterDraws), QString("a pending request ended after the paint began its draws"));
-
-			// the same, and the scene of the paint started the next request
-			PaintPollRecord replacedAfterDraws = polledNotReady;
-			replacedAfterDraws.requestsStarted = 1;
-			QCOMPARE(PaintWaitFault(replacedAfterDraws), QString("a pending request ended after the paint began its draws"));
-		}
-
-		PREPARE_VIEW(view, Scene::CenterHit);
-
-		// a real paint that does not test its pending request first: the poll that ends that request comes
-		// after the draws of this paint, so its read waits for them
-		QVERIFY(view.paintNow());
-		QVERIFY(view.win->requestPending());
-		view.win->holdPoll(true);
-		view.win->takePaintRecords();
-		QVERIFY(view.paintAndSwap());
-		view.win->holdPoll(false);
-		{
-			const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
-			QVERIFY(!records.empty());
-			for (const PaintPollRecord& record : records)
-			{
-				// the check of realSwapPaintsNeverMakeThePickWait, on this paint: it fails (each run prints it as XFAIL; a pass here is an XPASS failure)
-				const QString why = PaintWaitFault(record);
-				QEXPECT_FAIL("", "positive control: this paint does not test its pending request first", Continue);
-				QVERIFY2(why.isEmpty(), qPrintable(why));
-				QCOMPARE(why, QString("the paint began its draws with a pending request that it did not test first"));
-			}
-		}
-		// the late poll (the timer) ends the request; a redraw starts the request that the held paint did not start
-		{
-			const qsizetype paints = view.paintCount();
-			QVERIFY(QTest::qWaitFor([&view, paints]()
-			                        { return view.paintCount() > paints && !view.win->requestPending() && !view.win->passSkipped(); },
-			                        WaitMs));
-		}
-
-		// a real paint that reads the depth synchronously (the read as before #73: it waits for the frame)
-		ccGLWindowInterface::SetAsyncAutoPickEnabled(false);
-		view.win->takePaintRecords();
-		QVERIFY(view.paintAndSwap());
-		ccGLWindowInterface::SetAsyncAutoPickEnabled(true);
-		{
-			const std::vector<PaintPollRecord> records = view.win->takePaintRecords();
-			QVERIFY(!records.empty());
-			const QString why = PaintWaitFault(records.back());
-			QEXPECT_FAIL("", "positive control: this paint reads the depth synchronously", Continue);
-			QVERIFY2(why.isEmpty(), qPrintable(why));
-			QCOMPARE(why, QString("the paint made 1 synchronous depth read(s)"));
-		}
 	}
 
 	//! For a still view, the pivot of the asynchronous read equals the pivot of the synchronous read
@@ -1097,30 +923,18 @@ class TestWindowAutoPick : public QObject
 	}
 
 	//! The guard type of the auto-pick: only the start of a paint gives the proof that a 3D pass needs to change the asynchronous state
-	/** Each check has a positive control: a look-alike type without the guard, for which the same trait gives the opposite answer.
-	 **/
 	void noPaintTurnOutsideThePaintStart()
 	{
 		using Turn = TestWindow::PaintTurn;
-		//! A proof that any code can build, copy and keep
-		struct LooseTurn
-		{
-		};
 
 		// "Turn turn;", "Turn()" and "Turn{}" do not compile outside the function that tests the pending request
 		QVERIFY(!(std::is_default_constructible_v<Turn>));
 		QVERIFY(!(std::is_aggregate_v<Turn>));
-		QVERIFY((std::is_default_constructible_v<LooseTurn>));
-		QVERIFY((std::is_aggregate_v<LooseTurn>));
 		// a proof cannot be copied or kept for a later render
 		QVERIFY(!(std::is_copy_constructible_v<Turn>));
 		QVERIFY(!(std::is_move_constructible_v<Turn>));
 		QVERIFY(!(std::is_copy_assignable_v<Turn>));
 		QVERIFY(!(std::is_move_assignable_v<Turn>));
-		QVERIFY((std::is_copy_constructible_v<LooseTurn>));
-		QVERIFY((std::is_move_constructible_v<LooseTurn>));
-		QVERIFY((std::is_copy_assignable_v<LooseTurn>));
-		QVERIFY((std::is_move_assignable_v<LooseTurn>));
 		// a render path that sets nothing has no proof (the screen capture is one)
 		QVERIFY(!TestWindow::NewRenderingParamsHoldAPaintTurn());
 	}
@@ -1621,7 +1435,7 @@ class TestWindowAutoPick : public QObject
 	    with no point keeps the earlier pivot.
 	    A mono paint starts the request of the first camera, whose centre ray hits a plane. The camera moves to a
 	    place where the centre pixel shows the background. A paint with the synchronous read finds no object there
-	    (mode OnlyOnObject), so it gives no point. Then the request ends, with no other paint. It is the newest
+	    so it gives no point. Then the request ends, with no other paint. It is the newest
 	    paint that gave a point, so its point is the pivot.
 	    This test pins a behaviour that the code had when the test came: it was not red against product code.
 	**/
@@ -1713,286 +1527,6 @@ class TestWindowAutoPick : public QObject
 	void pollHookIsOutOfReachOfDerivedClasses()
 	{
 		QVERIFY(!TestWindow::CanCallPollHook());
-		// positive control: the same test sees a function that a derived class can call
-		QVERIFY(TestWindow::CanCallPendingRead());
-	}
-
-	// re-centre modes of the auto-pick (#236)
-
-	void readModes_data()
-	{
-		QTest::addColumn<bool>("async");
-		QTest::newRow("asynchronous read") << true;
-		QTest::newRow("synchronous read") << false;
-	}
-
-	void defaultModeIsOnlyOnObject()
-	{
-		std::unique_ptr<TestWindow> win(TestWindow::Create());
-		QCOMPARE(win->autoPickPivotMode(), ccGLWindowInterface::AutoPickPivotMode::OnlyOnObject);
-	}
-
-	//! The text of a mode in the persistent settings, and back. An unknown text gives the default mode.
-	void modeSettingText()
-	{
-		using Mode = ccGLWindowInterface::AutoPickPivotMode;
-		// the stored texts (a change of them loses the choice of the users)
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeSettingText(Mode::OnlyOnObject), QString("OnlyOnObject"));
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeSettingText(Mode::Always), QString("Always"));
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeFromSettingText("OnlyOnObject"), Mode::OnlyOnObject);
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeFromSettingText("Always"), Mode::Always);
-		// no setting yet, or a text of another version
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeFromSettingText(QString()), Mode::OnlyOnObject);
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeFromSettingText("always"), Mode::OnlyOnObject);
-		QCOMPARE(ccGLWindowInterface::AutoPickPivotModeFromSettingText("Sometimes"), Mode::OnlyOnObject);
-	}
-
-	void alwaysModeBackgroundMovesPivotToCentreRay_data()
-	{
-		readModes_data();
-	}
-
-	//! "Always", background at the centre pixel: the pivot goes to the centre ray, at its former depth
-	void alwaysModeBackgroundMovesPivotToCentreRay()
-	{
-		QFETCH(bool, async);
-		PREPARE_VIEW(view, Scene::EmptyCenter);
-		view.win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::Always);
-		const CCVector3d camera = view.cameraCenter();
-		const CCVector3d start  = SetOffRayPivot(view, OffRayZ);
-
-		const QString why = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-
-		// the camera looks down -Z: the centre ray is the line (camera x, camera y), and the depth is Z
-		const CCVector3d pivot     = view.pivot();
-		const double     tolerance = CentreRayTolerance(view, camera.z - OffRayZ);
-		const QString    text      = VectorText(pivot) + " / start " + VectorText(start) + " / camera " + VectorText(camera);
-		QVERIFY2(std::abs(pivot.x - camera.x) <= tolerance, qPrintable(text));
-		QVERIFY2(std::abs(pivot.y - camera.y) <= tolerance, qPrintable(text));
-		QVERIFY2(std::abs(pivot.z - OffRayZ) <= 1.0e-6, qPrintable(text));
-		// the test can see a pivot that stays: the start is far from the ray
-		QVERIFY2(std::abs(OffRayX) > 4 * tolerance && std::abs(OffRayY) > 4 * tolerance, qPrintable(QString::number(tolerance)));
-		// this view has no rotation, so "the depth" is the world Z here, and a pivot change cannot move the view:
-		// alwaysModeKeepsWindowDepthAndView tests the depth and the view with a rotation, and in orthographic views
-		QVERIFY2(SamePoint(view.cameraCenter(), camera, 1.0e-9), qPrintable(VectorText(view.cameraCenter())));
-	}
-
-	void alwaysModeKeepsWindowDepthAndView_data()
-	{
-		QTest::addColumn<bool>("async");
-		QTest::addColumn<bool>("perspective");
-		QTest::addColumn<double>("angleDeg");
-		QTest::newRow("perspective, rotated, asynchronous read") << true << true << 30.0;
-		QTest::newRow("perspective, rotated, synchronous read") << false << true << 30.0;
-		QTest::newRow("orthographic, asynchronous read") << true << false << 0.0;
-		QTest::newRow("orthographic, synchronous read") << false << false << 0.0;
-		QTest::newRow("orthographic, rotated, asynchronous read") << true << false << 30.0;
-		QTest::newRow("orthographic, rotated, synchronous read") << false << false << 30.0;
-	}
-
-	//! "Always", background at the centre pixel, in a rotated view and in orthographic views (#236)
-	/** The new pivot is at the centre pixel, at the window depth of the former pivot. The view does not move.
-	    With a rotation of the view, the window depth is not the world Z: a pivot that keeps its world Z fails.
-	    With a rotation, a new pivot moves the view unless the camera follows: a view that jumps fails.
-	**/
-	void alwaysModeKeepsWindowDepthAndView()
-	{
-		QFETCH(bool, async);
-		QFETCH(bool, perspective);
-		QFETCH(double, angleDeg);
-
-		QVERIFY2(m_view, "No view");
-		View& view = *m_view;
-		// a request of an older view (the first paint of the test case) would give its point to this one
-		QVERIFY(view.waitRequestEndsWithoutPaint());
-		view.setScene(Scene::EmptyCenterDeep);
-		{
-			// rotation of the view about the vertical axis of the screen
-			ccGLMatrixd viewMat;
-			viewMat.initFromParameters(CCCoreLib::DegreesToRadians(angleDeg), CCVector3d(0, 1, 0), CCVector3d(0, 0, 0));
-			const QString why = view.fitView(viewMat, perspective);
-			QVERIFY2(why.isEmpty(), qPrintable("View rule: " + why));
-		}
-
-		// the start pivot: off the centre pixel, off the planes, between their depths.
-		// The camera follows (as a pick of the user): same view
-		const CCVector3d start = view.pivot() + CCVector3d(OffRayX, OffRayY, OffRayZ);
-		view.win->setPivotPoint(start, true, false);
-
-		ccGLCameraParameters before;
-		view.win->getGLCameraParameters(before);
-		const CCVector3d centre(before.viewport[0] + before.viewport[2] / 2.0, before.viewport[1] + before.viewport[3] / 2.0, 0);
-		CCVector3d       startWindow;
-		QVERIFY(before.project(start, startWindow));
-		// the test can see a pivot that stays (far from the centre pixel), and the start has a depth to keep
-		QVERIFY2(PixelDistance(startWindow, centre) > 20.0, qPrintable(VectorText(startWindow)));
-		QVERIFY2(startWindow.z > 0.0 && startWindow.z < 1.0, qPrintable(VectorText(startWindow)));
-
-		// two fixed points of the scene (a corner of each plane): where the view shows them
-		const CCVector3d fixed[2] = {CCVector3d(-5, 1, -3), CCVector3d(5, -1, 3)};
-		CCVector3d       fixedBefore[2];
-		for (int i = 0; i < 2; ++i)
-		{
-			QVERIFY(before.project(fixed[i], fixedBefore[i]));
-		}
-
-		// control: "Only on object" keeps the pivot, so the centre pixel shows the background in this view
-		QString why = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
-
-		view.win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::Always);
-		why = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-
-		const CCVector3d pivot = view.pivot();
-		const QString    text  = VectorText(pivot) + " / start " + VectorText(start);
-		QVERIFY2(!SamePoint(pivot, start, 1.0), qPrintable(text));
-
-		// the view does not move: the fixed points stay at their pixels and at their depths
-		ccGLCameraParameters after;
-		view.win->getGLCameraParameters(after);
-		for (int i = 0; i < 2; ++i)
-		{
-			CCVector3d fixedAfter;
-			QVERIFY(after.project(fixed[i], fixedAfter));
-			const QString fixedText = QString("point %1: ").arg(i) + VectorText(fixedAfter) + " / before " + VectorText(fixedBefore[i]);
-			QVERIFY2(PixelDistance(fixedAfter, fixedBefore[i]) <= 1.0e-6, qPrintable(fixedText));
-			QVERIFY2(std::abs(fixedAfter.z - fixedBefore[i].z) <= DepthTolerance, qPrintable(fixedText));
-		}
-
-		// the centre pixel and the depth of the start, with the camera of the pick and with the camera after it
-		int index = 0;
-		for (const ccGLCameraParameters* camera : {&before, &after})
-		{
-			CCVector3d pivotWindow;
-			QVERIFY(camera->project(pivot, pivotWindow));
-			const QString windowText = QString("camera %1: window ").arg(index++) + VectorText(pivotWindow) + " / start window " + VectorText(startWindow) + " / pivot " + text;
-			// the pixel of the pick is the one at (width / 2, height / 2): at most 1 pixel from the centre of the viewport
-			QVERIFY2(std::abs(pivotWindow.x - centre.x) <= 1.0 && std::abs(pivotWindow.y - centre.y) <= 1.0, qPrintable(windowText));
-			QVERIFY2(std::abs(pivotWindow.z - startWindow.z) <= DepthTolerance, qPrintable(windowText));
-		}
-
-		// with a rotation, the depth of the view is not the world Z: the same depth gives another Z
-		if (angleDeg != 0.0)
-		{
-			QVERIFY2(std::abs(pivot.z - start.z) > 0.5, qPrintable(text));
-		}
-
-		// the two points are apart on the screen: a view that keeps one pixel only (another zoom) fails
-		QVERIFY2(PixelDistance(fixedBefore[0], fixedBefore[1]) > 50.0, qPrintable(VectorText(fixedBefore[0]) + VectorText(fixedBefore[1])));
-	}
-
-	void onlyOnObjectBackgroundKeepsPivot_data()
-	{
-		readModes_data();
-	}
-
-	//! Control of the test above: "Only on object", same view, the pivot stays
-	void onlyOnObjectBackgroundKeepsPivot()
-	{
-		QFETCH(bool, async);
-		PREPARE_VIEW(view, Scene::EmptyCenter);
-		const CCVector3d start = SetOffRayPivot(view, OffRayZ);
-
-		const QString why = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
-	}
-
-	void alwaysModeObjectAtCentreEqualsOnlyOnObject_data()
-	{
-		readModes_data();
-	}
-
-	//! "Always", an object at the centre pixel: the picked point, as "Only on object"
-	void alwaysModeObjectAtCentreEqualsOnlyOnObject()
-	{
-		QFETCH(bool, async);
-		using Mode = ccGLWindowInterface::AutoPickPivotMode;
-		CCVector3d pivots[2];
-		int        index = 0;
-		for (Mode mode : {Mode::OnlyOnObject, Mode::Always})
-		{
-			PREPARE_VIEW(view, Scene::CenterHit);
-			view.win->setAutoPickPivotMode(mode);
-			// the start is off the ray and off the plane: neither the start nor its depth is the result
-			SetOffRayPivot(view, OffRayZ);
-			const QString why = PickOnce(view, async);
-			QVERIFY2(why.isEmpty(), qPrintable(why));
-			pivots[index++] = view.pivot();
-		}
-		// the first plane is at z = 0, and the centre ray is the line (camera x, camera y)
-		const CCVector3d camera    = m_view->cameraCenter();
-		const double     tolerance = CentreRayTolerance(*m_view, camera.z);
-		const QString    text      = VectorText(pivots[0]) + " / always " + VectorText(pivots[1]);
-		QVERIFY2(std::abs(pivots[0].z) < 1.0e-3, qPrintable(text));
-		QVERIFY2(std::abs(pivots[0].x - camera.x) <= tolerance && std::abs(pivots[0].y - camera.y) <= tolerance, qPrintable(text));
-		QVERIFY2(SamePoint(pivots[1], pivots[0], 1.0e-9), qPrintable(text));
-	}
-
-	void alwaysModePivotBehindCameraKeepsPivot_data()
-	{
-		readModes_data();
-	}
-
-	//! "Always", background at the centre pixel, the pivot behind the camera (no depth in the view): the pivot stays
-	void alwaysModePivotBehindCameraKeepsPivot()
-	{
-		QFETCH(bool, async);
-		PREPARE_VIEW(view, Scene::EmptyCenter);
-		view.win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::Always);
-		const CCVector3d camera = view.cameraCenter();
-		const CCVector3d behind = SetOffRayPivot(view, camera.z + 5.0);
-
-		QString why = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(SamePoint(view.pivot(), behind, 0.0), qPrintable(VectorText(view.pivot())));
-
-		// positive control: from the same view, a pivot in front of the camera moves
-		const CCVector3d front = SetOffRayPivot(view, OffRayZ);
-		why                    = PickOnce(view, async);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(!SamePoint(view.pivot(), front, 1.0), qPrintable(VectorText(view.pivot())));
-	}
-
-	//! "Always", background at the centre pixel, the mouse moves the view: the pivot stays (the rule of the pick)
-	void alwaysModeMouseMovedKeepsPivot()
-	{
-		PREPARE_VIEW(view, Scene::EmptyCenter);
-		view.win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::Always);
-		const CCVector3d start = SetOffRayPivot(view, OffRayZ);
-
-		// the synchronous read runs in each pass; the paint drops its point while the mouse moves the view
-		view.win->setMouseMovedState(true);
-		QString why = PickOnce(view, false);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
-
-		// positive control: the same paint with a still mouse moves the pivot
-		view.win->setMouseMovedState(false);
-		why = PickOnce(view, false);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(!SamePoint(view.pivot(), start, 1.0), qPrintable(VectorText(view.pivot())));
-	}
-
-	//! "Always", the auto-pick off: the pivot stays
-	void alwaysModeAutoPickOffKeepsPivot()
-	{
-		PREPARE_VIEW(view, Scene::EmptyCenter);
-		view.win->setAutoPickPivotMode(ccGLWindowInterface::AutoPickPivotMode::Always);
-		view.win->setAutoPickPivotAtCenter(false);
-		const CCVector3d start = SetOffRayPivot(view, OffRayZ);
-		QVERIFY(view.paintNow());
-		QVERIFY(!view.win->requestPending());
-		QVERIFY2(SamePoint(view.pivot(), start, 0.0), qPrintable(VectorText(view.pivot())));
-
-		// positive control: on again, the same view moves the pivot
-		view.win->setAutoPickPivotAtCenter(true);
-		const QString why = PickOnce(view, true);
-		QVERIFY2(why.isEmpty(), qPrintable(why));
-		QVERIFY2(!SamePoint(view.pivot(), start, 1.0), qPrintable(VectorText(view.pivot())));
 	}
 
 	//! Last test: the release of the GL state cancels a pending request, with no GL error

@@ -4,8 +4,6 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/CCAppCommon.h
 		${CMAKE_CURRENT_LIST_DIR}/cc3DMouseCredit.h
 		${CMAKE_CURRENT_LIST_DIR}/ccApplicationBase.h
-		${CMAKE_CURRENT_LIST_DIR}/ccAutoPickPivotControl.h
-		${CMAKE_CURRENT_LIST_DIR}/ccAutoPickPivotSetting.h
 		${CMAKE_CURRENT_LIST_DIR}/ccCameraParamEditDlg.h
 		${CMAKE_CURRENT_LIST_DIR}/ccDisplaySettingsDlg.h
 		${CMAKE_CURRENT_LIST_DIR}/ccGPUMemoryPanel.h

@@ -806,22 +806,6 @@ add_test( NAME TestGLAsyncDepthRead COMMAND TestGLAsyncDepthRead )
 # heavy GPU draws, and a printed poll time (a measure): never in parallel with another test
 set_tests_properties( TestGLAsyncDepthRead PROPERTIES RUN_SERIAL TRUE )
 
-# A value that belongs to one OpenGL context: ccGLContextBound (#81) (needs an OpenGL 2.1 compatibility context)
-add_executable( TestGLContextBound
-    TestGLContextBound.cpp
-)
-
-set_target_properties( TestGLContextBound PROPERTIES AUTOMOC ON )
-
-target_link_libraries( TestGLContextBound
-    PRIVATE
-        GLTestHarness
-        QCC_DB_LIB
-        Qt6::Test
-)
-
-add_test( NAME TestGLContextBound COMMAND TestGLContextBound )
-
 # Whole-cloud GPU cache of a point cloud, and the sliced upload of a buffer slot (needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudGLCache
     TestCloudGLCache.cpp

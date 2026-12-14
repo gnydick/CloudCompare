@@ -126,50 +126,5 @@ if( BUILD_TESTING )
 
 	add_test( NAME TestSceneSelection COMMAND TestSceneSelection )
 
-	# Auto-pick of the rotation center: the state of a 3D view in the persistent settings (#236; the view is not shown: no GL)
-	add_executable( TestAutoPickPivotSetting
-		test/TestAutoPickPivotSetting.cpp
-	)
-
-	set_target_properties( TestAutoPickPivotSetting PROPERTIES AUTOMOC ON )
-
-	target_link_libraries( TestAutoPickPivotSetting
-		PRIVATE
-			CCAppCommon
-			QCC_GL_LIB
-			Qt6::Test
-	)
-
-	add_test( NAME TestAutoPickPivotSetting COMMAND TestAutoPickPivotSetting )
-
-	# Auto-pick of the rotation center: the menu and the highlight of its tool bar button (#236)
-	# A tool bar is shown on the screen (the press on the button opens the menu). No GL.
-	# The functions that show it need a desktop: they are skipped with the text of the lack on a machine with none
-	# (CC_TEST_REQUIRE_GL=1: they fail there. #79)
-	add_executable( TestAutoPickPivotControl
-		test/TestAutoPickPivotControl.cpp
-	)
-
-	set_target_properties( TestAutoPickPivotControl PROPERTIES AUTOMOC ON )
-
-	target_include_directories( TestAutoPickPivotControl
-		PRIVATE
-			# TestWindowFocus.h only (header only: no link to GLTestHarness)
-			$<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
-	)
-
-	target_link_libraries( TestAutoPickPivotControl
-		PRIVATE
-			CCAppCommon
-			QCC_GL_LIB
-			Qt6::Test
-	)
-
-	add_test( NAME TestAutoPickPivotControl COMMAND TestAutoPickPivotControl )
-	# with no desktop, the functions that show a window on the screen are skipped (#79)
-	cc_add_no_desktop_tests( TestAutoPickPivotControl )
-	# a window on the screen and mouse events: never in parallel with another test
-	set_tests_properties( TestAutoPickPivotControl PROPERTIES RUN_SERIAL TRUE )
-
 	add_subdirectory( test )
 endif()
