@@ -1033,6 +1033,7 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Releases all the GPU memory of each cloud below 'root' (the "Reset all VBOs" command)
 	/** The clouds: the descendants of 'root' of the exact type CC_TYPES::POINT_CLOUD ('root' itself is not one of them).
+	    The stores that each cloud shows (ccGLCacheList::ReleaseShownBy): its own, and those of its octree (#299).
 	    \return the sum of the bytes freed
 	 **/
 	[[nodiscard]] static FreedGPUBytes ReleaseGPUMemoryOfCloudsUnder(const ccHObject& root);

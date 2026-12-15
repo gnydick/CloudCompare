@@ -184,10 +184,29 @@ std::size_t ccGLCacheList::ReleaseOwnedBy(const std::vector<Owner>& owners)
 
 std::size_t ccGLCacheList::ReleaseShownBy(const ccHObject& entity)
 {
-	const std::uint64_t key = entity.glResidencyKey().id().value();
-	Entries::Access     access(ProcessEntries(), "ReleaseShownBy is called");
-	return ReleaseSelected(access.listForCallbacksOf("ReleaseShownBy"), [key](const Owner& owner)
-	                       { return owner.shownByKey() == key; });
+	return ReleaseShownBy(std::vector<const ccHObject*>{&entity});
+}
+
+std::size_t ccGLCacheList::ReleaseShownBy(const std::vector<const ccHObject*>& entities)
+{
+	// one pass over the list for any number of entities
+	std::unordered_set<std::uint64_t> keys;
+	for (const ccHObject* entity : entities)
+	{
+		if (entity)
+		{
+			keys.insert(entity->glResidencyKey().id().value());
+		}
+	}
+	// an empty call takes the access too: a callback that makes it is a fault with any argument
+	Entries::Access access(ProcessEntries(), "ReleaseShownBy is called");
+	if (keys.empty())
+	{
+		return 0;
+	}
+	// no key is 0 (Owner::shownByKey): an entry with no owner is never one of them
+	return ReleaseSelected(access.listForCallbacksOf("ReleaseShownBy"), [&keys](const Owner& owner)
+	                       { return keys.count(owner.shownByKey()) != 0; });
 }
 
 std::size_t ccGLCacheList::ReleaseSelected(const std::vector<Entry*>& entries, const std::function<bool(const Owner&)>& wanted)
