@@ -20,6 +20,7 @@
 
 // Local
 #include "ccGLCacheList.h"
+#include "ccGLRangeFill.h"
 #include "qCC_db.h"
 
 // Qt
@@ -63,8 +64,32 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	/** A ccGLSplitDrawBufferSlot has no such limit. **/
 	static constexpr std::size_t MaxEntryCount = 2147483647;
 
-	//! Largest byte count of one glBufferSubData call of the fallback route of upload() (64 MiB)
+	//! Largest byte count of one glBufferSubData call of the sliced route of upload() (64 MiB)
 	static constexpr std::size_t UploadSliceBytes = std::size_t(64) << 20;
+
+	//! How upload() and rebuild() write the bytes of a buffer
+	enum class WriteRoute
+	{
+		Mapped, //!< one write-only mapping (glMapBuffer); for upload(), the sliced route when the mapping fails
+		Sliced  //!< glBufferSubData, in order: upload() in slices of UploadSliceBytes, rebuild() in pieces of RebuildPieceBytes
+	};
+
+	//! Smallest byte count that upload() and rebuild() write on the sliced route only: 2^32 (#305)
+	/** A buffer of 2^32 bytes or more written through one mapping got only its first (size mod 2^32) bytes onto the GPU
+	    (RTX 4090, driver 610.88): exactly 2^32 bytes drew nothing. glGetBufferSubData still read the right bytes.
+	    The same buffers written by slices drew every byte (TestLargeBufferDraw, CC_TEST_LARGE_GL=1).
+	**/
+	static constexpr std::uint64_t SlicedOnlyWriteBytes = std::uint64_t(1) << 32;
+
+	//! The route of upload() and rebuild() for a buffer of 'byteCount' bytes: the one place of the rule (no GL call)
+	static constexpr WriteRoute RouteOfWrite(std::uint64_t byteCount)
+	{
+		return byteCount >= SlicedOnlyWriteBytes ? WriteRoute::Sliced : WriteRoute::Mapped;
+	}
+
+	//! Size of the one RAM piece of the sliced route of rebuild(): each range of units is filled there, then sent (64 MiB)
+	/** A piece holds a whole number of units, one at least. **/
+	static constexpr std::size_t RebuildPieceBytes = UploadSliceBytes;
 
 	//! Usage hint of the buffers of every whole-object cache (mesh vertex, mesh index, cloud)
 	/** Each build writes the whole buffer, then many frames draw it: the driver may keep it in VRAM.
@@ -103,10 +128,12 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	};
 
 	//! Replaces the buffer by a new one, sized with glBufferData, then copies src into it. Leaves the binding at 0.
-	/** The copy goes through one write-only mapping (glMapBuffer), as in rebuild(): the mapped route.
+	/** RouteOfWrite(byteCount) picks the route; no caller picks it.
+	    Below SlicedOnlyWriteBytes the copy goes through one write-only mapping (glMapBuffer): the mapped route.
 	    With glBufferSubData the next draw of a large buffer waited for the copy (#204).
 	    When the mapping fails (no pointer, or glUnmapBuffer returns GL_FALSE), the same call writes every byte again
-	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route. The result is still Ok,
+	    with glBufferSubData, in slices of UploadSliceBytes, in order: the sliced route.
+	    From SlicedOnlyWriteBytes on, the sliced route alone writes the bytes, with no mapping (#305). The result is Ok,
 	    unless GL reports an error after the slices (a driver can report GL_OUT_OF_MEMORY there, #87): then AllocationFailed.
 	    MappedUploadCount() and SlicedUploadCount() tell which route ran.
 	    On a failure the buffer is released.
@@ -126,18 +153,25 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	              std::size_t           entryCount,
 	              const Stamps&         stamps);
 
-	//! Replaces the buffer by a new one, sizes it, maps it write-only, calls fill(mappedPointer), unmaps. Leaves the binding at 0.
-	/** On a failure the buffer is released.
-	    'fill' runs on the calling thread and must write every byte. It is not called if byteCount is 0.
+	//! Replaces the buffer by a new one of entryCount entries, sizes it, and fills it with 'fill'. Leaves the binding at 0.
+	/** The byte count is entryCount * fill.bytesPerEntry(): no caller states it, so it cannot disagree with the unit of
+	    the fill. entryCount must be a whole number of units of 'fill' (else AllocationFailed, with no GL buffer).
+	    RouteOfWrite(byteCount) picks the route; no caller picks it.
+	    Below SlicedOnlyWriteBytes: the buffer is mapped write-only, fill writes every unit into the mapping in one range,
+	    then the buffer is unmapped (the mapped route).
+	    From SlicedOnlyWriteBytes on (#305): fill writes one range of units into one RAM piece of RebuildPieceBytes, the piece
+	    goes to the buffer with glBufferSubData, and the same piece takes the next range (the sliced route; no RAM copy of
+	    the whole buffer). GL is asked for its error after the last piece: an error gives AllocationFailed.
+	    On a failure the buffer is released.
+	    'fill' runs on the calling thread and must write every byte of each range. It is not called if byteCount is 0.
 	    It can hand the memory to worker threads, if it waits for them. It must not call GL.
 	**/
-	Result rebuild(QOpenGLFunctions_2_1*             gl,
-	               QOpenGLBuffer::Type               type,
-	               GLenum                            usage,
-	               std::size_t                       byteCount,
-	               std::size_t                       entryCount,
-	               const Stamps&                     stamps,
-	               const std::function<void(void*)>& fill);
+	Result rebuild(QOpenGLFunctions_2_1* gl,
+	               QOpenGLBuffer::Type   type,
+	               GLenum                usage,
+	               std::size_t           entryCount,
+	               const Stamps&         stamps,
+	               const ccGLRangeFill&  fill);
 
 	//! Binds the buffer (the caller resets the binding)
 	/** \return false if the buffer does not exist
@@ -185,8 +219,8 @@ class QCC_DB_LIB_API ccGLBufferSlot
 	    GL thread only, like the slots; the counter itself is atomic. A reader takes the difference of two readings.
 	**/
 	static std::uint64_t MappedUploadCount();
-	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed),
-	//! also when GL then reported an error (AllocationFailed)
+	//! Number of upload() calls of the process that wrote their bytes with glBufferSubData (the sliced route: the mapping failed,
+	//! or the buffer has SlicedOnlyWriteBytes or more), also when GL then reported an error (AllocationFailed)
 	/** See MappedUploadCount. **/
 	static std::uint64_t SlicedUploadCount();
 
@@ -310,8 +344,15 @@ struct QCC_DB_LIB_API ccGLBufferTestHooks
 	static bool failNextBoxTable;
 	//! The next upload() or rebuild() returns AllocationFailed, then the flag resets
 	static bool failNextAllocation;
-	//! The next rebuild() returns UnmapFailed, then the flag resets
+	//! The next rebuild() on the mapped route returns UnmapFailed, then the flag resets
 	static bool failNextUnmap;
+	//! The next rebuild() of at least 1 byte takes the sliced route (its pieces), whatever its size, then the flag resets
+	/** Only toward the sliced route: no hook gives a mapping to a buffer of SlicedOnlyWriteBytes or more. **/
+	static bool forceNextRebuildPieces;
+	//! Bytes of the RAM piece of the sliced route of rebuild(); 0: ccGLBufferSlot::RebuildPieceBytes (stays until reset)
+	static std::size_t rebuildPieceBytes;
+	//! Number of pieces of the last rebuild() that returned Ok: 0 on the mapped route (written by rebuild(), never read by it)
+	static unsigned rebuildPieceCount;
 	//! The next upload() of at least 1 byte gets no mapping (as when glMapBuffer returns null: it is not called), then the flag resets
 	/** That upload writes through the sliced route. **/
 	static bool failNextUploadMap;

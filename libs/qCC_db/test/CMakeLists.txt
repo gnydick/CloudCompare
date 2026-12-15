@@ -915,6 +915,26 @@ target_link_libraries( TestCloudLargeBuffer
 
 add_test( NAME TestCloudLargeBuffer COMMAND TestCloudLargeBuffer )
 
+# Cloud, mesh and raw GL buffers above 4 GiB: is the data after byte 2^32 drawn? (#305; measurements; runs only with
+# CC_TEST_LARGE_GL=1; needs an OpenGL 2.1 compatibility context)
+add_executable( TestLargeBufferDraw
+    TestLargeBufferDraw.cpp
+    CachedDrawTestHelpers.h
+)
+
+set_target_properties( TestLargeBufferDraw PROPERTIES AUTOMOC ON )
+
+target_link_libraries( TestLargeBufferDraw
+    PRIVATE
+        GLTestHarness
+        QCC_DB_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestLargeBufferDraw COMMAND TestLargeBufferDraw )
+# several GiB of video memory: never in parallel with another test
+set_tests_properties( TestLargeBufferDraw PROPERTIES RUN_SERIAL TRUE )
+
 # Cloud above the count of one GL draw call: split draws from the GPU cache, with a small injected limit (#212; needs an OpenGL 2.1 compatibility context)
 add_executable( TestCloudSplitDraw
     TestCloudSplitDraw.cpp

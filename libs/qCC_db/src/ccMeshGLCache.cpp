@@ -734,29 +734,21 @@ ccGLBufferSlot::Result ccMeshVertexCache::build(QOpenGLFunctions_2_1* gl, ccGLBu
 	case Kind::IdxRGBA:
 		return target.upload(gl, type, usage, cloud->rgbaColors()->data(), byteCount, entryCount, stamps);
 	case Kind::IdxSFColor:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillSFColors(nullptr, *cloud, *sf, static_cast<ColorCompType*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::SFColors(nullptr, *cloud, *sf, Mode::Parallel));
 	case Kind::IdxVertexNormal:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillVertexNormalIndexes(nullptr, *cloud, static_cast<float*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::VertexNormalIndexes(nullptr, *cloud, Mode::Parallel));
 	case Kind::ExpPosition:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillExpandedPositions(*mesh, *cloud, static_cast<PointCoordinateType*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::ExpandedPositions(*mesh, *cloud, Mode::Parallel));
 	case Kind::ExpRGBA:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillExpandedRGBA(*mesh, *cloud, static_cast<ColorCompType*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::ExpandedRGBA(*mesh, *cloud, Mode::Parallel));
 	case Kind::ExpSFColor:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillSFColors(mesh, *cloud, *sf, static_cast<ColorCompType*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::SFColors(mesh, *cloud, *sf, Mode::Parallel));
 	case Kind::ExpVertexNormal:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillVertexNormalIndexes(mesh, *cloud, static_cast<float*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::VertexNormalIndexes(mesh, *cloud, Mode::Parallel));
 	case Kind::ExpTriNormal:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillTriNormalIndexes(*mesh, static_cast<float*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::TriNormalIndexes(*mesh, Mode::Parallel));
 	case Kind::ExpTexCoord:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillTexCoords(*mesh, static_cast<float*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::TexCoords(*mesh, Mode::Parallel));
 	default:
 		break;
 	}
@@ -1483,22 +1475,18 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 			// the triangles of a ccMesh are one array of 3 vertex numbers
 			return target.upload(gl, type, usage, s.mesh->triVertIndexesData(), byteCount, entryCount, stamps);
 		}
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillSubMeshTriangles(*sub, Layout::Indexed, static_cast<unsigned*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::SubMeshTriangles(*sub, Layout::Indexed, Mode::Parallel));
 	case Kind::TrianglesExpanded:
 		if (!sub)
 		{
 			// 'prepare' refuses this request
 			break;
 		}
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillSubMeshTriangles(*sub, Layout::Expanded, static_cast<unsigned*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::SubMeshTriangles(*sub, Layout::Expanded, Mode::Parallel));
 	case Kind::WireIndexed:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillWire(*owner, Layout::Indexed, static_cast<unsigned*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::Wire(*owner, Layout::Indexed, Mode::Parallel));
 	case Kind::WireExpanded:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillWire(*owner, Layout::Expanded, static_cast<unsigned*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::Wire(*owner, Layout::Expanded, Mode::Parallel));
 	case Kind::TrianglesIndexedKept:
 	case Kind::TrianglesExpandedKept:
 	case Kind::WireIndexedKept:
@@ -1520,11 +1508,9 @@ ccGLBufferSlot::Result ccMeshIndexCache::build(QOpenGLFunctions_2_1* gl, ccGLBuf
 		const Layout                 layout = parts.layout;
 		if (parts.wire)
 		{
-			return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-			                      { ccMeshBufferFill::FillKeptWire(*owner, *list, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+			return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::KeptWire(*owner, *list, layout, Mode::Parallel));
 		}
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [=](void* dst)
-		                      { ccMeshBufferFill::FillKeptTriangles(*owner, *list, layout, static_cast<unsigned*>(dst), Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::KeptTriangles(*owner, *list, layout, Mode::Parallel));
 	}
 	// the vertex cache builds these: 'checks' refuses them here
 	case Kind::IdxPosition:

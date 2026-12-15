@@ -28,11 +28,16 @@
 #include <cassert>
 #include <cstring>
 #include <limits>
+#include <new>
 #include <optional>
+#include <vector>
 
 bool     ccGLBufferTestHooks::failNextBoxTable   = false;
 bool     ccGLBufferTestHooks::failNextAllocation = false;
 bool     ccGLBufferTestHooks::failNextUnmap      = false;
+bool        ccGLBufferTestHooks::forceNextRebuildPieces = false;
+std::size_t ccGLBufferTestHooks::rebuildPieceBytes      = 0;
+unsigned    ccGLBufferTestHooks::rebuildPieceCount      = 0;
 bool     ccGLBufferTestHooks::failNextUploadMap   = false;
 bool     ccGLBufferTestHooks::failNextUploadUnmap = false;
 bool     ccGLBufferTestHooks::failNextUploadSlices = false;
@@ -81,11 +86,41 @@ namespace
 	std::atomic<std::uint64_t> s_mappedUploads{0};
 	std::atomic<std::uint64_t> s_slicedUploads{0};
 
+	//! A byte count that the mapped route may write: below ccGLBufferSlot::SlicedOnlyWriteBytes (#305)
+	/** Of() is the only way to a value, so WriteMapped cannot get a byte count of the sliced-only route. **/
+	class MappableByteCount
+	{
+	  public:
+		//! The count, when RouteOfWrite gives the mapped route for it
+		static std::optional<MappableByteCount> Of(std::size_t byteCount)
+		{
+			if (ccGLBufferSlot::RouteOfWrite(byteCount) != ccGLBufferSlot::WriteRoute::Mapped)
+			{
+				return std::nullopt;
+			}
+			return MappableByteCount(byteCount);
+		}
+
+		std::size_t value() const
+		{
+			return m_value;
+		}
+
+	  private:
+		explicit MappableByteCount(std::size_t value)
+		    : m_value(value)
+		{
+		}
+
+		std::size_t m_value;
+	};
+
 	//! Copies byteCount bytes (at least 1) into the bound buffer through one write-only mapping
 	/** \return false when the content of the buffer is not defined: no mapping, or glUnmapBuffer returned GL_FALSE
 	 **/
-	bool WriteMapped(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, std::size_t byteCount)
+	bool WriteMapped(QOpenGLFunctions_2_1* gl, GLenum target, const void* src, MappableByteCount mappable)
 	{
+		const std::size_t byteCount = mappable.value();
 		if (ccGLBufferTestHooks::failNextUploadMap)
 		{
 			ccGLBufferTestHooks::failNextUploadMap = false;
@@ -144,7 +179,62 @@ namespace
 		return slices;
 	}
 
-	//! Writes byteCount bytes (at least 1) of src into the bound buffer: the mapped route, then the sliced route when the mapping fails
+	//! Maps the bound buffer write-only, writes every unit of 'fill' into the mapping in one range, unmaps
+	/** \return none when GL gives no mapping; else whether glUnmapBuffer kept the content (false: it is undefined) **/
+	std::optional<bool> FillMapped(QOpenGLFunctions_2_1* gl, GLenum target, const ccGLRangeFill& fill, MappableByteCount mappable)
+	{
+		void* mapped = gl->glMapBuffer(target, GL_WRITE_ONLY);
+		if (!mapped)
+		{
+			DropPendingErrors(gl);
+			return std::nullopt;
+		}
+		fill(mapped, 0, mappable.value() / fill.unitBytes());
+		return gl->glUnmapBuffer(target) != GL_FALSE;
+	}
+
+	//! Writes the byteCount bytes (at least 1, a whole number of units) of 'fill' into the bound buffer, range by range:
+	//! each range is filled into one RAM piece, sent with glBufferSubData, then the piece takes the next range (#305)
+	/** The piece holds RebuildPieceBytes (or ccGLBufferTestHooks::rebuildPieceBytes), as whole units, one unit at least.
+	    \return the number of pieces; none when the piece cannot be allocated or GL reported an error (content not defined)
+	**/
+	[[nodiscard]] std::optional<unsigned> FillPieces(QOpenGLFunctions_2_1* gl, GLenum target, const ccGLRangeFill& fill, std::size_t byteCount)
+	{
+		const std::size_t unitBytes  = fill.unitBytes();
+		const std::size_t units      = byteCount / unitBytes;
+		const std::size_t pieceBytes = ccGLBufferTestHooks::rebuildPieceBytes != 0 ? ccGLBufferTestHooks::rebuildPieceBytes : ccGLBufferSlot::RebuildPieceBytes;
+		const std::size_t pieceUnits = (std::min)(units, (std::max)(std::size_t(1), pieceBytes / unitBytes));
+
+		std::vector<unsigned char> piece;
+		try
+		{
+			piece.resize(pieceUnits * unitBytes);
+		}
+		catch (const std::bad_alloc&)
+		{
+			return std::nullopt;
+		}
+
+		// the read after the loop speaks for the pieces only
+		DropPendingErrors(gl);
+		unsigned pieces = 0;
+		for (std::size_t first = 0; first < units; first += pieceUnits)
+		{
+			const std::size_t count = (std::min)(pieceUnits, units - first);
+			fill(piece.data(), first, count);
+			gl->glBufferSubData(target, static_cast<GLintptr>(first * unitBytes), static_cast<GLsizeiptr>(count * unitBytes), piece.data());
+			++pieces;
+		}
+		if (gl->glGetError() != GL_NO_ERROR)
+		{
+			DropPendingErrors(gl);
+			return std::nullopt;
+		}
+		return pieces;
+	}
+
+	//! Writes byteCount bytes (at least 1) of src into the bound buffer, on the route of RouteOfWrite(byteCount):
+	//! the mapped route, then the sliced route when the mapping fails; or the sliced route alone (2^32 bytes or more, #305)
 	/** The one write of upload(): it counts the route (MappedUploadCount, SlicedUploadCount).
 	    \return the number of glBufferSubData calls (0 on the mapped route); none when the content of the buffer is not defined
 	**/
@@ -152,12 +242,13 @@ namespace
 	{
 		// the mapped route first: after glBufferSubData the next draw of a large buffer waits for the copy (#204).
 		// glBufferData with the bytes (one step, no mapping) was slower: a 400 MB build took 160 to 171 ms, not 115 to 122 ms (#227)
-		if (WriteMapped(gl, target, src, byteCount))
+		const std::optional<MappableByteCount> mappable = MappableByteCount::Of(byteCount);
+		if (mappable && WriteMapped(gl, target, src, *mappable))
 		{
 			s_mappedUploads.fetch_add(1, std::memory_order_relaxed);
 			return 0u;
 		}
-		// the data store is still there after a failed mapping: the slices write every byte of it
+		// 2^32 bytes or more, or a failed mapping (the data store is still there): the slices write every byte of it
 		s_slicedUploads.fetch_add(1, std::memory_order_relaxed);
 		return WriteSliced(gl, target, src, byteCount);
 	}
@@ -374,37 +465,65 @@ ccGLBufferSlot::Result ccGLBufferSlot::upload(QOpenGLFunctions_2_1* gl,
 	return Result::Ok;
 }
 
-ccGLBufferSlot::Result ccGLBufferSlot::rebuild(QOpenGLFunctions_2_1*             gl,
-                                               QOpenGLBuffer::Type               type,
-                                               GLenum                            usage,
-                                               std::size_t                       byteCount,
-                                               std::size_t                       entryCount,
-                                               const Stamps&                     stamps,
-                                               const std::function<void(void*)>& fill)
+ccGLBufferSlot::Result ccGLBufferSlot::rebuild(QOpenGLFunctions_2_1* gl,
+                                               QOpenGLBuffer::Type   type,
+                                               GLenum                usage,
+                                               std::size_t           entryCount,
+                                               const Stamps&         stamps,
+                                               const ccGLRangeFill&  fill)
 {
+	// the byte count is the entries times the bytes of one entry of the fill: no caller states it.
+	// The entries are whole units (the ranges cover the buffer exactly), and the product fits, or the build is refused
+	const std::size_t bytesPerEntry = fill.bytesPerEntry();
+	if (entryCount % fill.entriesPerUnit() != 0 || entryCount > (std::numeric_limits<std::size_t>::max)() / bytesPerEntry)
+	{
+		release();
+		return Result::AllocationFailed;
+	}
+	const std::size_t byteCount = entryCount * bytesPerEntry;
+
 	const Result result = allocate(gl, type, usage, byteCount, entryCount);
 	if (result != Result::Ok)
 	{
 		return result;
 	}
 
-	const GLenum target   = static_cast<GLenum>(type);
-	bool         unmapped = true;
+	const GLenum target = static_cast<GLenum>(type);
+	std::optional<MappableByteCount> mappable = MappableByteCount::Of(byteCount);
+	if (byteCount != 0 && ccGLBufferTestHooks::forceNextRebuildPieces)
+	{
+		// the hook only takes the mapping away: it never gives one
+		ccGLBufferTestHooks::forceNextRebuildPieces = false;
+		mappable.reset();
+	}
+
+	if (byteCount != 0 && !mappable)
+	{
+		// 2^32 bytes or more (#305): range by range through one RAM piece
+		const std::optional<unsigned> pieces = FillPieces(gl, target, fill, byteCount);
+		gl->glBindBuffer(target, 0);
+		if (!pieces)
+		{
+			release();
+			return Result::AllocationFailed;
+		}
+		ccGLBufferTestHooks::rebuildPieceCount = *pieces;
+		finish(byteCount, entryCount, stamps);
+		return Result::Ok;
+	}
+
+	bool unmapped = true;
 	if (byteCount != 0)
 	{
-		void* mapped = gl->glMapBuffer(target, GL_WRITE_ONLY);
-		if (!mapped)
+		const std::optional<bool> filled = FillMapped(gl, target, fill, *mappable);
+		if (!filled)
 		{
 			// the implementation found no memory for the mapping
 			gl->glBindBuffer(target, 0);
 			release();
 			return Result::AllocationFailed;
 		}
-		if (fill)
-		{
-			fill(mapped);
-		}
-		unmapped = (gl->glUnmapBuffer(target) != GL_FALSE);
+		unmapped = *filled;
 	}
 	if (ccGLBufferTestHooks::failNextUnmap)
 	{
@@ -420,6 +539,7 @@ ccGLBufferSlot::Result ccGLBufferSlot::rebuild(QOpenGLFunctions_2_1*            
 		return Result::UnmapFailed;
 	}
 
+	ccGLBufferTestHooks::rebuildPieceCount = 0;
 	finish(byteCount, entryCount, stamps);
 	return Result::Ok;
 }

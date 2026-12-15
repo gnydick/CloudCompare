@@ -16,6 +16,7 @@
 
 // qCC_db
 #include <ccGLDecimStep.h>
+#include <ccGLRangeFill.h>
 #include <ccMesh.h>
 #include <ccMeshBufferFill.h>
 #include <ccParallelBlocks.h>
@@ -136,6 +137,125 @@ namespace
 			                        { ccMeshBufferFill::FillWire(sub, Layout::Expanded, dst, mode); });
 		}
 		return {};
+	}
+
+	//! One row per fill by ranges (ccMeshBufferFill::ByRange, #305): the fills of FillKind and the fills that FillKind lacks
+	enum class RangeKind
+	{
+		Whole,                //!< the FillKind of the row
+		VertexNormalVectors,  //!< FillVertexNormalVectors
+		KeptTrianglesIndexed, //!< FillKeptTriangles, every other triangle
+		KeptTrianglesExpanded,
+		KeptWireIndexed, //!< FillKeptWire, every other triangle
+		KeptWireExpanded,
+	};
+
+	//! Every other triangle of the mesh (0, 2, 4...): a kept list whose entries are not their own numbers
+	std::vector<unsigned> EveryOtherTriangle(const ccMesh& mesh)
+	{
+		std::vector<unsigned> kept;
+		for (unsigned t = 0; t < mesh.size(); t += 2)
+		{
+			kept.push_back(t);
+		}
+		return kept;
+	}
+
+	//! The whole fill of a row (one call, the whole destination) and its fill by ranges
+	struct RangeCase
+	{
+		Bytes         whole;
+		ccGLRangeFill byRange;
+	};
+	RangeCase MakeRangeCase(RangeKind range, FillKind kind, const MeshFixtures::Grid& grid, const std::vector<unsigned>& kept)
+	{
+		using namespace ccMeshBufferFill;
+		const ccMesh&        mesh  = *grid.mesh;
+		const ccPointCloud&  cloud = *grid.cloud;
+		const ccScalarField& sf    = *grid.sf;
+		const ccSubMesh&     sub   = *grid.sub;
+		const Mode           mode  = Mode::Parallel;
+
+		switch (range)
+		{
+		case RangeKind::VertexNormalVectors:
+			return {Filled<PointCoordinateType>(cloud.size() * 3, 0x55, [&](PointCoordinateType* dst) { FillVertexNormalVectors(cloud, dst, mode); }),
+			        ByRange::VertexNormalVectors(cloud, mode)};
+		case RangeKind::KeptTrianglesIndexed:
+		case RangeKind::KeptTrianglesExpanded:
+		{
+			const Layout layout = (range == RangeKind::KeptTrianglesIndexed ? Layout::Indexed : Layout::Expanded);
+			return {Filled<unsigned>(kept.size() * 3, 0x55, [&](unsigned* dst) { FillKeptTriangles(mesh, kept, layout, dst, mode); }),
+			        ByRange::KeptTriangles(mesh, kept, layout, mode)};
+		}
+		case RangeKind::KeptWireIndexed:
+		case RangeKind::KeptWireExpanded:
+		{
+			const Layout layout = (range == RangeKind::KeptWireIndexed ? Layout::Indexed : Layout::Expanded);
+			return {Filled<unsigned>(kept.size() * 6, 0x55, [&](unsigned* dst) { FillKeptWire(mesh, kept, layout, dst, mode); }),
+			        ByRange::KeptWire(mesh, kept, layout, mode)};
+		}
+		case RangeKind::Whole:
+			break;
+		}
+
+		const Bytes whole = RunFill(kind, grid, mode, 0x55);
+		switch (kind)
+		{
+		case FillKind::ExpandedPositions:
+			return {whole, ByRange::ExpandedPositions(mesh, cloud, mode)};
+		case FillKind::ExpandedRGBA:
+			return {whole, ByRange::ExpandedRGBA(mesh, cloud, mode)};
+		case FillKind::SFColorsIndexed:
+			return {whole, ByRange::SFColors(nullptr, cloud, sf, mode)};
+		case FillKind::SFColorsExpanded:
+			return {whole, ByRange::SFColors(&mesh, cloud, sf, mode)};
+		case FillKind::VertexNormalIndexesIndexed:
+			return {whole, ByRange::VertexNormalIndexes(nullptr, cloud, mode)};
+		case FillKind::VertexNormalIndexesExpanded:
+			return {whole, ByRange::VertexNormalIndexes(&mesh, cloud, mode)};
+		case FillKind::TriNormalIndexes:
+			return {whole, ByRange::TriNormalIndexes(mesh, mode)};
+		case FillKind::TexCoords:
+			return {whole, ByRange::TexCoords(mesh, mode)};
+		case FillKind::SubMeshTrianglesIndexed:
+			return {whole, ByRange::SubMeshTriangles(sub, Layout::Indexed, mode)};
+		case FillKind::SubMeshTrianglesExpanded:
+			return {whole, ByRange::SubMeshTriangles(sub, Layout::Expanded, mode)};
+		case FillKind::WireMeshIndexed:
+			return {whole, ByRange::Wire(mesh, Layout::Indexed, mode)};
+		case FillKind::WireMeshExpanded:
+			return {whole, ByRange::Wire(mesh, Layout::Expanded, mode)};
+		case FillKind::WireSubMeshIndexed:
+			return {whole, ByRange::Wire(sub, Layout::Indexed, mode)};
+		case FillKind::WireSubMeshExpanded:
+			return {whole, ByRange::Wire(sub, Layout::Expanded, mode)};
+		}
+		return {whole, ccGLRangeFill::Of<ccGLUnit<unsigned char, 1>>([](ccGLUnit<unsigned char, 1>*, std::size_t, std::size_t) {})};
+	}
+
+	//! A destination of 'bytes' bytes (all 0xAA) filled by ranges of 'pieceUnits' units, in order; 'shift' moves every
+	//! range one unit up in the source (a wrong range: the positive control)
+	Bytes FilledByRanges(const ccGLRangeFill& fill, std::size_t bytes, std::size_t pieceUnits, bool shift)
+	{
+		Bytes             out(bytes, 0xAA);
+		const std::size_t unit  = fill.unitBytes();
+		const std::size_t units = bytes / unit;
+		for (std::size_t first = 0; first < units; first += pieceUnits)
+		{
+			std::size_t count = std::min(pieceUnits, units - first);
+			std::size_t from  = first;
+			if (shift)
+			{
+				count = std::min(count, units - first - 1);
+				from  = first + 1;
+			}
+			if (count != 0)
+			{
+				fill(out.data() + first * unit, from, count);
+			}
+		}
+		return out;
 	}
 
 	//! Returns the number of the first element that differs (bit by bit), or -1 when the arrays are equal
@@ -395,6 +515,7 @@ namespace
 } // namespace
 
 Q_DECLARE_METATYPE(FillKind)
+Q_DECLARE_METATYPE(RangeKind)
 Q_DECLARE_METATYPE(Break)
 Q_DECLARE_METATYPE(Hide)
 Q_DECLARE_METATYPE(ccMeshBufferFill::SourceCheck)
@@ -407,6 +528,50 @@ class TestMeshBufferFill : public QObject
 	Q_OBJECT
 
   private:
+	static void AddRangeRows()
+	{
+		QTest::addColumn<RangeKind>("range");
+		QTest::addColumn<FillKind>("kind");
+		QTest::addColumn<qulonglong>("pieceUnits");
+
+		const std::pair<const char*, FillKind> whole[] = {
+		    {"expanded positions", FillKind::ExpandedPositions},
+		    {"expanded RGBA", FillKind::ExpandedRGBA},
+		    {"SF colors, indexed", FillKind::SFColorsIndexed},
+		    {"SF colors, expanded", FillKind::SFColorsExpanded},
+		    {"vertex normal indexes, indexed", FillKind::VertexNormalIndexesIndexed},
+		    {"vertex normal indexes, expanded", FillKind::VertexNormalIndexesExpanded},
+		    {"triangle normal indexes", FillKind::TriNormalIndexes},
+		    {"texture coordinates", FillKind::TexCoords},
+		    {"sub-mesh triangles, indexed", FillKind::SubMeshTrianglesIndexed},
+		    {"sub-mesh triangles, expanded", FillKind::SubMeshTrianglesExpanded},
+		    {"wire, mesh, indexed", FillKind::WireMeshIndexed},
+		    {"wire, mesh, expanded", FillKind::WireMeshExpanded},
+		    {"wire, sub-mesh, indexed", FillKind::WireSubMeshIndexed},
+		    {"wire, sub-mesh, expanded", FillKind::WireSubMeshExpanded},
+		};
+		const std::pair<const char*, RangeKind> other[] = {
+		    {"vertex normal vectors", RangeKind::VertexNormalVectors},
+		    {"kept triangles, indexed", RangeKind::KeptTrianglesIndexed},
+		    {"kept triangles, expanded", RangeKind::KeptTrianglesExpanded},
+		    {"kept wire, indexed", RangeKind::KeptWireIndexed},
+		    {"kept wire, expanded", RangeKind::KeptWireExpanded},
+		};
+		// 7 units: many small ranges; half a block and 3: the ranges cross the blocks of the parallel fill, and the
+		// smallest set of the grid (the sub-mesh: a third of the triangles) still has more than one range
+		for (qulonglong pieceUnits : {qulonglong(7), qulonglong(ccParallel::DefaultBlockSize / 2 + 3)})
+		{
+			for (const auto& row : whole)
+			{
+				QTest::newRow(qPrintable(QString("%1, ranges of %2").arg(row.first).arg(pieceUnits))) << RangeKind::Whole << row.second << pieceUnits;
+			}
+			for (const auto& row : other)
+			{
+				QTest::newRow(qPrintable(QString("%1, ranges of %2").arg(row.first).arg(pieceUnits))) << row.second << FillKind::ExpandedPositions << pieceUnits;
+			}
+		}
+	}
+
 	//! Large grid. No test changes it.
 	MeshFixtures::Grid m_big;
 
@@ -417,6 +582,80 @@ class TestMeshBufferFill : public QObject
 		// the last block of every fill is ragged
 		QVERIFY(m_big.mesh->size() % ccParallel::DefaultBlockSize != 0);
 		QVERIFY(m_big.mesh->size() > 2 * ccParallel::DefaultBlockSize);
+	}
+
+	//! The fill by ranges writes the bytes of the whole fill, range by range (rebuild() of 2^32 bytes or more, #305)
+	//! The entry of each fill by ranges is the entry of its GL buffer (the plans of ccMeshGLCache and ccPointCloudGLCache)
+	/** rebuild() takes no byte count: entries x bytesPerEntry of the fill. The expected sizes are the GL layouts:
+	    3 floats per position or normal vector, 4 bytes per RGBA color, 3 per SF color, 1 float per normal code,
+	    2 floats per texture coordinate, 1 GL_UNSIGNED_INT per index; 3 entries per triangle of the expanded sets, 3 or 6 per
+	    triangle of an index buffer.
+	**/
+	void rangeFillEntryIsBufferEntry_data()
+	{
+		QTest::addColumn<RangeKind>("range");
+		QTest::addColumn<FillKind>("kind");
+		QTest::addColumn<qulonglong>("bytesPerEntry");
+		QTest::addColumn<qulonglong>("entriesPerUnit");
+
+		const qulonglong F = sizeof(float);
+		const qulonglong U = sizeof(unsigned); // GL_UNSIGNED_INT
+		QTest::newRow("expanded positions") << RangeKind::Whole << FillKind::ExpandedPositions << 3 * F << qulonglong(3);
+		QTest::newRow("expanded RGBA") << RangeKind::Whole << FillKind::ExpandedRGBA << qulonglong(4) << qulonglong(3);
+		QTest::newRow("SF colors, indexed") << RangeKind::Whole << FillKind::SFColorsIndexed << qulonglong(3) << qulonglong(1);
+		QTest::newRow("SF colors, expanded") << RangeKind::Whole << FillKind::SFColorsExpanded << qulonglong(3) << qulonglong(3);
+		QTest::newRow("vertex normal indexes, indexed") << RangeKind::Whole << FillKind::VertexNormalIndexesIndexed << F << qulonglong(1);
+		QTest::newRow("vertex normal indexes, expanded") << RangeKind::Whole << FillKind::VertexNormalIndexesExpanded << F << qulonglong(3);
+		QTest::newRow("triangle normal indexes") << RangeKind::Whole << FillKind::TriNormalIndexes << F << qulonglong(3);
+		QTest::newRow("texture coordinates") << RangeKind::Whole << FillKind::TexCoords << 2 * F << qulonglong(3);
+		QTest::newRow("sub-mesh triangles, indexed") << RangeKind::Whole << FillKind::SubMeshTrianglesIndexed << U << qulonglong(3);
+		QTest::newRow("sub-mesh triangles, expanded") << RangeKind::Whole << FillKind::SubMeshTrianglesExpanded << U << qulonglong(3);
+		QTest::newRow("wire, mesh, indexed") << RangeKind::Whole << FillKind::WireMeshIndexed << U << qulonglong(6);
+		QTest::newRow("wire, sub-mesh, expanded") << RangeKind::Whole << FillKind::WireSubMeshExpanded << U << qulonglong(6);
+		QTest::newRow("vertex normal vectors") << RangeKind::VertexNormalVectors << FillKind::ExpandedPositions << 3 * F << qulonglong(1);
+		QTest::newRow("kept triangles, indexed") << RangeKind::KeptTrianglesIndexed << FillKind::ExpandedPositions << U << qulonglong(3);
+		QTest::newRow("kept wire, expanded") << RangeKind::KeptWireExpanded << FillKind::ExpandedPositions << U << qulonglong(6);
+	}
+	void rangeFillEntryIsBufferEntry()
+	{
+		QFETCH(RangeKind, range);
+		QFETCH(FillKind, kind);
+		QFETCH(qulonglong, bytesPerEntry);
+		QFETCH(qulonglong, entriesPerUnit);
+
+		const std::vector<unsigned> kept = EveryOtherTriangle(*m_big.mesh);
+		const RangeCase             c    = MakeRangeCase(range, kind, m_big, kept);
+		QCOMPARE(qulonglong(c.byRange.bytesPerEntry()), bytesPerEntry);
+		QCOMPARE(qulonglong(c.byRange.entriesPerUnit()), entriesPerUnit);
+		QCOMPARE(qulonglong(c.byRange.unitBytes()), bytesPerEntry * entriesPerUnit);
+		// the whole fill writes whole entries of that size
+		QCOMPARE(qulonglong(c.whole.size()) % bytesPerEntry, qulonglong(0));
+	}
+
+	void rangeFillEqualsWholeFill_data()
+	{
+		AddRangeRows();
+	}
+	void rangeFillEqualsWholeFill()
+	{
+		QFETCH(RangeKind, range);
+		QFETCH(FillKind, kind);
+		QFETCH(qulonglong, pieceUnits);
+
+		const std::vector<unsigned> kept = EveryOtherTriangle(*m_big.mesh);
+		const RangeCase             c    = MakeRangeCase(range, kind, m_big, kept);
+		QVERIFY(!c.whole.empty());
+		// the unit of the fill divides the whole destination: the ranges cover it exactly
+		QVERIFY(c.byRange.unitBytes() > 0);
+		QCOMPARE(c.whole.size() % c.byRange.unitBytes(), std::size_t(0));
+		QVERIFY(c.whole.size() / c.byRange.unitBytes() > pieceUnits);
+
+		const Bytes byRanges = FilledByRanges(c.byRange, c.whole.size(), static_cast<std::size_t>(pieceUnits), false);
+		QVERIFY(std::memcmp(byRanges.data(), c.whole.data(), c.whole.size()) == 0);
+
+		// positive control: ranges read one unit off differ (the comparison sees a wrong range)
+		const Bytes shifted = FilledByRanges(c.byRange, c.whole.size(), static_cast<std::size_t>(pieceUnits), true);
+		QVERIFY(std::memcmp(shifted.data(), c.whole.data(), c.whole.size()) != 0);
 	}
 
 	void parallelEqualsSerial_data()

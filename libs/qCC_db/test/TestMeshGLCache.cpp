@@ -1230,12 +1230,14 @@ void TestMeshGLCache::slotFreshnessFollowsStampsAndEntryCount()
 	const ccGLBufferSlot::Stamps newStamps{21, 0, 0, 0};
 	const std::vector<float>     newData{9.0f, 8.0f, 7.0f};
 	bool                         called = false;
-	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, newData.size() * sizeof(float), 3, newStamps,
-	                      [&](void* mapped)
-	                      {
-		                      called = true;
-		                      std::memcpy(mapped, newData.data(), newData.size() * sizeof(float));
-	                      }),
+	using FloatUnit = ccGLUnit<float, 1>;
+	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::VertexBuffer, GL_DYNAMIC_DRAW, 3, newStamps,
+	                      ccGLRangeFill::Of<FloatUnit>(
+	                          [&](FloatUnit* mapped, std::size_t first, std::size_t count)
+	                          {
+		                          called = true;
+		                          std::memcpy(mapped, newData.data() + first, count * sizeof(FloatUnit));
+	                          })),
 	         ccGLBufferSlot::Result::Ok);
 	QVERIFY(called);
 	QCOMPARE(h.arrayBufferBinding(), 0);
@@ -1277,8 +1279,9 @@ void TestMeshGLCache::slotRefusesMoreEntriesThanOneDrawCall()
 	QVERIFY(!slot.bind());
 	QCOMPARE(slot.rebuildCount(), 1u);
 	bool called = false;
-	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, sizeof(bytes), ccGLBufferSlot::MaxEntryCount + 1, stamps, [&](void*)
-	                      { called = true; }),
+	using ByteUnit = ccGLUnit<unsigned char, 1>;
+	QCOMPARE(slot.rebuild(h.gl(), QOpenGLBuffer::IndexBuffer, GL_STATIC_DRAW, ccGLBufferSlot::MaxEntryCount + 1, stamps,
+	                      ccGLRangeFill::Of<ByteUnit>([&](ByteUnit*, std::size_t, std::size_t) { called = true; })),
 	         ccGLBufferSlot::Result::AllocationFailed);
 	QVERIFY(!called);
 	QCOMPARE(h.elementArrayBufferBinding(), 0);
