@@ -7272,18 +7272,19 @@ ccPointCloud::FreedGPUBytes ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(const cc
 	ccHObject::Container clouds;
 	root.filterChildren(clouds, true, CC_TYPES::POINT_CLOUD, true);
 
-	// one pass over the list of the GPU stores for all the clouds
-	std::vector<ccGLCacheList::Owner> owners;
-	owners.reserve(clouds.size());
+	// the stores that each cloud shows: its own, and those of the objects that it shows (its octree, #299).
+	// One pass over the list of the GPU stores for all the clouds
+	std::vector<const ccHObject*> shownBy;
+	shownBy.reserve(clouds.size());
 	for (ccHObject* entity : clouds)
 	{
 		const ccPointCloud* cloud = ccHObjectCaster::ToPointCloud(entity);
 		if (cloud)
 		{
-			owners.push_back(ccGLCacheList::Owner(cloud));
+			shownBy.push_back(cloud);
 		}
 	}
-	return FreedGPUBytes(ccGLCacheList::ReleaseOwnedBy(owners));
+	return FreedGPUBytes(ccGLCacheList::ReleaseShownBy(shownBy));
 }
 
 ccGLCacheList::Listed<ccPointCloud::VBOStore>& ccPointCloud::vboStore()

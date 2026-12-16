@@ -2,11 +2,14 @@
 // Test tiers of this project, run by the machinery git hooks (.claude/machinery/config.json).
 //
 //   node scripts/tests/tier.mjs fast <component>...  the tests of those components without the label merge or heavy
-//   node scripts/tests/tier.mjs merge                every test of the test build
+//   node scripts/tests/tier.mjs merge                every test of the test build without the label heavy, then the heavy tests
 //   node scripts/tests/tier.mjs heavy                the tests labelled heavy
 //
 // Tier declaration: a CTest label (LABELS merge or LABELS heavy; no label = fast). Owner, 2026-12-02:
-// "Just keep all tests to run on commit": no test carries a label, so fast runs every test of a touched component.
+// "Just keep all tests to run on commit": every test without a label runs at each commit of its component.
+// Owner, 2026-12-15 (#309), on when the 4 GiB GPU tests run: "merge to master". These tests carry the label heavy
+// (TestLargeBufferDraw, TestCloudLargeBuffer): they run in the merge tier (the push hook) and the heavy tier,
+// never at commit. Only a heavy run has CC_TEST_LARGE_GL=1 (runHeavyTests); every other run has it removed.
 // Component names come from the "components" key of .claude/machinery/config.json (name=path-prefix);
 // the tests of a component are the ones that CMake registers under build/<path-prefix>.
 // The test build is the preset win-release (build/). Nothing here builds, and nothing checks that the build
@@ -63,9 +66,13 @@ function testPath() {
   return [join(build, 'bin'), ...qtBins, process.env.PATH ?? ''].join(';');
 }
 
-function runCTest(args) {
+// The one ctest run of every tier. CC_TEST_LARGE_GL is never inherited: only runHeavyTests sets it, so no run
+// but a heavy one opts a test into its 4 GiB GPU work
+function runCTest(args, largeGL = false) {
   const env = { ...process.env, CC_TEST_REQUIRE_GL: '1', PATH: testPath() };
   delete env.Path; // Windows keeps PATH as "Path": one key only
+  for (const key of Object.keys(env)) if (key.toUpperCase() === 'CC_TEST_LARGE_GL') delete env[key];
+  if (largeGL) env.CC_TEST_LARGE_GL = '1';
   const r = spawnSync(ctestPath(), ['--output-on-failure', ...args], { cwd: build, env, stdio: 'inherit' });
   if (r.error) fail(`tier: ctest did not start: ${r.error.message}`);
   return r.status ?? 1;
@@ -120,19 +127,25 @@ function fastTier(names) {
   return failed ? 1 : 0;
 }
 
-// A whole-build tier: one ctest run. noTests: what ctest does when it finds no test (error | ignore)
-function wholeBuildTier(name, noTests, args) {
-  const status = runCTest(['--test-dir', build, ...args, `--no-tests=${noTests}`]);
-  say(`test_tier: ${status ? 1 : 0} of 1 test runs failed (${name})`);
-  return status;
+// The tests without the label heavy, of the whole test build. No test found is a failure
+const runLightTests = () => runCTest(['--test-dir', build, '-LE', 'heavy', '--no-tests=error']);
+
+// The tests labelled heavy, of the whole test build, opted in with CC_TEST_LARGE_GL=1 (#309). No test found passes
+// (owner, 2026-12-15: "don't fail if there are no heavy tests")
+const runHeavyTests = () => runCTest(['--test-dir', build, '-L', 'heavy', '--no-tests=ignore'], true);
+
+// A whole-build tier: its ctest runs in order, each run even when an earlier one failed; any failure fails the tier
+function wholeBuildTier(name, runs) {
+  const failed = runs.filter((run) => run() !== 0).length;
+  say(`test_tier: ${failed} of ${runs.length} test runs failed (${name})`);
+  return failed ? 1 : 0;
 }
 
 // Each mode states whether it runs tests; the ones that do are refused on a build without tests
 const modes = {
   fast: { runsTests: true, run: (names) => fastTier(names) },
-  merge: { runsTests: true, run: () => wholeBuildTier('merge', 'error', []) },
-  // no test carries the label heavy yet: an empty heavy tier is not a failure
-  heavy: { runsTests: true, run: () => wholeBuildTier('heavy', 'ignore', ['-L', 'heavy']) },
+  merge: { runsTests: true, run: () => wholeBuildTier('merge', [runLightTests, runHeavyTests]) },
+  heavy: { runsTests: true, run: () => wholeBuildTier('heavy', [runHeavyTests]) },
 };
 
 const [modeName, ...rest] = process.argv.slice(2);

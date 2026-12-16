@@ -45,6 +45,19 @@ namespace
 	using ccMeshBufferFill::Layout;
 	using ccParallel::Mode;
 
+	// The unit of each fill by ranges (ByRange, #305): what one unit writes, as entries of its GL buffer.
+	// Each range function writes through a pointer to its unit: its stride is the unit, and so is the unit size of its fill.
+	using ExpandedPositionUnit   = ccGLUnit<PointCoordinateType, 3, 3>; //!< a triangle of 'parent': 3 positions
+	using ExpandedRGBAUnit       = ccGLUnit<ColorCompType, 4, 3>;       //!< a triangle of 'parent': 3 RGBA colors
+	using SFColorIndexedUnit     = ccGLUnit<ColorCompType, 3, 1>;       //!< a cloud vertex: 1 RGB color
+	using SFColorExpandedUnit    = ccGLUnit<ColorCompType, 3, 3>;       //!< a triangle of 'parent': 3 RGB colors
+	using NormalCodeIndexedUnit  = ccGLUnit<float, 1, 1>;               //!< a cloud vertex: 1 normal code
+	using NormalCodeExpandedUnit = ccGLUnit<float, 1, 3>;               //!< a triangle of 'parent': 3 normal codes
+	using NormalVectorUnit       = ccGLUnit<PointCoordinateType, 3, 1>; //!< a cloud vertex: 1 normal vector
+	using TexCoordUnit           = ccGLUnit<float, 2, 3>;               //!< a triangle of 'parent': 3 texture coordinates
+	using TriangleIndexUnit      = ccGLUnit<unsigned, 1, 3>;            //!< a triangle entry: 3 vertex numbers
+	using WireUnit               = ccGLUnit<unsigned, 1, 6>;            //!< a triangle entry: 3 edges, 2 vertex numbers each
+
 	//! Triangles of a ccMesh or of a ccSubMesh
 	struct TriangleSource
 	{
@@ -201,29 +214,29 @@ namespace
 		}
 	}
 
-	//! Fills 3 values per entry: the corners of the local triangle localOf(i)
+	//! Fills one unit per triangle entry, for the entries [first, first + entryCount) at dst: the corners of the local triangle localOf(i)
 	/** The one triangle index fill: FillSubMeshTriangles and FillKeptTriangles differ by localOf only.
 	 **/
 	template <class LocalOf>
-	void FillTrianglesOf(const TriangleSource& source, size_t entryCount, const LocalOf& localOf, Layout layout, unsigned* dst, Mode mode)
+	void FillTrianglesOf(const TriangleSource& source, size_t first, size_t entryCount, const LocalOf& localOf, Layout layout, TriangleIndexUnit* dst, Mode mode)
 	{
 		const bool expanded = (layout == Layout::Expanded);
-		ForEach(entryCount, mode, [&source, &localOf, expanded, dst](size_t i)
-		        { Corners(source, localOf(i), expanded, dst + i * 3); });
+		ForEach(entryCount, mode, [&source, &localOf, expanded, first, dst](size_t j)
+		        { Corners(source, localOf(first + j), expanded, dst[j].values); });
 	}
 
-	//! Fills 6 values per entry: the edges 1-2, 2-3, 3-1 of the local triangle localOf(i)
+	//! Fills one unit per triangle entry, for the entries [first, first + entryCount) at dst: the edges 1-2, 2-3, 3-1 of the local triangle localOf(i)
 	/** The one wire fill: FillWire and FillKeptWire differ by localOf only.
 	 **/
 	template <class LocalOf>
-	void FillWireOf(const TriangleSource& source, size_t entryCount, const LocalOf& localOf, Layout layout, unsigned* dst, Mode mode)
+	void FillWireOf(const TriangleSource& source, size_t first, size_t entryCount, const LocalOf& localOf, Layout layout, WireUnit* dst, Mode mode)
 	{
 		const bool expanded = (layout == Layout::Expanded);
-		ForEach(entryCount, mode, [&source, &localOf, expanded, dst](size_t i)
+		ForEach(entryCount, mode, [&source, &localOf, expanded, first, dst](size_t j)
 		        {
 			        unsigned corner[3];
-			        Corners(source, localOf(i), expanded, corner);
-			        unsigned* out = dst + i * 6;
+			        Corners(source, localOf(first + j), expanded, corner);
+			        unsigned* out = dst[j].values;
 			        out[0]        = corner[0];
 			        out[1]        = corner[1];
 			        out[2]        = corner[1];
@@ -256,230 +269,271 @@ namespace
 	};
 } // namespace
 
+namespace
+{
+	//! The vertices of unit u: the 3 corners of triangle u of 'parent' (a unit of 3 entries), or the vertex u (1 entry)
+	template <size_t Entries>
+	inline void UnitVertices(const ccMesh* parent, size_t u, unsigned* v)
+	{
+		if constexpr (Entries == 3)
+		{
+			const CCCoreLib::VerticesIndexes* ti = parent->getTriangleVertIndexes(static_cast<unsigned>(u));
+			v[0]                                 = ti->i1;
+			v[1]                                 = ti->i2;
+			v[2]                                 = ti->i3;
+		}
+		else
+		{
+			static_assert(Entries == 1, "a unit is a triangle or a vertex");
+			v[0] = static_cast<unsigned>(u);
+		}
+	}
+
+	//! The triangles [first, first + count) of 'parent', one unit (3 positions) each, at dst
+	void ExpandedPositionsRange(const ccMesh& parent, const ccPointCloud& cloud, size_t first, size_t count, ExpandedPositionUnit* dst, Mode mode)
+	{
+		if (cloud.size() == 0)
+		{
+			FillZero(dst, count);
+			return;
+		}
+
+		const ccMesh*    mesh   = &parent;
+		const CCVector3* points = cloud.getPoint(0); // one contiguous array
+
+		ForEach(count, mode, [mesh, points, first, dst](size_t j)
+		        {
+			        const CCCoreLib::VerticesIndexes* ti  = mesh->getTriangleVertIndexes(static_cast<unsigned>(first + j));
+			        CCVector3*                        out = reinterpret_cast<CCVector3*>(dst[j].values);
+			        out[0]                                = points[ti->i1];
+			        out[1]                                = points[ti->i2];
+			        out[2]                                = points[ti->i3]; });
+	}
+
+	//! The triangles [first, first + count) of 'parent', one unit (3 RGBA colors) each, at dst
+	void ExpandedRGBARange(const ccMesh& parent, const ccPointCloud& cloud, size_t first, size_t count, ExpandedRGBAUnit* dst, Mode mode)
+	{
+		const RGBAColorsTableType::Shared table = cloud.rgbaColors(); // stays on this thread
+		if (!table || table->empty())
+		{
+			FillZero(dst, count);
+			return;
+		}
+
+		const ccMesh*        mesh   = &parent;
+		const ccColor::Rgba* colors = table->data();
+
+		ForEach(count, mode, [mesh, colors, first, dst](size_t j)
+		        {
+			        const CCCoreLib::VerticesIndexes* ti  = mesh->getTriangleVertIndexes(static_cast<unsigned>(first + j));
+			        ColorCompType*                    out = dst[j].values;
+			        std::memcpy(out, colors[ti->i1].rgba, 4 * sizeof(ColorCompType));
+			        std::memcpy(out + 4, colors[ti->i2].rgba, 4 * sizeof(ColorCompType));
+			        std::memcpy(out + 8, colors[ti->i3].rgba, 4 * sizeof(ColorCompType)); });
+	}
+
+	//! The units [first, first + count) of the SF colors (a unit: a triangle of 'parent', or a cloud vertex) at dst
+	template <class Unit>
+	void SFColorsRange(const ccMesh* parent, const ccScalarField& sf, size_t first, size_t count, Unit* dst, Mode mode)
+	{
+		static_assert(Unit::ValuesPerEntry == 3, "one RGB color per entry");
+		const ccScalarField* field = &sf;
+		if (!field->getColorScale())
+		{
+			// no scale: no value has a color
+			for (size_t u = 0; u < count; ++u)
+			{
+				for (size_t k = 0; k < Unit::Entries; ++k)
+				{
+					std::memcpy(dst[u].values + 3 * k, ccColor::lightGreyRGB.rgb, 3 * sizeof(ColorCompType));
+				}
+			}
+			return;
+		}
+
+		ForEach(count, mode, [parent, field, first, dst](size_t j)
+		        {
+			        unsigned v[Unit::Entries];
+			        UnitVertices<Unit::Entries>(parent, first + j, v);
+			        for (size_t k = 0; k < Unit::Entries; ++k)
+			        {
+				        CopySFColor(field, v[k], dst[j].values + 3 * k);
+			        } });
+	}
+
+	//! The units [first, first + count) of the vertex normal codes (a unit: a triangle of 'parent', or a cloud vertex) at dst
+	template <class Unit>
+	void VertexNormalIndexesRange(const ccMesh* parent, const ccPointCloud& cloud, size_t first, size_t count, Unit* dst, Mode mode)
+	{
+		static_assert(Unit::ValuesPerEntry == 1, "one normal code per entry");
+		const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
+		if (!table || table->empty())
+		{
+			FillZero(dst, count);
+			return;
+		}
+
+		const CompressedNormType* codes = table->data();
+		ForEach(count, mode, [parent, codes, first, dst](size_t j)
+		        {
+			        unsigned v[Unit::Entries];
+			        UnitVertices<Unit::Entries>(parent, first + j, v);
+			        for (size_t k = 0; k < Unit::Entries; ++k)
+			        {
+				        dst[j].values[k] = static_cast<float>(codes[v[k]]);
+			        } });
+	}
+
+	//! The cloud vertices [first, first + count), 3 values each, at dst (the precondition of FillVertexNormalVectors)
+	void VertexNormalVectorsRange(const ccPointCloud& cloud, size_t first, size_t count, NormalVectorUnit* dst, Mode mode)
+	{
+		const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
+		// the precondition (see the header): the callers check it first; release builds do not check it here
+		assert(table && table->size() >= first + count);
+
+		const CompressedNormType* codes = table->data();
+		// the table of the normal vectors is made here, on this thread, before the threads read it
+		const ccNormalVectors* vectors = ccNormalVectors::GetUniqueInstance();
+		ForEach(count, mode, [codes, vectors, first, dst](size_t j)
+		        {
+			        const CCVector3&     n   = vectors->getNormal(codes[first + j]);
+			        PointCoordinateType* out = dst[j].values;
+			        out[0]                   = n.x;
+			        out[1]                   = n.y;
+			        out[2]                   = n.z; });
+	}
+
+	//! The triangles [first, first + count) of 'parent', 3 normal codes each, at dst
+	void TriNormalIndexesRange(const ccMesh& parent, size_t first, size_t count, NormalCodeExpandedUnit* dst, Mode mode)
+	{
+		const NormsIndexesTableType::Shared table      = parent.getTriNormsTable(); // stays on this thread
+		const CompressedNormType*           codes      = table ? table->data() : nullptr;
+		const size_t                        codeCount  = table ? table->size() : 0;
+		const size_t                        indexCount = parent.triNormalIndexesCount();
+		const ccMesh*                       mesh       = &parent;
+
+		ForEach(count, mode, [mesh, codes, codeCount, indexCount, first, dst](size_t j)
+		        {
+			        const size_t t   = first + j;
+			        float*       out = dst[j].values;
+			        int          index[3]{-1, -1, -1};
+			        if (t < indexCount)
+			        {
+				        mesh->getTriangleNormalIndexes(static_cast<unsigned>(t), index[0], index[1], index[2]);
+			        }
+			        for (int c = 0; c < 3; ++c)
+			        {
+				        const bool valid = index[c] >= 0 && static_cast<size_t>(index[c]) < codeCount;
+				        out[c]           = valid ? static_cast<float>(codes[index[c]]) : 0.0f;
+			        } });
+	}
+
+	//! The triangles [first, first + count) of 'parent', 6 texture coordinates each, at dst
+	void TexCoordsRange(const ccMesh& parent, size_t first, size_t count, TexCoordUnit* dst, Mode mode)
+	{
+		const TextureCoordsContainer::Shared table      = parent.getTexCoordinatesTable(); // stays on this thread
+		const TexCoords2D*                   coords     = table ? table->data() : nullptr;
+		const size_t                         coordCount = table ? table->size() : 0;
+		const size_t                         indexCount = parent.texCoordIndexesCount();
+		const ccMesh*                        mesh       = &parent;
+
+		ForEach(count, mode, [mesh, coords, coordCount, indexCount, first, dst](size_t j)
+		        {
+			        const size_t t   = first + j;
+			        float*       out = dst[j].values;
+			        int          index[3]{-1, -1, -1};
+			        if (t < indexCount)
+			        {
+				        mesh->getTriangleTexCoordinatesIndexes(static_cast<unsigned>(t), index[0], index[1], index[2]);
+			        }
+			        bool valid = true;
+			        for (int c = 0; c < 3; ++c)
+			        {
+				        valid = valid && index[c] >= 0 && static_cast<size_t>(index[c]) < coordCount;
+			        }
+			        // as in the per-frame loop: one missing coordinate clears the 3 corners
+			        for (int c = 0; c < 3; ++c)
+			        {
+				        out[2 * c]     = valid ? coords[index[c]].tx : 0.0f;
+				        out[2 * c + 1] = valid ? coords[index[c]].ty : 0.0f;
+			        } });
+	}
+} // namespace
+
+// Each whole fill is its fill by ranges, in one range: the same unit and the same writes
+
 void ccMeshBufferFill::FillExpandedPositions(const ccMesh& parent, const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode)
 {
-	const size_t triCount = parent.size();
-	if (!dst || triCount == 0)
+	if (dst && parent.size() != 0)
 	{
-		return;
+		ByRange::ExpandedPositions(parent, cloud, mode)(dst, 0, parent.size());
 	}
-	if (cloud.size() == 0)
-	{
-		FillZero(dst, triCount * 9);
-		return;
-	}
-
-	const ccMesh*    mesh   = &parent;
-	const CCVector3* points = cloud.getPoint(0); // one contiguous array
-
-	ForEach(triCount, mode, [mesh, points, dst](size_t t)
-	        {
-		        const CCCoreLib::VerticesIndexes* ti = mesh->getTriangleVertIndexes(static_cast<unsigned>(t));
-		        CCVector3*                        out = reinterpret_cast<CCVector3*>(dst + t * 9);
-		        out[0]                                = points[ti->i1];
-		        out[1]                                = points[ti->i2];
-		        out[2]                                = points[ti->i3]; });
 }
 
 void ccMeshBufferFill::FillExpandedRGBA(const ccMesh& parent, const ccPointCloud& cloud, ColorCompType* dst, ccParallel::Mode mode)
 {
-	const size_t triCount = parent.size();
-	if (!dst || triCount == 0)
+	if (dst && parent.size() != 0)
 	{
-		return;
+		ByRange::ExpandedRGBA(parent, cloud, mode)(dst, 0, parent.size());
 	}
-	const RGBAColorsTableType::Shared table = cloud.rgbaColors(); // stays on this thread
-	if (!table || table->empty())
-	{
-		FillZero(dst, triCount * 12);
-		return;
-	}
-
-	const ccMesh*        mesh   = &parent;
-	const ccColor::Rgba* colors = table->data();
-
-	ForEach(triCount, mode, [mesh, colors, dst](size_t t)
-	        {
-		        const CCCoreLib::VerticesIndexes* ti  = mesh->getTriangleVertIndexes(static_cast<unsigned>(t));
-		        ColorCompType*                    out = dst + t * 12;
-		        std::memcpy(out, colors[ti->i1].rgba, 4 * sizeof(ColorCompType));
-		        std::memcpy(out + 4, colors[ti->i2].rgba, 4 * sizeof(ColorCompType));
-		        std::memcpy(out + 8, colors[ti->i3].rgba, 4 * sizeof(ColorCompType)); });
 }
 
 void ccMeshBufferFill::FillSFColors(const ccMesh* parent, const ccPointCloud& cloud, const ccScalarField& sf, ColorCompType* dst, ccParallel::Mode mode)
 {
-	const size_t entryCount = parent ? static_cast<size_t>(parent->size()) * 3 : cloud.size();
-	if (!dst || entryCount == 0)
+	const size_t units = parent ? parent->size() : cloud.size();
+	if (dst && units != 0)
 	{
-		return;
-	}
-	const ccScalarField* field = &sf;
-	if (!field->getColorScale())
-	{
-		// no scale: no value has a color
-		for (size_t e = 0; e < entryCount; ++e)
-		{
-			std::memcpy(dst + e * 3, ccColor::lightGreyRGB.rgb, 3 * sizeof(ColorCompType));
-		}
-		return;
-	}
-
-	if (parent)
-	{
-		ForEach(parent->size(), mode, [parent, field, dst](size_t t)
-		        {
-			        const CCCoreLib::VerticesIndexes* ti  = parent->getTriangleVertIndexes(static_cast<unsigned>(t));
-			        ColorCompType*                    out = dst + t * 9;
-			        CopySFColor(field, ti->i1, out);
-			        CopySFColor(field, ti->i2, out + 3);
-			        CopySFColor(field, ti->i3, out + 6); });
-	}
-	else
-	{
-		ForEach(entryCount, mode, [field, dst](size_t i)
-		        { CopySFColor(field, static_cast<unsigned>(i), dst + i * 3); });
+		ByRange::SFColors(parent, cloud, sf, mode)(dst, 0, units);
 	}
 }
 
 void ccMeshBufferFill::FillVertexNormalIndexes(const ccMesh* parent, const ccPointCloud& cloud, float* dst, ccParallel::Mode mode)
 {
-	const size_t entryCount = parent ? static_cast<size_t>(parent->size()) * 3 : cloud.size();
-	if (!dst || entryCount == 0)
+	const size_t units = parent ? parent->size() : cloud.size();
+	if (dst && units != 0)
 	{
-		return;
-	}
-	const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
-	if (!table || table->empty())
-	{
-		FillZero(dst, entryCount);
-		return;
-	}
-
-	const CompressedNormType* codes = table->data();
-
-	if (parent)
-	{
-		ForEach(parent->size(), mode, [parent, codes, dst](size_t t)
-		        {
-			        const CCCoreLib::VerticesIndexes* ti  = parent->getTriangleVertIndexes(static_cast<unsigned>(t));
-			        float*                            out = dst + t * 3;
-			        out[0]                                = static_cast<float>(codes[ti->i1]);
-			        out[1]                                = static_cast<float>(codes[ti->i2]);
-			        out[2]                                = static_cast<float>(codes[ti->i3]); });
-	}
-	else
-	{
-		ForEach(entryCount, mode, [codes, dst](size_t i)
-		        { dst[i] = static_cast<float>(codes[i]); });
+		ByRange::VertexNormalIndexes(parent, cloud, mode)(dst, 0, units);
 	}
 }
 
 void ccMeshBufferFill::FillVertexNormalVectors(const ccPointCloud& cloud, PointCoordinateType* dst, ccParallel::Mode mode)
 {
-	const size_t entryCount = cloud.size();
-	if (!dst || entryCount == 0)
+	if (dst && cloud.size() != 0)
 	{
-		return;
+		ByRange::VertexNormalVectors(cloud, mode)(dst, 0, cloud.size());
 	}
-	const NormsIndexesTableType::Shared table = cloud.normals(); // stays on this thread
-	// the precondition (see the header): the callers check it first; release builds do not check it here
-	assert(table && table->size() >= entryCount);
-
-	const CompressedNormType* codes = table->data();
-	// the table of the normal vectors is made here, on this thread, before the threads read it
-	const ccNormalVectors* vectors = ccNormalVectors::GetUniqueInstance();
-	ForEach(entryCount, mode, [codes, vectors, dst](size_t i)
-	        {
-		        const CCVector3& n   = vectors->getNormal(codes[i]);
-		        PointCoordinateType* out = dst + i * 3;
-		        out[0]                   = n.x;
-		        out[1]                   = n.y;
-		        out[2]                   = n.z; });
 }
 
 void ccMeshBufferFill::FillTriNormalIndexes(const ccMesh& parent, float* dst, ccParallel::Mode mode)
 {
-	const size_t triCount = parent.size();
-	if (!dst || triCount == 0)
+	if (dst && parent.size() != 0)
 	{
-		return;
+		ByRange::TriNormalIndexes(parent, mode)(dst, 0, parent.size());
 	}
-
-	const NormsIndexesTableType::Shared table      = parent.getTriNormsTable(); // stays on this thread
-	const CompressedNormType*           codes      = table ? table->data() : nullptr;
-	const size_t                        codeCount  = table ? table->size() : 0;
-	const size_t                        indexCount = parent.triNormalIndexesCount();
-	const ccMesh*                       mesh       = &parent;
-
-	ForEach(triCount, mode, [mesh, codes, codeCount, indexCount, dst](size_t t)
-	        {
-		        float* out = dst + t * 3;
-		        int    index[3]{-1, -1, -1};
-		        if (t < indexCount)
-		        {
-			        mesh->getTriangleNormalIndexes(static_cast<unsigned>(t), index[0], index[1], index[2]);
-		        }
-		        for (int c = 0; c < 3; ++c)
-		        {
-			        const bool valid = index[c] >= 0 && static_cast<size_t>(index[c]) < codeCount;
-			        out[c]           = valid ? static_cast<float>(codes[index[c]]) : 0.0f;
-		        } });
 }
 
 void ccMeshBufferFill::FillTexCoords(const ccMesh& parent, float* dst, ccParallel::Mode mode)
 {
-	const size_t triCount = parent.size();
-	if (!dst || triCount == 0)
+	if (dst && parent.size() != 0)
 	{
-		return;
+		ByRange::TexCoords(parent, mode)(dst, 0, parent.size());
 	}
-
-	const TextureCoordsContainer::Shared table      = parent.getTexCoordinatesTable(); // stays on this thread
-	const TexCoords2D*                   coords     = table ? table->data() : nullptr;
-	const size_t                         coordCount = table ? table->size() : 0;
-	const size_t                         indexCount = parent.texCoordIndexesCount();
-	const ccMesh*                        mesh       = &parent;
-
-	ForEach(triCount, mode, [mesh, coords, coordCount, indexCount, dst](size_t t)
-	        {
-		        float* out = dst + t * 6;
-		        int    index[3]{-1, -1, -1};
-		        if (t < indexCount)
-		        {
-			        mesh->getTriangleTexCoordinatesIndexes(static_cast<unsigned>(t), index[0], index[1], index[2]);
-		        }
-		        bool valid = true;
-		        for (int c = 0; c < 3; ++c)
-		        {
-			        valid = valid && index[c] >= 0 && static_cast<size_t>(index[c]) < coordCount;
-		        }
-		        // as in the per-frame loop: one missing coordinate clears the 3 corners
-		        for (int c = 0; c < 3; ++c)
-		        {
-			        out[2 * c]     = valid ? coords[index[c]].tx : 0.0f;
-			        out[2 * c + 1] = valid ? coords[index[c]].ty : 0.0f;
-		        } });
 }
 
 void ccMeshBufferFill::FillSubMeshTriangles(const ccSubMesh& sub, Layout layout, unsigned* dst, ccParallel::Mode mode)
 {
-	const TriangleSource source = Resolve(sub);
-	if (!dst || source.count == 0)
+	if (dst && sub.size() != 0)
 	{
-		return;
+		ByRange::SubMeshTriangles(sub, layout, mode)(dst, 0, sub.size());
 	}
-	FillTrianglesOf(source, source.count, AllLocal{}, layout, dst, mode);
 }
 
 void ccMeshBufferFill::FillWire(const ccGenericMesh& mesh, Layout layout, unsigned* dst, ccParallel::Mode mode)
 {
-	const TriangleSource source = Resolve(mesh);
-	if (!dst || source.count == 0)
+	if (dst && mesh.size() != 0)
 	{
-		return;
+		ByRange::Wire(mesh, layout, mode)(dst, 0, mesh.size());
 	}
-	FillWireOf(source, source.count, AllLocal{}, layout, dst, mode);
 }
 
 void ccMeshBufferFill::KeptTriangles(const ccGenericMesh&              mesh,
@@ -592,20 +646,108 @@ void ccMeshBufferFill::KeptTriangles(const ccGenericMesh&              mesh,
 
 void ccMeshBufferFill::FillKeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode)
 {
-	if (!dst || kept.empty())
+	if (dst && !kept.empty())
 	{
-		return;
+		ByRange::KeptTriangles(mesh, kept, layout, mode)(dst, 0, kept.size());
 	}
-	FillTrianglesOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
 }
 
 void ccMeshBufferFill::FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode)
 {
-	if (!dst || kept.empty())
+	if (dst && !kept.empty())
 	{
-		return;
+		ByRange::KeptWire(mesh, kept, layout, mode)(dst, 0, kept.size());
 	}
-	FillWireOf(Resolve(mesh), kept.size(), KeptLocal{kept.data()}, layout, dst, mode);
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::ExpandedPositions(const ccMesh& parent, const ccPointCloud& cloud, ccParallel::Mode mode)
+{
+	const ccMesh*       mesh = &parent;
+	const ccPointCloud* c    = &cloud;
+	return ccGLRangeFill::Of<ExpandedPositionUnit>([mesh, c, mode](ExpandedPositionUnit* dst, size_t first, size_t count)
+	                                               { ExpandedPositionsRange(*mesh, *c, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::ExpandedRGBA(const ccMesh& parent, const ccPointCloud& cloud, ccParallel::Mode mode)
+{
+	const ccMesh*       mesh = &parent;
+	const ccPointCloud* c    = &cloud;
+	return ccGLRangeFill::Of<ExpandedRGBAUnit>([mesh, c, mode](ExpandedRGBAUnit* dst, size_t first, size_t count)
+	                                           { ExpandedRGBARange(*mesh, *c, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::SFColors(const ccMesh* parent, const ccPointCloud& cloud, const ccScalarField& sf, ccParallel::Mode mode)
+{
+	static_cast<void>(cloud); // the indexed set reads the SF only (one value per cloud vertex)
+	const ccScalarField* field = &sf;
+	if (parent)
+	{
+		return ccGLRangeFill::Of<SFColorExpandedUnit>([parent, field, mode](SFColorExpandedUnit* dst, size_t first, size_t count)
+		                                              { SFColorsRange(parent, *field, first, count, dst, mode); });
+	}
+	return ccGLRangeFill::Of<SFColorIndexedUnit>([field, mode](SFColorIndexedUnit* dst, size_t first, size_t count)
+	                                             { SFColorsRange(nullptr, *field, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::VertexNormalIndexes(const ccMesh* parent, const ccPointCloud& cloud, ccParallel::Mode mode)
+{
+	const ccPointCloud* c = &cloud;
+	if (parent)
+	{
+		return ccGLRangeFill::Of<NormalCodeExpandedUnit>([parent, c, mode](NormalCodeExpandedUnit* dst, size_t first, size_t count)
+		                                                 { VertexNormalIndexesRange(parent, *c, first, count, dst, mode); });
+	}
+	return ccGLRangeFill::Of<NormalCodeIndexedUnit>([c, mode](NormalCodeIndexedUnit* dst, size_t first, size_t count)
+	                                                { VertexNormalIndexesRange(nullptr, *c, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::VertexNormalVectors(const ccPointCloud& cloud, ccParallel::Mode mode)
+{
+	const ccPointCloud* c = &cloud;
+	return ccGLRangeFill::Of<NormalVectorUnit>([c, mode](NormalVectorUnit* dst, size_t first, size_t count) { VertexNormalVectorsRange(*c, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::TriNormalIndexes(const ccMesh& parent, ccParallel::Mode mode)
+{
+	const ccMesh* mesh = &parent;
+	return ccGLRangeFill::Of<NormalCodeExpandedUnit>([mesh, mode](NormalCodeExpandedUnit* dst, size_t first, size_t count)
+	                                                 { TriNormalIndexesRange(*mesh, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::TexCoords(const ccMesh& parent, ccParallel::Mode mode)
+{
+	const ccMesh* mesh = &parent;
+	return ccGLRangeFill::Of<TexCoordUnit>([mesh, mode](TexCoordUnit* dst, size_t first, size_t count) { TexCoordsRange(*mesh, first, count, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::SubMeshTriangles(const ccSubMesh& sub, Layout layout, ccParallel::Mode mode)
+{
+	const ccSubMesh* s = &sub;
+	return ccGLRangeFill::Of<TriangleIndexUnit>([s, layout, mode](TriangleIndexUnit* dst, size_t first, size_t count)
+	                                            { FillTrianglesOf(Resolve(*s), first, count, AllLocal{}, layout, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::Wire(const ccGenericMesh& mesh, Layout layout, ccParallel::Mode mode)
+{
+	const ccGenericMesh* m = &mesh;
+	return ccGLRangeFill::Of<WireUnit>([m, layout, mode](WireUnit* dst, size_t first, size_t count)
+	                                   { FillWireOf(Resolve(*m), first, count, AllLocal{}, layout, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::KeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, ccParallel::Mode mode)
+{
+	const ccGenericMesh*         m    = &mesh;
+	const std::vector<unsigned>* list = &kept;
+	return ccGLRangeFill::Of<TriangleIndexUnit>([m, list, layout, mode](TriangleIndexUnit* dst, size_t first, size_t count)
+	                                            { FillTrianglesOf(Resolve(*m), first, count, KeptLocal{list->data()}, layout, dst, mode); });
+}
+
+ccGLRangeFill ccMeshBufferFill::ByRange::KeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, ccParallel::Mode mode)
+{
+	const ccGenericMesh*         m    = &mesh;
+	const std::vector<unsigned>* list = &kept;
+	return ccGLRangeFill::Of<WireUnit>([m, list, layout, mode](WireUnit* dst, size_t first, size_t count)
+	                                   { FillWireOf(Resolve(*m), first, count, KeptLocal{list->data()}, layout, dst, mode); });
 }
 
 void ccMeshBufferFill::StrideTriangles(std::size_t sourceCount, const std::vector<unsigned>* source, unsigned step, std::vector<unsigned>& out)

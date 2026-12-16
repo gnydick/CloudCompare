@@ -22,6 +22,7 @@
 #include "ccBasicTypes.h"
 #include "ccBlockBoxes.h"
 #include "ccColorTypes.h"
+#include "ccGLRangeFill.h"
 #include "ccParallelBlocks.h"
 #include "qCC_db.h"
 
@@ -121,6 +122,29 @@ namespace ccMeshBufferFill
 	QCC_DB_LIB_API void FillKeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
 	//! Fills the wire index buffer of the kept triangles (6 values per entry of 'kept', as FillWire)
 	QCC_DB_LIB_API void FillKeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, unsigned* dst, ccParallel::Mode mode);
+
+	//! The fills above as fills by ranges (ccGLBufferSlot::rebuild, #305): the same bytes, one range of units at a time
+	/** Each writes, for the units [first, first + count), the bytes that its whole fill writes there; each whole fill is
+	    its fill by ranges in one range. Its unit is a ccGLUnit type, and its range function writes through a pointer to
+	    that type (ccGLRangeFill::Of): a triangle of 'parent' for the expanded sets (ExpandedPositions, ExpandedRGBA,
+	    SFColors and VertexNormalIndexes with a parent, TriNormalIndexes, TexCoords), a triangle entry for the index sets,
+	    else one entry. The fill keeps pointers to its sources: they must outlive it. The preconditions of the whole fills
+	    hold for each range.
+	**/
+	namespace ByRange
+	{
+		QCC_DB_LIB_API ccGLRangeFill ExpandedPositions(const ccMesh& parent, const ccPointCloud& cloud, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill ExpandedRGBA(const ccMesh& parent, const ccPointCloud& cloud, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill SFColors(const ccMesh* parent, const ccPointCloud& cloud, const ccScalarField& sf, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill VertexNormalIndexes(const ccMesh* parent, const ccPointCloud& cloud, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill VertexNormalVectors(const ccPointCloud& cloud, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill TriNormalIndexes(const ccMesh& parent, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill TexCoords(const ccMesh& parent, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill SubMeshTriangles(const ccSubMesh& sub, Layout layout, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill Wire(const ccGenericMesh& mesh, Layout layout, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill KeptTriangles(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, ccParallel::Mode mode);
+		QCC_DB_LIB_API ccGLRangeFill KeptWire(const ccGenericMesh& mesh, const std::vector<unsigned>& kept, Layout layout, ccParallel::Mode mode);
+	} // namespace ByRange
 
 	//! Every step-th entry of a draw sequence, from entry 0: the Moving sequence (#118)
 	/** The source holds local triangle numbers: a null 'source' is every triangle in order, 0 to sourceCount - 1 (Full);

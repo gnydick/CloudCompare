@@ -407,10 +407,8 @@ class TestCloudSplitDraw : public QObject
 		QCOMPARE(splitSlot.upload(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, bytes, sizeof(bytes), above, stamps), ccGLBufferSlot::Result::Ok);
 		QVERIFY(splitSlot.isFresh(stamps, above));
 		QCOMPARE(splitSlot.entryCount(), above);
-		bool called = false;
-		QCOMPARE(splitSlot.rebuild(h.gl(), QOpenGLBuffer::VertexBuffer, GL_STATIC_DRAW, sizeof(bytes), above, stamps, [&](void*) { called = true; }),
-		         ccGLBufferSlot::Result::Ok);
-		QVERIFY(called);
+		// the rebuild() leg needs a real buffer of 'above' entries (2 GiB at least: rebuild takes no byte count):
+		// TestLargeBufferDraw::splitSlotRebuildsMoreEntriesThanOneDrawCall (CC_TEST_LARGE_GL=1)
 
 		// positive control: the slot of one draw call refuses the same build
 		StoresOfTests::SlotOfTests<ccGLBufferSlot> oneCallSlotStore;

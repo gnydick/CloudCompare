@@ -613,12 +613,10 @@ ccGLBufferSlot::Result ccPointCloudGLCache::build(QOpenGLFunctions_2_1* gl, ccCl
 		// the local values, as the old path sends them (the shader adds the offset)
 		return target.upload(gl, type, usage, s.sf->getLocalValues(), byteCount, entryCount, stamps);
 	case Kind::NormalIndex:
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [cloud](void* dst)
-		                      { ccMeshBufferFill::FillVertexNormalIndexes(nullptr, *cloud, static_cast<float*>(dst), ccParallel::Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::VertexNormalIndexes(nullptr, *cloud, ccParallel::Mode::Parallel));
 	case Kind::NormalVector:
 		// the fill of the RAM copy of the lines (ccPointCloud::decompressNormals): the same values
-		return target.rebuild(gl, type, usage, byteCount, entryCount, stamps, [cloud](void* dst)
-		                      { ccMeshBufferFill::FillVertexNormalVectors(*cloud, static_cast<PointCoordinateType*>(dst), ccParallel::Mode::Parallel); });
+		return target.rebuild(gl, type, usage, entryCount, stamps, ccMeshBufferFill::ByRange::VertexNormalVectors(*cloud, ccParallel::Mode::Parallel));
 	case Kind::VisibleIndex:
 	case Kind::VisibleStepIndex:
 	{

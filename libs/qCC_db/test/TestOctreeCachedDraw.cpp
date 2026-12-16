@@ -650,9 +650,10 @@ class TestOctreeCachedDraw : public QObject
 		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 	}
 
-	//! "Reset all VBOs" keeps its upstream scope (the clouds of the tree): the buffers of the octree of a cloud stay
-	/** The owner of the buffers of an octree in the list is the octree, not its cloud. **/
-	void resetAllVBOsLeavesTheBuffersOfTheOctree()
+	//! "Reset all VBOs" frees the buffers of the octree of each cloud of the tree, and counts them in its message (#299)
+	/** The octree is a display of its cloud (Owner::OfObject): the command frees all the GPU memory of each cloud (#269).
+	    The expected size is the one the residency counts for the cloud, not the one the list measures. **/
+	void resetAllVBOsFreesTheBuffersOfTheOctree()
 	{
 		GLTestHarness h;
 		if (!h.create())
@@ -671,23 +672,23 @@ class TestOctreeCachedDraw : public QObject
 		QVERIFY(octree);
 		const std::uint64_t live = ccGLBufferSlot::LiveBufferCount();
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		// positive control: the octree holds the bytes of the wire buffer, in a GL buffer
+		// positive control: the octree holds the bytes of the wire buffer, in a GL buffer, and the cloud holds no other
 		const std::uint64_t wireBytes = residency.bytesOf(cloud->glResidencyKey());
 		QVERIFY(wireBytes > 0);
-		const std::uint64_t liveWithTheOctree = ccGLBufferSlot::LiveBufferCount();
-		QVERIFY(liveWithTheOctree > live);
+		QVERIFY(ccGLBufferSlot::LiveBufferCount() > live);
 		const unsigned builds = octree->glBufferBuildCount();
 
 		h.doneCurrent();
-		std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
-		reported += cloud->releaseGPUMemory().bytes();
-		QVERIFY2(reported == 0, qPrintable(QString("\"Reset all VBOs\" freed %1 bytes of a cloud that holds only the buffers of its octree").arg(reported)));
-		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
-		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), liveWithTheOctree);
+		const std::size_t reported = ccPointCloud::ReleaseGPUMemoryOfCloudsUnder(root).bytes();
+		QVERIFY2(reported == wireBytes, qPrintable(QString("\"Reset all VBOs\" reported %1 bytes freed; the octree of the cloud held %2").arg(reported).arg(wireBytes)));
+		// the GPU memory panel reads the residency of the cloud
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), std::uint64_t(0));
+		QCOMPARE(ccGLBufferSlot::LiveBufferCount(), live);
 
-		// the next draw uses the buffer that stayed
+		// the next draw builds the buffer again, of the same size
 		QCOMPARE(Draw(h, octree, true).path, ccOctree::DrawPath::Cached);
-		QCOMPARE(octree->glBufferBuildCount(), builds);
+		QVERIFY(octree->glBufferBuildCount() > builds);
+		QCOMPARE(residency.bytesOf(cloud->glResidencyKey()), wireBytes);
 	}
 
 	// --- MEAN_POINTS ---

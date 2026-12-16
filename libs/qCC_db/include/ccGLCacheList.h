@@ -182,6 +182,13 @@ class QCC_DB_LIB_API ccGLCacheList
 	 **/
 	static std::size_t ReleaseShownBy(const ccHObject& entity);
 
+	//! Releases the stores that these entities show, and no other (the "Reset all VBOs" command: the clouds of the
+	//! DB tree, with the octree of each, #299). The rule of ReleaseShownBy, in one pass over the list for all of them
+	/** A null entity shows no store.
+	    \return the bytes freed, as ReleaseOwnedBy
+	 **/
+	[[nodiscard]] static std::size_t ReleaseShownBy(const std::vector<const ccHObject*>& entities);
+
 	//! The bytes of GPU memory that the stores of the list hold now
 	static std::size_t BytesHeld();
 
