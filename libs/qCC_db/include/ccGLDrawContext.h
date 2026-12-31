@@ -27,6 +27,9 @@
 // Qt
 #include <QOpenGLVersionFunctionsFactory>
 
+// System
+#include <cstdint>
+
 class ccGenericGLDisplay;
 class ccScalarField;
 struct ccGLDrawStats;
@@ -60,7 +63,9 @@ enum CC_DRAWING_FLAGS
 	CC_FAST_ENTITY_PICKING = 0x0200, // formerly named CC_DRAW_FAST_NAMES_ONLY
 	// CC_FREE_FLAG        = 0x03C0, // UNUSED (formerly CC_DRAW_ANY_NAMES = CC_DRAW_ENTITY_NAMES | CC_DRAW_POINT_NAMES | CC_DRAW_TRI_NAMES)
 	CC_LOD_ACTIVATED         = 0x0400,
-	CC_VIRTUAL_TRANS_ENABLED = 0x0800
+	CC_VIRTUAL_TRANS_ENABLED = 0x0800,
+	CC_DRAW_XRAY_PASS        = 0x1000,
+	CC_DRAW_XRAY_ENABLED     = 0x2000
 };
 
 // Drawing flags testing macros (see ccDrawableObject)
@@ -180,6 +185,13 @@ struct ccGLDrawContext
 	//! Per-paint statistics record (null = statistics off; the record belongs to the window)
 	ccGLDrawStats* drawStats;
 
+	//! The frame of the GPU memory residency of the paint that draws (ccGLMemoryResidency::frame() of that paint)
+	/** 0: the draw is of no paint of a view (a picking draw, a draw with no view). An object that draws more than once
+	    in one paint (the passes of the X-ray display, the second stereo eye) reads it: a cloud that is not resident in
+	    one draw of a frame stays so in its later draws of that frame (no rebuild in the frame of an eviction).
+	**/
+	std::uint64_t residencyFrame;
+
 	// Default constructor
 	ccGLDrawContext()
 	    : drawingFlags(0)
@@ -218,6 +230,7 @@ struct ccGLDrawContext
 	    , stereoPassIndex(0)
 	    , drawRoundedPoints(false)
 	    , drawStats(nullptr)
+	    , residencyFrame(0)
 	{
 	}
 

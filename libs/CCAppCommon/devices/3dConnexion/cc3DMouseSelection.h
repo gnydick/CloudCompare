@@ -183,6 +183,18 @@ namespace cc3DMouse
 	**/
 	bool HelperLineAfterFallback(Platform platform, BackEndKind wanted, BackEndKind opened, bool driverRuns);
 
+	//! The exact name of the process of the macOS driver helper (letter case counts: the probe compares it exactly)
+	/** The one place of the name: the driver probe (pgrep -x), the Direct HID dialog, the helper line and the
+	    warning of the HID reader (NoHIDReportsText) read it.
+	**/
+	inline constexpr char MacHelperProcessName[] = "3DconnexionHelper";
+
 	//! The macOS helper line (today's text)
 	QString HelperRunsText();
+
+	//! The warning of the HID reader when no report comes (not translated, as before)
+	/** It names the driver. 'namesHelper': it also names the helper application, with MacHelperProcessName
+	    (the HID reader asks for it on each platform but Windows).
+	**/
+	QString NoHIDReportsText(bool namesHelper);
 } // namespace cc3DMouse

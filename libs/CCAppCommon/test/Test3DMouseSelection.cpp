@@ -509,6 +509,34 @@ class Test3DMouseSelection : public QObject
 		QVERIFY(!selection.warning());
 	}
 
+	//! The name of the process of the macOS driver helper, as the system gives it: a small 'c' in "connexion"
+	//! (the probe compares the name exactly: with another letter case, it never finds the helper)
+	void macHelperProcessName()
+	{
+		QCOMPARE(QString::fromLatin1(cc3DMouse::MacHelperProcessName), QStringLiteral("3DconnexionHelper"));
+	}
+
+	//! The warning of the HID reader when no report comes: it names the driver; on request (each platform but Windows)
+	//! it also names the helper application, with the name of its process (MacHelperProcessName)
+	void noHIDReportsTexts()
+	{
+		const QString windowsText = QStringLiteral("No HID reports received yet. "
+		                                           "If you have moved the cap and nothing happens, "
+		                                           "you may want to try stopping the 3DConnexion driver "
+		                                           "as it can intercept the device and prevent the HID "
+		                                           "path from seeing reports.");
+		const QString helperText  = QStringLiteral("No HID reports received yet. "
+		                                           "If you have moved the cap and nothing happens, "
+		                                           "you may want to try stopping the 3DConnexion driver "
+		                                           "(3DconnexionHelper application) "
+		                                           "as it can intercept the device and prevent the HID "
+		                                           "path from seeing reports.");
+		QCOMPARE(cc3DMouse::NoHIDReportsText(false), windowsText);
+		QCOMPARE(cc3DMouse::NoHIDReportsText(true), helperText);
+		// the name is the one of the probe
+		QVERIFY(helperText.contains(QLatin1String(cc3DMouse::MacHelperProcessName)));
+	}
+
 	void doubleInputTexts()
 	{
 		// Windows: the dialog has three sentences
@@ -517,7 +545,7 @@ class Test3DMouseSelection : public QObject
 		// macOS: the dialog names the helper
 		QCOMPARE(cc3DMouse::DoubleInputDialogText(Platform::MacOS),
 		         QStringLiteral("The 3Dconnexion driver helper can hold the device. The cap can then move nothing. "
-		                        "Quit 3DConnexionHelper, or pick \"Auto\" in the 3D mouse menu."));
+		                        "Quit 3DconnexionHelper, or pick \"Auto\" in the 3D mouse menu."));
 
 		// Linux: the design knows no driver there (the warning form is always "nothing")
 		QVERIFY(cc3DMouse::DoubleInputDialogText(Platform::Linux).isEmpty());
@@ -557,7 +585,7 @@ class Test3DMouseSelection : public QObject
 	{
 		// today's line (Mouse3DInput_hid.cpp before #53 Task 10)
 		QCOMPARE(cc3DMouse::HelperRunsText(),
-		         QStringLiteral("3DConnexionHelper application is running and may intercept the device. "
+		         QStringLiteral("3DconnexionHelper application is running and may intercept the device. "
 		                        "If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
 	}
 };

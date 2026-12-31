@@ -42,10 +42,11 @@ class ccGLSL
 		ATTR_VIS_FLAG  = (1 << 3),
 		ATTR_TEX_FLAG  = (1 << 4),
 		ATTR_PICK_FLAG = (1 << 5),
+		ATTR_XRAY_FLAG = (1 << 6),
 		// For internal use only
-		ATTR_LOG_SCALE_FLAG  = (1 << 6),
-		ATTR_SYM_SCALE_FLAG  = (1 << 7),
-		ATTR_HIDDEN_VAL_FLAG = (1 << 8)
+		ATTR_LOG_SCALE_FLAG  = (1 << 7),
+		ATTR_SYM_SCALE_FLAG  = (1 << 8),
+		ATTR_HIDDEN_VAL_FLAG = (1 << 9)
 	};
 
 	//! Array indexes
@@ -73,6 +74,7 @@ class ccGLSL
 	    - uNormalLUT, uLUTWidth, uLUTHeight (for normals)
 	    - uLight0Enabled, uLight1Enabled (for lighting - e.g. if ATTR_NOR is set)
 	    - uPickingColor (for picking - e.g. if ATTR_PICK_FLAG is set)
+	    - uXRayStrength, uXRayReverse (for X-ray rendering - if ATTR_XRAY_FLAG is set)
 
 	    If normals are used (ATTR_NOR), a 2D texture containing a normal LUT (see ccGLSL::GetNormalLUTTexture) must be set as uniform
 	    (see ccGLSL::SetLUTTextureUniforms) and should be bound to unit 1 by default.
@@ -137,6 +139,13 @@ class ccGLSL
 	    \param pickingColor picking color (r, g, b) in [0, 255]
 	**/
 	static void SetPickingUniforms(ccGLProgramUniforms::Bound& prog, const unsigned char pickingColor[3]);
+
+	//! Sets the uniforms of the X-ray pass (for OpenGL rendering - if ATTR_XRAY_FLAG is set)
+	/** \param prog the bound program
+	    \param strength the blend contribution of one point
+	    \param reverse Multiply blending (true) or Screen blending (false)
+	**/
+	static void SetXRayUniforms(ccGLProgramUniforms::Bound& prog, float strength, bool reverse);
 
   protected:
 	//! Creates a 2D texture containing a normal LUT (for OpenGL rendering)

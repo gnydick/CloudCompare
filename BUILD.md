@@ -166,6 +166,7 @@ The available plugins are
 | qPCV                    | PLUGIN_STANDARD_QPCV                     | OFF           | Ambient Occlusion for meshes or point clouds: https://www.cloudcompare.org/doc/wiki/index.php/ShadeVis_(plugin)
 | qPoissonRecon           | PLUGIN_STANDARD_QPOISSON_RECON           | OFF           | Surface Mesh Reconstruction: https://www.cloudcompare.org/doc/wiki/index.php/Poisson_Surface_Reconstruction_(plugin)
 | qRANSAC_SD              | PLUGIN_STANDARD_QRANSAC_SD               | OFF           | Automatic RANSAC shape detection: https://www.cloudcompare.org/doc/wiki/index.php/RANSAC_Shape_Detection_(plugin)
+| qSemSeg                 | PLUGIN_STANDARD_QSEMSEG                  | OFF           | Semantic segmentation of point clouds with ONNX models via ONNX Runtime (loaded dynamically at runtime; CPU, NVIDIA CUDA or DirectML): https://github.com/DanielRoncelli/qSemSeg
 | qSRA                    | PLUGIN_STANDARD_QSRA                     | OFF           | Surface of Revolution Analysis: https://www.cloudcompare.org/doc/wiki/index.php/Surface_of_Revolution_Analysis_(plugin)
 | qTreeIso                | PLUGIN_STANDARD_QTREEISO                 | OFF           | Individual Tree Isolation: https://www.cloudcompare.org/doc/wiki/index.php/Treeiso_(plugin)
 
@@ -283,12 +284,14 @@ With versions of CMake prior to 3.13, the compiled application might not work fo
 
 ## macOS
 
-If you are compiling and running locally, add `-DCC_MAC_DEV_PATHS` to the `CMAKE_CXX_FLAGS` in the `CMAKE` group. This
-will look for the plugins in your build directory rather than the application bundle. If you need the shaders as well,
-you will have to create a `shaders` folder in the build directory and copy the shaders you need into it.
+If you are compiling and running locally, You have to run the `install` target to embed all CloudCompare bin/assets into a `.app`. Note that in this case the bundle is not 100% relocatable and need to embed additional dylibs and do rpath rewriting.
 
-For convenience, we provide a 100% self contained build system based on `pixi`. Simply install `pixi` from the [official website](https://pixi.sh) and in the root directory of CC code repository simply launch `pixi run build` and then `pixi run CloudCompare`.
-You can also create a portable (relocatable) `.app` by using `pixi run bundle`. You could find the bundle in `.build/install/CloudCompare` directory.
+In simple development scenario, you could use `CC_PLUGIN_PATH`, `CC_SHADER_PATH`, and `CC_TRANSLATION_PATH` to launch CloudCompare from cmake build tree. Alternatively, You could also add `-DCC_MAC_DEV_PATHS` to the `CMAKE_CXX_FLAGS` in the `CMAKE` group. This will look for the plugins in your build directory rather than the application bundle. If you need the shaders as well, you will have to create a `shaders` folder in the build directory and copy the shaders you need into it.
+
+If you do not want to use a macOS bundle deployement but a Unix like FHS, pass `-DOPTION_DEPLOY_QT=OFF` to your cmake config.
+
+For convenience, we provide a 100% self contained build system based on `pixi`. Simply install `pixi` from the [official website](https://pixi.sh) and in the root directory of CC code repository simply launch `pixi run configure && pixi run build` and then `pixi run CloudCompare`.
+You can also create a portable (relocatable) `.app` by using `pixi install && pixi run bundle`. You can then find the bundle in `.build/install/CloudCompare` directory.
 
 ## Windows release preset (vcpkg)
 

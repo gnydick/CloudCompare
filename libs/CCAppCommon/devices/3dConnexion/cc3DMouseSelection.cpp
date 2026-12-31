@@ -134,7 +134,7 @@ namespace cc3DMouse
 			case Platform::MacOS:
 				return {Tr(QT_TRANSLATE_NOOP("cc3DMouse", "The 3Dconnexion driver helper can hold the device.")),
 				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "The cap can then move nothing.")),
-				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Quit 3DConnexionHelper, or pick \"Auto\" in the 3D mouse menu."))};
+				        Tr(QT_TRANSLATE_NOOP("cc3DMouse", "Quit %1, or pick \"Auto\" in the 3D mouse menu.")).arg(QLatin1String(MacHelperProcessName))};
 			case Platform::Linux:
 				return {};
 			}
@@ -269,7 +269,20 @@ namespace cc3DMouse
 
 	QString HelperRunsText()
 	{
-		return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "3DConnexionHelper application is running and may intercept the device. "
-		                                         "If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."));
+		return Tr(QT_TRANSLATE_NOOP("cc3DMouse", "%1 application is running and may intercept the device. "
+		                                         "If so, quit it (System Settings -> General -> Login Items / Background) to use the HID path."))
+		    .arg(QLatin1String(MacHelperProcessName));
+	}
+
+	QString NoHIDReportsText(bool namesHelper)
+	{
+		const QString helper = namesHelper ? QStringLiteral("(%1 application) ").arg(QLatin1String(MacHelperProcessName)) : QString();
+		return QStringLiteral("No HID reports received yet. "
+		                      "If you have moved the cap and nothing happens, "
+		                      "you may want to try stopping the 3DConnexion driver "
+		                      "%1"
+		                      "as it can intercept the device and prevent the HID "
+		                      "path from seeing reports.")
+		    .arg(helper);
 	}
 } // namespace cc3DMouse

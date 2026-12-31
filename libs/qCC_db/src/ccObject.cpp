@@ -68,8 +68,10 @@
     v5.5 - 11/10/2024 - Scalar fields with 'double' offset and names as std::string
     v5.6 - 02/18/2025 - Circle entity
     v5.7 - 10/01/2025 - Disc entity
+    v5.8 - 11/28/2026 - Temporary ccColorScale
+    v5.9 - 12/25/2026 - More robust way to save extra VLRs in BIN files (as meta-data)
 **/
-const unsigned c_currentDBVersion = 57; // 5.7
+const unsigned c_currentDBVersion = 59; // 5.9
 
 //! Default unique ID generator (using the system persistent settings as we did previously proved to be not reliable)
 static ccUniqueIDGenerator::Shared s_uniqueIDGenerator(new ccUniqueIDGenerator);
@@ -209,6 +211,11 @@ bool ccObject::toFile(QFile& out, short dataVersion) const
 
 short ccObject::minimumFileVersion() const
 {
+	if (hasMetaData("LAS.variableLengthRecords"))
+	{
+		return 59;
+	}
+
 	return 34;
 }
 
@@ -272,7 +279,9 @@ bool ccObject::fromFile(QFile& in, LoadingContext& context)
 	assert(in.isOpen() && (in.openMode() & QIODevice::ReadOnly));
 
 	if (context.dataVersion < 20)
+	{
 		return CorruptError();
+	}
 
 	// DGM: if we are here, we assume the class ID has already been read!
 	// Call ccObject::readClassIDFromFile if necessary
@@ -284,7 +293,9 @@ bool ccObject::fromFile(QFile& in, LoadingContext& context)
 	// unique ID (dataVersion>=20)
 	uint32_t uniqueID = 0;
 	if (in.read((char*)&uniqueID, 4) < 0)
+	{
 		return ReadError();
+	}
 	// DGM: this ID will be useful to recreate dynamic links between entities later!
 	if (context.oldToNewIDMap.contains(uniqueID))
 	{
@@ -296,7 +307,9 @@ bool ccObject::fromFile(QFile& in, LoadingContext& context)
 	{
 		char name[256];
 		if (in.read(name, 256) < 0)
+		{
 			return ReadError();
+		}
 		setName(name);
 	}
 	else //(dataVersion>=22)
@@ -308,7 +321,9 @@ bool ccObject::fromFile(QFile& in, LoadingContext& context)
 	// flags (dataVersion>=20)
 	uint32_t objFlags = 0;
 	if (in.read((char*)&objFlags, 4) < 0)
+	{
 		return ReadError();
+	}
 	m_flags = (unsigned)objFlags;
 
 	// meta data (dataVersion>=30)
@@ -317,7 +332,9 @@ bool ccObject::fromFile(QFile& in, LoadingContext& context)
 		// count
 		uint32_t metaDataCount = 0;
 		if (in.read((char*)&metaDataCount, 4) < 0)
+		{
 			return ReadError();
+		}
 
 		//"key + value" pairs
 		for (uint32_t i = 0; i < metaDataCount; ++i)

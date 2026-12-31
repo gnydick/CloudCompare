@@ -275,7 +275,7 @@ bool HIDWorker::openDevice(const cc3DMouse::HIDPermit* permit)
 	}
 
 	// Fallback: first openable interface. This is typically only reached when
-	// 3DConnexionHelper application is running (it creates virtual HID interfaces that
+	// 3DconnexionHelper application is running (it creates virtual HID interfaces that
 	// don't carry the Multi-axis Controller usage), or on devices that simply
 	// don't expose that usage descriptor (e.g. the wired SpaceMouse Compact).
 	if (!m_handle)
@@ -392,16 +392,13 @@ void HIDWorker::run()
 				if (elapsedSinceStart_ms >= NoReportsWarn_ms)
 				{
 					warnedNoReports = true;
-					// a plain literal: a preprocessor line cannot go inside the arguments of a macro
-					static const char* const noReportsText = "No HID reports received yet. "
-					                                         "If you have moved the cap and nothing happens, "
-					                                         "you may want to try stopping the 3DConnexion driver "
-#ifndef CC_WINDOWS
-					                                         "(3DConnexionHelper application)"
+					// the text names the helper application on each platform but Windows
+#ifdef CC_WINDOWS
+					const bool namesHelper = false;
+#else
+					const bool namesHelper = true;
 #endif
-					                                         "as it can intercept the device and prevent the HID "
-					                                         "path from seeing reports.";
-					cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + QString::fromLatin1(noReportsText));
+					cc3DMouseLog::Warning(cc3DMouseLog::Prefix() + cc3DMouse::NoHIDReportsText(namesHelper));
 				}
 			}
 			continue; // hid_read_timeout already waited kReadTimeoutMs

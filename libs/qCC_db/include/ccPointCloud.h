@@ -44,7 +44,6 @@
 
 class ccPolyline;
 class ccMesh;
-class QOpenGLBuffer;
 class QOpenGLContextGroup;
 class ccProgressDialog;
 class ccPointCloudLOD;
@@ -456,6 +455,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	//! Are normals drawn as vectors?
 	bool normalsAreDrawn() const;
 
+	//! Draws the normal lines of the cloud alone, when they are shown (its points belong to another pass: X-ray)
+	/** The lines of this draw come from normalLinesOfDraw (as in drawMeOnly), and they draw from RAM:
+	    this draw makes no 'prepare' of the GPU cache of the cloud.
+	**/
+	void drawNormalLinesOnly(CC_DRAW_CONTEXT& context);
+
 	//! Set the length of the normals
 	void setNormalLength(const float& value);
 
@@ -553,6 +558,16 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 
 	//! Clears all associated FWF data
 	void clearFWFData();
+
+  public: // X-ray rendering
+	//! Returns whether X-ray display is enabled or not.
+	bool isXRayEnabled() const;
+	//! Sets whether X-ray display is enabled or not.
+	void setXRayEnabled(bool enabled);
+	//! Returns the X-ray exposure override (or NaN if none).
+	double xRayExposureOverride() const;
+	//! Sets the X-ray exposure override (NaN to disable).
+	void setXRayExposureOverride(double value);
 
   public: // other methods
 	//! Returns the cloud gravity center
@@ -1285,6 +1300,12 @@ class QCC_DB_LIB_API ccPointCloud : public CCCoreLib::PointCloudTpl<ccGenericPoi
 	    The cache and the VBOs never both hold buffers. A refused cloud holds no VBO and draws from RAM.
 	**/
 	ccGLMemoryReservation m_vboReservation;
+
+	//! The residency frame of the last draw of a paint in which the cloud was not resident (0: none)
+	/** A later draw of the same paint reads it (ccGLDrawContext::residencyFrame): the depth pass of the X-ray display and
+	    the second stereo eye use the source of the first draw of the paint, and build no buffer.
+	**/
+	std::uint64_t m_notResidentFrame = 0;
 
 	//! The VBOs of the cloud (m_vboManager) as a store of the list of the GPU stores (#273)
 	/** A VBO is built only with the seat of this store. So the "Refresh GPU cache" command reaches the VBOs of each

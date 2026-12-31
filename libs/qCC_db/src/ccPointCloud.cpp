@@ -46,6 +46,8 @@
 #include "../include/ccPointCloudLOD.h"
 #include "../include/ccPolyline.h"
 #include "../include/ccProgressDialog.h"
+#include "../include/ccXRayDrawScope.h"
+#include "../include/ccXRayExposure.h"
 
 // CCCoreLib
 #include <GeometricalAnalysisTools.h>
@@ -57,7 +59,6 @@
 #include <QElapsedTimer>
 #include <QOpenGLContext>
 #include <QOpenGLShaderProgram>
-#include <QSettings>
 
 // System
 #include <algorithm>
@@ -70,7 +71,9 @@
 // every switch over a domain enum below names each value (ccCloudBufferKind, NormalLinesBranch: a new value is a compile error)
 #include "../include/ccSwitchCoversEnum.h"
 
-static const char s_deviationSFName[] = "Deviation";
+static const char s_deviationSFName[]              = "Deviation";
+static const char s_xRayEnabledMetaData[]          = "CloudCompare.XRay.Enabled";
+static const char s_xRayExposureOverrideMetaData[] = "CloudCompare.XRay.ExposureOverride";
 
 // 'Draw normals' shader program
 static QSharedPointer<QOpenGLShaderProgram> s_programDrawNormals;
@@ -848,7 +851,9 @@ ccPointCloud* ccPointCloud::cloneThis(ccPointCloud* destCloud /*=nullptr*/, bool
 
 	result->setVisible(isVisible());
 	if (!destCloud)
+	{
 		result->setDisplay(getDisplay());
+	}
 
 	result->append(this, 0, ignoreChildren); // there was (virtually) no point before
 
@@ -3984,13 +3989,23 @@ struct DeferredLevel0
 	bool          cameraMoving; //!< the camera moves in this frame (context.cameraMoving)
 };
 
+//! The uniform sample of a cloud that is not resident on the GPU: its index map, and the step between its points
+/** The only maker is NotResidentIndexMap: the step is the one of the map (the X-ray strength of a point of the sample
+    comes from it).
+**/
+struct NotResidentSample
+{
+	LODIndexSet* indexMap = nullptr; //!< null when the map cannot be allocated
+	unsigned     step     = 1;       //!< one point of the map for 'step' points of the cloud
+};
+
 //! Index map of the decimated pass of a cloud that is not resident on the GPU (#71): every d-th point of 'count'
 /** d = ccGLDecimStepExact(count, ccGLNotResidentCloudPointCount): at most ccGLNotResidentCloudPointCount indexes.
     The CPU copies the indexed points into the stream buffers, one LOD-size pass at a time, as an LOD pass does.
     One map for the process (GUI thread), kept for the next frame of the same point count.
-    \return nullptr when the map cannot be allocated (the frame then draws nothing)
+    \return no map when it cannot be allocated (the frame then draws nothing)
 **/
-static LODIndexSet* NotResidentIndexMap(unsigned count)
+static NotResidentSample NotResidentIndexMap(unsigned count)
 {
 	static LODIndexSet s_map;
 	static unsigned    s_count = 0;
@@ -4007,7 +4022,7 @@ static LODIndexSet* NotResidentIndexMap(unsigned count)
 		{
 			s_map.clear();
 			s_count = 0;
-			return nullptr;
+			return {};
 		}
 		for (std::size_t i = 0; i < indexes; ++i)
 		{
@@ -4015,7 +4030,7 @@ static LODIndexSet* NotResidentIndexMap(unsigned count)
 		}
 		s_count = count;
 	}
-	return &s_map;
+	return {&s_map, step};
 }
 
 class ccPointCloud::ResidencyShownMark
@@ -4126,7 +4141,15 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 	assert(!glParams.showSF || hasDisplayedScalarField());
 
 	// color-based entity picking
-	bool         entityPickingMode = MACRO_EntityPicking(context);
+	bool        entityPickingMode = MACRO_EntityPicking(context);
+	bool        xRayPass          = (context.drawingFlags & CC_DRAW_XRAY_PASS) && !entityPickingMode;
+	const auto* xRayState         = xRayPass ? ccXRayDrawScope::Current(context) : nullptr;
+	bool        xRayEnabled       = xRayState != nullptr;
+	if (xRayPass)
+	{
+		// X-ray accumulates color/density, without directional surface lighting.
+		glParams.showNorms = false;
+	}
 	ccColor::Rgb pickingColor;
 	if (entityPickingMode)
 	{
@@ -4223,7 +4246,18 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 	// the cloud is shown in this paint (#207 review): every exit below leaves its holders marked in the residency, also
 	// a level above 0 of an LOD cycle that draws nothing. A hidden cloud never reaches this draw
 	ResidencyShownMark shownMark(*this);
-	if (!entityPickingMode)
+	if (xRayPass)
+	{
+		// The X-ray pass is rebuilt each frame. Use uniform sampling while
+		// moving instead of advancing the ordinary clouds' progressive LOD cycle.
+		// The pass runs no LOD pass and writes no LOD flag of the frame (the block below is not entered).
+		if (context.decimateCloudOnMove && m_useLODRendering && context.minLODPointCount)
+		{
+			// the step of the moving frame of a cached cloud (the stride clamp: ClampedDecimStep)
+			toDisplay.decimStep = DecimStepFor(glFunc, toDisplay.count, context.minLODPointCount);
+		}
+	}
+	else if (!entityPickingMode)
 	{
 		if (context.decimateCloudOnMove
 		    && m_useLODRendering
@@ -4355,8 +4389,9 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		glFunc->glPointSize(static_cast<GLfloat>(m_pointSize));
 	}
 
-	// the normal lines of this draw: none when the normals table is short (#182)
-	const std::optional<NormalLines> normalLines = normalLinesOfDraw();
+	// the normal lines of this draw: none when the normals table is short (#182), and none in the X-ray pass
+	// (the lines of an X-ray cloud are drawn with the ordinary scene: ccHObject::draw, drawNormalLinesOnly)
+	const std::optional<NormalLines> normalLines = xRayPass ? std::nullopt : normalLinesOfDraw();
 	// the cache whose Position and NormalVector buffers the 'prepare' of this draw made Ready (the normal lines read them),
 	// else null: the lines draw from RAM
 	ccPointCloudGLCache* lineBuffers = nullptr;
@@ -4379,7 +4414,7 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		// by default, we'll try to use a composite GLSL program (if possible)
 		QSharedPointer<QOpenGLShaderProgram> prog;
 		int                                  attributes = ccGLSL::ATTR_POS_FLAG; // ccGLSL::ATTR_POS_FLAG == 0
-		if ((false == s_normalLUTTextureFailed)
+		if ((xRayEnabled || false == s_normalLUTTextureFailed)
 		    && (false == s_globalVBOCreationFailed))
 		{
 			if (glParams.showNorms)
@@ -4401,6 +4436,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			if (entityPickingMode)
 			{
 				attributes |= ccGLSL::ATTR_PICK_FLAG;
+			}
+			else if (xRayEnabled)
+			{
+				attributes |= ccGLSL::ATTR_XRAY_FLAG;
 			}
 
 			prog = ccGLSL::BuildDisplayProgram(glFunc, attributes, glParams.showSF ? m_currentDisplayedScalarField.get() : nullptr);
@@ -4471,6 +4510,94 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 
 		bool displayDone = false;
 		bool useProgram  = (nullptr != prog);
+		// the X-ray strength of one point of a draw of every point (a draw of one point in 'step' has 'step' times it)
+		float xRayPointStrength = 0.0f;
+		if (xRayEnabled)
+		{
+			if (xRayState->reverse())
+			{
+				glFunc->glBlendFuncSeparate(GL_ZERO, GL_SRC_COLOR, GL_ZERO, GL_ONE);
+			}
+			else
+			{
+				glFunc->glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+			}
+
+			ccGLCameraParameters camera;
+			glFunc->glGetDoublev(GL_MODELVIEW_MATRIX, camera.modelViewMat.data());
+			glFunc->glGetDoublev(GL_PROJECTION_MATRIX, camera.projectionMat.data());
+			double       areaRatio = 1.0;
+			const ccBBox box       = getOwnBB();
+			if (box.isValid())
+			{
+				areaRatio = ccXRayExposure::ProjectedAreaRatio(box.minCorner(),
+				                                               box.maxCorner(),
+				                                               camera.modelViewMat,
+				                                               camera.projectionMat);
+			}
+
+			double exposure         = xRayState->exposure();
+			double exposureOverride = xRayExposureOverride();
+			if (!std::isnan(exposureOverride))
+			{
+				exposure = exposureOverride;
+			}
+			xRayPointStrength = ccXRayExposure::Strength(areaRatio, exposure);
+		}
+
+		if (xRayEnabled && !useProgram)
+		{
+			// Keep the cloud visible even when its accelerated shader/VBO setup fails.
+			static bool s_warned = false;
+			if (!s_warned)
+			{
+				ccLog::Warning("[X-ray] Using the slower point rendering fallback.");
+				s_warned = true;
+			}
+			glFunc->glUseProgram(0);
+			const float    xRayStrength = toDisplay.decimStep * xRayPointStrength;
+			ccColor::Rgbaf baseColor;
+			glFunc->glGetFloatv(GL_CURRENT_COLOR, baseColor.rgba);
+			glFunc->glBegin(GL_POINTS);
+			for (unsigned j = 0; j < size(); j += toDisplay.decimStep)
+			{
+				if (visTableEnabled && m_pointsVisibility[j] != CCCoreLib::POINT_VISIBLE)
+				{
+					continue;
+				}
+				ccColor::Rgbaf color = baseColor;
+				if (glParams.showSF)
+				{
+					const ccColor::Rgb* rgb = m_currentDisplayedScalarField->getValueColor(j);
+					if (!rgb)
+					{
+						if (!visTableEnabled)
+						{
+							continue;
+						}
+						rgb = &ccColor::lightGreyRGB;
+					}
+					color = ccColor::ToRgbaf(*rgb);
+				}
+				else if (glParams.showColors)
+				{
+					const ccColor::Rgba& rgba = m_rgbaColors->getValue(j);
+					color                     = ccColor::ToRgbaf(rgba);
+				}
+
+				for (unsigned c = 0; c < 3; ++c)
+				{
+					color.rgba[c] = xRayState->reverse()
+					                    ? 1.0f - std::clamp((1.0f - color.rgba[c]) * xRayStrength, 0.0f, 1.0f) * color.a
+					                    : std::clamp(color.rgba[c] * xRayStrength, 0.0f, 1.0f) * color.a;
+				}
+				glFunc->glColor4fv(color.rgba);
+				ccGL::Vertex3v(glFunc, m_points[j].u);
+			}
+			glFunc->glEnd();
+			glFunc->glPopAttrib();
+			return;
+		}
 
 		// the program of a cached draw (#202): with a visibility table, the program of the old path without its visibility
 		// array (the cache sends the visible points only); else the same program
@@ -4513,15 +4640,19 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 		bool cachedDraw = false;
 		// the budget refused the cloud in this draw, or the cloud gave back its buffers on a request of the residency,
 		// or it asked for an eviction: not resident for this frame, even when the release of its buffers
-		// already made the room that clears the mark for the next frame
-		bool budgetRefused = false;
+		// already made the room that clears the mark for the next frame.
+		// Also when an earlier draw of this paint had that answer (the colour pass of the X-ray display, the first
+		// stereo eye): each draw of one paint uses the same source, and none builds a buffer after an eviction of
+		// that paint (context.residencyFrame; 0 names no paint)
+		bool budgetRefused = (context.residencyFrame != 0 && m_notResidentFrame == context.residencyFrame);
 		// the residency (#112) on every frame of a cloud with a cache, also on a frame with no 'prepare' (an LOD pass):
 		// the draw first (the rank of the cloud, shownMark), then an eviction request is served here
 		if (m_glCache || candidate)
 		{
 			ccPointCloudGLCache& cache = glCache();
 			shownMark.cache(cache);
-			budgetRefused = cache.evictIfRequested();
+			// (the request is served also when the answer of the paint is already "not resident")
+			budgetRefused = cache.evictIfRequested() || budgetRefused;
 		}
 		if (candidate && !budgetRefused && m_glCache->canTry(cachedKinds, cachedStep))
 		{
@@ -4610,13 +4741,20 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			}
 		}
 
+		if (vboRefused && context.residencyFrame != 0)
+		{
+			// the answer of this paint, for the later draws of the cloud in it
+			m_notResidentFrame = context.residencyFrame;
+		}
+
 		// a cloud above the LOD minimum that is not resident (#71): a refused reserve or a GL allocation failure of its cache
 		// (the failed mark), a refused VBO reserve (#112), or VBOs that failed. It never streams all its points in one frame,
 		// except for entity picking.
 		const bool notResident = !cachedDraw
 		                         && size() > context.minLODPointCount
 		                         && (vboRefused || (candidate && m_glCache->hasFailedMark()) || m_vboManager.state == vboSet::FAILED);
-		bool       notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
+		bool     notResidentDecimation = false; //!< the decimated pass of a not-resident cloud (not an LOD pass)
+		unsigned notResidentStep       = 1;     //!< the step of that pass (NotResidentSample::step)
 		if (notResident)
 		{
 			// no whole-cloud GPU memory outside the budget: no VBOs of the cloud (a FAILED state holds none, and stays)
@@ -4626,7 +4764,10 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 			}
 			if (!entityPickingMode && !lodPassDone)
 			{
-				const bool lodReady = m_useLODRendering
+				// The X-ray pass never runs an LOD pass: an LOD pass shows a part of the cloud that the next levels
+				// complete, and the X-ray picture is built again at each paint. Its sample is uniform
+				const bool lodReady = !xRayPass
+				                      && m_useLODRendering
 				                      && hasUsableLOD()
 				                      && !m_lod->isBroken()
 				                      && !m_lod->isUnderConstruction()
@@ -4647,17 +4788,22 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				}
 				else
 				{
-					// no LOD structure ready: one pass of every d-th point, copied and uploaded alone
-					toDisplay.startIndex  = 0;
-					toDisplay.indexMap    = NotResidentIndexMap(size());
-					toDisplay.count       = toDisplay.indexMap ? static_cast<unsigned>(toDisplay.indexMap->size()) : 0;
-					toDisplay.endIndex    = toDisplay.count;
-					notResidentDecimation = (toDisplay.indexMap != nullptr);
+					// no LOD structure ready (or the X-ray pass): one pass of every d-th point, copied and uploaded alone
+					const NotResidentSample sample = NotResidentIndexMap(size());
+					toDisplay.startIndex           = 0;
+					toDisplay.indexMap             = sample.indexMap;
+					toDisplay.count                = toDisplay.indexMap ? static_cast<unsigned>(toDisplay.indexMap->size()) : 0;
+					toDisplay.endIndex             = toDisplay.count;
+					notResidentDecimation          = (toDisplay.indexMap != nullptr);
+					notResidentStep                = sample.step;
 				}
 			}
 			// an index map draws each of its points once
 			toDisplay.decimStep = 1;
 		}
+		// the points of the cloud that one point of this draw stands for: the step of the sample of a not-resident cloud,
+		// else the stride of the draw. The X-ray strength makes up for the points that the draw leaves out
+		const unsigned sampleStep = notResidentDecimation ? notResidentStep : toDisplay.decimStep;
 		// a not-resident cloud with no index map (an LOD pass with no visible point, or no memory for the map) draws nothing,
 		// except for entity picking (one full pass through the stream buffers)
 		if (notResident && !entityPickingMode && !toDisplay.indexMap)
@@ -4927,6 +5073,11 @@ void ccPointCloud::drawMeOnly(CC_DRAW_CONTEXT& context)
 				assert(prog);
 				// a failed bind writes no uniform (the table records only the values that the program holds)
 				std::optional<ccGLProgramUniforms::Bound> bound = ccGLProgramUniforms::Bind(glFunc, *prog);
+
+				if (bound && xRayEnabled)
+				{
+					ccGLSL::SetXRayUniforms(*bound, sampleStep * xRayPointStrength, xRayState->reverse());
+				}
 
 				if (bound && glParams.showNorms)
 				{
@@ -7957,6 +8108,14 @@ std::optional<ccPointCloud::NormalLines> ccPointCloud::normalLinesOfDraw()
 	return NormalLines(size());
 }
 
+void ccPointCloud::drawNormalLinesOnly(CC_DRAW_CONTEXT& context)
+{
+	if (const std::optional<NormalLines> lines = normalLinesOfDraw())
+	{
+		drawNormalsAsLines(context, *lines, nullptr);
+	}
+}
+
 const std::vector<CCVector3>* ccPointCloud::decompressedNormalsOf(const NormalLines& lines)
 {
 	if (m_decompressedNormals.size() != lines.count())
@@ -8796,5 +8955,45 @@ void ccPointCloud::Grid::updateMinAndMaxValidIndexes()
 			// empty grid!
 			minValidIndex = 0;
 		}
+	}
+}
+
+bool ccPointCloud::isXRayEnabled() const
+{
+	// Metadata preserves BIN compatibility and cloning.
+	return getMetaData(s_xRayEnabledMetaData).toBool();
+}
+
+void ccPointCloud::setXRayEnabled(bool enabled)
+{
+	// Metadata preserves BIN compatibility and cloning.
+	if (enabled)
+		setMetaData(s_xRayEnabledMetaData, true);
+	else
+		removeMetaData(s_xRayEnabledMetaData);
+}
+
+double ccPointCloud::xRayExposureOverride() const
+{
+	bool   valid = false;
+	double value = 0.0;
+
+	if (hasMetaData(s_xRayExposureOverrideMetaData))
+	{
+		value = getMetaData(s_xRayExposureOverrideMetaData).toDouble(&valid);
+	}
+
+	return valid && std::isfinite(value) ? value : std::numeric_limits<double>::quiet_NaN();
+}
+
+void ccPointCloud::setXRayExposureOverride(double value)
+{
+	if (std::isnan(value))
+	{
+		removeMetaData(s_xRayExposureOverrideMetaData);
+	}
+	else
+	{
+		setMetaData(s_xRayExposureOverrideMetaData, value);
 	}
 }

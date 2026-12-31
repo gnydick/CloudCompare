@@ -160,6 +160,35 @@ cc_add_no_desktop_tests( TestWindowGPUResidency )
 # windows on the screen: never in parallel with another test
 set_tests_properties( TestWindowGPUResidency PROPERTIES RUN_SERIAL TRUE )
 
+# The X-ray display of a cloud with the GPU cache, the GPU memory budget and the LOD cycle of a 3D view (merge of upstream master)
+# (needs a desktop and an OpenGL 2.1 compatibility context: on a machine with none, the test is skipped with the
+# text of the lack; set CC_TEST_REQUIRE_GL=1 to fail there. #79)
+# The views are shown on the screen: the test needs real paints.
+add_executable( TestWindowXRay
+    TestWindowXRay.cpp
+    WindowTestHelpers.h
+)
+
+set_target_properties( TestWindowXRay PROPERTIES AUTOMOC ON )
+
+target_include_directories( TestWindowXRay
+    PRIVATE
+        $<TARGET_PROPERTY:GLTestHarness,SOURCE_DIR>
+)
+
+target_link_libraries( TestWindowXRay
+    PRIVATE
+        GLTestHarness
+        QCC_GL_LIB
+        Qt6::Test
+)
+
+add_test( NAME TestWindowXRay COMMAND TestWindowXRay )
+# with no desktop, the program is skipped with the text of the lack (#79)
+cc_add_no_desktop_tests( TestWindowXRay )
+# windows on the screen: never in parallel with another test
+set_tests_properties( TestWindowXRay PROPERTIES RUN_SERIAL TRUE )
+
 # View volume from the projection matrix, and the fov and focal conversions (no GL context)
 add_executable( TestViewVolume
     TestViewVolume.cpp

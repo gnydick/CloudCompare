@@ -49,10 +49,12 @@
 // System
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cassert>
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 
@@ -2405,6 +2407,9 @@ bool ccGenericMesh::trianglePicking(const CCVector2d&           clickPos,
 		return false;
 	}
 
+	// the loop may run in parallel
+	std::mutex          nearestMutex;
+	std::atomic<double> nearestSquareDistCopy(std::numeric_limits<double>::max()); // lets farther triangles skip the lock
 #if defined(_OPENMP) && !defined(_DEBUG) && !defined(TEST_PICKING)
 #pragma omp parallel for num_threads(omp_get_max_threads())
 #endif
@@ -2426,7 +2431,14 @@ bool ccGenericMesh::trianglePicking(const CCVector2d&           clickPos,
 		}
 
 		double squareDist = (X - P).norm2d();
-		if (nearestTriIndex < 0 || squareDist < nearestSquareDist)
+		if (squareDist > nearestSquareDistCopy.load(std::memory_order_relaxed))
+		{
+			continue;
+		}
+
+		std::lock_guard<std::mutex> lock(nearestMutex);
+		// on ties, keep the lowest index (as a sequential loop would)
+		if (nearestTriIndex < 0 || squareDist < nearestSquareDist || (squareDist == nearestSquareDist && i < nearestTriIndex))
 		{
 			nearestSquareDist = squareDist;
 			nearestTriIndex   = i;
@@ -2435,6 +2447,7 @@ bool ccGenericMesh::trianglePicking(const CCVector2d&           clickPos,
 			{
 				*barycentricCoords = BC;
 			}
+			nearestSquareDistCopy.store(squareDist, std::memory_order_relaxed);
 		}
 	}
 

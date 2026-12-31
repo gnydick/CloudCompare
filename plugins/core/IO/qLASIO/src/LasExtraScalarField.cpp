@@ -1,30 +1,76 @@
-#include "LasExtraScalarField.h"
+#include "../include/LasExtraScalarField.h"
 
-#include "LasDetails.h"
+// Local
+#include "../include/LasDetails.h"
 
 // qCC_db
 #include <ccLog.h>
 #include <ccPointCloud.h>
 #include <ccScalarField.h>
+
 // LASzip
 #include <laszip/laszip_api.h>
+
 // Qt
 #include <QDataStream>
 #include <QFile>
+
 // System
 #include <algorithm>
 #include <cstring>
-#include <stdexcept>
 
-QDataStream& operator>>(QDataStream& dataStream, LasExtraScalarField& extraScalarField)
+void LasExtraScalarField::fromDataStream(QDataStream& dataStream)
 {
 	dataStream.setByteOrder(QDataStream::ByteOrder::LittleEndian);
 
 	uint8_t dataType = 0;
 	dataStream.skipRawData(2);
-	dataStream >> dataType >> extraScalarField.options;
-	dataStream.readRawData(extraScalarField.name, 32);
+	dataStream >> dataType >> options;
+	dataStream.readRawData(name, 32);
 	dataStream.skipRawData(4);
+	dataStream.readRawData(reinterpret_cast<char*>(noData), 3 * 8);
+	dataStream.readRawData(reinterpret_cast<char*>(mins), 3 * 8);
+	dataStream.readRawData(reinterpret_cast<char*>(maxs), 3 * 8);
+	dataStream >> scales[0] >> scales[1] >> scales[2];
+	dataStream >> offsets[0] >> offsets[1] >> offsets[2];
+	dataStream.readRawData(reinterpret_cast<char*>(description), 32);
+
+	auto typeAndDimSize = DataTypeFromValue(dataType);
+	type                = std::get<0>(typeAndDimSize);
+	dimensions          = std::get<1>(typeAndDimSize);
+}
+
+void LasExtraScalarField::toDataStream(QDataStream& dataStream) const
+{
+	dataStream.setByteOrder(QDataStream::ByteOrder::LittleEndian);
+
+	uint8_t emptyByte{0};
+	dataStream << emptyByte << emptyByte;
+	dataStream << typeCode() << options;
+	dataStream.writeRawData(name, 32);
+	dataStream << emptyByte << emptyByte << emptyByte << emptyByte;
+	dataStream.writeRawData(reinterpret_cast<const char*>(noData), 3 * 8);
+	dataStream.writeRawData(reinterpret_cast<const char*>(mins), 3 * 8);
+	dataStream.writeRawData(reinterpret_cast<const char*>(maxs), 3 * 8);
+	dataStream << scales[0] << scales[1] << scales[2];
+	dataStream << offsets[0] << offsets[1] << offsets[2];
+	dataStream.writeRawData(reinterpret_cast<const char*>(description), 32);
+}
+
+QDataStream& operator>>(QDataStream& dataStream, LasExtraScalarField& extraScalarField)
+{
+	uint8_t version = 0;
+	dataStream.readRawData(reinterpret_cast<char*>(&version), 1);
+	if (version != 1)
+	{
+		ccLog::Warning(QString("[LAS] Unexpected Extra Scalar Field version: %1").arg(version));
+		assert(false);
+		return dataStream;
+	}
+	uint8_t typeCode = 0;
+	dataStream.readRawData(reinterpret_cast<char*>(&typeCode), 1);
+	dataStream.readRawData(reinterpret_cast<char*>(&extraScalarField.options), 1);
+	dataStream.readRawData(extraScalarField.name, 32);
 	dataStream.readRawData(reinterpret_cast<char*>(extraScalarField.noData), 3 * 8);
 	dataStream.readRawData(reinterpret_cast<char*>(extraScalarField.mins), 3 * 8);
 	dataStream.readRawData(reinterpret_cast<char*>(extraScalarField.maxs), 3 * 8);
@@ -32,28 +78,31 @@ QDataStream& operator>>(QDataStream& dataStream, LasExtraScalarField& extraScala
 	dataStream >> extraScalarField.offsets[0] >> extraScalarField.offsets[1] >> extraScalarField.offsets[2];
 	dataStream.readRawData(reinterpret_cast<char*>(extraScalarField.description), 32);
 
-	auto type_and_dim_size      = LasExtraScalarField::DataTypeFromValue(dataType);
-	extraScalarField.type       = std::get<0>(type_and_dim_size);
-	extraScalarField.dimensions = std::get<1>(type_and_dim_size);
+	auto typeAndDimSize         = LasExtraScalarField::DataTypeFromValue(typeCode);
+	extraScalarField.type       = std::get<0>(typeAndDimSize);
+	extraScalarField.dimensions = std::get<1>(typeAndDimSize);
+
+	// we don't need to load the scalar fields nor the byte offset here
 
 	return dataStream;
 }
 
 QDataStream& operator<<(QDataStream& dataStream, const LasExtraScalarField& extraScalarField)
 {
-	dataStream.setByteOrder(QDataStream::ByteOrder::LittleEndian);
-
-	uint8_t emptyByte{0};
-	dataStream << emptyByte << emptyByte;
-	dataStream << extraScalarField.typeCode() << extraScalarField.options;
+	uint8_t version = 1;
+	dataStream.writeRawData(reinterpret_cast<const char*>(&version), 1);
+	uint8_t typeCode = extraScalarField.typeCode();
+	dataStream.writeRawData(reinterpret_cast<const char*>(&typeCode), 1);
+	dataStream.writeRawData(reinterpret_cast<const char*>(&extraScalarField.options), 1);
 	dataStream.writeRawData(extraScalarField.name, 32);
-	dataStream << emptyByte << emptyByte << emptyByte << emptyByte;
 	dataStream.writeRawData(reinterpret_cast<const char*>(extraScalarField.noData), 3 * 8);
 	dataStream.writeRawData(reinterpret_cast<const char*>(extraScalarField.mins), 3 * 8);
 	dataStream.writeRawData(reinterpret_cast<const char*>(extraScalarField.maxs), 3 * 8);
 	dataStream << extraScalarField.scales[0] << extraScalarField.scales[1] << extraScalarField.scales[2];
 	dataStream << extraScalarField.offsets[0] << extraScalarField.offsets[1] << extraScalarField.offsets[2];
 	dataStream.writeRawData(reinterpret_cast<const char*>(extraScalarField.description), 32);
+
+	// we don't need to save the scalar fields nor the byte offset here
 
 	return dataStream;
 }
@@ -241,7 +290,7 @@ LasExtraScalarField::ParseExtraScalarFields(const laszip_header& laszipHeader, c
 					ccLog::Warning("[LAS] The Extra Bytes EVLR length is not a multiple of 192 bytes, the last bytes are ignored");
 				}
 				const QByteArray data = file.read(static_cast<qint64>(evlrHeader.recordLength));
-				info                  = LasExtraScalarField::ParseExtraScalarFields(data.constData(), static_cast<size_t>(data.size()));
+				info                  = ParseExtraScalarFields(data.constData(), static_cast<size_t>(data.size()));
 			}
 			break;
 		}
@@ -260,7 +309,7 @@ LasExtraScalarField::ParseExtraScalarFields(const laszip_vlr_struct& extraBytesV
 		return {};
 	}
 
-	return LasExtraScalarField::ParseExtraScalarFields(reinterpret_cast<const char*>(extraBytesVlr.data), extraBytesVlr.record_length_after_header);
+	return ParseExtraScalarFields(reinterpret_cast<const char*>(extraBytesVlr.data), extraBytesVlr.record_length_after_header);
 }
 
 std::vector<LasExtraScalarField>
@@ -276,10 +325,10 @@ LasExtraScalarField::ParseExtraScalarFields(const char* data, size_t size)
 	for (size_t j = 0; j < numExtraFields; ++j)
 	{
 		LasExtraScalarField ebInfo;
-		dataStream >> ebInfo;
+		ebInfo.fromDataStream(dataStream);
 		ebInfo.byteOffset = byteOffset;
 
-		if (ebInfo.type != DataType::Undocumented && ebInfo.type != ebInfo.DataType::Invalid)
+		if (ebInfo.type != DataType::Undocumented && ebInfo.type != DataType::Invalid)
 		{
 			info.push_back(ebInfo);
 		}
@@ -351,20 +400,20 @@ LasExtraScalarField::Kind LasExtraScalarField::kind() const
 {
 	switch (type)
 	{
-	case LasExtraScalarField::Undocumented:
-	case LasExtraScalarField::Invalid:
-	case LasExtraScalarField::u8:
-	case LasExtraScalarField::u16:
-	case LasExtraScalarField::u32:
-	case LasExtraScalarField::u64:
+	case Undocumented:
+	case Invalid:
+	case u8:
+	case u16:
+	case u32:
+	case u64:
 		return Unsigned;
-	case LasExtraScalarField::i8:
-	case LasExtraScalarField::i16:
-	case LasExtraScalarField::i32:
-	case LasExtraScalarField::i64:
+	case i8:
+	case i16:
+	case i32:
+	case i64:
 		return Signed;
-	case LasExtraScalarField::f32:
-	case LasExtraScalarField::f64:
+	case f32:
+	case f64:
 		return Floating;
 	}
 	return Unsigned;
@@ -392,7 +441,7 @@ void LasExtraScalarField::InitExtraBytesVlr(laszip_vlr_struct& vlr, const std::v
 	QDataStream dataStream(&byteArray, QIODevice::WriteOnly);
 	for (size_t i = 0; i < fieldCount; ++i)
 	{
-		dataStream << extraFields[i];
+		extraFields[i].toDataStream(dataStream);
 	}
 	Q_ASSERT(byteArray.size() == vlr.record_length_after_header);
 	std::copy(byteArray.begin(), byteArray.end(), vlr.data);

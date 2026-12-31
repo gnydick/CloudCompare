@@ -12,4 +12,6 @@ target_sources( ${PROJECT_NAME}
 		${CMAKE_CURRENT_LIST_DIR}/ccSceneSelection.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccStereoModeDlg.cpp
 		${CMAKE_CURRENT_LIST_DIR}/ccTranslationManager.cpp
+		${CMAKE_CURRENT_LIST_DIR}/ccXRaySettingsEditor.h
+		${CMAKE_CURRENT_LIST_DIR}/ccXRaySettingsEditor.cpp
 )

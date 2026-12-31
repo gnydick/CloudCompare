@@ -306,6 +306,17 @@ QSharedPointer<QOpenGLShaderProgram> ccGLSL::BuildDisplayProgram(QOpenGLFunction
 	static const char* FragmentProgMainEndSrc =
 	    "}\n";
 
+	static const char* FragmentProgXRayAttributesSrc =
+	    "uniform float uXRayStrength;\n"
+	    "uniform bool uXRayReverse;\n";
+
+	// Exposure scales the blend contribution, not the source hue.
+	static const char* FragmentProgMainXRaySrc =
+	    "   if (uXRayReverse)\n"
+	    "      gl_FragColor.rgb = vec3(1.0) - clamp((vec3(1.0) - gl_FragColor.rgb) * uXRayStrength, 0.0, 1.0) * gl_FragColor.a;\n"
+	    "   else\n"
+	    "      gl_FragColor.rgb = clamp(gl_FragColor.rgb * uXRayStrength, 0.0, 1.0) * gl_FragColor.a;\n";
+
 	QString vertexProgSrc = VertexProgHeaderSrc;
 	{
 		// add attributes
@@ -387,6 +398,10 @@ QSharedPointer<QOpenGLShaderProgram> ccGLSL::BuildDisplayProgram(QOpenGLFunction
 	QString fragmentProgSrc = FragmentProgStartSrc;
 	{
 		fragmentProgSrc += FragmentProgColorAttributesSrc;
+		if (attributes & ATTR_XRAY_FLAG)
+		{
+			fragmentProgSrc += FragmentProgXRayAttributesSrc;
+		}
 
 		// add attributes
 		if (attributes & ATTR_TEX_FLAG)
@@ -422,6 +437,10 @@ QSharedPointer<QOpenGLShaderProgram> ccGLSL::BuildDisplayProgram(QOpenGLFunction
 				fragmentProgSrc += FragmentProgMainNormalSrc;
 			}
 
+			if (attributes & ATTR_XRAY_FLAG)
+			{
+				fragmentProgSrc += FragmentProgMainXRaySrc;
+			}
 			fragmentProgSrc += FragmentProgMainEndSrc;
 		}
 	}
@@ -644,4 +663,10 @@ void ccGLSL::SetPickingUniforms(ccGLProgramUniforms::Bound& prog, const unsigned
 	             static_cast<float>(pickingColor[0]) / 255,
 	             static_cast<float>(pickingColor[1]) / 255,
 	             static_cast<float>(pickingColor[2]) / 255);
+}
+
+void ccGLSL::SetXRayUniforms(ccGLProgramUniforms::Bound& prog, float strength, bool reverse)
+{
+	prog.setFloat("uXRayStrength", strength);
+	prog.setInt("uXRayReverse", reverse ? 1 : 0);
 }

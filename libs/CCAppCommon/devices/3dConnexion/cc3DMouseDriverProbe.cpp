@@ -102,7 +102,7 @@ cc3DMouse::DriverState cc3DMouseDriverProbe()
 	// The helper holds an exclusive lock on the device and takes its reports.
 	// pgrep -x matches the exact process name. Exit code 0: found.
 	cc3DMouse::DriverState state;
-	state.runs = (QProcess::execute(QStringLiteral("pgrep"), {QStringLiteral("-x"), QStringLiteral("3DConnexionHelper")}) == 0);
+	state.runs = (QProcess::execute(QStringLiteral("pgrep"), {QStringLiteral("-x"), QString::fromLatin1(cc3DMouse::MacHelperProcessName)}) == 0);
 	return state;
 #else
 	return {};

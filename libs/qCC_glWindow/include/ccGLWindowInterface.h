@@ -688,6 +688,12 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 		return m_LODEnabled;
 	}
 
+	//! Returns the current LOD level
+	unsigned currentLODLevel() const
+	{
+		return m_currentLODState.level;
+	}
+
 	//! Enables or disables LOD on this display
 	/** \return success
 	 **/
@@ -969,13 +975,39 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 	**/
 	bool getNearPlanePos(const QPoint& localPos, CCVector3d& P);
 
-  protected: // rendering
+  public: // OpenGL functions and paint state (the X-ray renderer reads them)
 	// Default OpenGL functions set
 	using ccQOpenGLFunctions = QOpenGLFunctions_2_1;
 
 	//! Returns the set of OpenGL functions
 	virtual ccQOpenGLFunctions* functions() const = 0;
 
+	//! Returns whether the mouse has moved since the last time display was refreshed
+	inline bool mouseHasMoved() const
+	{
+		return m_mouseMoved;
+	}
+
+	//! Returns whether capture mode is enabled or not
+	inline bool captureModeEnabled() const
+	{
+		return m_captureMode.enabled;
+	}
+
+  public: // FBO management
+	//! Returns the currently active FBO
+	inline ccFrameBufferObject* activeFBO()
+	{
+		return m_activeFbo;
+	}
+
+	//! Binds an FBO or releases the current one (if input is nullptr)
+	/** This method must be called instead of the FBO's own 'start' and 'stop' methods
+	    so as to properly handle the interactions with QOpenGLWidget's own FBO.
+	**/
+	bool bindFBO(ccFrameBufferObject* fbo);
+
+  protected: // rendering
 	//! Called when the screen is resized
 	void onResizeGL(int w, int h);
 
@@ -1225,12 +1257,6 @@ class CCGLWINDOW_LIB_API ccGLWindowInterface : public ccGenericGLDisplay
 
 	//! Performs standard picking at the last clicked mouse position (see m_lastMousePos)
 	void doPicking();
-
-	//! Binds an FBO or releases the current one (if input is nullptr)
-	/** This method must be called instead of the FBO's own 'start' and 'stop' methods
-	    so as to properly handle the interactions with QOpenGLWidget's own FBO.
-	**/
-	bool bindFBO(ccFrameBufferObject* fbo);
 
 	// these methods are now protected to prevent issues with Retina or other high DPI displays
 	//(see glWidth(), glHeight(), qtWidth(), qtHeight(), qtSize(), glSize()

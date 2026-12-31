@@ -28,7 +28,7 @@
 
 //! The driver probe: "driver runs", and the identity of the driver process (spec, "Back-end selection")
 /** Windows: a process named "3DxService.exe" exists (a Toolhelp snapshot).
-    macOS: the 3DConnexionHelper test (it starts pgrep and waits for it); the process ID stays 0.
+    macOS: a process named cc3DMouse::MacHelperProcessName exists (it starts pgrep and waits for it); the process ID stays 0.
     Linux: the driver does not run (the design knows no driver there).
 **/
 cc3DMouse::DriverState cc3DMouseDriverProbe();

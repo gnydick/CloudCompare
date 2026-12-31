@@ -337,7 +337,7 @@ MainWindow::MainWindow()
 		populateActionList();
 		// Alphabetical sort
 		std::sort(m_actions.begin(), m_actions.end(), [](const QAction* a, const QAction* b)
-		          { return a->text() < b->text(); });
+		          { return ccShortcutDialog::GetDisplayName(a) < ccShortcutDialog::GetDisplayName(b); });
 
 		m_shortcutDlg = new ccShortcutDialog(m_actions, this);
 		m_shortcutDlg->restoreShortcutsFromQSettings();
@@ -639,6 +639,7 @@ void MainWindow::connectActions()
 
 	//"Edit > Circle" menu
 	connect(m_ui->actionPromoteCircleToCylinder, &QAction::triggered, this, &MainWindow::doActionPromoteCircleToCylinder);
+	connect(m_ui->actionPromoteCircleToDisc, &QAction::triggered, this, &MainWindow::doActionPromoteCircleToDisc);
 
 	//"Edit > Sensor > Ground-Based lidar" menu
 	connect(m_ui->actionShowDepthBuffer, &QAction::triggered, this, &MainWindow::doActionShowDepthBuffer);
@@ -4095,6 +4096,8 @@ void MainWindow::doActionRegister()
 		parameters.maxThreadCount          = rDlg.getMaxThreadCount();
 		parameters.useC2MSignedDistances   = rDlg.useC2MSignedDistances(parameters.robustC2MSignedDistances);
 		parameters.normalsMatching         = rDlg.normalsMatchingOption();
+		parameters.errorMetric             = rDlg.errorMetric();
+		parameters.robustWeighting         = rDlg.robustWeighting();
 
 		if (parameters.adjustScale)
 		{
@@ -4126,8 +4129,22 @@ void MainWindow::doActionRegister()
 	                             this,
 	                             true))
 	{
-		QString rmsString           = tr("Final RMS*: %1 (computed on %2 points)").arg(finalError).arg(finalPointCount);
-		QString rmsDisclaimerString = tr("(* RMS is potentially weighted, depending on the selected options)");
+		bool    pointToPlane    = (parameters.errorMetric == CCCoreLib::ICPRegistrationTools::POINT_TO_PLANE);
+		bool    robustWeighting = (parameters.robustWeighting != CCCoreLib::ICPRegistrationTools::NO_ROBUST_WEIGHTING);
+		QString rmsString       = tr("Final RMS*: %1 (computed on %2 points)").arg(finalError).arg(finalPointCount);
+		QString rmsDisclaimerString;
+		if (robustWeighting)
+		{
+			rmsDisclaimerString = (pointToPlane
+			                           ? tr("(* weighted RMS of the point-to-plane distances: with robust weighting, the outliers count less, so it can't be compared with the RMS of a registration without it)")
+			                           : tr("(* weighted RMS: with robust weighting, the outliers count less, so it can't be compared with the RMS of a registration without it)"));
+		}
+		else
+		{
+			rmsDisclaimerString = (pointToPlane
+			                           ? tr("(* RMS of the point-to-plane distances, potentially weighted depending on the selected options)")
+			                           : tr("(* RMS is potentially weighted, depending on the selected options)"));
+		}
 		ccLog::Print(QString("[Register] ") + rmsString);
 		ccLog::Print(QString("[Register] ") + rmsDisclaimerString);
 
@@ -4164,6 +4181,33 @@ void MainWindow::doActionRegister()
 		QString overlapString = tr("Theoretical overlap: %1%").arg(static_cast<int>(parameters.finalOverlapRatio * 100));
 		ccLog::Print(QString("[Register] ") + overlapString);
 		summary << overlapString;
+
+		// error metric and robust weighting
+		{
+			QString metricString = tr("Error metric: %1").arg(pointToPlane ? tr("point-to-plane") : tr("point-to-point"));
+			ccLog::Print(QString("[Register] ") + metricString);
+			summary << metricString;
+
+			QString weightingName;
+			switch (parameters.robustWeighting)
+			{
+			case CCCoreLib::ICPRegistrationTools::HUBER_WEIGHTING:
+				weightingName = tr("Huber");
+				break;
+			case CCCoreLib::ICPRegistrationTools::CAUCHY_WEIGHTING:
+				weightingName = tr("Cauchy");
+				break;
+			case CCCoreLib::ICPRegistrationTools::TUKEY_WEIGHTING:
+				weightingName = tr("Tukey");
+				break;
+			default:
+				weightingName = tr("none");
+				break;
+			}
+			QString weightingString = tr("Robust weighting: %1").arg(weightingName);
+			ccLog::Print(QString("[Register] ") + weightingString);
+			summary << weightingString;
+		}
 
 		summary << "----------------";
 		summary << tr("This report has been output to Console (F8)");
@@ -7860,6 +7904,8 @@ void MainWindow::showDisplaySettings()
 	displayOptionsDlg.exec();
 
 	disconnect(&displayOptionsDlg);
+
+	updatePropertiesView(); // some properties may have changed (e.g. label marker size, default x-ray exposure, etc.)
 }
 
 void MainWindow::doActionRenderToFile()
@@ -12238,6 +12284,7 @@ void MainWindow::enableUIItems(dbTreeSelectionInfo& selInfo)
 	m_ui->actionComparePlanes->setEnabled(selInfo.planeCount == 2);
 
 	m_ui->actionPromoteCircleToCylinder->setEnabled((selInfo.selCount == 1) && (selInfo.circleCount == 1));
+	m_ui->actionPromoteCircleToDisc->setEnabled((selInfo.selCount == 1) && (selInfo.circleCount == 1));
 
 	m_ui->actionFindBiggestInnerRectangle->setEnabled(exactlyOneCloud);
 
@@ -12769,6 +12816,36 @@ void MainWindow::doActionPromoteCircleToCylinder()
 	addToDB(cylinder, true, true);
 	setSelectedInDB(circle, false);
 	setSelectedInDB(cylinder, true);
+}
+
+void MainWindow::doActionPromoteCircleToDisc()
+{
+	if (!haveOneSelection())
+	{
+		assert(false);
+		return;
+	}
+
+	ccCircle* circle = ccHObjectCaster::ToCircle(m_selectedEntities.front());
+	if (!circle)
+	{
+		assert(false);
+		return;
+	}
+
+	ccDisc* disc = new ccDisc(static_cast<PointCoordinateType>(circle->getRadius()),
+	                          &circle->getGLTransformationHistory(),
+	                          tr("Disc from ") + circle->getName());
+
+	circle->setEnabled(false);
+	if (circle->getParent())
+	{
+		circle->getParent()->addChild(disc);
+	}
+
+	addToDB(disc, true, true);
+	setSelectedInDB(circle, false);
+	setSelectedInDB(disc, true);
 }
 
 void MainWindow::populateActionList()

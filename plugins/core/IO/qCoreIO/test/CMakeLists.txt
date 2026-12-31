@@ -4,37 +4,37 @@ find_package(Qt6 REQUIRED COMPONENTS Test)
 add_library( QCoreIOFilterSources STATIC )
 
 target_sources( QCoreIOFilterSources
-    PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/../src/ObjFilter.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/../src/OFFFilter.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/../src/PTXFilter.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/../src/SimpleBinFilter.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/../src/STLFilter.cpp
-        ${CMAKE_CURRENT_LIST_DIR}/../src/VTKFilter.cpp
+	PRIVATE
+		${CMAKE_CURRENT_LIST_DIR}/../src/ObjFilter.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../src/OFFFilter.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../src/PTXFilter.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../src/SimpleBinFilter.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../src/STLFilter.cpp
+		${CMAKE_CURRENT_LIST_DIR}/../src/VTKFilter.cpp
 )
 
 target_include_directories( QCoreIOFilterSources
-    PUBLIC
-        ${CMAKE_CURRENT_LIST_DIR}/../include
+	PUBLIC
+		${CMAKE_CURRENT_LIST_DIR}/../include
 )
 
 target_link_libraries( QCoreIOFilterSources
-    PUBLIC
-        QCC_DB_LIB
-        QCC_IO_LIB
+	PUBLIC
+		QCC_DB_LIB
+		QCC_IO_LIB
 )
 
 add_executable( TestCoreIOFilters )
 
 target_sources( TestCoreIOFilters
-    PRIVATE
-        ${CMAKE_CURRENT_LIST_DIR}/TestCoreIOFilters.cpp
+	PRIVATE
+		${CMAKE_CURRENT_LIST_DIR}/TestCoreIOFilters.cpp
 )
 
 target_link_libraries( TestCoreIOFilters
-    PRIVATE
-        QCoreIOFilterSources
-        Qt6::Test
+	PRIVATE
+		QCoreIOFilterSources
+		Qt6::Test
 )
 
 add_test( NAME TestCoreIOFilters COMMAND TestCoreIOFilters )
@@ -45,40 +45,40 @@ cc_fork_test_folder()
 
 # Load-time benchmark of the OBJ filter (a program, not a test: run it by hand on an idle machine) (#188)
 add_executable( BenchObjLoad
-    ${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
+	${CMAKE_CURRENT_LIST_DIR}/BenchObjLoad.cpp
 )
 
 target_link_libraries( BenchObjLoad
-    PRIVATE
-        QCoreIOFilterSources
+	PRIVATE
+		QCoreIOFilterSources
 )
 
 # Smoke run of BenchObjLoad: a 1 MB file, 1 run; it checks the result lines (not a measurement)
 add_test( NAME BenchObjLoadSmoke COMMAND BenchObjLoad ${CMAKE_CURRENT_BINARY_DIR}/bench-smoke.obj 1 1 )
 set_tests_properties( BenchObjLoadSmoke PROPERTIES
-    PASS_REGULAR_EXPRESSION "file bytes=[0-9]+ generated=[01].*read runs=1 ms=[0-9]+ MBps=[0-9.]+.*scan_qt runs=1 ms=[0-9]+.*scan_bytes runs=1 ms=[0-9]+.*load runs=1 ms=[0-9]+ result=0 points=[1-9][0-9]* triangles=[1-9][0-9]*.*build ms=-?[0-9]+"
-    TIMEOUT 120
+	PASS_REGULAR_EXPRESSION "file bytes=[0-9]+ generated=[01].*read runs=1 ms=[0-9]+ MBps=[0-9.]+.*scan_qt runs=1 ms=[0-9]+.*scan_bytes runs=1 ms=[0-9]+.*load runs=1 ms=[0-9]+ result=0 points=[1-9][0-9]* triangles=[1-9][0-9]*.*build ms=-?[0-9]+"
+	TIMEOUT 120
 )
 
 # Golden equivalence of the OBJ reader: each row's result must equal its snapshot in golden/obj-reader (#188)
 add_executable( TestObjGolden
-    ${CMAKE_CURRENT_LIST_DIR}/TestObjGolden.cpp
+	${CMAKE_CURRENT_LIST_DIR}/TestObjGolden.cpp
 )
 
 target_compile_definitions( TestObjGolden PRIVATE OBJ_GOLDEN_DIR="${CMAKE_CURRENT_LIST_DIR}/golden/obj-reader" )
 
 target_link_libraries( TestObjGolden
-    PRIVATE
-        QCoreIOFilterSources
-        Qt6::Test
+	PRIVATE
+		QCoreIOFilterSources
+		Qt6::Test
 )
 
 add_test( NAME TestObjGolden COMMAND TestObjGolden )
 
 # The OBJ loader when its file fails or gets shorter during the load: a partial load, no crash (#188, M1)
 add_executable( TestObjReadFailure
-    ${CMAKE_CURRENT_LIST_DIR}/TestObjReadFailure.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/FailingDevice.h
+	${CMAKE_CURRENT_LIST_DIR}/TestObjReadFailure.cpp
+	${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/FailingDevice.h
 )
 
 set_target_properties( TestObjReadFailure PROPERTIES AUTOMOC ON )
@@ -87,17 +87,17 @@ set_target_properties( TestObjReadFailure PROPERTIES AUTOMOC ON )
 target_include_directories( TestObjReadFailure PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
 
 target_link_libraries( TestObjReadFailure
-    PRIVATE
-        QCoreIOFilterSources
-        Qt6::Test
+	PRIVATE
+		QCoreIOFilterSources
+		Qt6::Test
 )
 
 add_test( NAME TestObjReadFailure COMMAND TestObjReadFailure )
 
 # The OBJ load reads the numbers from the bytes of the file: less than one heap allocation per line (#188; Windows)
 add_executable( TestObjParseWork
-    ${CMAKE_CURRENT_LIST_DIR}/TestObjParseWork.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+	${CMAKE_CURRENT_LIST_DIR}/TestObjParseWork.cpp
+	${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
 )
 
 set_target_properties( TestObjParseWork PROPERTIES AUTOMOC ON )
@@ -106,17 +106,17 @@ set_target_properties( TestObjParseWork PROPERTIES AUTOMOC ON )
 target_include_directories( TestObjParseWork PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
 
 target_link_libraries( TestObjParseWork
-    PRIVATE
-        QCoreIOFilterSources
-        Qt6::Test
+	PRIVATE
+		QCoreIOFilterSources
+		Qt6::Test
 )
 
 add_test( NAME TestObjParseWork COMMAND TestObjParseWork )
 
 # The triangle tables of the mesh grow in few steps during an OBJ load: few heap allocations of 1 MB or more (#190; Windows)
 add_executable( TestObjMeshGrowth
-    ${CMAKE_CURRENT_LIST_DIR}/TestObjMeshGrowth.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
+	${CMAKE_CURRENT_LIST_DIR}/TestObjMeshGrowth.cpp
+	${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test/TestHeapCount.h
 )
 
 set_target_properties( TestObjMeshGrowth PROPERTIES AUTOMOC ON )
@@ -125,9 +125,9 @@ set_target_properties( TestObjMeshGrowth PROPERTIES AUTOMOC ON )
 target_include_directories( TestObjMeshGrowth PRIVATE ${CMAKE_CURRENT_LIST_DIR}/../../../../../libs/qCC_db/test )
 
 target_link_libraries( TestObjMeshGrowth
-    PRIVATE
-        QCoreIOFilterSources
-        Qt6::Test
+	PRIVATE
+		QCoreIOFilterSources
+		Qt6::Test
 )
 
 add_test( NAME TestObjMeshGrowth COMMAND TestObjMeshGrowth )

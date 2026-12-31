@@ -21,6 +21,7 @@
 #include "ccPaintedFrameHit.h"
 #include "ccRenderingTools.h"
 #include "ccViewVolume.h"
+#include "ccXRayRenderer.h"
 
 // qCC_db
 #include <cc2DLabel.h>
@@ -33,10 +34,12 @@
 #include <ccPolyline.h>
 #include <ccSphere.h> //for the pivot symbol
 #include <ccSubMesh.h>
+#include <ccXRayDrawScope.h>
 
 // CCFbo
 #include <ccFrameBufferObject.h>
 #include <ccGlFilter.h>
+#include <ccShader.h>
 
 // Qt
 #include <QApplication>
@@ -486,6 +489,7 @@ ccGLWindowInterface::~ccGLWindowInterface()
 
 	delete m_pickingFbo;
 	m_pickingFbo = nullptr;
+	ccXRayRenderer::Destroy(*this);
 
 	// no GL call here (functions() is not available any more): uninitializeGL released the GL objects
 	cancelAutoPickRequest();
@@ -908,6 +912,7 @@ void ccGLWindowInterface::uninitializeGL()
 	cancelAutoPickRequest();
 	m_autoPick.releaseGL(glFunc);
 
+	ccXRayRenderer::Reset(*this);
 	m_initialized = false;
 }
 
@@ -3697,7 +3702,7 @@ void ccGLWindowInterface::display3DLabel(const QString& str, const CCVector3& po
 	ccQOpenGLFunctions* glFunc = functions();
 	if (glFunc)
 	{
-		glColor4ubv_safe<ccQOpenGLFunctions>(glFunc, color ? *color : getDisplayParameters().textDefaultCol);
+		glColor4ubv_safe<ccQOpenGLFunctions>(glFunc, color ? *color : ccXRayRenderer::TextColor(*this));
 		renderText(pos3D.x, pos3D.y, pos3D.z, str, font);
 	}
 }
@@ -3721,7 +3726,7 @@ void ccGLWindowInterface::displayText(QString              text,
 	int y2 = y;
 
 	// actual text color
-	const ccColor::Rgba& rgba = (color ? *color : getDisplayParameters().textDefaultCol);
+	const ccColor::Rgba& rgba = (color ? *color : ccXRayRenderer::TextColor(*this));
 
 	QFont textFont = (font ? *font : getTextDisplayFont());
 
@@ -5743,6 +5748,17 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	// the GPU memory budget of every object (#112): one frame per paint, not per stereo eye
 	beginResidencyFrame(glFunc);
+	// the name of that frame for the objects that draw more than once in this paint (X-ray passes, second stereo eye)
+	CONTEXT.residencyFrame = ccGLProcessMemoryResidency().frame();
+
+	auto* xRay = ccXRayRenderer::Prepare(*this);
+	if (xRay)
+	{
+		xRay->restoreScene();
+	}
+	const auto            xRaySettings = xRay ? xRay->settings() : ccXRaySettings();
+	const ccXRayDrawScope xRayScope(CONTEXT, xRaySettings.exposure, xRaySettings.reverse);
+	CONTEXT.textDefaultCol = ccXRayRenderer::TextColor(*this);
 
 	glFunc->glPointSize(m_viewportParams.defaultPointSize);
 	glFunc->glLineWidth(m_viewportParams.defaultLineWidth);
@@ -5750,6 +5766,10 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 	glFunc->glEnable(GL_DEPTH_TEST);
 
 	CONTEXT.drawingFlags = CC_DRAW_3D | CC_DRAW_FOREGROUND;
+	if (xRay)
+	{
+		CONTEXT.drawingFlags |= CC_DRAW_XRAY_ENABLED;
+	}
 	if (m_interactionFlags & INTERACT_TRANSFORM_ENTITIES)
 	{
 		CONTEXT.drawingFlags |= CC_VIRTUAL_TRANS_ENABLED;
@@ -5898,6 +5918,11 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		m_winDBRoot->draw(CONTEXT);
 	}
 
+	if (xRay)
+	{
+		xRay->draw(CONTEXT);
+	}
+
 	glFunc->glPopAttrib(); // GL_ENABLE_BIT
 
 	// the depth buffer now holds the 3D scene of this camera (#53)
@@ -5939,9 +5964,11 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	// The star of the custom light writes no depth, so it comes after the entities
 	// (an entity drawn after it would cover it, also when the star is in front).
+	// With the X-ray display, each LOD level starts from the picture of the ordinary objects, which has no star:
+	// the star is drawn at each level.
 	if (m_customLightEnabled
 	    && !m_captureMode.enabled
-	    && m_currentLODState.level == 0
+	    && (m_currentLODState.level == 0 || xRay)
 	    && (!m_stereoModeEnabled || m_stereoParams.quadBufferingRequired()))
 	{
 		// we display it as a litle 3D star
@@ -5955,7 +5982,8 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 	}
 
 	// for connected items
-	if (m_currentLODState.level == 0)
+	// X-ray restores the opaque layer at each refinement, so redraw annotations.
+	if (m_currentLODState.level == 0 || xRay)
 	{
 		Q_EMIT m_signalEmitter->drawing3D();
 	}
@@ -5982,7 +6010,7 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 
 	// we display the cross at the end (and in orthographic mode)
 	if (renderingParams.draw3DCross
-	    && m_currentLODState.level == 0
+	    && (m_currentLODState.level == 0 || xRay)
 	    && !m_captureMode.enabled
 	    && !m_viewportParams.perspectiveView
 	    && (!renderingParams.useFBO || !m_activeGLFilter))
@@ -5991,6 +6019,7 @@ void ccGLWindowInterface::draw3D(CC_DRAW_CONTEXT& CONTEXT, RenderingParams& rend
 		drawCross();
 	}
 
+	CONTEXT.drawingFlags &= ~CC_DRAW_XRAY_ENABLED;
 	logGLError("ccGLWindow::draw3D");
 }
 
@@ -6346,14 +6375,17 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 		if (renderingParams.clearColorLayer)
 		{
 			const ccGui::ParamStruct& displayParams = getDisplayParameters();
-			if (displayParams.drawBackgroundGradient)
+			// Allocate before choosing the backdrop, keeping normal colors on failure.
+			const auto*           xRay           = ccXRayRenderer::Prepare(*this);
+			const auto            xRayBackground = xRay ? xRay->background() : ccXRaySettings::Background{};
+			const ccColor::Rgbub& bkgCol         = xRay ? xRayBackground.color : displayParams.backgroundCol;
+			const ccColor::Rgbub& frgCol         = displayParams.textDefaultCol;
+			const ccColor::Rgbub  gradientEnd    = xRay ? xRayBackground.secondColor : ccColor::Rgbub(255 - frgCol.r, 255 - frgCol.g, 255 - frgCol.b);
+			if (xRay ? xRayBackground.gradient : displayParams.drawBackgroundGradient)
 			{
 				// draw the default gradient color background
 				int w = glWidth();
 				int h = glHeight();
-
-				const ccColor::Rgbub& bkgCol = getDisplayParameters().backgroundCol;
-				const ccColor::Rgbub& frgCol = getDisplayParameters().textDefaultCol;
 
 				// Gradient "texture" drawing
 				glFunc->glBegin(GL_QUADS);
@@ -6362,8 +6394,7 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 					glColor3ubv_safe<ccQOpenGLFunctions>(glFunc, bkgCol);
 					glFunc->glVertex2i(0, h);
 					glFunc->glVertex2i(w, h);
-					// and the inverse of the text color for gradient stop
-					glFunc->glColor3ub(255 - frgCol.r, 255 - frgCol.g, 255 - frgCol.b);
+					glColor3ubv_safe<ccQOpenGLFunctions>(glFunc, gradientEnd);
 					glFunc->glVertex2i(w, 0);
 					glFunc->glVertex2i(0, 0);
 				}
@@ -6374,8 +6405,6 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 				// Draw a plain quad so as to not clear the other half of the 3D view!
 				int w = glWidth();
 				int h = glHeight();
-
-				const ccColor::Rgbub& bkgCol = getDisplayParameters().backgroundCol;
 
 				glFunc->glBegin(GL_QUADS);
 				{
@@ -6391,8 +6420,7 @@ void ccGLWindowInterface::drawBackground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 			else
 			{
 				// use plain color as specified by the user
-				const ccColor::Rgbub& bkgCol = displayParams.backgroundCol;
-				const ccColor::Rgbaf  backgroundColor(bkgCol.r / 255.0f, bkgCol.g / 255.0f, bkgCol.b / 255.0f, 1.0f);
+				const ccColor::Rgbaf backgroundColor(bkgCol.r / 255.0f, bkgCol.g / 255.0f, bkgCol.b / 255.0f, 1.0f);
 
 				glFunc->glClearColor(backgroundColor.r,
 				                     backgroundColor.g,
@@ -6467,7 +6495,7 @@ void ccGLWindowInterface::drawForeground(CC_DRAW_CONTEXT& CONTEXT, RenderingPara
 	/*** overlay entities ***/
 	{
 		// default overlay color
-		const ccColor::Rgbub& textCol = getDisplayParameters().textDefaultCol;
+		const ccColor::Rgbub textCol = ccXRayRenderer::TextColor(*this);
 
 		if (!m_captureMode.enabled || m_captureMode.renderOverlayItems)
 		{
@@ -6915,7 +6943,7 @@ QImage ccGLWindowInterface::renderToImage(float zoomFactor /*=1.0f*/,
 		if (!m_viewportParams.perspectiveView)
 		{
 			// DGM FIXME: with a zoom > 1, the renderText call inside drawScale will result in the wrong FBO being used?!
-			drawScale(getDisplayParameters().textDefaultCol);
+			drawScale(ccXRayRenderer::TextColor(*this));
 		}
 
 		if (m_showTrihedron)
